@@ -399,7 +399,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         std::fflush(stderr); ps3_native_stop();
     }
     const auto number = ctx->gpr[11];
-    if (number == 1) return;
+    if (number == 1 || number == 22 || number == 462) return;
     if (number == 25) return;
     if (number == 30) return;
     if (number == 484 || number == 486) return;

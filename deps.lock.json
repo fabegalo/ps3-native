@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "ad7960f952e3460fda61240bfa0d238fd1ff957aa598e5d51ea72d679ced39ac",
+        "sha256": "515b72317a2405c9edf7e6fd5f04b510e019867b12e58d4a8a7140259fd075fb",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "08dd75fffe4093b32f16e9b72741c7a901960a21833e7eb83b83426032c7360a"
+            "after": "8ca8d8660b844a3063bf358c1f1f9d04dfb4d0e4e3717248e661322d92fd186b"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -77,7 +77,7 @@
           },
           "libs/system/sysPrxForUser.c": {
             "before": "463546f9b063be0e7cf59d3987d984f6fa25fc75c6c2c403839d4e03cae30ae7",
-            "after": "d3233210e9f2b92a15b490bb45193dd9ebc13e95b0b32209187df160a0ac91d6"
+            "after": "c8eca1fa547275ab533a1fd6b00d732fed404175a28c031a999a0dd253aac685"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",

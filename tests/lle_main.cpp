@@ -4,6 +4,7 @@
 #include "ps3emu/nid.h"
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 extern "C" {
 uint8_t* vm_base;
 uint32_t ppu_load_elf(const char*);
@@ -11,6 +12,9 @@ void ps3_hle_call(uint32_t, ppu_context*);
 void ps3_hle_register(uint32_t, const char*, void*);
 int ppu_register_image_region(uint32_t, uint32_t);
 void lv2_init_syscalls(void);
+int ppu_run(uint32_t, uint32_t);
+void ppu_register_function(uint64_t, void (*)(ppu_context*));
+void ps3_indirect_call(ppu_context*);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 }
 static void extra_export(ppu_context* ctx) { ctx->gpr[3] += 1; }
@@ -18,8 +22,72 @@ static void broken_start(ppu_context* ctx) { ++ctx->gpr[13]; ctx->gpr[3] = 0; }
 static void shared_start(ppu_context* ctx) { vm_write32(0x09000030, vm_read32(0x09000030) + 1); ctx->gpr[3] = 0; }
 static unsigned fs_bridge_calls = 0;
 static void fs_bridge(ppu_context* ctx) { ++fs_bridge_calls; ctx->gpr[11] = 802; lv2_syscall(ctx); }
+static const char* crt_mode;
+static uint32_t crt_game_opd, crt_game_code, crt_game_toc;
+static void crt_aux_start(ppu_context* ctx) {
+    if (vm_read32(0x09000100) != 1 || ctx->gpr[13] != 0x09000C00) std::abort();
+    vm_write32(0x09000104, 1); ctx->gpr[3] = 0;
+}
+static void crt_program(ppu_context* ctx) {
+    if (vm_read32(0x09000104) != 1 || ctx->gpr[13] != 0x09000C00 ||
+        vm_read32((uint32_t)ctx->gpr[13]) != 0xB16B00B5 || ctx->gpr[3] != 1 || !ctx->gpr[4] ||
+        vm_read64((uint32_t)ctx->gpr[4] + 8) || !vm_read64((uint32_t)ctx->gpr[4])) std::abort();
+    if (!strcmp(crt_mode, "crt_repeat")) { ctx->ctr = crt_game_code; ps3_indirect_call(ctx); }
+    if (!strcmp(crt_mode, "crt_game_return")) return;
+    puts("CRT fixture: entry OPD, argv, thread identity, replaced TLS, initialized PRX and real process exit verified");
+    ctx->gpr[11] = 22; ctx->gpr[3] = 17; lv2_syscall(ctx); std::abort();
+}
+static void crt_start(ppu_context* ctx) {
+    if (ctx->gpr[11] != crt_game_opd || ctx->gpr[7] != ctx->thread_id ||
+        ctx->gpr[8] || ctx->gpr[9] || ctx->gpr[10] || ctx->gpr[12] != 0x100000 || vm_read32(0x09000104)) std::abort();
+    if (!strcmp(crt_mode, "crt_return")) return;
+    if (!strcmp(crt_mode, "crt_export_early")) { ps3_native_lle_dispatch(0xD00DC001, ctx); std::abort(); }
+    const ppu_context before = *ctx;
+    ctx->gpr[11] = 462; ctx->gpr[3] = UINT64_MAX; ctx->gpr[4] = UINT64_MAX;
+    lv2_syscall(ctx);
+    if (ctx->gpr[3] != (uint64_t)(int64_t)(int32_t)0x80010003 || vm_read32(0x09000100)) std::abort();
+    *ctx = before;
+    vm_write64(0x09000200, 0x30); vm_write64(0x09000208, 3);
+    vm_write32(0x09000214, UINT32_MAX); vm_write64(0x09000218, UINT64_MAX);
+    vm_write32(0x09000224, UINT32_MAX); vm_write32(0x09000228, 0x09000008);
+    vm_write8(0x09000250, 'c'); vm_write8(0x09000251, 0);
+    ctx->gpr[11] = 484; ctx->gpr[3] = 0x09000250; ctx->gpr[4] = 0x09000200;
+    lv2_syscall(ctx);
+    if (ctx->gpr[3]) std::abort();
+    *ctx = before;
+    vm_write32(0x09000100, 1); vm_write32(0x09000C00, 0xB16B00B5);
+    ctx->gpr[13] = !strcmp(crt_mode, "crt_tls") ? UINT64_MAX : 0x09000C00;
+    ctx->gpr[1] -= 0x100;
+    if (!strcmp(crt_mode, "crt_stack")) ctx->gpr[1] = 0x09000800;
+    if (!strcmp(crt_mode, "crt_thread")) ++ctx->thread_id;
+    ctx->gpr[2] = crt_game_toc + (!strcmp(crt_mode, "crt_toc") ? 4 : 0);
+    ctx->ctr = crt_game_code; ps3_indirect_call(ctx);
+}
 int main(int argc, char** argv) {
-    if (argc < 2 || vm_init() || !ppu_load_elf(argv[1])) return 1;
+    if (argc < 2 || vm_init()) return 1;
+    const u32 game_entry = ppu_load_elf(argv[1]);
+    if (!game_entry) return 1;
+    if (argc == 3 && !strncmp(argv[2], "crt", 3)) {
+        crt_mode = argv[2]; crt_game_opd = game_entry;
+        crt_game_code = vm_read32(game_entry); crt_game_toc = vm_read32(game_entry + 4);
+        uint8_t image[4096]{};
+        auto put = [&](u32 off, u32 value) { for (u32 i = 0; i < 4; ++i) image[off + i] = (u8)(value >> (24 - i * 8)); };
+        put(0, 0x09000040); put(4, 0x09000800); put(8, 0x09000060); put(12, 0x09000800);
+        const NativeLleFunction crt_functions[] = {{0x09000040, crt_start}, {0x09000060, extra_export}};
+        const NativeLleExport crt_exports[] = {{0xD00DC001, 0x09000008}};
+        NativeLleModule crt{"liblv2", "sysPrxForUser", 0x09000000, sizeof(image), image, crt_functions, 2, crt_exports, 1, 0x09000000};
+        uint8_t aux_image[64]{};
+        aux_image[0] = 0x0A; aux_image[3] = 0x20; aux_image[4] = 0x0A; aux_image[6] = 0x80;
+        const NativeLleFunction aux_functions[] = {{0x0A000020, crt_aux_start}};
+        const NativeLleExport aux_exports[] = {{0xD00DC002, 0x0A000000}};
+        NativeLleModule aux{"ownAux", "ownAux", 0x0A000000, sizeof(aux_image), aux_image, aux_functions, 1, aux_exports, 1, 0x0A000000};
+        if (!ps3_native_lle_load(&aux) || !ps3_native_lle_load(&crt)) return 50;
+        ppu_context wrong{};
+        if (ps3_native_lle_start("sysPrxForUser", &wrong)) return 51;
+        if (!strcmp(crt_mode, "crt_descriptor")) vm_write32(0x09000000, 0x09000044);
+        ppu_register_function(crt_game_code, crt_program);
+        lv2_init_syscalls(); ppu_run(game_entry, 0xD0100000); return 52;
+    }
     const auto* module = ps3_native_firmware_definition();
     if (ppu_register_image_region(0x0D000000, 4096)) return 11;
     if (!module || ps3_native_lle_owns(0xD00DFEED)) return 2;

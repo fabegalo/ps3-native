@@ -630,7 +630,8 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("LV2 containers: reservation, quotas, page alignment, busy destroy, real backing, bounds and stale handles verified");
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "prx_registration")) {
+    if (argc == 2 && (!strcmp(argv[1], "prx_registration") || !strcmp(argv[1], "prx_registration_combined"))) {
+        const bool combined = !strcmp(argv[1], "prx_registration_combined");
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
@@ -640,6 +641,7 @@ int main(int argc, char** argv) {
         };
         memcpy(vm_base + 0x31100, "ownElf", 7); memcpy(vm_base + 0x31120, "ownLib", 7);
         vm_write64(0x31000, 0x30); vm_write64(0x31008, 1);
+        vm_write64(0x31018, UINT64_MAX); // Ignored by the original kernel, including combined registration.
         vm_write32(0x31020, 0x31200); vm_write32(0x31024, 0x2C);
         vm_write8(0x31200, 0x2C); vm_write16(0x31202, 1); vm_write16(0x31204, 9);
         vm_write16(0x31206, 2); vm_write32(0x31210, 0x31120);
@@ -655,13 +657,16 @@ int main(int argc, char** argv) {
         vm_write64(0x31000, 0x31);
         if (call(484, 0x31100, 0x31000) != (u32)CELL_EINVAL) return 3;
         vm_write64(0x31000, 0x30);
+        if (combined) { vm_write64(0x31008, 3); vm_write32(0x31028, 0x31700); }
         if (call(484, 0x31100, 0x31000) || call(484, 0x31100, 0x31000) != 0x80011910u ||
-            vm_read32(0x31600) != 0x41424344) return 4;
-        vm_write64(0x31008, 2); vm_write32(0x31020, 0); vm_write32(0x31024, 0);
-        vm_write32(0x31028, 0x31700); vm_write32(0x31218, 0x3FFFC);
-        if (call(484, 0x31100, 0x31000) != (u32)CELL_EFAULT || vm_read32(0x31600) != 0x41424344) return 5;
-        vm_write32(0x31218, 0x31600);
-        if (call(484, 0x31100, 0x31000) || vm_read32(0x31600) != 0x31700 || vm_read32(0x31604) != 0x31700) return 6;
+            vm_read32(0x31600) != (combined ? 0x31700u : 0x41424344u)) return 4;
+        if (!combined) {
+            vm_write64(0x31008, 2); vm_write32(0x31020, 0); vm_write32(0x31024, 0);
+            vm_write32(0x31028, 0x31700); vm_write32(0x31218, 0x3FFFC);
+            if (call(484, 0x31100, 0x31000) != (u32)CELL_EFAULT || vm_read32(0x31600) != 0x41424344) return 5;
+            vm_write32(0x31218, 0x31600);
+            if (call(484, 0x31100, 0x31000) || vm_read32(0x31600) != 0x31700 || vm_read32(0x31604) != 0x31700) return 6;
+        }
         c.ctr = vm_read32(vm_read32(0x31600)); c.gpr[2] = vm_read32(vm_read32(0x31600) + 4); ps3_indirect_call(&c); if (c.gpr[3] != 0xDEAD) return 7;
         vm_write8(0x31300, 0x1C); vm_write16(0x31302, 1); vm_write16(0x31304, 9);
         vm_write16(0x31306, 1); vm_write16(0x31308, 1); vm_write32(0x31310, 0x31120);

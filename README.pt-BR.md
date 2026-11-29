@@ -308,15 +308,23 @@ verificada. Aliases ZCULL sem uso podem ser configurados; mudanças de contexto
 consomem primeiro os comandos FIFO pendentes. O pacote RSX `0x108` agora ativa/
 desativa o VBlank do scanout primário sem zerar contadores. Esperas/posts de
 semáforo LV2 reservam tokens para waiters em FIFO ou prioridade guest, com
-cancelamento por timeout e verificação de overflow. O boot real inicia workers
-de tarefas, carregamento e descompactação e abre `stream.dat`. O NetCtl original
+cancelamento por timeout e verificação de overflow. Com o bootstrap host anterior,
+o boot real inicia workers de tarefas, carregamento e descompactação e abre `stream.dat`. O NetCtl original
 (131 funções AOT, 31 exports) inicializa usando o registro local de 32 callbacks
 de clientes do Sysutil, auditado; estados de rede e transporte VSH não são inventados.
-O boot real mais recente para no NP em `_sys_heap_create_heap` (`0xB2FCF2C8`).
-A `liblv2` original foi preparada e compilada offline (330 funções, 157 exports);
-sua passagem pelo CRT do processo não foi vinculada nem executada, aguardando
-validação do mantenedor. Rede/TLS em uso, áudio decodificado, menu, quadro
-renderizado do jogo e gameplay ainda não foram verificados.
+Esse caminho parava no NP em `_sys_heap_create_heap` (`0xB2FCF2C8`). O CRT
+original da `liblv2`, já autorizado (330 funções AOT, 157 exports), agora executa
+pelo loader existente, inicializa memória de TLS/heap e registra `cellProcessElf`
+e `sysPrxForUser`. O registro combinado do ELF preserva campos ignorados e
+intervalos nulos; o syscall 462 retorna o `ENOSYS` original do varejo 4.93 sem
+tocar nos argumentos. O teste real mais recente para no syscall LV2 480, ao pedir
+`/dev_flash/sys/external/libsysmodule.sprx`: o ciclo de carga/início de PRX guest
+ainda não está implementado. A `libsysmodule` original foi preparada e compilada
+em Release offline (215 funções, 18 exports), sem vínculo ou execução. Regressões
+sintéticas verificam entrega ao EBOOT, troca de TLS, início de PRX, saída real e
+rejeição de entradas inválidas; a entrega real do CRT ao EBOOT continua sem
+validação. Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo
+e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
 12.884 funções do `GOW1.self` original. Caminho de boot, prioridade 1001 e pilha

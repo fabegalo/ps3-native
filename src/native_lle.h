@@ -17,6 +17,7 @@ struct NativeLleModule {
     size_t function_count;
     const NativeLleExport* exports;
     size_t export_count;
+    // liblv2/sysPrxForUser uses the process CRT ABI, not ordinary PRX module_start.
     uint32_t start_opd = 0;
     const char* const* additional_libraries = nullptr;
     size_t additional_library_count = 0;
@@ -35,6 +36,8 @@ extern "C" const char* ps3_native_sysmodule_library(uint16_t);
 extern "C" int ps3_native_lle_start(const char*, ppu_context*);
 extern "C" int ps3_native_lle_defer_start(const char*);
 extern "C" void ps3_native_lle_start_all(ppu_context*);
+extern "C" int ps3_native_lle_process_boot(ppu_context*, uint32_t, uint32_t, uint32_t, uint32_t);
+extern "C" void ps3_native_lle_crt_target(ppu_context*, uint32_t);
 extern "C" const NativeLleModule* ps3_native_firmware_extra(size_t);
 extern "C" void ps3_native_call_opd(ppu_context*, uint32_t);
 extern "C" const NativeLleModule* ps3_native_firmware_definition(void);

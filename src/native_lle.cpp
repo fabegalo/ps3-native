@@ -26,6 +26,16 @@ struct Resident {
 // shortcut: 64 resident prepared modules; expand on measured firmware requirements.
 static std::array<Resident, 64> loaded;
 static std::atomic<size_t> loaded_count{0};
+static bool process_crt(const NativeLleModule* m) {
+    return !std::strcmp(m->library, "sysPrxForUser");
+}
+static struct {
+    std::atomic<int> phase{0};
+    Resident* crt = nullptr;
+    ppu_context* context = nullptr;
+    uint64_t thread = 0, initial_sp = 0;
+    uint32_t opd = 0, code = 0, toc = 0, stack_bottom = 0;
+} process_boot;
 static void require_root_process() {
     if (guest_process_current()) {
         std::fprintf(stderr, "[native-blocked] isolated process PRX ownership is not integrated\n");
@@ -68,6 +78,7 @@ extern "C" int ps3_native_lle_load(const NativeLleModule* m) {
     if (!m || !m->name || !m->library || !m->image || !m->functions || (m->export_count && !m->exports) ||
         !m->base || m->size < 8 || (uint64_t)m->base + m->size > 0x100000000ull ||
         !m->function_count || m->function_count > 65536 || (!m->export_count && !m->data_export_count) || m->export_count > 4096) return 0;
+    if (process_crt(m) && (std::strcmp(m->name, "liblv2") || !m->start_opd)) return 0;
     if (m->additional_library_count > 32 || (m->additional_library_count && !m->additional_libraries)) return 0;
     for (size_t i = 0; i < m->additional_library_count; ++i) {
         const char* name = m->additional_libraries[i];
@@ -166,6 +177,7 @@ extern "C" int ps3_native_lle_start(const char* library, ppu_context* ctx) {
         auto& entry = loaded[i]; const auto* m = entry.module;
         if (!has_library(m, library)) continue;
         if (entry.started.load(std::memory_order_acquire) == 2) return 1;
+        if (process_crt(m)) return 0;
         int idle = 0;
         if (!entry.started.compare_exchange_strong(idle, 1)) return 0;
         const auto* original = m->image + m->start_opd - m->base;
@@ -232,11 +244,63 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
 }
 extern "C" void ps3_native_lle_start_all(ppu_context* ctx) {
     for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i)
-        if (!loaded[i].deferred.load(std::memory_order_acquire) &&
+        if (!process_crt(loaded[i].module) && !loaded[i].deferred.load(std::memory_order_acquire) &&
             !ps3_native_lle_start(loaded[i].module->library, ctx)) {
             std::fprintf(stderr, "[native-blocked] prepared PRX startup failed\n");
             std::fflush(stderr); ps3_native_stop();
         }
+}
+extern "C" int ps3_native_lle_process_boot(ppu_context* ctx, uint32_t opd, uint32_t code, uint32_t toc, uint32_t stack_bottom) {
+    require_root_process();
+    Resident* crt = nullptr;
+    for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i)
+        if (process_crt(loaded[i].module)) crt = &loaded[i];
+    if (!crt) return 0;
+    if (!ctx || process_boot.phase.load() || !ctx->thread_id || (opd & 3) ||
+        !ps3_native_guest_range_backed(opd, 8) || vm_read32(opd) != code || vm_read32(opd + 4) != toc ||
+        ctx->gpr[1] > UINT32_MAX || (ctx->gpr[1] & 15) || ctx->gpr[1] < stack_bottom ||
+        !ps3_native_guest_range_backed((uint32_t)ctx->gpr[1], 0x80)) {
+        std::fprintf(stderr, "[native-blocked] invalid process CRT entry contract\n"); std::fflush(stderr); ps3_native_stop();
+    }
+    const auto* m = crt->module;
+    const auto* original = m->image + m->start_opd - m->base;
+    if (vm_read32(m->start_opd) != be32(original) || vm_read32(m->start_opd + 4) != be32(original + 4)) {
+        std::fprintf(stderr, "[native-blocked] original process CRT descriptor changed\n"); std::fflush(stderr); ps3_native_stop();
+    }
+    int idle = 0;
+    if (!crt->started.compare_exchange_strong(idle, 1)) {
+        std::fprintf(stderr, "[native-blocked] process CRT already started\n"); std::fflush(stderr); ps3_native_stop();
+    }
+    process_boot.crt = crt; process_boot.context = ctx; process_boot.thread = ctx->thread_id;
+    process_boot.initial_sp = ctx->gpr[1]; process_boot.stack_bottom = stack_bottom;
+    process_boot.opd = opd; process_boot.code = code; process_boot.toc = toc;
+    process_boot.phase.store(1, std::memory_order_release);
+    ctx->gpr[11] = opd;
+    ctx->gpr[2] = vm_read32(m->start_opd + 4);
+    ctx->ctr = vm_read32(m->start_opd);
+    std::fprintf(stderr, "[native-lle] process CRT library=%s entry=0x%08X game=0x%08X\n", m->library, (uint32_t)ctx->ctr, code);
+    ps3_indirect_call(ctx);
+    while (g_trampoline_fn) { auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(ctx); }
+    std::fprintf(stderr, "[native-blocked] process CRT returned without process exit\n"); std::fflush(stderr); ps3_native_stop();
+}
+extern "C" void ps3_native_lle_crt_target(ppu_context* ctx, uint32_t target) {
+    const int phase = process_boot.phase.load(std::memory_order_acquire);
+    if (!phase || target != process_boot.code) return;
+    if (phase != 1 || ctx != process_boot.context || ctx->thread_id != process_boot.thread ||
+        ctx->gpr[2] != process_boot.toc || ctx->gpr[1] > process_boot.initial_sp ||
+        ctx->gpr[1] < process_boot.stack_bottom || (ctx->gpr[1] & 15) ||
+        !ps3_native_guest_range_backed((uint32_t)ctx->gpr[1], 0x80) ||
+        !ctx->gpr[13] || ctx->gpr[13] > UINT32_MAX ||
+        (!ps3_native_guest_range_backed((uint32_t)ctx->gpr[13], 1) &&
+         (ctx->gpr[13] < 0x7000 || !ps3_native_guest_range_backed((uint32_t)ctx->gpr[13] - 0x7000, 0x30))) ||
+        vm_read32(process_boot.opd) != target || vm_read32(process_boot.opd + 4) != process_boot.toc) {
+        std::fprintf(stderr, "[native-blocked] invalid or repeated process CRT handoff\n"); std::fflush(stderr); ps3_native_stop();
+    }
+    process_boot.crt->started.store(2, std::memory_order_release);
+    process_boot.phase.store(2, std::memory_order_release);
+    ps3_native_lle_start_all(ctx);
+    std::fprintf(stderr, "[native-lle] process CRT handed off to EBOOT code=0x%08X thread=%llu tls=0x%08X\n",
+        target, (unsigned long long)ctx->thread_id, (uint32_t)ctx->gpr[13]);
 }
 extern "C" void ps3_native_call_opd(ppu_context* ctx, uint32_t opd) {
     if (!ctx || (opd & 3) || !ps3_native_guest_range_backed(opd, 8)) {

@@ -296,15 +296,23 @@ changes and overlapping ZCULL use without verified invalidation. Unused ZCULL
 aliases may be configured; pending FIFO commands are drained before context changes.
 RSX packet `0x108` now controls primary scanout VBlank enable/disable without
 resetting counters. LV2 semaphore waits/posts reserve tokens for FIFO or guest-priority
-waiters, with timed cancellation and overflow checks. The real boot starts task,
-stream-loader and unpack workers and opens `stream.dat`. The original NetCtl client
+waiters, with timed cancellation and overflow checks. With the earlier host bootstrap,
+the real boot starts task, stream-loader and unpack workers and opens `stream.dat`. The original NetCtl client
 (131 AOT functions, 31 exports) initializes using Sysutil's audited local 32-entry
 client callback registry; network state and VSH transport are not fabricated.
-The latest real boot stops in NP at `_sys_heap_create_heap` (`0xB2FCF2C8`).
-The original `liblv2` has been prepared and compiled offline (330 functions,
-157 exports); its process-CRT handoff is not bound or executed pending maintainer
-validation. No network/TLS exchange, decoded audio, menu, rendered game frame
-or gameplay has been verified.
+That path stopped in NP at `_sys_heap_create_heap` (`0xB2FCF2C8`). The authorized
+original `liblv2` CRT (330 AOT functions, 157 exports) now executes through the
+existing loader, initializes TLS/heap memory and registers `cellProcessElf` and
+`sysPrxForUser`. Combined ELF registration preserves ignored fields and null-range
+semantics; syscall 462 returns the original retail 4.93 `ENOSYS` without touching
+arguments. The latest real run stops at LV2 syscall 480 while requesting
+`/dev_flash/sys/external/libsysmodule.sprx`: guest PRX load/start lifecycle is not
+implemented. Original `libsysmodule` is prepared and Release-compiled offline
+(215 functions, 18 exports), not linked or executed. Synthetic CRT regressions
+verify EBOOT handoff, TLS replacement, PRX initialization, real process exit and
+invalid-entry rejection; real CRT-to-EBOOT handoff remains unverified. No
+network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
+been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the
 original `GOW1.self`. Its boot path, priority 1001 and 32 KiB stack match the
