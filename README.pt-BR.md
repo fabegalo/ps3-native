@@ -378,6 +378,10 @@ verificado. Nenhuma nova apresentação ou menu foi verificado. Conditional rend
 resolve o endereço DMA do relatório, aguarda a GPU e mantém o predicado até o próximo
 comando de habilitação. Testes reais de GPU/FIFO verificam geometria visível/oculta,
 acúmulo, relatórios guest em memória principal/local, endianess, fences e limites.
+Uma regressão focada na RTX 4070 também verifica os bytes de textura D24S8 → RGBA
+para oito padrões de profundidade/stencil nos 4096 pixels, fences concluídos e
+nenhuma apresentação; um resultado esperado de stencil adulterado deve falhar.
+Isso não valida o formato físico comprimido nem sua coerência com CPU/SPU.
 Somente um contexto RSX LV2 ativo tem suporte; troca de contextos, Z16/MSAA vinculados,
 aliases de regiões e importação de profundidade sem inicialização continuam pendentes.
 Use `run ... --enter-button cross`

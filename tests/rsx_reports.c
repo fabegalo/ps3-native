@@ -101,6 +101,64 @@ static DWORD WINAPI submit_from_worker(void* unused)
     (void)unused;
     return d3d12_submit(NULL) ? 0 : 1;
 }
+static int depth_copy_probe(int wrong_oracle)
+{
+    static const u32 depths[] = {0, 1, 0x123456, 0x7FFFFF, 0x800000, 0xABCDEF, 0xFFFFFE, 0xFFFFFF};
+    const u32 fi = s_d3d.frame_index;
+    UINT before = 0, after = 0;
+    if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &before))) return 1;
+    ID3D12Resource* readback = NULL;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 64 * 256; rd.Height = 1;
+    rd.DepthOrArraySize = rd.MipLevels = rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+            &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&readback))) return 2;
+    for (u32 n = 0; n < sizeof depths / sizeof depths[0]; ++n) {
+        wait_for_gpu();
+        if (FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
+            FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL))) return 3;
+        const int z = off_ds_get(0x100000, 64, 64), rt = off_rt_get(0x180000, 64, 64, 8);
+        if (z < 0 || rt < 0 || !dsconv_init()) return 4;
+        const u8 stencil = (u8)(n * 37);
+        off_ds_transition(z, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, off_ds_dsv(z),
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, (float)depths[n] / 16777215.0f, stencil, 0, NULL);
+        s_d3d.off_ds[z].gen++;
+        ds_convert(z, rt);
+        off_rt_transition(rt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+        dst.pResource = readback; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        dst.PlacedFootprint.Footprint.Width = dst.PlacedFootprint.Footprint.Height = 64;
+        dst.PlacedFootprint.Footprint.Depth = 1; dst.PlacedFootprint.Footprint.RowPitch = 256;
+        src.pResource = s_d3d.off_rt[rt].res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
+        if (FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 5;
+        ID3D12CommandList* list[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+        s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, list);
+        wait_for_gpu();
+        void* mapped = NULL; D3D12_RANGE range = {0, 64 * 256};
+        if (FAILED(readback->lpVtbl->Map(readback, 0, &range, &mapped)) || !mapped) return 6;
+        const u8 expected[] = {(u8)(depths[n] >> 8), (u8)depths[n], (u8)(stencil ^ wrong_oracle), (u8)(depths[n] >> 16)};
+        int correct = 1;
+        for (u32 pixel = 0; pixel < 64 * 64; ++pixel) {
+            const u8* actual = (const u8*)mapped + pixel * 4;
+            if (memcmp(actual, expected, 4)) {
+                fprintf(stderr, "depth copy mismatch depth=%06X stencil=%02X pixel=%u actual=%02X%02X%02X%02X\n",
+                    depths[n], stencil, pixel, actual[0], actual[1], actual[2], actual[3]);
+                correct = 0; break;
+            }
+        }
+        D3D12_RANGE written = {0, 0}; readback->lpVtbl->Unmap(readback, 0, &written);
+        if (!correct) { readback->lpVtbl->Release(readback); return 7; }
+    }
+    readback->lpVtbl->Release(readback);
+    if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &after)) || before != after) return 8;
+    puts("Verified real GPU D24S8-to-RGBA bytes for eight depth/stencil patterns, completed fences and no present; no compressed-memory claim");
+    return 0;
+}
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -108,6 +166,12 @@ int main(int argc, char** argv)
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
     rsx_state_init(&state);
+    if (argc == 2 && (!strcmp(argv[1], "depth_copy") || !strcmp(argv[1], "depth_copy_wrong_oracle"))) {
+        const int wrong = !strcmp(argv[1], "depth_copy_wrong_oracle");
+        const int result = depth_copy_probe(wrong);
+        rsx_d3d12_backend_shutdown(); vm_shutdown();
+        return wrong ? (result == 7 ? 1 : 2) : result;
+    }
     zcull_probe_scene(method, local_word, 0);
     u8 expected_vp[32], expected_fp[16];
     rsx_test_vp_mov_out(expected_vp, 0, RSX_TEST_VP_SWZ_IDENT, 0, 0);

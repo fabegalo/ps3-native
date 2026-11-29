@@ -364,6 +364,10 @@ game scanout or menu was verified. Conditional rendering resolves the report's D
 address, waits for preceding GPU work and latches its predicate until the next
 render-enable command; real GPU/FIFO tests check visible/hidden draws, accumulated
 samples, main/local guest reports, endian order, completion fences and bounds.
+A focused RTX 4070 regression also verifies D24S8-to-RGBA texture bytes for eight
+depth/stencil patterns across all 4096 pixels, completed fences and no present;
+a deliberately wrong stencil oracle must fail. It does not validate physical
+compressed-memory layout or CPU/SPU coherence of compressed regions.
 Only one active LV2 RSX context is supported; context switching, bound Z16/MSAA,
 region aliases and importing uninitialized depth contents remain explicit gaps.
 Pass
