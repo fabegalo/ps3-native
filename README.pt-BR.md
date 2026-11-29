@@ -305,10 +305,18 @@ preserva agora a superfície D3D12 real de profundidade/stencil do tile modo 9
 conversão física de compressão ainda não verificada param explicitamente, assim
 como mudanças de propriedade com dados e uso de ZCULL sobreposto sem invalidação
 verificada. Aliases ZCULL sem uso podem ser configurados; mudanças de contexto
-consomem primeiro os comandos FIFO pendentes. O boot real mais recente para no
-pacote RSX `0x108` (frequência VBlank), argumentos `1,2,1,0`, ainda em auditoria.
-Rede/TLS em uso, áudio
-decodificado, menu, quadro renderizado do jogo e gameplay ainda não foram verificados.
+consomem primeiro os comandos FIFO pendentes. O pacote RSX `0x108` agora ativa/
+desativa o VBlank do scanout primário sem zerar contadores. Esperas/posts de
+semáforo LV2 reservam tokens para waiters em FIFO ou prioridade guest, com
+cancelamento por timeout e verificação de overflow. O boot real inicia workers
+de tarefas, carregamento e descompactação e abre `stream.dat`. O NetCtl original
+(131 funções AOT, 31 exports) inicializa usando o registro local de 32 callbacks
+de clientes do Sysutil, auditado; estados de rede e transporte VSH não são inventados.
+O boot real mais recente para no NP em `_sys_heap_create_heap` (`0xB2FCF2C8`).
+A `liblv2` original foi preparada e compilada offline (330 funções, 157 exports);
+sua passagem pelo CRT do processo não foi vinculada nem executada, aguardando
+validação do mantenedor. Rede/TLS em uso, áudio decodificado, menu, quadro
+renderizado do jogo e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
 12.884 funções do `GOW1.self` original. Caminho de boot, prioridade 1001 e pilha

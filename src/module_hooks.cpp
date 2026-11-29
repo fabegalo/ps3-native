@@ -47,6 +47,8 @@ extern "C" s32 cellAudioPortStart(u32);
 extern "C" s32 cellAudioPortStop(u32);
 extern "C" s32 cellAudioPortClose(u32);
 extern "C" s32 sceNpTrophyInit(void*, u32, u32, u64);
+extern "C" s32 ps3_sysutil_client_register(u32, u32);
+extern "C" s32 ps3_sysutil_client_unregister(u32);
 extern "C" s32 sceNpTrophyTerm(void);
 extern "C" s32 cellAudioOutGetSoundAvailability(u32, u32, u32, u32);
 extern "C" s32 cellAudioOutConfigure(u32, void*, void*, u32);
@@ -55,6 +57,7 @@ extern "C" __attribute__((weak)) int ps3_native_audio_stereo_probe(void) { retur
 extern "C" __attribute__((weak)) int ppu_host_video_state(void) { return 0; }
 extern "C" const char* ps3_native_sysmodule_library(uint16_t id) {
     switch (id) {
+    case CELL_SYSMODULE_NETCTL: return "cellNetCtl";
     case 0xF028: case CELL_SYSMODULE_SYSUTIL_MUSIC2: return "cellMusicUtility";
     case CELL_SYSMODULE_RESC: return "cellResc";
     case CELL_SYSMODULE_SYSUTIL_USERINFO: return "cellUserInfo";
@@ -105,6 +108,12 @@ extern "C" int ps3_native_lv2dbg_cex(ppu_context* ctx) {
     return (vm_read8(scratch + 1) & 0x10) != 0;
 }
 namespace {
+void sysutil_client_register(ppu_context* ctx) {
+    ctx->gpr[3] = (int64_t)ps3_sysutil_client_register((u32)ctx->gpr[3], (u32)ctx->gpr[4]);
+}
+void sysutil_client_unregister(ppu_context* ctx) {
+    ctx->gpr[3] = (int64_t)ps3_sysutil_client_unregister((u32)ctx->gpr[3]);
+}
 void heap_allocate(ppu_context* ctx) {
     ctx->gpr[3] = (u32)(uintptr_t)_sys_malloc((u32)ctx->gpr[3]);
 }
@@ -585,6 +594,8 @@ struct RegisterAdapters {
         ps3_hle_register_ctx(ps3_compute_nid("cellRtcGetDayOfWeek"), "cellRtcGetDayOfWeek", rtc_weekday);
         ps3_hle_register_ctx(ps3_compute_nid("sceNpInit"), "sceNpInit", np_init);
         ps3_hle_register_ctx(ps3_compute_nid("sceNpTerm"), "sceNpTerm", np_term);
+        ps3_hle_register_ctx(0x886D0747u, "cellSysutil client callback register", sysutil_client_register);
+        ps3_hle_register_ctx(0x40C7538Eu, "cellSysutil client callback unregister", sysutil_client_unregister);
         ps3_hle_register_ctx(ps3_compute_nid("sceNpManagerGetStatus"), "sceNpManagerGetStatus", np_status);
         ps3_hle_register_ctx(ps3_compute_nid("cellGameBootCheck"), "cellGameBootCheck", game_boot);
         ps3_hle_register_ctx(ps3_compute_nid("cellSysutilGetSystemParamInt"), "cellSysutilGetSystemParamInt", system_param);

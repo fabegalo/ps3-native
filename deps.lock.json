@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "0a7c785b762208bb3a26c3d94803cb2c47cd9b7e8fdc9defad58289e3a77ada5",
+        "sha256": "ad7960f952e3460fda61240bfa0d238fd1ff957aa598e5d51ea72d679ced39ac",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -121,7 +121,7 @@
           },
           "runtime/syscalls/sys_semaphore.c": {
             "before": "73996fdaa3808a8669cd583d592a922381f3387806ae00d990cacb9927aa8484",
-            "after": "7def8768059c78249d61ee6dd192d80c317e49e2668c0fe63b66fc587f86db27"
+            "after": "1cc2d30b7f15d3138cc0d103b27814857ed7cba992ef18cafc3829d995e4fb1b"
           },
           "runtime/syscalls/sys_ppu_thread.h": {
             "before": "73f608cc2c494de6982e0b0336164c76aa67ec51608ec3bb45c70a65d9cde287",
@@ -201,7 +201,7 @@
           },
           "libs/system/cellSysutil.c": {
             "before": "3594e90f00d57961f64dfca38c24211b5d9772ba77e0b37eeb7f532f97468969",
-            "after": "43d95553c3eea0dc8ddd2546a04ed640e19c9d5ef18bd30ba6d7c37e92c07dba"
+            "after": "b469bd45b53d9da8a8130aa2eb789f9fcd0592dc347e979d3bb81193ed44cf80"
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",
@@ -249,7 +249,7 @@
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
-            "after": "526188da005affa39c0e287109e4716cc3640eca248594b2abdc4d88dd3e065a"
+            "after": "0431e5e5bd7985fbab6bee313d74d980a92ac45f7c827f9868c5cb01ea7aaffd"
           },
           "runtime/syscalls/sys_event.h": {
             "before": "e1be781adfe5eba1afada83ae2e3895e065833bc242c8255566e7d506cf7c480",

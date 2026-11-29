@@ -294,9 +294,17 @@ now retains its real D3D12 depth/stencil surface. CPU/SPU accesses that require
 unverified physical compression conversion stop explicitly, as do dirty ownership
 changes and overlapping ZCULL use without verified invalidation. Unused ZCULL
 aliases may be configured; pending FIFO commands are drained before context changes.
-The latest real boot stops at RSX context packet `0x108` (VBlank frequency),
-arguments `1,2,1,0`, whose semantics still require audit. No network/TLS exchange,
-decoded audio, menu, rendered game frame or gameplay has been verified.
+RSX packet `0x108` now controls primary scanout VBlank enable/disable without
+resetting counters. LV2 semaphore waits/posts reserve tokens for FIFO or guest-priority
+waiters, with timed cancellation and overflow checks. The real boot starts task,
+stream-loader and unpack workers and opens `stream.dat`. The original NetCtl client
+(131 AOT functions, 31 exports) initializes using Sysutil's audited local 32-entry
+client callback registry; network state and VSH transport are not fabricated.
+The latest real boot stops in NP at `_sys_heap_create_heap` (`0xB2FCF2C8`).
+The original `liblv2` has been prepared and compiled offline (330 functions,
+157 exports); its process-CRT handoff is not bound or executed pending maintainer
+validation. No network/TLS exchange, decoded audio, menu, rendered game frame
+or gameplay has been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the
 original `GOW1.self`. Its boot path, priority 1001 and 32 KiB stack match the

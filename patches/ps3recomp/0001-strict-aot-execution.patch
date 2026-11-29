@@ -7757,7 +7757,134 @@
  
 --- a/runtime/syscalls/sys_semaphore.c
 +++ b/runtime/syscalls/sys_semaphore.c
-@@ -251,7 +251,12 @@
+@@ -9,6 +9,9 @@
+ #include "../memory/vm.h"
+ #include <string.h>
+ #include <stdlib.h>      /* getenv (else the pointer return is truncated to int) */
++#ifndef _WIN32
++#include <sched.h>
++#endif
+ #include "ps3emu/log_first.h"
+ #ifdef PS3_SYNC_TEST_HOOKS
+ extern int ps3_sync_test_hook(const char* point, uint32_t id);
+@@ -94,6 +97,116 @@
+ #endif
+     return v;
+ }
++
++#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
++struct semaphore_waiter { struct semaphore_waiter* next; uint64_t tid; int granted; };
++static struct semaphore_waiter* s_pending[SYS_SEMAPHORE_MAX];
++#ifdef _WIN32
++static CONDITION_VARIABLE s_sem_changed = CONDITION_VARIABLE_INIT;
++static void strict_sem_wake(void) { WakeAllConditionVariable(&s_sem_changed); }
++#else
++static pthread_cond_t s_sem_changed = PTHREAD_COND_INITIALIZER;
++static void strict_sem_wake(void) { pthread_cond_broadcast(&s_sem_changed); }
++#endif
++static void strict_sem_pause(int timed, uint64_t remaining)
++{
++#ifdef _WIN32
++    if (timed && remaining < PS3_TIMEBASE_FREQ / 1000) {
++        sem_table_unlock(); SwitchToThread(); sem_table_lock();
++    } else {
++        uint64_t ms = timed ? (remaining / PS3_TIMEBASE_FREQ) * 1000 +
++            ((remaining % PS3_TIMEBASE_FREQ) * 1000 + PS3_TIMEBASE_FREQ - 1) / PS3_TIMEBASE_FREQ : INFINITE;
++        if (timed && ms >= INFINITE) ms = INFINITE - 1;
++        if (!SleepConditionVariableCS(&s_sem_changed, &s_sem_table_lock, (DWORD)ms) && GetLastError() != ERROR_TIMEOUT)
++            ps3_native_stop();
++    }
++#else
++    if (timed) {
++        sem_table_unlock();
++        if (remaining < PS3_TIMEBASE_FREQ / 1000) sched_yield();
++        else { const struct timespec slice = {0, 1000000}; nanosleep(&slice, NULL); }
++        sem_table_lock();
++    } else if (pthread_cond_wait(&s_sem_changed, &s_sem_table_lock)) ps3_native_stop();
++#endif
++}
++static int64_t strict_sem_wait(ppu_context* ctx, int try_only)
++{
++    const uint32_t id = LV2_ARG_U32(ctx, 0);
++    if (!id || id > SYS_SEMAPHORE_MAX) return (int64_t)(int32_t)CELL_ESRCH;
++    sem_table_lock();
++    sys_semaphore_info* s = &g_sys_semaphores[id - 1];
++    if (!s->active) { sem_table_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
++    if (s->value) { --s->value; sem_table_unlock(); return CELL_OK; }
++    if (try_only) { sem_table_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
++    if (!ctx->thread_id) {
++        fprintf(stderr, "[native-blocked] semaphore waiter has no guest identity\n"); fflush(stderr); ps3_native_stop();
++    }
++    struct semaphore_waiter waiter = {NULL, ctx->thread_id, 0};
++    struct semaphore_waiter** tail = &s_pending[id - 1];
++    while (*tail) tail = &(*tail)->next;
++    *tail = &waiter;
++    __atomic_add_fetch(&s->waiters, 1, __ATOMIC_SEQ_CST);
++    ++s_sem_operations[id - 1];
++    ppu_thread_note_block(ctx->thread_id);
++    /* Retail syscall 92 clamps timeout to 48 bits before entering the wait. */
++    uint64_t timeout = LV2_ARG_U64(ctx, 1);
++    if (timeout > ((1ull << 48) - 1)) timeout = (1ull << 48) - 1;
++    const uint64_t start = ppu_timebase_now();
++    const uint64_t ticks = timeout / 1000000 * PS3_TIMEBASE_FREQ +
++        (timeout % 1000000 * PS3_TIMEBASE_FREQ + 999999) / 1000000;
++    int64_t result = CELL_OK;
++    while (!waiter.granted) {
++        const uint64_t elapsed = ppu_timebase_now() - start;
++        if (timeout && elapsed >= ticks) {
++            struct semaphore_waiter** link = &s_pending[id - 1];
++            while (*link != &waiter) link = &(*link)->next;
++            *link = waiter.next;
++            __atomic_sub_fetch(&s->waiters, 1, __ATOMIC_SEQ_CST);
++            result = (int64_t)(int32_t)CELL_ETIMEDOUT; break;
++        }
++        strict_sem_pause(timeout != 0, ticks - elapsed);
++    }
++    --s_sem_operations[id - 1];
++    sem_table_unlock();
++    return result;
++}
++static int64_t strict_sem_post(ppu_context* ctx)
++{
++    const uint32_t id = LV2_ARG_U32(ctx, 0);
++    const int32_t count = LV2_ARG_S32(ctx, 1);
++    if (!id || id > SYS_SEMAPHORE_MAX) return (int64_t)(int32_t)CELL_ESRCH;
++    sem_table_lock();
++    sys_semaphore_info* s = &g_sys_semaphores[id - 1];
++    if (!s->active) { sem_table_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
++    if (count <= 0) { sem_table_unlock(); return (int64_t)(int32_t)CELL_EINVAL; }
++    if ((int64_t)count > (int64_t)s->max_value - s->value + s->waiters) {
++        sem_table_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
++    }
++    int32_t remaining = count;
++    while (remaining && s_pending[id - 1]) {
++        struct semaphore_waiter** best = &s_pending[id - 1];
++        if (s->protocol == 2) {
++            int32_t best_priority = INT32_MAX;
++            for (struct semaphore_waiter** link = &s_pending[id - 1]; *link; link = &(*link)->next) {
++                int32_t priority;
++                if (!ppu_thread_priority((*link)->tid, &priority)) {
++                    fprintf(stderr, "[native-blocked] semaphore waiter has no guest priority\n"); fflush(stderr); ps3_native_stop();
++                }
++                if (priority < best_priority) { best_priority = priority; best = link; }
++            }
++        }
++        struct semaphore_waiter* chosen = *best;
++        *best = chosen->next;
++        chosen->granted = 1;
++        __atomic_sub_fetch(&s->waiters, 1, __ATOMIC_SEQ_CST);
++        --remaining;
++    }
++    s->value += remaining;
++    strict_sem_wake();
++    sem_table_unlock(); return CELL_OK;
++}
++#endif
+ 
+ /* ---------------------------------------------------------------------------
+  * lbp_hang_census (diagnostic; called from the hang watchdog)
+@@ -251,7 +364,12 @@
      int32_t  initial      = LV2_ARG_S32(ctx, 2);
      int32_t  max_val      = LV2_ARG_S32(ctx, 3);
  
@@ -7770,6 +7897,92 @@
          return (int64_t)(int32_t)CELL_EINVAL;
  
      sem_table_lock();
+@@ -392,6 +510,9 @@
+ #endif
+ int64_t sys_semaphore_wait(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return strict_sem_wait(ctx, 0);
++#endif
+     ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
+     int64_t r = sys_semaphore_wait_impl(ctx);
+     static int d = -1; if (d < 0) d = getenv("SEM_ERRDBG") ? 1 : 0;
+@@ -537,6 +658,9 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_semaphore_trywait(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return strict_sem_wait(ctx, 1);
++#endif
+     uint32_t sem_id = LV2_ARG_U32(ctx, 0);
+     { extern void ps3_spu_job_complete_pending(void); ps3_spu_job_complete_pending(); }
+ 
+@@ -585,6 +709,9 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_semaphore_post(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return strict_sem_post(ctx);
++#endif
+     uint32_t sem_id = LV2_ARG_U32(ctx, 0);
+     int32_t  count  = LV2_ARG_S32(ctx, 1);
+ 
+@@ -614,16 +741,17 @@
+         return (int64_t)(int32_t)CELL_ESRCH;
+     }
+ 
+-    if (count <= 0)
+-        return (int64_t)(int32_t)CELL_EINVAL;
+-
+     sys_semaphore_info* s = sem_operation_begin(sem_id);
+     if (!s)
+         return (int64_t)(int32_t)CELL_ESRCH;
++    if (count <= 0) {
++        sem_operation_end(sem_id);
++        return (int64_t)(int32_t)CELL_EINVAL;
++    }
+ 
+ #ifdef _WIN32
+     EnterCriticalSection(&s->value_lock);
+-    if (s->value + count > s->max_value) {
++    if (count > s->max_value - s->value) {
+         if (getenv("PS3_SEMTRACE")) { static int _n=0; if(PS3_LOG_FIRST(_n, 6))
+             fprintf(stderr, "[SEMTRACE] post OVERFLOW id=%u value=%d+%d > max=%d\n",
+                     sem_id, s->value, count, s->max_value); }
+@@ -643,7 +771,7 @@
+         ReleaseSemaphore(s->sem_handle, wake, NULL);
+ #else
+     pthread_mutex_lock(&s->mtx);
+-    if (s->value + count > s->max_value) {
++    if (count > s->max_value - s->value) {
+         pthread_mutex_unlock(&s->mtx);
+         sem_operation_end(sem_id);
+         return (int64_t)(int32_t)CELL_EBUSY;
+@@ -668,6 +796,14 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_semaphore_get_value(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    const uint32_t id = LV2_ARG_U32(ctx, 0), out = LV2_ARG_PTR(ctx, 1);
++    if (!id || id > SYS_SEMAPHORE_MAX) return (int64_t)(int32_t)CELL_ESRCH;
++    sem_table_lock();
++    if (!g_sys_semaphores[id - 1].active) { sem_table_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
++    if (out) write_be32(out, (uint32_t)g_sys_semaphores[id - 1].value);
++    sem_table_unlock(); return CELL_OK;
++#endif
+     uint32_t sem_id   = LV2_ARG_U32(ctx, 0);
+     uint32_t out_addr = LV2_ARG_PTR(ctx, 1);
+ 
+@@ -704,6 +840,9 @@
+ {
+     memset(g_sys_semaphores, 0, sizeof(g_sys_semaphores));
+     memset(s_sem_operations, 0, sizeof(s_sem_operations));
++#ifdef PS3_NATIVE_STRICT
++    memset(s_pending, 0, sizeof(s_pending));
++#endif
+ 
+ #ifdef _WIN32
+     if (!s_sem_table_lock_init) {
 --- a/runtime/syscalls/sys_ppu_thread.h
 +++ b/runtime/syscalls/sys_ppu_thread.h
 @@ -109,6 +109,8 @@
@@ -10665,7 +10878,35 @@
 +}
 --- a/libs/system/cellSysutil.c
 +++ b/libs/system/cellSysutil.c
-@@ -382,6 +382,10 @@
+@@ -113,4 +113,27 @@
+ static GuestCompletion* s_completion_head;
+ static GuestCompletion* s_completion_tail;
++
++/* Retail 4.93 libsysutil 4914/4988: a local client callback registry,
++ * distinct from public callback slots and from the VSH transport. */
++static struct { u32 service, opd; } s_internal_clients[32];
++s32 ps3_sysutil_client_register(u32 service, u32 opd)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (!s_internal_clients[i].service) {
++        s_internal_clients[i].opd = opd;
++        s_internal_clients[i].service = service;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B004u;
++}
++s32 ps3_sysutil_client_unregister(u32 service)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (s_internal_clients[i].service == service) {
++        s_internal_clients[i].opd = s_internal_clients[i].service = 0;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B005u;
++}
+ 
+ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
+@@ -382,6 +405,10 @@
  static s32 sysutil_language(void)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -10676,7 +10917,7 @@
 +#endif
      static const struct { const char* code; s32 id; } k[] = {
          {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-@@ -417,4 +421,11 @@
+@@ -417,4 +444,11 @@
              if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
      }
 +#ifdef PS3_NATIVE_STRICT
@@ -10688,7 +10929,7 @@
 +#endif
      printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
      return lang;
-@@ -423,4 +434,13 @@
+@@ -423,4 +457,13 @@
  s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -10702,7 +10943,7 @@
 +#endif
      if (!value_ea)
          return CELL_SYSUTIL_ERROR_VALUE;
-@@ -432,6 +452,20 @@
+@@ -432,6 +475,20 @@
          break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
 +#ifdef PS3_NATIVE_STRICT
@@ -10723,7 +10964,7 @@
 +#endif
      case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -458,5 +492,12 @@
+@@ -458,5 +515,12 @@
      }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -11793,7 +12034,7 @@
  
 --- a/libs/video/sys_rsx.c
 +++ b/libs/video/sys_rsx.c
-@@ -59,8 +59,36 @@
+@@ -59,8 +59,37 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
@@ -11807,6 +12048,7 @@
 +static u32 s_local_address, s_local_bytes, s_local_handle;
 +static u32 s_context_id;
 +static int s_context_ready;
++static u32 s_primary_vblank_frequency;
 +#ifdef _WIN32
 +static SRWLOCK s_device_lock = SRWLOCK_INIT;
 +static void device_lock(void) { AcquireSRWLockExclusive(&s_device_lock); }
@@ -11830,7 +12072,7 @@
  
  /* RsxDriverInfo fields libgcm's interrupt thread depends on. Offsets confirmed
   * against RPCS3's struct RsxDriverInfo (Emu/Cell/lv2/sys_rsx.h).
-@@ -121,8 +149,13 @@
+@@ -121,8 +150,13 @@
   * it with a 24-bit offset), so +0x30000 onward is ours.
   * -----------------------------------------------------------------------*/
  #define RSX_DEVICE_EA       (VM_HLE_INJECT_BASE + 0x30000u)   /* dev_id 8 page */
@@ -11844,7 +12086,7 @@
  #define RSX_DRIVER_INFO_SZ  0x7000u
  #define RSX_REPORTS_SZ      0x8000u
  
-@@ -185,6 +218,7 @@
+@@ -185,6 +219,7 @@
   * -----------------------------------------------------------------------*/
  
  static uint32_t s_isr_qid = 0;
@@ -11852,7 +12094,7 @@
  
  /* Push one RSX event, filtered by the handler mask gcm publishes at +0x12C0,
   * exactly as rsx::thread::send_event does. Sending an unmasked event is not
-@@ -196,7 +230,56 @@
+@@ -196,7 +231,57 @@
      uint32_t mask = vm_read32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS);
      flags &= (uint64_t)mask;
      if (!flags) return;
@@ -11883,6 +12125,7 @@
 +{
 +    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE)) return;
 +    device_lock();
++    if (s_primary_vblank_frequency == 4) { device_unlock(); return; }
 +    /* Original primary getters select head 1 and convert raw timebase values. */
 +    const u32 head = RSX_DRIVER_INFO_EA + RSX_DI_HEAD_BASE + RSX_DI_HEAD_STRIDE;
 +    vm_write32(head + 0x1C, (u32)timebase);
@@ -11909,7 +12152,7 @@
  }
  
  /* The RSX raises this when the FIFO executes GCM_SET_USER_COMMAND (method
-@@ -252,6 +335,34 @@
+@@ -252,6 +337,34 @@
   * take it from there rather than inventing a second one. */
  static int64_t sc_rsx_memory_allocate(ppu_context* ctx)
  {
@@ -11944,7 +12187,7 @@
      u32 h_ea    = (u32)ctx->gpr[3];
      u32 addr_ea = (u32)ctx->gpr[4];
      u32 size    = (u32)ctx->gpr[5];
-@@ -267,6 +378,7 @@
+@@ -267,6 +380,7 @@
                          "local=0x%08X handle=0x%08X\n",
                  size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
      return CELL_OK;
@@ -11952,7 +12195,7 @@
  }
  
  static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -276,6 +388,72 @@
+@@ -276,6 +390,74 @@
   *                               u64 mem_handle, u64 system_mode) */
  static int64_t sc_rsx_context_allocate(ppu_context* ctx)
  {
@@ -12011,6 +12254,8 @@
 +    }
 +    s_context_id = s_local_handle + 1;
 +    s_isr_port = port; s_isr_qid = queue;
++    /* Retail LV1 223FF0 initializes both frequency bytes to scanout (2). */
++    s_primary_vblank_frequency = 2;
 +    /* The first context starts the device with an empty display queue. */
 +    if (__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE))
 +        vm_write32(VM_RSX_DEVICE_BASE + 0x30, 1);
@@ -12025,7 +12270,7 @@
      u32 id_ea  = (u32)ctx->gpr[3];
      u32 dma_ea = (u32)ctx->gpr[4];
      u32 di_ea  = (u32)ctx->gpr[5];
-@@ -306,6 +484,7 @@
+@@ -306,6 +488,7 @@
              RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
              (unsigned long long)ctx->gpr[8]);
      return CELL_OK;
@@ -12033,7 +12278,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,11 +494,26 @@
+@@ -315,11 +498,26 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -12060,7 +12305,7 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] iomap io=0x%08X <- ea=0x%08X size=0x%X\n",
                  io, ea, size);
-@@ -336,15 +530,76 @@
+@@ -336,15 +534,91 @@
  /* 674: sys_rsx_context_attribute(u32 ctx, u32 packet_id, u64 a3..a6) */
  static int64_t sc_rsx_context_attribute(ppu_context* ctx)
  {
@@ -12108,6 +12353,21 @@
 +        cellGcm_syscall_set_sync_mode((u32)ctx->gpr[5], (u32)ctx->gpr[6]);
 +        return CELL_OK;
 +    }
++    if (ctx->gpr[4] == 0x108) {
++        /* LV1 2114CC truncates these arguments; 2238C4 validates and switches
++         * the interrupt source without resetting driver counters or timestamps. */
++        const u32 head = (u32)ctx->gpr[5], frequency = (u32)ctx->gpr[6], source = (u32)ctx->gpr[7];
++        if (head > 1 || frequency < 1 || frequency > 4 || source < 1 || source > 2) return -17;
++        if (head != 1 || source != 1 || (frequency != 2 && frequency != 4)) {
++            fprintf(stderr, "[native-blocked] RSX VBlank source requires verified clock head=%u frequency=%u source=%u\n",
++                    head, frequency, source);
++            fflush(stderr); ps3_native_stop();
++        }
++        device_lock();
++        s_primary_vblank_frequency = frequency;
++        device_unlock();
++        return CELL_OK;
++    }
 +    if (ctx->gpr[4] == 0x10A) {
 +        if (ctx->gpr[5] >= 2 || ctx->gpr[6] > UINT32_MAX || ctx->gpr[7] > UINT32_MAX) return -17;
 +        device_lock();
@@ -12140,7 +12400,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -382,6 +637,24 @@
+@@ -382,6 +656,24 @@
   * unmap) and copes with a failure, so report only the device we have. */
  static int64_t sc_rsx_device_map(ppu_context* ctx)
  {
@@ -12165,7 +12425,7 @@
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +669,32 @@
+@@ -396,10 +688,32 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;

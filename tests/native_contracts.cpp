@@ -14,6 +14,7 @@ extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 #include "sys_mutex.h"
 #include "sys_ppu_thread.h"
 #include "sys_cond.h"
+#include "sys_semaphore.h"
 extern "C" {
 uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
@@ -472,6 +473,112 @@ int main(int argc, char** argv) {
         vm_write32(0x3101C, 0xA5A5A5A5);
         if (query(0x31004) != (u32)CELL_EFAULT || vm_read32(0x3101C) != 0xA5A5A5A5) return 3;
         vm_shutdown(); puts("Original UDF filesystem control result, endian layout, pointer bounds and untouched fields verified");
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "sysutil_clients")) {
+        if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
+        ppu_context c{}; c.gpr[1] = 0x3FF00;
+        auto invoke = [&](u32 nid, u64 service, u64 opd = 0) {
+            c.gpr[3] = service; c.gpr[4] = opd; ps3_hle_call(nid, &c); return (u32)c.gpr[3];
+        };
+        constexpr u32 reg = 0x886D0747, unreg = 0x40C7538E;
+        for (u32 i = 0; i < 32; ++i) if (invoke(reg, 0x100 + i, 0x31100 + i * 8)) return 2;
+        if (invoke(reg, 0x200, 0x31300) != 0x8002B004 ||
+            invoke(unreg, 0xFFFF) != 0x8002B005 || invoke(unreg, 0x108) ||
+            invoke(reg, 0x100000101ull, 0x31300) || invoke(unreg, 0x101) ||
+            invoke(unreg, 0x101) || invoke(unreg, 0x101) != 0x8002B005) return 3;
+        for (u32 i = 0; i < 32; ++i) if (i != 1 && i != 8 && invoke(unreg, 0x100 + i)) return 4;
+        for (u32 i = 0; i < 32; ++i) if (invoke(reg, i + 1, 0)) return 5;
+        if (invoke(reg, 99) != 0x8002B004) return 6;
+        for (u32 i = 0; i < 32; ++i) if (invoke(unreg, i + 1)) return 7;
+        vm_shutdown(); puts("Verified sysutil local client callback capacity, duplicates, first-match removal, signed errors and slot reuse");
+        return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "semaphore_post", 14)) {
+        if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
+        g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
+        lv2_init_syscalls(); ppu_context c{};
+        auto call = [&](u32 number, u64 a, u64 b = 0, u64 d = 0, u64 e = 0) {
+            c.gpr[11] = number; c.gpr[3] = a; c.gpr[4] = b; c.gpr[5] = d; c.gpr[6] = e;
+            lv2_syscall(&c); return (u32)c.gpr[3];
+        };
+        const bool fifo = !strcmp(argv[1], "semaphore_post_fifo");
+        vm_write32(0x31000, fifo ? 1 : 2); vm_write32(0x31004, 0x200);
+        if (call(90, 0x31040, 0x31000, 0, INT32_MAX)) return 2;
+        const u32 id = vm_read32(0x31040);
+        if (call(94, id, 0) != (u32)CELL_EINVAL || call(94, id, UINT64_MAX) != (u32)CELL_EINVAL ||
+            call(94, id + 1, 0) != (u32)CELL_ESRCH || call(94, id, INT32_MAX) ||
+            call(94, id, 1) != (u32)CELL_EBUSY) return 3;
+        c.gpr[3] = id; c.gpr[4] = 0x31044;
+        if (sys_semaphore_get_value(&c) || vm_read32(0x31044) != INT32_MAX) return 4;
+        c.gpr[3] = id; c.gpr[4] = 0;
+        if (sys_semaphore_wait(&c) || call(94, id, 0x100000001ull)) return 5;
+        if (call(91, id) || call(94, id, 1) != (u32)CELL_ESRCH) return 6;
+        if (strcmp(argv[1], "semaphore_post")) {
+            if (call(90, 0x31040, 0x31000, 0, 1)) return 7;
+            const u32 pending = vm_read32(0x31040);
+            auto& sem = g_sys_semaphores[pending - 1];
+            g_ppu_threads[1].state = PPU_THREAD_STATE_RUNNING;
+            g_ppu_threads[1].ctx.thread_id = 2; g_ppu_threads[1].priority = 100;
+            std::thread waiter([&] {
+                ppu_context wait{};
+                wait.thread_id = !strcmp(argv[1], "semaphore_post_identity") ? 0 :
+                    !strcmp(argv[1], "semaphore_post_priority") ? 0x12345 : 2;
+                wait.gpr[3] = pending;
+                if (sys_semaphore_wait(&wait)) std::abort();
+            });
+            bool registered = false;
+            for (unsigned i = 0; i < 2000 && !registered; ++i) {
+                registered = __atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) != 0;
+                if (!registered) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (!registered) std::abort();
+            if (call(91, pending) != (u32)CELL_EBUSY || call(93, pending) != (u32)CELL_EBUSY ||
+                call(94, pending, 1)) std::abort();
+            waiter.join();
+            if (__atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(93, pending) != (u32)CELL_EBUSY) return 8;
+            c.thread_id = 1;
+            const auto before = std::chrono::steady_clock::now();
+            if (call(92, pending, 30) != (u32)CELL_ETIMEDOUT ||
+                std::chrono::steady_clock::now() - before < std::chrono::microseconds(30) ||
+                __atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(94, pending, 1) ||
+                call(93, pending)) return 9;
+            for (unsigned i = 0; i < 4; ++i) {
+                g_ppu_threads[i].state = PPU_THREAD_STATE_RUNNING;
+                g_ppu_threads[i].ctx.thread_id = i + 1;
+                g_ppu_threads[i].priority = i == 2 ? 100 : 1000;
+            }
+            for (unsigned round = 0; round < 2; ++round) {
+                std::atomic<unsigned> completed{0}; unsigned observed[3]{};
+                std::thread waiting[3];
+                for (unsigned i = 0; i < 3; ++i) {
+                    waiting[i] = std::thread([&, i] {
+                        ppu_context wait{}; wait.thread_id = i + 2; wait.gpr[11] = 92; wait.gpr[3] = pending;
+                        lv2_syscall(&wait); if (wait.gpr[3]) std::abort();
+                        observed[completed.fetch_add(1)] = i;
+                    });
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    while (__atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) != (int)i + 1) {
+                        if (std::chrono::steady_clock::now() > deadline) std::abort();
+                        std::this_thread::yield();
+                    }
+                }
+                if (call(94, pending, 5) != (u32)CELL_EBUSY || completed.load()) std::abort();
+                if (round == 0) for (unsigned i = 0; i < 3; ++i) {
+                    if (call(94, pending, 1) || call(93, pending) != (u32)CELL_EBUSY) std::abort();
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    while (completed.load() != i + 1) {
+                        if (std::chrono::steady_clock::now() > deadline) std::abort();
+                        std::this_thread::yield();
+                    }
+                } else if (call(94, pending, 4) || call(93, pending) || call(93, pending) != (u32)CELL_EBUSY) std::abort();
+                for (auto& thread : waiting) thread.join();
+                if (completed != 3 || (round == 0 && (observed[0] != (fifo ? 0u : 1u) ||
+                    observed[1] != (fifo ? 1u : 0u) || observed[2] != 2))) return 10;
+            }
+            if (call(91, pending)) return 11;
+        }
+        vm_shutdown(); puts("LV2 semaphore post: real count, signed ABI, overflow, handle lifetime and rejected inputs verified");
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "memory_container")) {
@@ -981,6 +1088,17 @@ int main(int argc, char** argv) {
                 attribute(id, 1, 0x100000, 8) != (u32)CELL_EINVAL ||
                 vm_read64(VM_RSX_CONTEXT_BASE + 0x40)) return 17;
             if (!strcmp(argv[1], "rsx_context_attribute")) { attribute(id, 0x106, 0, 0); return 2; }
+            if (!strcmp(argv[1], "rsx_context_vblank_head")) { attribute(id, 0x108, 0, 2, 1); return 2; }
+            if (!strcmp(argv[1], "rsx_context_vblank_secondary")) { attribute(id, 0x108, 1, 2, 2); return 2; }
+            if (!strcmp(argv[1], "rsx_context_vblank_fixed")) { attribute(id, 0x108, 1, 3, 1); return 2; }
+            if (!strcmp(argv[1], "rsx_context_vblank_reserved")) { attribute(id, 0x108, 1, 1, 1); return 2; }
+            if (attribute(id + 1, 0x108, 1, 2, 1) != (u32)CELL_EINVAL ||
+                attribute(id, 0x108, 2, 2, 1) != (u32)-17 ||
+                attribute(id, 0x108, 1, 0, 1) != (u32)-17 ||
+                attribute(id, 0x108, 1, 5, 1) != (u32)-17 ||
+                attribute(id, 0x108, 1, 2, 0) != (u32)-17 ||
+                attribute(id, 0x108, 1, 2, 3) != (u32)-17 ||
+                attribute(id, 0x108, 0x100000001ull, 0x100000002ull, 0x100000001ull)) return 70;
             auto sync_mode = [&](u64 head, u64 selector) {
                 memory.gpr[11] = 677; memory.gpr[3] = 0x202; memory.gpr[4] = head;
                 memory.gpr[5] = selector; memory.gpr[6] = 0; memory.gpr[7] = 0;
@@ -1141,6 +1259,21 @@ int main(int argc, char** argv) {
                 cellGcm_original_frames_presented() != 1) return 45;
             for (u32 i = 0; i < 16; i += 4) if (vm_read32(reports + 0x10 + i)) return 46;
             if (attribute(id, 1, 0, 0)) return 47;
+            const u64 count_before_disable = vm_read64(driver + 0x1128);
+            const u64 time_before_disable = vm_read64(driver + 0x1118);
+            if (attribute(id, 0x108, 1, 4, 1) ||
+                !cellGcmVideoNext(epoch + period * (ticks + 2), &edge)) return 71;
+            cellGcmVideoTick(edge);
+            memory.gpr[11] = 130; memory.gpr[3] = queue; memory.gpr[4] = 0x31200; memory.gpr[5] = 1000;
+            lv2_syscall(&memory);
+            if ((u32)memory.gpr[3] != (u32)CELL_ETIMEDOUT ||
+                vm_read64(driver + 0x1128) != count_before_disable ||
+                vm_read64(driver + 0x1118) != time_before_disable) return 72;
+            if (attribute(id, 0x108, 1, 2, 1) || attribute(id, 0x108, 1, 2, 1) ||
+                !cellGcmVideoNext(epoch + period * (ticks + 3), &edge)) return 73;
+            cellGcmVideoTick(edge);
+            if (!receive(2) || vm_read64(driver + 0x1128) != count_before_disable + 1 ||
+                vm_read64(driver + 0x1118) != edge) return 74;
             rsx_set_backend(nullptr); synthetic_submits = 0;
             const u32 flip_status = driver + 0x10C0;
             if (attribute(id, 0x10A, 0, 0, 0x80000000) || vm_read32(flip_status) != 0x80000000 ||

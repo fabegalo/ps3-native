@@ -233,6 +233,7 @@ extern "C" void ps3_native_hle_gate(uint32_t nid, ppu_context* ctx) {
         }
     }
     // Expand only after inspecting and testing the upstream implementation.
+    if (nid == 0x886D0747u || nid == 0x40C7538Eu) return;
     static const char* audited[] = {"sys_prx_get_module_id_by_name", "sys_initialize_tls", "sys_lwmutex_create", "sys_lwmutex_lock", "sys_lwmutex_unlock",
                                     "sys_lwmutex_destroy",
                                     "sys_time_get_system_time", "sys_ppu_thread_get_id",
@@ -418,7 +419,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 90 && guest_backed((uint32_t)ctx->gpr[3], 4) &&
         guest_backed((uint32_t)ctx->gpr[4], 32) &&
         vm_read32((uint32_t)ctx->gpr[4] + 4) == 0x200) return;
-    if (number == 91) return;
+    if (number >= 91 && number <= 94) return;
     if ((number >= 95 && number <= 99) || number == 117) return;
     if (number >= 100 && number <= 104) return;
     if (number == 105 || number == 106) return;

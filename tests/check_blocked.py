@@ -4,6 +4,17 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode, message in (('semaphore_post_identity', b'semaphore waiter has no guest identity'),
+                      ('semaphore_post_priority', b'semaphore waiter has no guest priority')):
+    result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or message not in result.stderr:
+        raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
+
+for mode in ('rsx_context_vblank_head', 'rsx_context_vblank_secondary', 'rsx_context_vblank_fixed', 'rsx_context_vblank_reserved'):
+    result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or b'RSX VBlank source requires verified clock' not in result.stderr:
+        raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
+
 for mode in ('gpu_protected_read', 'gpu_protected_write'):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'compressed RSX memory access' not in result.stderr:
