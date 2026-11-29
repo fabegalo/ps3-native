@@ -31,6 +31,9 @@ extern "C" int ps3_native_sm_receive_boot(uint64_t session, const uint8_t* messa
     if (!message || size != 32 || message[0] != 1 || message[1] != 16 ||
         big_endian(message + 2, 2) || big_endian(message + 4, 4) != 16 ||
         big_endian(message + 8, 2) != 11 || big_endian(message + 10, 2)) return 0;
+    // Embedded 4.93 sysmgr_ss: 0x80019DB4 constructs version 2 with byte +3 zero.
+    // Other payload layouts require evidence; they must not replace live state.
+    if (message[16] != 2 || message[19]) return 0;
     std::lock_guard lock(mutex);
     if (!session || session != epoch) return 0;
     for (unsigned i = 0; i < 16; ++i) boot[i] = message[16 + i];

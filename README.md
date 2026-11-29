@@ -247,6 +247,17 @@ argument order a,b,d,c. Synthetic regressions cover permissions, pending/reset
 state, stale ingress, bounds, partial writes and canaries. No verified startup
 payload source is available locally, so real execution stops explicitly there;
 no default boot reason or fixed RPCS3 values are substituted.
+Offline inspection located the producer in `sysmgr_ss.fself`, embedded in the
+verified 4.93 LV1 ELF (inner ELF file offset `0x211D40`). Its `0x80019DB4`
+constructor supplies payload version 2 and a zero reserved byte; host ingress now
+rejects other layouts without replacing available state. The service-11 sender
+at `0x8001C188` obtains the two reason bytes from System Manager state, the u32
+from a SYSCON `0x1310` response (via `0x80022A50`), and the u64 from the active
+LPAR record at +`0x60`. These are proven data paths, not verified startup values:
+the SYSCON response and session-specific state are still unavailable locally.
+The VSH generation was replaced for pin `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`,
+rebuilt in Release and executed again: original startup still reaches syscall 380
+and stops explicitly for the missing message (exit 86 after 1.093 seconds).
 A read-only hardware reproducer is `tests/sm_params_ps3_probe.c`, optionally built
 with `make -f tests/sm_params_probe.mk` using an existing PSL1GHT installation.
 It requires an appropriately permitted process, records all four u64s and canaries,

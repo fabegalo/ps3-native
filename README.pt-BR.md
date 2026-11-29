@@ -255,6 +255,19 @@ cobrem permissões, estado pendente/reset, mensagem de sessão antiga, limites,
 escritas parciais e sentinelas. Ainda não há uma origem verificada para o payload
 de partida local; a execução real para explicitamente nesse ponto, sem motivo
 de boot padrão ou valores fixos do RPCS3.
+O estudo offline localizou o produtor em `sysmgr_ss.fself`, embutido no ELF LV1
+4.93 verificado (offset do ELF interno `0x211D40`). Seu construtor `0x80019DB4`
+define versão 2 do payload e um byte reservado zero; a entrada host agora rejeita
+outros formatos sem substituir o estado disponível. O emissor do serviço 11 em
+`0x8001C188` obtém os dois bytes de motivo no estado do System Manager, o u32 de
+uma resposta SYSCON `0x1310` (via `0x80022A50`) e o u64 do registro da LPAR ativa
+em +`0x60`. Esses caminhos de dados estão comprovados; os valores de partida
+ainda não: a resposta SYSCON e o estado específico da sessão não estão disponíveis
+localmente.
+O VSH foi regenerado para o pin `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`,
+recompilado em Release e executado novamente: a inicialização original ainda
+chega ao syscall 380 e para explicitamente pela mensagem ausente (saída 86 após
+1,093 segundos).
 O reprodutor somente de leitura `tests/sm_params_ps3_probe.c` pode ser construído
 com `make -f tests/sm_params_probe.mk`, usando uma instalação PSL1GHT existente.
 Ele exige um processo com a permissão apropriada, registra os quatro u64 e as

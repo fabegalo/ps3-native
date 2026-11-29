@@ -345,11 +345,19 @@ int main(int argc, char** argv) {
         if (!session) return 4;
         if (argc == 3 && !strcmp(argv[2], "pending")) { query(); return 5; }
         uint8_t packet[32] = {1,16,0,0,0,0,0,16,0,11};
+        packet[16] = 2;
         packet[17] = 0x12; packet[18] = 0x34;
         const uint8_t words[] = {0x89,0xAB,0xCD,0xEF,1,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF};
         memcpy(packet + 20, words, sizeof words);
         if (ps3_native_sm_receive_boot(session - 1, packet, 32) ||
             ps3_native_sm_receive_boot(session, packet, 31) || !ps3_native_sm_receive_boot(session, packet, 32)) return 6;
+        for (const unsigned byte : {16u, 19u}) {
+            const auto saved = packet[byte];
+            packet[byte] = 1;
+            packet[17] = 0xFF;
+            if (ps3_native_sm_receive_boot(session, packet, 32) || query() || vm_read64(0x31008) != 0x12) return 16;
+            packet[byte] = saved; packet[17] = 0x12;
+        }
         packet[9] = 12;
         if (ps3_native_sm_receive_boot(session, packet, 32)) return 7;
         packet[9] = 11;
