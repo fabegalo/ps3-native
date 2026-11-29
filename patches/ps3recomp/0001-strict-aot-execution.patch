@@ -20,7 +20,7 @@
  }
  
  extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name, hle_ctx_fn fn)
-@@ -211,6 +220,9 @@
+@@ -212,6 +221,9 @@
   */
  static void ps3_hle_unresolved(uint32_t nid, ppu_context* ctx)
  {
@@ -30,7 +30,7 @@
      enum { CELL_ERROR_ERROR = (int)0x8001003Fu };  /* generic CELL failure */
      static int s_fake = -1;
      if (s_fake < 0) {
-@@ -279,8 +291,16 @@
+@@ -318,8 +330,16 @@
      for (int j = 0; j < ht_used; j++) ht_n[j] = 0;
  }
  extern "C" uint32_t ppu_prof_resolve_host(void* ra);
@@ -44,10 +44,10 @@
 +    if (ps3_native_lle_dispatch(nid, ctx)) return;
 +    ps3_native_hle_gate(nid, ctx);
 +#endif
-     if (const hle_fast_fn f = hle_fast(nid))
-         if (f(ctx)) return;
- 
-@@ -752,6 +772,9 @@
+     if (const hle_fast_fn f = hle_fast(nid)) {
+         /* The lifted import stub does not save r2, but its caller still runs
+          * ld r2,0x28(r1) after the call. The full path's _TocGuard writes the
+@@ -798,6 +818,9 @@
  
      ps3_nid_entry* e = hs->tab_i >= 0 ? &g_hle_nids.entries[hs->tab_i] : nullptr;
      if (!e || !e->handler) {
@@ -114,7 +114,7 @@
  extern "C" void ppu_log_host_chain(const char* tag);  /* fwd decl (defined below) */
  
  /* PPU <-> SPU lock-line coherence (runtime/spu/spu_coherency.c). A store by
-@@ -998,6 +1005,56 @@
+@@ -1120,6 +1127,56 @@
  static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[((uint32_t)ea >> 4) & (PPU_RESV_LOCKS - 1)]; }
  static inline void resv_lock(volatile LONG* L)   { while (_InterlockedExchange(L, 1)) { while (*L) YieldProcessor(); } }
  static inline void resv_unlock(volatile LONG* L) { _InterlockedExchange(L, 0); }
@@ -170,8 +170,8 @@
 +#endif
  static inline void ppu_resv_break(uint64_t addr)   /* MUST hold g_resv_lock */
  {
-     uint64_t a = (uint32_t)addr;   /* match the inline guard: reserve_addr holds (uint32_t)ea */
-@@ -1043,7 +1100,7 @@
+     /* Opt-in skip (see ppu_resv_open_note). The caller's own reservation is the
+@@ -1179,7 +1236,7 @@
      uint32_t exp_raw = __builtin_bswap32(expected);
      uint32_t new_raw = __builtin_bswap32(val);
      if (resv_off())
@@ -180,7 +180,7 @@
                                             0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      ppu_context* self = g_active_ctx;
      if (resv_diag() && self) resv_check_reg(self);
-@@ -1072,7 +1129,7 @@
+@@ -1208,7 +1265,7 @@
      if (coh && self && self->reserve_addr != (uint32_t)ea) {
          spu_lockline_unlock(); resv_unlock(L); return 0;
      }
@@ -189,7 +189,7 @@
                                           0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      if (coh) {
          if (ok) spu_coh_notify_write((uint32_t)ea);
-@@ -1134,7 +1191,7 @@
+@@ -1273,7 +1330,7 @@
      uint64_t exp_raw = __builtin_bswap64(expected);
      uint64_t new_raw = __builtin_bswap64(val);
      if (resv_off())
@@ -198,7 +198,7 @@
                                             0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      ppu_context* self = g_active_ctx;
      if (resv_diag() && self) resv_check_reg(self);
-@@ -1146,7 +1203,7 @@
+@@ -1285,7 +1342,7 @@
      if (coh && self && self->reserve_addr != (uint32_t)ea) {   /* as in ppu_stwcx32 */
          spu_lockline_unlock(); resv_unlock(L); return 0;
      }
@@ -207,7 +207,7 @@
      if (coh) {
          if (ok) spu_coh_notify_write((uint32_t)ea);
          spu_lockline_unlock();
-@@ -1194,7 +1251,7 @@
+@@ -1333,7 +1390,7 @@
          ep->ExceptionRecord->NumberParameters >= 2) {
          uintptr_t tgt = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
          if (tgt >= s_guard_page && tgt < s_guard_page + 0x1000) {
@@ -216,7 +216,7 @@
              char* mbase = (char*)GetModuleHandleA(NULL);
              { extern uint32_t ppu_prof_resolve_host(void*);
                uint32_t gfn = ppu_prof_resolve_host((void*)ep->ContextRecord->Rip);
-@@ -1248,14 +1305,14 @@
+@@ -1387,14 +1444,14 @@
              /* Remember the watched word before letting the write through, so the
               * single-step below can report a non-zero -> zero transition and name
               * exactly who cleared it. */
@@ -233,7 +233,7 @@
            if (s_guard_pre && !nowv) {
                static int _z = 0;
                if (PS3_LOG_FIRST(_z, 3)) {
-@@ -1288,9 +1345,9 @@
+@@ -1427,9 +1484,9 @@
       * watch firing first -- needed to probe a page the guest clears but never
       * meaningfully sets, e.g. to measure how far a block clear actually runs. */
  
@@ -245,7 +245,7 @@
      AddVectoredExceptionHandler(1, ppu_guard_veh);   /* runs before vm_commit_veh */
      /* Commit first: VirtualProtect fails silently on a reserved page, and a
       * page nothing has touched yet (VRAM, early in boot) is exactly that --
-@@ -1318,7 +1375,109 @@
+@@ -1460,7 +1517,109 @@
   * PPC64 ELF TLS: r13 (thread pointer) = image_base + 0x7000. The image sits in
   * the free window just below the mmapper region (0x11000000) and above any
   * game's high data segments, so it doesn't collide with the static image. */
@@ -356,7 +356,7 @@
  #define PPU_TLS_IMG   VM_PPU_TLS_BASE
  #define PPU_TLS_TP    (PPU_TLS_IMG + 0x7000u)
  
-@@ -1380,6 +1539,18 @@
+@@ -1522,6 +1681,18 @@
   * compare; POSIX keeps the real range check. */
  static inline int vm_oob(uint32_t a, uint32_t n)
  {
@@ -375,7 +375,7 @@
      if (__builtin_expect(ppu_vm_size == 0, 1)) return 0;
      if (__builtin_expect((uint64_t)a + n <= ppu_vm_size, 1)) return 0;
      return vm_oob_report(a, n);
-@@ -1578,11 +1749,11 @@
+@@ -1720,11 +1891,11 @@
      do {                                                                      \
          if (spu_coh_line_reserved((uint32_t)(a))) {                           \
              spu_lockline_lock();                                              \
@@ -389,7 +389,7 @@
          }                                                                     \
      } while (0)
  
-@@ -1618,7 +1789,7 @@
+@@ -1760,7 +1931,7 @@
           * wrong. */
          uint32_t v = 0;
          if (!vm_oob(a, (uint32_t)width)) {
@@ -398,7 +398,7 @@
              v = __builtin_bswap32(t) >> ((4 - width) * 8);
          }
          fprintf(stderr, "[rwatch] n=%lu read%d 0x%08X = 0x%X guest-fn=0x%08X\n",
-@@ -1727,12 +1898,12 @@
+@@ -1869,12 +2040,12 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) {
            fprintf(stderr, "[HOTREAD8] spinning on 0x%08X val=0x%02X tid=%lu guest-fn=0x%08X\n",
@@ -414,7 +414,7 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) { fprintf(stderr, "[HOTREAD16] spinning on 0x%08X\n", (uint32_t)a); n=0; } } else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap16(v); }
-@@ -1762,7 +1933,7 @@
+@@ -1904,7 +2075,7 @@
      if ((uint32_t)a == (VM_HLE_INJECT_BASE + 0x2008u)) { static int _rp=-1;
          if(_rp<0){ const char* e=getenv("GCM_REFPOLL"); _rp=(e&&*e=='0')?0:1; }
          if(_rp){ extern void cellGcm_ref_on_poll(void); cellGcm_ref_on_poll(); } }
@@ -423,7 +423,7 @@
      g_last_rd_addr = (uint32_t)a; g_last_rd_val = __builtin_bswap32(v);
  #ifdef _WIN32
      /* PT report: the hunted truncated value is being READ BACK from a slot we saw
-@@ -1821,10 +1992,10 @@
+@@ -1963,10 +2134,10 @@
                 * WHOLE block: put vs get says whether the RSX side is behind or
                 * whether the guest never submitted, which is the difference
                 * between a stalled pump and a command that never arrived. */
@@ -437,7 +437,7 @@
                    pu = ((uint32_t)c[0]<<24)|((uint32_t)c[1]<<16)|((uint32_t)c[2]<<8)|c[3];
                    ge = ((uint32_t)c[4]<<24)|((uint32_t)c[5]<<16)|((uint32_t)c[6]<<8)|c[7];
                    rf = ((uint32_t)c[8]<<24)|((uint32_t)c[9]<<16)|((uint32_t)c[10]<<8)|c[11];
-@@ -1850,7 +2021,7 @@
+@@ -1992,7 +2163,7 @@
        else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap32(v); }
  uint64_t vm_read64(uint64_t a) { if (vm_oob((uint32_t)a,8)) return 0; vm_hotmap((uint32_t)a,8);
@@ -446,7 +446,7 @@
  #ifdef VM_SAMPLE_READS
      { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read64 0x%08X\n", (uint32_t)a); }
  #endif
-@@ -2050,7 +2221,7 @@
+@@ -2192,7 +2363,7 @@
  #ifdef _WIN32
      /* PT detector: does this byte-write turn its word into the hunted truncated value? */
      { if(g_pt_val==-2){const char*e=getenv("PT"); g_pt_val=e?(int64_t)strtoul(e,0,16):-1;}
@@ -455,7 +455,7 @@
          uint32_t shift=(3-((uint32_t)a & 3))*8; uint32_t nw=(cur & ~(0xFFu<<shift))|((uint32_t)v<<shift);
          if(nw==(uint32_t)g_pt_val && cur!=(uint32_t)g_pt_val) pt_record(wa);
          else if(((uint32_t)a&3)==0 && v!=0) pt_restore(wa); /* MSB byte set non-zero = restored */ } }
-@@ -2116,6 +2287,74 @@
+@@ -2264,6 +2435,74 @@
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
  extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx = nullptr;
@@ -530,7 +530,7 @@
  
  /* Caller LR of the guest function currently in an HLE call (for HLE-side
   * diagnostics: pin which lifted function invoked us). 0 if none. */
-@@ -2149,6 +2388,10 @@
+@@ -2297,6 +2536,10 @@
  extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
  {
      uint32_t a = (uint32_t)addr;
@@ -541,7 +541,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      /* Bounded probe: never loop past the whole table. A full table (function
       * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
-@@ -2175,6 +2418,7 @@
+@@ -2323,6 +2566,7 @@
  static uint32_t ppu_prof_resolve_host_slow(void* ra);
  extern "C" uint32_t ppu_prof_resolve_host(void* ra)
  {
@@ -549,7 +549,7 @@
      /* Every lv2 syscall and HLE call stamps its caller for the sampling
       * profiler, and the binary search below missed the cache on most of its
       * steps: in God of War HD gameplay it was a third of lv2_syscall. Call
-@@ -2219,18 +2463,20 @@
+@@ -2367,18 +2611,20 @@
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -574,7 +574,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
          if (g_fn[i] == nullptr) return nullptr;
-@@ -2240,7 +2486,152 @@
+@@ -2388,7 +2634,152 @@
      return nullptr;
  }
  
@@ -728,7 +728,7 @@
  
  /* Correct native memmove override for the game's hand-optimized memmove at
   * guest 0x0036FA74. The lifted 1306-instruction version is mis-lifted (flagged
-@@ -2258,14 +2649,14 @@
+@@ -2406,14 +2797,14 @@
      /* Diagnostic: if this copy covers 0x400240A8 (the clobbered vtable slot),
       * log dst/src/size + the source value landing there, so we can tell a
       * legitimate copy (src already holds 0x520BE4) from a size overrun. */
@@ -746,7 +746,7 @@
      /* r3 (dst) is preserved as the return value. */
  }
  
-@@ -2315,8 +2706,14 @@
+@@ -2463,8 +2854,14 @@
   * read into a commit; on POSIX it is a SIGSEGV, and the diagnostic takes the
   * title down with it. Off Windows, ask the kernel first: write() from an
   * unreadable page fails with EFAULT instead of faulting. */
@@ -761,7 +761,7 @@
      if (vm_oob(ea, n)) return false;
  #ifdef _WIN32
      return true;
-@@ -2325,8 +2722,8 @@
+@@ -2473,8 +2870,8 @@
      static const bool s_have_probe = pipe(s_probe) == 0;
      if (!s_have_probe) return true;           /* cannot probe: read as before */
      const uintptr_t pg    = (uintptr_t)vm_host_page_size();
@@ -772,7 +772,7 @@
      for (uintptr_t a = first; a <= last; a += pg) {
          char c;
          if (write(s_probe[1], (const void*)a, 1) != 1) return false;
-@@ -2338,7 +2735,7 @@
+@@ -2486,7 +2883,7 @@
  
  extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
  {
@@ -781,7 +781,7 @@
      uint32_t sp = (uint32_t)ctx->gpr[1];
      /* also show cia/lr and a few key regs (r3/r31 = likely 'this'/object) + raw stack */
      /* r13 too: it is the thread pointer, so it says WHICH TLS block this
-@@ -2366,7 +2763,7 @@
+@@ -2514,7 +2911,7 @@
            fprintf(stderr, "%s\n", gr);
        } }
      if (ppu_dump_readable(sp,4)) { char rw[600]; int rp=snprintf(rw,sizeof rw,"      rawstk:");
@@ -790,7 +790,7 @@
          fprintf(stderr,"%s\n",rw); }
      /* Identify the worker's dispatched method: func_000750A8 vcalls
       * [[arg+0xC]+0] (code) with toc [[arg+0xC]+4]. Dump for the known thread
-@@ -2376,11 +2773,11 @@
+@@ -2524,11 +2921,11 @@
        for (int j=0;j<2;j++){ uint32_t o=args[j];
          if (!ppu_dump_readable(o+0xC,8)) continue;
          uint32_t vt, code, toc; { uint32_t t;
@@ -805,7 +805,7 @@
            fprintf(stderr,"      ARG[0x%08X] vtbl=0x%08X -> method code=0x%08X toc=0x%08X (worker body?)\n", o, vt, code, toc); }
        } }
      /* The real frame chain FIRST, then the scan.
-@@ -2399,10 +2796,10 @@
+@@ -2547,10 +2944,10 @@
        uint32_t f = sp;
        for (int d = 0; d < 24 && bp < 820; d++) {
            if (!ppu_dump_readable(f, 8)) break;
@@ -818,7 +818,7 @@
            uint32_t ra = __builtin_bswap32(t);
            if (ra >= 0x10000 && ra < ppu_code_hi()) {
                uint32_t bg = 0;
-@@ -2418,7 +2815,7 @@
+@@ -2566,7 +2963,7 @@
      uint32_t last = 0;
      for (int i = 0; i < 700 && gp < 1100; i++) {
          uint32_t a = sp + i*4; if (!ppu_dump_readable(a,4)) break;
@@ -827,7 +827,7 @@
          if (w < 0x10000 || w >= ppu_code_hi()) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2445,14 +2842,14 @@
+@@ -2593,14 +2990,14 @@
      ppu_context* ctx = (ppu_context*)vctx;
      fprintf(stderr, "\n[ALLOCPROBE] size=0x%08X (%d) obj=0x%08X sp=0x%08X lr=0x%08X bswap(size)=0x%08X\n",
              size, (int)size, obj, sp, (uint32_t)ctx->lr, __builtin_bswap32(size));
@@ -844,7 +844,7 @@
          if (w < 0x10000 || w >= 0x900000) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2610,6 +3007,12 @@
+@@ -2758,6 +3155,12 @@
  
  extern "C" void ps3_indirect_call(ppu_context* ctx)
  {
@@ -857,7 +857,7 @@
      static int on = -1;
      if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
      { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
-@@ -2637,7 +3040,7 @@
+@@ -2785,7 +3188,7 @@
  
  static void ps3_indirect_call_impl(ppu_context* ctx)
  {
@@ -866,7 +866,7 @@
      /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
       * anything that can name a moment dump them. A render path built out of
       * function pointers and vtables -- a scene graph -- cannot be mapped from
-@@ -2727,7 +3130,7 @@
+@@ -2875,7 +3278,7 @@
         * A probe, not a fix: pass the config the object already holds and see
         * whether the engine then binds a screen target and draws. Scoped to the
         * exact call (target + null arg) so nothing else can be affected. */
@@ -875,7 +875,7 @@
            static int _ff = -1;
            static uint32_t _fixed = 0;
            if (_ff < 0) { const char* e = getenv("FLOW_FORCE_RTCFG");
-@@ -2739,14 +3142,14 @@
+@@ -2887,14 +3290,14 @@
                               _fixed = (uint32_t)strtoul(e, 0, 16); }
            if (_ff) {
                uint32_t obj = (uint32_t)ctx->gpr[29];
@@ -892,7 +892,7 @@
                      m += snprintf(b+m, sizeof b-m, " %08X", w);
                  }
                  snprintf(b+m, sizeof b-m, "\n"); fputs(b, stderr); fflush(stderr); }
-@@ -2827,8 +3230,8 @@
+@@ -2975,8 +3378,8 @@
          {   static int _rec = -1;
              if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
              uint32_t _opd = (uint32_t)ctx->gpr[12];
@@ -903,7 +903,7 @@
                  if (_c && (_c & 3) == 0) {
                      static int _n2 = 0;
                      if (PS3_LOG_FIRST(_n2, 8))
-@@ -2850,7 +3253,7 @@
+@@ -2998,7 +3401,7 @@
               * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
               * import was never resolved or was resolved and later clobbered. */
              uint32_t opd = (uint32_t)ctx->gpr[12];
@@ -912,7 +912,7 @@
              fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
                      "(r3=0x%08X r4=0x%08X "
                      "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
-@@ -2889,6 +3292,27 @@
+@@ -3037,6 +3440,27 @@
      }
  
      ppu_fn fn = ppu_lookup_icall(addr);
@@ -940,7 +940,7 @@
      if (!fn) {
          /* OPD-swap clobber fixup: a malformed memcpy (game func_0036FA74) writes
           * some handler/vtable OPDs as {TOC, func} (code & toc SWAPPED), so lifted
-@@ -2917,6 +3341,12 @@
+@@ -3065,6 +3489,12 @@
                  fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
              return;
          }
@@ -953,7 +953,7 @@
          s_depth++;
          /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
           * called with. Tail-call trampoline links (`b target`) are intra-module, so
-@@ -3096,9 +3526,9 @@
+@@ -3244,9 +3674,9 @@
          /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
           * see where each link points (heap object vs game image vs garbage) and
           * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
@@ -965,7 +965,7 @@
              };
              uint32_t obj = (uint32_t)ctx->gpr[3];
              uint32_t vt  = g32(obj);
-@@ -3202,6 +3632,10 @@
+@@ -3350,6 +3780,10 @@
   * continue (the result is undefined, but it won't crash the link). */
  extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
  {
@@ -976,9 +976,9 @@
      (void)ctx;
      static int logged = 0;
      if (logged < 20) {
-@@ -3237,8 +3671,15 @@
- #define PS3_SC_INFLIGHT_MAX 64
- extern "C" uint32_t g_sc_inflight[PS3_SC_INFLIGHT_MAX] = { 0 };
+@@ -3388,8 +3822,15 @@
+ /* GPIO device pin state (sys_gpio_set / sys_gpio_get). */
+ static uint64_t s_gpio_dev[8] = { 0 };
  
 +#ifdef PS3_NATIVE_STRICT
 +extern "C" void ps3_native_syscall_gate(ppu_context* ctx);
@@ -992,7 +992,7 @@
      /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
       * waiting for a store watch to fire. Armed here because lv2_syscall runs
       * early and unconditionally; used to measure how far a guest block clear
-@@ -3312,11 +3753,10 @@
+@@ -3463,11 +3904,10 @@
      switch (num) {
      case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
                     * info = { u32 total_user_memory; u32 available_user_memory } */
@@ -1008,7 +1008,7 @@
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
                     * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
-@@ -3349,6 +3789,11 @@
+@@ -3500,6 +3940,11 @@
      case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
                     * use this instead of 403. Same ABI. */
      case 403: {   /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
@@ -1020,7 +1020,7 @@
          uint32_t ch   = (uint32_t)ctx->gpr[3];
          uint32_t buf  = (uint32_t)ctx->gpr[4];
          uint32_t len  = (uint32_t)ctx->gpr[5];
-@@ -3372,7 +3817,7 @@
+@@ -3523,7 +3968,7 @@
          { static char last[128]; static unsigned long long run_len = 0;
            static int dedupe = -1;
            if (dedupe < 0) dedupe = getenv("TTY_NO_DEDUPE") ? 0 : 1;
@@ -1029,7 +1029,7 @@
                char cur[128]; uint32_t cn = wlen;
                for (uint32_t i = 0; i < cn; i++) cur[i] = (char)vm_read8(buf + i);
                cur[cn] = 0;
-@@ -3404,7 +3849,7 @@
+@@ -3555,7 +4000,7 @@
           *
           * The host chain is the useful half: link with /MAP and every RVA maps
           * straight back to a func_XXXXXXXX, i.e. a guest address. */
@@ -1038,7 +1038,7 @@
              static const char* pat = (const char*)1;
              if (pat == (const char*)1) pat = getenv("TTY_BT");
              if (pat && *pat) {
-@@ -3424,7 +3869,7 @@
+@@ -3575,7 +4020,7 @@
          /* POOL CORRUPTION TRACE: dump the host->guest call chain the first few
           * times the game's debug allocator reports a bad block / wrong pool /
           * zeroed sentinel, to locate who passed/corrupted the block. */
@@ -1047,7 +1047,7 @@
              char pt[260]; uint32_t pn = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < pn; i++) pt[i] = (char)vm_read8(buf + i);
              pt[pn] = 0;
-@@ -3439,7 +3884,7 @@
+@@ -3590,7 +4035,7 @@
           * PhyreEngine init-failure fragment, dump the HOST backtrace (RVAs vs
           * the exe base) so we can map the error-reporter's call chain through
           * build_boot/flow.map and locate the failing function. */
@@ -1056,7 +1056,7 @@
              char t[260]; uint32_t n = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < n; i++) t[i] = (char)vm_read8(buf + i);
              t[n] = 0;
-@@ -3527,6 +3972,10 @@
+@@ -3694,6 +4139,10 @@
                  return;
              }
          }
@@ -1067,7 +1067,7 @@
          static int logged = 0;
          if (logged < 30) {
              fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
-@@ -3556,8 +4005,23 @@
+@@ -3723,8 +4172,23 @@
  
  /* Loaded image ranges remain live during entry-stack construction and later
   * allocations. BSS is owned too, even though it has no file-backed bytes. */
@@ -1093,7 +1093,7 @@
  extern "C" void sys_memory_set_image_query(uint64_t (*query)(uint64_t, uint64_t));
  
  static uint64_t ppu_image_overlap_end(uint64_t addr, uint64_t end)
-@@ -3568,11 +4032,52 @@
+@@ -3735,11 +4199,52 @@
      return next;
  }
  /* Default used by the PS3 executable entry path when PROC_PARAM is absent. */
@@ -1147,7 +1147,7 @@
      FILE* f = fopen(path, "rb");
      if (!f) { fprintf(stderr, "[ppu] cannot open %s\n", path); return 0; }
      fseek(f, 0, SEEK_END);
-@@ -3612,7 +4117,12 @@
+@@ -3779,7 +4284,12 @@
                      be32(param + 4) == 0x13BCC5F6u &&
                      priority >= 0 && priority <= 3071) {
                      g_ppu_primary_priority = priority;
@@ -1160,7 +1160,7 @@
                  }
              }
              continue;
-@@ -3649,9 +4159,20 @@
+@@ -3816,9 +4326,20 @@
                      i, (unsigned long long)p_vaddr, (unsigned long long)p_memsz, ppu_vm_size);
              continue;
          }
@@ -1183,7 +1183,7 @@
          g_ppu_image_ranges.push_back({p_vaddr, p_vaddr + (p_memsz > p_filesz ? p_memsz : p_filesz)});
          loaded++;
      }
-@@ -3684,7 +4205,7 @@
+@@ -3851,7 +4372,7 @@
       * gates behaviour on is often one byte inside a struct, and a 32-bit poke
       * would trample its neighbours. */
      { const char* pk8 = getenv("PPU_POKE8");
@@ -1192,7 +1192,7 @@
            static uint32_t ea8[8]; static uint8_t v8[8]; static int n8;
            const char* c = pk8;
            while (*c && n8 < 8) {
-@@ -3704,14 +4225,14 @@
+@@ -3871,14 +4392,14 @@
                  if (d && *d) Sleep((unsigned long)strtoul(d, 0, 0)); }
                for (;;) {
                    for (int i = 0; i < n8; i++)
@@ -1209,7 +1209,7 @@
            static uint32_t ea[8], val[8]; static int n;
            const char* c = pk;
            while (*c && n < 8) {
-@@ -3732,7 +4253,7 @@
+@@ -3899,7 +4420,7 @@
        } }
  
      { const char* ke = getenv("PPU_KEEP_EA");
@@ -1218,7 +1218,7 @@
            uint32_t kea = (uint32_t)strtoul(ke, 0, 16);
            const char* c = strchr(ke, ':');
            uint32_t klen = c ? (uint32_t)strtoul(c + 1, 0, 0) : 4096u;
-@@ -3740,14 +4261,14 @@
+@@ -3907,14 +4428,14 @@
                static uint8_t* keep; static uint32_t keep_ea, keep_len;
                keep = (uint8_t*)malloc(klen);
                if (keep) {
@@ -1236,7 +1236,7 @@
                                static int n = 0;
                                if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[keep] restored 0x%08X%c", keep_ea, 10);
                            }
-@@ -3817,15 +4338,18 @@
+@@ -3984,15 +4505,18 @@
      uint32_t off  = __atomic_fetch_add(&s_bump, total, __ATOMIC_RELAXED);
      uint32_t base = PPU_TLS_IMG + total + off;  /* main block occupies the first */
      if (base + total > lim) {                   /* out of room: share, as before */
@@ -1257,7 +1257,7 @@
      return base + 0x7000u;                      /* TLS data at r13 - 0x7000 */
  }
  
-@@ -3840,6 +4364,9 @@
+@@ -4007,6 +4531,9 @@
      if (!fn) {
          fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                  code, (uint32_t)ctx->cia);
@@ -1267,7 +1267,7 @@
          return;
      }
      g_active_ctx = ctx;
-@@ -3904,11 +4431,24 @@
+@@ -4071,11 +4598,24 @@
   * several per movie -- never runs out: only more than 64 host threads making
   * callbacks AT ONCE share a slot. */
  static std::atomic<uint64_t> s_cb_slots_used{0};
@@ -1293,7 +1293,7 @@
      }
  };
  static thread_local cb_slot_owner t_cb_slot;
-@@ -3936,11 +4476,18 @@
+@@ -4103,11 +4643,18 @@
              s_hi = s_lo + VM_CB_STACK_SIZE;
          } else {
              /* Out of slots: share the last one, and say so. */
@@ -1312,7 +1312,7 @@
      }
      if (active) {
          uint32_t sp = (uint32_t)active->gpr[1];
-@@ -3959,6 +4506,12 @@
+@@ -4126,6 +4673,12 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve(opd_addr, &code, &toc);
      ppu_fn fn = ppu_lookup(code);
@@ -1325,7 +1325,7 @@
      if (!fn) {  /* OPD code clobbered? fall back to a captured fixup */
          for (int i = 0; i < s_opd_fixup_n; i++)
              if (s_opd_fixups[i].opd == opd_addr) {
-@@ -3981,7 +4534,13 @@
+@@ -4148,7 +4701,13 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1340,7 +1340,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4009,14 +4568,6 @@
+@@ -4176,14 +4735,6 @@
   * callbacks whose OPD is captured at registration time and may later be
   * clobbered in guest memory (e.g. the GCM flip/vblank handler OPDs). Same
   * scratch-stack + trampoline-drain behaviour as ppu_guest_call. */
@@ -1355,7 +1355,7 @@
  
  extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
                                        uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-@@ -4027,7 +4578,12 @@
+@@ -4194,7 +4745,12 @@
      *result = 0;
      if (!code) return 0;
      ppu_fn fn = ppu_lookup(code);
@@ -1369,7 +1369,7 @@
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
-@@ -4035,7 +4591,12 @@
+@@ -4202,7 +4758,12 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1383,7 +1383,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4110,7 +4671,8 @@
+@@ -4277,7 +4838,8 @@
       * get_stack_information(49) would report a {0,0} stack for the main
       * thread. Backfill the real region now that the harness chose it. */
      { extern void ppu_thread_set_main_stack(uint32_t, uint32_t);
@@ -1393,7 +1393,7 @@
      /* For samplers on other threads (a port's periodic stack dump): the main
       * thread's context lives on this frame, not in the thread table. */
      g_ppu_main_ctx = &ctx;
-@@ -4135,9 +4697,9 @@
+@@ -4302,9 +4864,9 @@
       * BSS tail) and point r13 at TP. The CRT accesses thread-locals relative to
       * r13; without this they hit address ~0 and corrupt the boot. */
      if (g_tls_memsz && (PPU_TLS_IMG + g_tls_memsz < (ppu_vm_size ? ppu_vm_size : 0x11000000u))) {
@@ -1405,7 +1405,7 @@
          ctx.gpr[13] = PPU_TLS_TP;
          fprintf(stderr, "[ppu] TLS image 0x%08X (r13/TP=0x%08X)\n", PPU_TLS_IMG, PPU_TLS_TP);
      }
-@@ -4234,17 +4796,20 @@
+@@ -4401,17 +4963,20 @@
          /* Read back: demand-committed pages can swallow a write, and a silently
           * empty argv is hard to recognise from the guest side. */
          for (uint32_t a = 0; a < argc_n; a++) {
@@ -1442,7 +1442,7 @@
  /* win32_compat.h is <windows.h> on Windows (CRITICAL_SECTION for the real
   * lwmutex exclusion) and the POSIX shims elsewhere -- Sleep, DWORD, QPC. */
  #include "../platform/win32_compat.h"
-@@ -120,6 +124,10 @@
+@@ -110,6 +114,10 @@
  static void lwm_release(struct LwmSlot* sl);
  static void sys_lwmutex_create(ppu_context* ctx)
  {
@@ -1453,23 +1453,23 @@
      uint32_t lwm  = (uint32_t)ctx->gpr[3];
      uint32_t attr = (uint32_t)ctx->gpr[4];
      { static long long _n=0; _n++;
-@@ -161,6 +169,7 @@
-  * race-free). Keyed by guest address in an open-addressed table. */
- #define LWM_HASH 65536u
- static struct LwmSlot { volatile long addr; HANDLE sem; volatile long state;
+@@ -153,6 +161,7 @@
+ struct LwmWaiter { struct LwmWaiter* next; HANDLE ev; volatile long granted; };
+ static struct LwmSlot { volatile long addr; volatile long state;
+     volatile long qlock; struct LwmWaiter* qhead; struct LwmWaiter* qtail;   /* waiters, FIFO */
 +    bool active; unsigned references, conditions;
      volatile long holder; volatile long long acq_us; volatile long long acq_fences;
      volatile unsigned long long acq_cpu_us; } g_lwm[LWM_HASH];
  extern "C" { extern volatile long long g_gcm_ref_pub_count;    /* cellGcmSys.c */
-@@ -205,6 +214,7 @@
-                 g_lwm[idx].sem = CreateSemaphoreA(NULL, 0, 1, NULL);   /* wake channel, empty */
+@@ -196,6 +205,7 @@
+             if (g_lwm[idx].addr == 0) {
                  g_lwm[idx].state = 0;                                   /* free */
                  g_lwm[idx].addr = (long)addr;   /* publish AFTER init (x86 TSO: readers see init) */
 +                g_lwm[idx].active = true;
                  r = &g_lwm[idx];
              } else if ((uint32_t)g_lwm[idx].addr == addr) {
                  r = &g_lwm[idx];
-@@ -216,6 +226,49 @@
+@@ -207,6 +217,45 @@
      }
      return nullptr;   /* table full (raise LWM_HASH) */
  }
@@ -1505,10 +1505,6 @@
 +    if (old && old->active) { ctx->gpr[3] = (int64_t)(int32_t)CELL_EBUSY; return; }
 +    auto* slot = old ? old : lwm_slot((uint32_t)address);
 +    if (!slot) { ctx->gpr[3] = (int64_t)(int32_t)CELL_EAGAIN; return; }
-+    if (!slot->sem) {
-+        slot->active = false;
-+        ctx->gpr[3] = (int64_t)(int32_t)CELL_EAGAIN; return;
-+    }
 +    slot->active = true;
 +    vm_write32(address, 0); vm_write32(address + 4, 0);
 +    vm_write32(address + LWM_ATTR, protocol | recursive);
@@ -1516,10 +1512,10 @@
 +    ctx->gpr[3] = CELL_OK;
 +}
 +#endif
- /* The lock itself is the slot's state word: 0 free, 1 held, 2 held with a
-  * thread waiting (or that was). Taking a free lock and releasing one nobody
-  * waits for are one atomic operation each; the semaphore only wakes a waiter,
-@@ -257,6 +310,10 @@
+ /* The lock itself is the slot's state word: 0 free, 1 held, 2 held with
+  * threads queued. Taking a free lock and releasing one nobody waits for are
+  * one atomic operation each. Every lock and unlock used to go through a
+@@ -309,6 +358,10 @@
  extern "C" void ppu_thread_note_block(uint64_t tid);
  static void sys_lwmutex_lock(ppu_context* ctx)
  {
@@ -1530,7 +1526,7 @@
      uint32_t lwm = (uint32_t)ctx->gpr[3];
      uint32_t self = LWM_SELF(ctx);
      /* lv2 ABI: r4 = timeout in microseconds, 0 = infinite. The real kernel
-@@ -270,6 +327,10 @@
+@@ -322,6 +375,10 @@
          /* Recursive re-lock by the current holder: bump the count, no wait.
           * Only the holder ever stamps owner=self, so this check is race-free. */
          if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
@@ -1541,7 +1537,7 @@
              vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
              ctx->gpr[3] = 0;
              return;
-@@ -309,6 +370,9 @@
+@@ -361,6 +418,9 @@
   * call while PS3_LWMUTEX_TRACE is on, take the full handler. */
  static int sys_lwmutex_lock_fast(ppu_context* ctx)
  {
@@ -1551,7 +1547,7 @@
      const uint32_t lwm = (uint32_t)ctx->gpr[3];
      struct LwmSlot* sl = lwm_slot(lwm);
      if (!sl || lwm_trace()) return 0;
-@@ -332,11 +396,19 @@
+@@ -384,11 +444,19 @@
  }
  static void sys_lwmutex_trylock(ppu_context* ctx)
  {
@@ -1571,7 +1567,7 @@
              vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
              ctx->gpr[3] = 0;
              return;
-@@ -353,8 +425,17 @@
+@@ -405,8 +473,17 @@
  }
  static void sys_lwmutex_unlock(ppu_context* ctx)
  {
@@ -1589,7 +1585,7 @@
      if (rc > 1) {                       /* recursive hold: count down, keep the lock */
          vm_write32(lwm + LWM_RECUR, rc - 1);
          ctx->gpr[3] = 0;
-@@ -396,6 +477,127 @@
+@@ -448,6 +525,127 @@
      ctx->gpr[3] = 0;
  }
  
@@ -1717,7 +1713,7 @@
  /* sys_lwcond (sysPrxForUser) — guest-side condition variable, paired with an
   * lwmutex. The CRT and (newly) libsre's cellSpurs create/wait/signal these. Like
   * sys_lwmutex above, model it directly in guest memory so the args stay GUEST
-@@ -442,6 +644,8 @@
+@@ -494,6 +692,8 @@
      ctx->gpr[3] = 0;
  }
  
@@ -1726,7 +1722,7 @@
  /* sys_ppu_thread_get_id(vm::ptr<u64> id) -> *id = calling thread's real id.
   * The old fixed "1" broke every am-I-the-designated-thread check in
   * multithreaded titles (LBP's job system routes work by thread identity, so
-@@ -461,10 +665,14 @@
+@@ -513,10 +713,14 @@
   * search_and_map just needs a non-zero id to track. */
  /* id -> size so sys_mmapper_search_and_map (lv2 337) can lay blocks out
   * without overlap. Ids are dense from 0x1000. */
@@ -1741,7 +1737,7 @@
      uint32_t i = mem_id - 0x1000u;
      return (i < 256) ? s_mm_sizes[i] : 0;
  }
-@@ -478,14 +686,13 @@
+@@ -530,14 +734,13 @@
  
  static void sys_mmapper_allocate_memory(ppu_context* ctx)
  {
@@ -1763,7 +1759,7 @@
  }
  /* sys_mmapper_allocate_memory_from_container(u32 size, u32 container, u64 flags,
   * vm::ptr<u32> mem_id) -> id in *r6. flОw's CRT uses this for its heap/mutex pool;
-@@ -504,8 +711,38 @@
+@@ -556,8 +759,38 @@
  
  /* A handful of CRT helpers the early boot tends to hit; accept and continue. */
  static void crt_ok(ppu_context* ctx) { ctx->gpr[3] = 0; }
@@ -1802,7 +1798,7 @@
      { static long long _n=0; _n++;
        if (getenv("LWM_COUNT") && (_n<=24 || (_n%50000)==0))
          fprintf(stderr, "[LWM] destroy #%lld lwm=0x%08X r4=0x%08X r5=0x%08X\n", _n,
-@@ -530,7 +767,50 @@
+@@ -582,7 +815,50 @@
   * sub_52613C does `v6 = (ret==0); return v6 ? tid : 0`, so a nonzero ret makes it
   * hand back 0 and the caller's init (sub_C1484 / KdConvert) bails. */
  static void hle_ppu_thread_create(ppu_context* ctx) { ctx->gpr[3] = sys_ppu_thread_create(ctx); }
@@ -1854,7 +1850,7 @@
  
  /* _cellGcmInitBody (NID 0x15BAE46B) -- the GCM init every PS3 game calls via the
   * cellGcmInit() SDK macro. cellGcmSys.c provides the layout-correct core
-@@ -543,16 +823,11 @@
+@@ -595,16 +871,11 @@
      unsigned int cmdSize, unsigned int ioSize, unsigned int ioAddress,
      CellGcmGuestAlloc galloc, CellGcmGuestWrite32 gwrite32);
  
@@ -1874,7 +1870,7 @@
  }
  static void gcm_guest_write32(unsigned int addr, unsigned int val) { vm_write32(addr, val); }
  
-@@ -584,8 +859,8 @@
+@@ -636,8 +907,8 @@
      uint32_t ioAddr  = (uint32_t)ctx->gpr[6];
      fprintf(stderr, "[HLE] _cellGcmInitBody(ctx_out=0x%08X, cmdSize=0x%X, ioSize=0x%X, ioAddr=0x%X)\n",
              ctx_out, cmdSize, ioSize, ioAddr);
@@ -1885,7 +1881,7 @@
  }
  
  /* --- sys_net offline model ---------------------------------------------
-@@ -678,18 +953,32 @@
+@@ -731,18 +1002,32 @@
   * its entry. */
  #define SPU_IMG_SRC_MAX 32
  static struct { uint32_t img, src; } s_spu_img_src[SPU_IMG_SRC_MAX];
@@ -1925,7 +1921,7 @@
      for (int i = 0; i < SPU_IMG_SRC_MAX; i++)
          if (s_spu_img_src[i].img == img_ea) return s_spu_img_src[i].src;
      return 0;
-@@ -923,7 +1212,9 @@
+@@ -976,7 +1261,9 @@
  extern "C" void ppu_sysprx_register(void)
  {
      ps3_hle_register_ctx(0x15BAE46Bu, "_cellGcmInitBody", hle_cellGcmInitBody);
@@ -1935,7 +1931,7 @@
  
      /* PS3_NET_ONLINE: real host sockets (libs/network/sysNet.c). Registered
       * first because the first registration of a NID wins, so these shadow the
-@@ -962,8 +1253,8 @@
+@@ -1017,8 +1304,8 @@
      ps3_hle_register_ctx(ps3_compute_nid("sys_time_get_system_time"), "sys_time_get_system_time", sys_time_get_system_time);
      ps3_hle_register_ctx(ps3_compute_nid("sys_process_is_stack"),     "sys_process_is_stack",     sys_process_is_stack);
      /* Atexit registration: nothing to do at boot, just succeed. */
@@ -1946,7 +1942,7 @@
  
      /* Lightweight mutex family (guards global/singleton init in the CRT). */
      ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_create"),  "sys_lwmutex_create",  sys_lwmutex_create);
-@@ -992,9 +1283,13 @@
+@@ -1047,9 +1334,13 @@
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_get_id"),      "sys_ppu_thread_get_id",      sys_ppu_thread_get_id);
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_create"),      "sys_ppu_thread_create",      hle_ppu_thread_create);
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_exit"),        "sys_ppu_thread_exit",        hle_ppu_thread_exit);
@@ -1968,7 +1964,7 @@
  /* spu_interp.c — SPU interpreter core. See spu_interp.h.
   *
   * Decode tables are generated from the validated Python decoder
-@@ -429,6 +430,10 @@
+@@ -442,6 +443,10 @@
  }
  
  uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa) {
@@ -1989,7 +1985,7 @@
  #include "sys_event.h"
  #include "../memory/vm.h"
  #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
-@@ -26,14 +27,19 @@
+@@ -29,14 +30,19 @@
  
  #ifdef _WIN32
  static LARGE_INTEGER s_qpc_freq;
@@ -2014,21 +2010,16 @@
  }
  
  int64_t lv2_usec_deadline(uint64_t usec)
-@@ -67,12 +73,10 @@
- uint64_t ppu_timebase_now(void)
- {
- #ifdef _WIN32
--    static LONGLONG t0 = 0;
+@@ -77,7 +83,7 @@
      ensure_qpc_init();
      LARGE_INTEGER now;
      QueryPerformanceCounter(&now);
--    if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
--    uint64_t d = (uint64_t)(now.QuadPart - t0);
+-    uint64_t d = (uint64_t)now.QuadPart;
 +    uint64_t d = (uint64_t)(now.QuadPart - s_timebase_origin.QuadPart);
      uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
      return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
  #else
-@@ -137,6 +141,7 @@
+@@ -164,6 +170,7 @@
  int64_t sys_timer_usleep(ppu_context* ctx)
  {
      uint64_t usec = LV2_ARG_U64(ctx, 0);
@@ -2036,7 +2027,7 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
      { extern unsigned long long ps3_qpc_us(void);
        static int n=0; if (PS3_LOG_FIRST(n, 60))
-@@ -245,42 +250,50 @@
+@@ -272,93 +279,50 @@
  
  #ifdef _WIN32
      /* Use high-resolution sleep via waitable timer for better precision */
@@ -2075,7 +2066,32 @@
 -         * and busy-spins at full speed (so the wait is effectively a no-op).
 -         * Busy-wait to a precise QPC deadline, yielding inside the spin
 -         * (SwitchToThread) so a sibling host thread the guest may be waiting on
--         * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
+-         * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail.
+-         *
+-         * PS3_USLEEP_WAIT_US=<n> (default 0, off): a sub-millisecond sleep of
+-         * at least n us waits on a high-resolution waitable timer instead. The
+-         * spin keeps a logical processor busy for the whole sleep, and a
+-         * thread that polls with ~800 us sleeps (GoW:A's EdgeWatchdog) holds
+-         * one all the time; such a poller only needs to wake roughly on time. */
+-        static int s_wait_us = -1;
+-        if (s_wait_us < 0) { const char* e = getenv("PS3_USLEEP_WAIT_US"); s_wait_us = e ? atoi(e) : 0; }
+-        if (s_wait_us > 0 && usec >= (uint64_t)s_wait_us) {
+-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+-#endif
+-            static __declspec(thread) HANDLE t_timer;
+-            if (!t_timer)
+-                t_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+-                                                 TIMER_ALL_ACCESS);
+-            if (t_timer) {
+-                LARGE_INTEGER due;
+-                due.QuadPart = -((LONGLONG)usec * 10);
+-                if (SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE)) {
+-                    WaitForSingleObject(t_timer, INFINITE);
+-                    return CELL_OK;
+-                }
+-            }
+-        }
 -        ensure_qpc_init();
 -        LARGE_INTEGER qpc_start, qpc_now;
 -        QueryPerformanceCounter(&qpc_start);
@@ -2095,10 +2111,39 @@
              SwitchToThread();
 -            QueryPerformanceCounter(&qpc_now);
 -        } while (qpc_now.QuadPart < qpc_deadline);
+-    }
+-#else
+-    /* PS3RECOMP_USLEEP_SPIN_US=<n> (opt-in; unset or 0 = off): a usleep
+-     * shorter than n microseconds yields to a CLOCK_MONOTONIC deadline instead
+-     * of calling nanosleep, as the Windows branch above does for every
+-     * sub-millisecond wait. Guests commonly poll a flag with usleep(1..10); a
+-     * nanosleep that short returns only after the kernel's timer slack (50 us
+-     * by default on Linux) plus a wakeup, so each poll sees the flag tens of
+-     * microseconds late. Yielding keeps the core available to the sibling
+-     * thread the guest is waiting on. Longer sleeps still nanosleep. */
+-    static long s_spin_us = -1;
+-    long spin_us = __atomic_load_n(&s_spin_us, __ATOMIC_RELAXED);
+-    if (spin_us < 0) {
+-        const char* e = getenv("PS3RECOMP_USLEEP_SPIN_US");
+-        const long v = e ? strtol(e, NULL, 10) : 0;
+-        spin_us = v > 0 ? v : 0;
+-        if (__atomic_exchange_n(&s_spin_us, spin_us, __ATOMIC_RELAXED) < 0 && spin_us)
+-            fprintf(stderr, "[sys_timer] usleep below %ld us yields to its deadline\n", spin_us);
+-    }
+-    if (usec > 0 && usec < (uint64_t)spin_us) {
+-        struct timespec now;
+-        clock_gettime(CLOCK_MONOTONIC, &now);
+-        const uint64_t deadline = (uint64_t)now.tv_sec * 1000000000ull +
+-                                  (uint64_t)now.tv_nsec + usec * 1000ull;
+-        do {
+-            sched_yield();
+-            clock_gettime(CLOCK_MONOTONIC, &now);
+-        } while ((uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec < deadline);
+-    } else if (usec > 0) {
 +        }
-     }
- #else
-     if (usec > 0) {
++    }
++#else
++    if (usec > 0) {
          struct timespec ts;
          ts.tv_sec  = (time_t)(usec / 1000000);
          ts.tv_nsec = (long)((usec % 1000000) * 1000);
@@ -2109,7 +2154,7 @@
      }
  #endif
  
-@@ -358,21 +371,11 @@
+@@ -436,21 +400,11 @@
  
      uint64_t sec, nsec;
  
@@ -2141,7 +2186,7 @@
  /*
   * ps3recomp - PPU thread management syscalls (implementation)
   */
-@@ -354,6 +355,21 @@
+@@ -355,6 +356,21 @@
      return id;
  }
  
@@ -2163,7 +2208,7 @@
  /* Fill in the main thread's stack fields after the boot harness has chosen
   * where the stack lives. register_main() memset()s the whole struct, so
   * without this sys_ppu_thread_get_stack_information(49) finds tid 1 in the
-@@ -459,6 +475,11 @@
+@@ -460,6 +476,11 @@
      uint32_t stack_size   = LV2_ARG_U32(ctx, 4);
      uint64_t flags        = LV2_ARG_U64(ctx, 5);
      uint32_t name_addr    = LV2_ARG_PTR(ctx, 6);
@@ -2175,7 +2220,7 @@
  
      if (stack_size == 0) stack_size = VM_PPU_STACK_SIZE;
      if (stack_size < 0x4000) stack_size = 0x4000; /* 16 KB minimum */
-@@ -645,6 +666,11 @@
+@@ -646,6 +667,11 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_ppu_thread_exit(ppu_context* ctx)
  {
@@ -2187,7 +2232,7 @@
      uint64_t status = LV2_ARG_U64(ctx, 0);
      uint64_t tid = ctx->thread_id;
      fprintf(stderr, "[SYS] sys_ppu_thread_exit(tid=%llu status=%llu)\n",
-@@ -691,6 +717,7 @@
+@@ -692,6 +718,7 @@
  {
      uint64_t tid          = LV2_ARG_U64(ctx, 0);
      uint32_t status_addr  = LV2_ARG_PTR(ctx, 1);
@@ -2195,7 +2240,7 @@
      { static int n=0; if(PS3_LOG_FIRST(n, 30)) fprintf(stderr,"[WAIT] ppu_thread_join(tid=%llu)\n", (unsigned long long)tid); }
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
  
-@@ -726,6 +753,9 @@
+@@ -727,6 +754,9 @@
       * pthread_join does below. Bounded, so that a thread kept running past its
       * exit (PS3_NO_THREAD_EXIT_UNWIND=1) cannot hang the joiner. */
      if (t->host_thread && WaitForSingleObject(t->host_thread, 5000) == WAIT_TIMEOUT) {
@@ -2205,7 +2250,7 @@
          static int s_warned = 0;
          if (s_warned++ < 4)
              fprintf(stderr, "[SYS] ppu_thread_join(tid=%llu): host thread still running 5 s "
-@@ -1264,54 +1294,25 @@
+@@ -1277,54 +1307,25 @@
   * r3 = thread_id
   * r4 = pointer to receive priority (s32*)
   * -----------------------------------------------------------------------*/
@@ -2277,7 +2322,7 @@
      return CELL_OK;
  }
  
-@@ -1408,6 +1409,19 @@
+@@ -1421,6 +1422,19 @@
   * these before it; a size of 0 keeps the default below. */
  uint32_t g_ppu_main_stack_addr = 0;
  uint32_t g_ppu_main_stack_size = 0;
@@ -2297,7 +2342,7 @@
  
  /* What the main thread is told. The default names the first allocation in the
   * thread stack region (VM_STACK_BASE), which is where a host that gives main an
-@@ -1426,6 +1440,7 @@
+@@ -1439,6 +1453,7 @@
  int64_t sys_ppu_thread_get_stack_information(ppu_context* ctx)
  {
      uint32_t out_addr = LV2_ARG_PTR(ctx, 0);
@@ -2329,7 +2374,7 @@
  
 --- a/runtime/ppu/ppu_fs.cpp
 +++ b/runtime/ppu/ppu_fs.cpp
-@@ -26,6 +26,7 @@
+@@ -30,6 +30,7 @@
  #include <errno.h>
  #include <mutex>
  #include <atomic>
@@ -2337,7 +2382,7 @@
  #include <sys/stat.h>
  #include "../platform/win32_dirent.h"   /* <dirent.h>, or a Win32 stand-in */
  #include "../platform/ps3_dev_flash.h"   /* ps3_dev_flash_path: PS3_DEV_FLASH may name several roots */
-@@ -60,10 +61,20 @@
+@@ -71,10 +72,20 @@
  static int FS_STAT64(const char* p, fs_stat64_t* s)
  {
      char t[1100]; size_t n = strlen(p);
@@ -2359,7 +2404,7 @@
  }
  #else
  #  define FS_SEEK64(f, o, w) fseeko((f), (off_t)(o), (w))
-@@ -73,6 +84,13 @@
+@@ -84,6 +95,13 @@
  #endif
  
  extern "C" uint8_t* vm_base;
@@ -2373,7 +2418,7 @@
  extern "C" void ppu_guest_caller(char* out, size_t n);
  extern "C" uint32_t ppu_vm_size;
  extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
-@@ -95,6 +113,7 @@
+@@ -106,6 +124,7 @@
  #define CELL_FS_EBADF        (-2147418070)   /* 0x8001002A: not an open fd */
  #define CELL_FS_EMFILE       (-2147418068)   /* 0x8001002C: fd table full */
  #define CELL_FS_EINVAL       (-2147418110)   /* 0x80010002 */
@@ -2381,10 +2426,10 @@
  #define CELL_FS_ENOSYS       (-2147418109)   /* 0x80010003 */
  #define CELL_FS_S_IFDIR      0x4000u
  #define CELL_FS_S_IFREG      0x8000u
-@@ -139,6 +158,21 @@
-  * prefixes are stripped; the rest is appended to the root. */
- static void host_path(char* out, size_t cap, const char* guest)
- {
+@@ -159,6 +178,21 @@
+         return;
+     }
+ 
 +#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
 +    const wchar_t* mounted = nullptr;
 +    if (!strncmp(guest, "/dev_hdd0", 9) && (!guest[9] || guest[9] == '/')) mounted = _wgetenv(L"PS3_HDD0_ROOT");
@@ -2403,7 +2448,7 @@
      const char* rel = guest;
      /* /dev_hdd0 overlays the installed game-update dir (a disc title patched to
       * e.g. v1.30 runs the update's EBOOT and reads its patchN.farc from
-@@ -229,10 +263,11 @@
+@@ -249,10 +283,11 @@
   * validated and FIOS rebuilt it for good -- ICO stayed on a black screen.
   * fs_set_dir() repositions in place (SEEK_CUR 0) when the direction changes. */
  static uint8_t g_fd_dir[FS_MAX];
@@ -2418,17 +2463,17 @@
  }
  static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
  
-@@ -241,12 +276,16 @@
-  * claim the same slot, and every handler reads its slot once (fd_file/fd_dir)
-  * rather than re-reading a pointer another thread's close may have cleared. */
- static std::mutex g_fd_lock;
+@@ -277,12 +312,16 @@
+ extern "C" __attribute__((weak)) int sys_fs_fd_active(int fd) { (void)fd; return 0; }
+ #endif
+ static bool sys_fs_owns_fd(int fd) { return sys_fs_fd_active(fd) != 0; }
 -static int fd_alloc_file(FILE* f)
 +static uint8_t g_fd_access[FS_MAX];
 +static int fd_alloc_file(FILE* f, const char* path = "", uint8_t access = 0)
  {
      std::lock_guard<std::mutex> hold(g_fd_lock);
      for (int i = 3; i < FS_MAX; i++)
-         if (!g_files[i] && !g_dirs[i]) {
+         if (!g_files[i] && !g_dirs[i] && !sys_fs_owns_fd(i)) {
              g_fd_dir[i] = 0;
 +            g_fd_access[i] = access;
 +            g_fd_usm[i] = strstr(path, ".usm") != nullptr;
@@ -2436,8 +2481,8 @@
              __atomic_store_n(&g_files[i], f, __ATOMIC_RELEASE);
              return i;
          }
-@@ -268,13 +307,46 @@
-     return fd >= 0 && fd < FS_MAX ? __atomic_load_n(&g_dirs[fd], __ATOMIC_ACQUIRE) : nullptr;
+@@ -314,13 +353,46 @@
+     return fd_file(fd);
  }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -2483,7 +2528,7 @@
      host_path(hpath, sizeof hpath, gpath);
  
      /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
-@@ -302,13 +374,17 @@
+@@ -348,13 +420,17 @@
       * instead read as "no disc" and it drew nothing but a clear colour.
       * S_IFMT/S_IFDIR rather than S_ISDIR: MSVC's CRT does not define the macro. */
      {
@@ -2503,7 +2548,7 @@
      if (hfd < 0) {
          fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
-@@ -323,15 +399,13 @@
+@@ -369,15 +445,13 @@
          close(hfd);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
      }
@@ -2520,7 +2565,7 @@
      { char who[64] = "?";
        if (ps3_env_once("FS_CALLER")) { ppu_guest_caller(who, sizeof who);
            fprintf(stderr, "[fs] open '%s' -> fd %d  (opened by %s)\n", gpath, fd, who);
-@@ -351,6 +425,23 @@
+@@ -397,6 +471,23 @@
      }
      ctx->gpr[3] = CELL_OK;
  }
@@ -2544,7 +2589,7 @@
  
  /* cellFsSdataOpen(path, flags, fd*, arg*, size): opens a PS3 SDATA/EDAT
   * encrypted-data file and returns an fd whose reads yield the DECRYPTED
-@@ -452,10 +543,11 @@
+@@ -498,10 +589,11 @@
              if (g_fd_usm[fd] && ps3_env_once("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\n", fd);
              __atomic_store_n(&g_files[fd], (FILE*)nullptr, __ATOMIC_RELEASE);
              g_fd_usm[fd] = 0; g_fd_dir[fd] = 0;
@@ -2558,7 +2603,7 @@
  }
  
  /* Pre-fault a guest range so the kernel can write into it.
-@@ -482,6 +574,40 @@
+@@ -528,6 +620,40 @@
  
  static void cellFsRead(ppu_context* ctx)
  {
@@ -2599,7 +2644,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -554,6 +680,32 @@
+@@ -602,6 +728,32 @@
  
  static void cellFsWrite(ppu_context* ctx)
  {
@@ -2632,7 +2677,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -636,6 +788,12 @@
+@@ -688,6 +840,12 @@
  
  static void cellFsLseek(ppu_context* ctx)
  {
@@ -2645,7 +2690,7 @@
      int fd        = (int)(uint32_t)ctx->gpr[3];
      int64_t off   = (int64_t)ctx->gpr[4];
      uint32_t wh   = (uint32_t)ctx->gpr[5];
-@@ -670,8 +828,29 @@
+@@ -722,8 +880,29 @@
   * field right after the stat (the fd at obj+0x10c), which later fails lseek.
   * Layout: mode@0 uid@4 gid@8 atime@0x0C mtime@0x14 ctime@0x1C size@0x24 blksize@0x2C. */
  static void write_stat(uint32_t sb, uint32_t mode, uint64_t size,
@@ -2677,7 +2722,7 @@
      vm_write32(sb + 0x00, mode);
      vm_write32(sb + 0x04, 0);            /* uid */
      vm_write32(sb + 0x08, 0);            /* gid */
-@@ -684,8 +863,16 @@
+@@ -736,8 +915,16 @@
  
  static void cellFsStat(ppu_context* ctx)
  {
@@ -2694,7 +2739,7 @@
      uint32_t sb = (uint32_t)ctx->gpr[4];
      host_path(hpath, sizeof hpath, gpath);
      fs_stat64_t st;
-@@ -700,13 +887,32 @@
+@@ -752,13 +939,32 @@
       * that lists a directory and shows or compares file dates saw all of them
       * equal. */
      if (sb) write_stat(sb, mode, (uint64_t)st.st_size,
@@ -2728,8 +2773,8 @@
      int fd      = (int)(uint32_t)ctx->gpr[3];
      uint32_t sb = (uint32_t)ctx->gpr[4];
      FILE* f = fd_file(fd);
-@@ -894,6 +1100,22 @@
- static void cellFsUnlink(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }
+@@ -974,6 +1180,22 @@
+ }
  static void cellFsFsync(ppu_context* ctx)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -2751,9 +2796,9 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1074,6 +1296,67 @@
-                                  (uint64_t)(int64_t)id, (uint64_t)n, 0, 0, 0, 0);
- }
+@@ -1217,6 +1439,67 @@
+ static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
+ static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
 +#ifdef PS3_NATIVE_STRICT
 +static int64_t fs_fcntl(ppu_context* ctx) {
@@ -2872,7 +2917,7 @@
      /* A lifted `stop` sets status and RETURNS to its caller -- for a SPURS
       * policy this is stop-and-signal: it returns up into the kernel/policy
       * service loop, which continues (i.e. the SPU "resumes" past the stop). That
-@@ -1120,14 +1139,23 @@
+@@ -1128,14 +1147,23 @@
  
  static int yz_ch_block(void)
  {
@@ -2901,7 +2946,7 @@
  /* MFC_LLR_LOST_EVENT (0x400) -- the only producer for it.
   *
   * The SPU "wait until another processor touches this variable" idiom is: GETLLAR
-@@ -1158,10 +1186,10 @@
+@@ -1166,10 +1194,10 @@
  {
      if (channel == SPU_RdEventStat) spu_resv_lost_poll(ctx);
      switch (channel) {
@@ -2916,7 +2961,7 @@
      default:                return 1;   /* non-blocking channels: always ready */
      }
  }
-@@ -1266,7 +1294,13 @@
+@@ -1274,7 +1302,13 @@
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
@@ -2931,7 +2976,7 @@
          spu_ch_wait(ctx, channel, "rdch");
  
      uint32_t v = 0;
-@@ -1332,7 +1366,7 @@
+@@ -1340,7 +1374,7 @@
       * not unmasked (an Lr left by a lost reservation, an Sn) must not show up
       * in a read that is waiting on a different set; this is the condition
       * spu_ch_ready and rchcnt already use. */
@@ -2940,7 +2985,7 @@
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1499,7 +1533,7 @@
+@@ -1507,7 +1541,7 @@
              extern void spu_halt(spu_context*);
              spu_halt(ctx);
          }
@@ -2949,7 +2994,7 @@
      /* Free slots, CLAMPED. The queue behind each channel is SPU_CHANNEL_CAP
       * deep -- deeper than the hardware depth reported here -- so `count` can
       * exceed the depth and a bare subtraction underflows, telling the SPU it
-@@ -1507,13 +1541,13 @@
+@@ -1515,13 +1549,13 @@
       * into an unbounded one for any title that polls before writing, which is
       * every SPU-heavy one. */
      case SPU_WrOutMbox:
@@ -2969,7 +3014,7 @@
      case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
      /* An enabled event pending, or 0 -- NOT the `default: 1` this used to fall
       * through to. The SPU idiom is `rchcnt SPU_RdEventStat; brnz -> rdch`: it
-@@ -1529,7 +1563,7 @@
+@@ -1537,7 +1571,7 @@
       * lost-reservation poll, so the two now agree by construction. */
      case SPU_RdEventStat:
          spu_resv_lost_poll(ctx);
@@ -2978,7 +3023,7 @@
      case MFC_RdTagStat:      return 1;  /* synchronous: status always ready */
      /* Stall-and-notify status is a single-value channel: count is 1 while a
       * newly-stalled tag is pending to be read, else 0. The wwsjob interrupt
-@@ -1688,7 +1722,11 @@
+@@ -1696,7 +1730,11 @@
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
          if (e->addr == addr &&
@@ -2991,7 +3036,7 @@
              /* One compare on the return path; the report itself is rare. */
              if (e->image_id != image_id)
                  spu_report_cross_image(addr, image_id, e->image_id);
-@@ -1749,6 +1787,8 @@
+@@ -1757,6 +1795,8 @@
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -3000,7 +3045,7 @@
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1763,7 +1803,13 @@
+@@ -1771,7 +1811,13 @@
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
@@ -3015,7 +3060,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1777,10 +1823,13 @@
+@@ -1785,10 +1831,13 @@
              }
              return (spu_lifted_fn)f;
          }
@@ -3031,7 +3076,7 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1895,7 +1944,8 @@
+@@ -1903,7 +1952,8 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -3041,7 +3086,7 @@
  /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
   * the same job code buffer at LS 0x4000, dispatched by content signature). */
  #define SPU_OVL_SRC_MAX 128
-@@ -1987,7 +2037,7 @@
+@@ -1995,7 +2045,7 @@
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
  enum { SPU_OVERLAY_PENDING = 1, SPU_OVERLAY_VERIFIED, SPU_OVERLAY_REJECTED };
@@ -3050,7 +3095,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2016,6 +2066,118 @@
+@@ -2024,6 +2074,118 @@
      return 1;
  }
  
@@ -3169,7 +3214,7 @@
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot)
  {
      int* state = &ctx->resident_code[slot].verify_state;
-@@ -2027,6 +2189,100 @@
+@@ -2035,6 +2197,100 @@
          *state = match ? SPU_OVERLAY_VERIFIED : SPU_OVERLAY_REJECTED;
      }
      return *state == SPU_OVERLAY_VERIFIED;
@@ -3270,7 +3315,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2213,6 +2469,10 @@
+@@ -2221,6 +2477,10 @@
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
          if (lsa < end && lsa + size > base) {
@@ -3281,7 +3326,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2223,6 +2483,34 @@
+@@ -2231,6 +2491,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -3316,7 +3361,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2231,6 +2519,10 @@
+@@ -2239,6 +2527,10 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -3327,7 +3372,7 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2686,6 +2978,24 @@
+@@ -2694,6 +2986,24 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -3352,7 +3397,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2722,6 +3032,10 @@
+@@ -2730,6 +3040,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -3363,7 +3408,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2858,6 +3172,14 @@
+@@ -2866,6 +3180,14 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -3378,7 +3423,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3406,4 +3728,4 @@
+@@ -3414,4 +3736,4 @@
  
  #ifdef __cplusplus
  }
@@ -3392,7 +3437,7 @@
  /* spu_workload.c — SPU workload / task dispatch registry (see spu_workload.h).
   *
   * Maps a registered SPU image (by FNV-1a-64 content fingerprint) to its
-@@ -356,6 +357,12 @@
+@@ -364,6 +365,12 @@
  static void spu_workload_report_miss(const char* path, uint64_t fp, uint32_t size,
                                       uint32_t owner_ea)
  {
@@ -3414,7 +3459,7 @@
  /*
   * ps3recomp - cellSpurs HLE implementation
   *
-@@ -653,8 +656,10 @@
+@@ -704,8 +707,10 @@
      if (!spurs || !attr)
          return CELL_SPURS_CORE_ERROR_NULL_POINTER;
      u32 spurs_ea = (u32)(uintptr_t)spurs;
@@ -3427,7 +3472,7 @@
                                     SPURS_INST_SIZE);
  }
  
-@@ -668,8 +673,10 @@
+@@ -719,8 +724,10 @@
      u32 spurs_ea = (u32)(uintptr_t)spurs;
      if (spurs_ea & 0x7Fu) return CELL_SPURS_CORE_ERROR_ALIGN;
      if (!spurs_guest_range_valid(spurs_ea, SPURS_INST2_SIZE)) return CELL_SPURS_CORE_ERROR_INVAL;
@@ -3440,7 +3485,7 @@
                                     SPURS_INST2_SIZE);
  }
  
-@@ -699,21 +706,16 @@
+@@ -750,21 +757,16 @@
                                   s32 spuPriority, s32 ppuPriority,
                                   u8 exitIfNoWork)
  {
@@ -3470,7 +3515,7 @@
      return CELL_OK;
  }
  
-@@ -726,26 +728,26 @@
+@@ -777,26 +779,26 @@
                                    u32 sdkVersion, s32 nSpus, s32 spuPriority,
                                    s32 ppuPriority, u8 exitIfNoWork)
  {
@@ -3511,7 +3556,7 @@
  
      return CELL_OK;
  }
-@@ -753,14 +755,28 @@
+@@ -804,14 +806,28 @@
  s32 cellSpursAttributeSetSpuThreadGroupType(CellSpursAttribute* attr,
                                              s32 type)
  {
@@ -3541,7 +3586,7 @@
      return CELL_OK;
  }
  
-@@ -1944,6 +1960,11 @@
+@@ -2056,6 +2072,11 @@
      else {
          printf("[cellSpurs] wid=%u PM NOT LIFTED (fp=0x%016llX size=%u) -- workload will not run\n",
                 wid, (unsigned long long)fp, w->sizePm);
@@ -3555,7 +3600,7 @@
           * before either of those ran, so an unlifted PM was never captured. */
 --- a/libs/spurs/cellSpurs.h
 +++ b/libs/spurs/cellSpurs.h
-@@ -94,13 +94,8 @@
+@@ -97,13 +97,8 @@
  
  /* SPURS attribute -- used to configure a SPURS instance before creation */
  struct CellSpursAttribute {
@@ -3770,7 +3815,7 @@
              int copy = (int)data_len;
              if (copy > (int)((u32)sz - src)) copy = (int)((u32)sz - src);
              if (copy >= out_size) copy = out_size - 1;
-@@ -362,6 +425,10 @@
+@@ -375,6 +438,10 @@
                         char* dirName)
  {
      printf("[cellGame] BootCheck()\n");
@@ -3781,7 +3826,7 @@
  
      /* Build paths based on title ID */
      snprintf(s_content_info_path, sizeof(s_content_info_path),
-@@ -409,11 +476,35 @@
+@@ -422,11 +489,35 @@
      strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
      s_check_dir[sizeof(s_check_dir) - 1] = '\0';
      printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
@@ -3817,7 +3862,7 @@
      printf("[cellGame] ContentPermit() -> %s\n",
             s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
  
-@@ -454,11 +545,64 @@
+@@ -467,11 +558,64 @@
          memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
      }
  
@@ -3882,7 +3927,7 @@
      /* dirName is a GUEST address -- translate BEFORE any use. The old code
       * printf'd the raw EA as a host char* and crashed (LBP: read fault at
       * 0x94AEA0 = the guest EA of its dir string). */
-@@ -641,6 +785,15 @@
+@@ -654,6 +798,15 @@
   * and expects to read it back on the next run. */
  s32 cellGameSetParamString(s32 id, const char* buf)
  {
@@ -3898,7 +3943,7 @@
      /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
       * dereference here faults. See [[guest-pointer-abi]]. */
      uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
-@@ -731,6 +884,25 @@
+@@ -744,6 +897,25 @@
  s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
                              char* tmp_usrdirPath)
  {
@@ -4002,10 +4047,10 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -105,24 +151,20 @@
- /* sys_memory_allocate and sys_memory_allocate_from_container share this. cid 0
-  * is the process's main pool; a container's allocations are also charged to
-  * that container (its used_size), checked against its total. */
+@@ -106,19 +152,20 @@
+  * is the process's main pool. A container's memory already came out of that
+  * pool when it was created, so its allocations are charged to the container
+  * alone (its used_size), checked against its total. */
 -static int64_t memory_allocate(uint64_t requested, uint32_t flags, uint32_t cid, uint32_t addr_out)
 -{
 -    uint32_t alignment = (flags & SYS_MEMORY_PAGE_SIZE_1M) ? 0x100000u : 0x10000u;
@@ -4014,15 +4059,10 @@
 -        return (int64_t)(int32_t)CELL_EINVAL;
 -    uint32_t size = (uint32_t)rounded;
 -    bump_lock();
--    if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-    sys_mem_container_info* ct = cid ? &g_sys_mem_containers[cid - 1] : NULL;
+-    if (ct ? size > ct->total_size - ct->used_size
+-           : size > SYS_MEM_USER_TOTAL - s_total_allocated) {
 -        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
--    }
--    sys_mem_container_info* ct = NULL;
--    if (cid) {
--        ct = &g_sys_mem_containers[cid - 1];
--        if (size > ct->total_size - ct->used_size) {
--            bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
--        }
 -    }
 +static int64_t memory_allocate(uint64_t requested, uint64_t flags, uint32_t cid, uint64_t addr_out)
 +{
@@ -4041,8 +4081,12 @@
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
          if (!g_sys_mem_allocs[i].active) { slot = i; break; }
-@@ -138,14 +180,14 @@
+@@ -131,17 +178,17 @@
+     a->active = 1; a->addr = addr; a->size = size;
+     a->container_id = (int32_t)cid; a->page_size = alignment;
      if (ct) ct->used_size += size;
+-    else    s_total_allocated += size;
++    s_total_allocated += size;
      if (addr + size > g_sys_mem_bump_ptr) g_sys_mem_bump_ptr = addr + size;
      bump_unlock();
 -    fprintf(stderr, "[sys_memory] allocate(size=0x%X, flags=0x%X, cid=%u) -> 0x%08X\n", size, flags, cid, addr);
@@ -4058,7 +4102,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -162,10 +204,9 @@
+@@ -158,10 +205,9 @@
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -4072,18 +4116,21 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -181,8 +222,8 @@
-         if (g_sys_mem_allocs[i].active && g_sys_mem_allocs[i].addr == addr) {
-             s_total_allocated -= g_sys_mem_allocs[i].size;
+@@ -178,10 +224,9 @@
+             /* The container is still active: one with live allocations
+              * cannot be destroyed. */
              const int32_t cid = g_sys_mem_allocs[i].container_id;
--            if (cid > 0 && cid <= SYS_MEMORY_CONTAINER_MAX && g_sys_mem_containers[cid - 1].active)
+-            if (cid > 0 && cid <= SYS_MEMORY_CONTAINER_MAX)
 -                g_sys_mem_containers[cid - 1].used_size -= g_sys_mem_allocs[i].size;
+-            else
+-                s_total_allocated -= g_sys_mem_allocs[i].size;
 +            sys_mem_container_info* ct = cid > 0 ? container_find_locked((uint32_t)cid) : NULL;
 +            if (ct) ct->used_size -= g_sys_mem_allocs[i].size;
++            s_total_allocated -= g_sys_mem_allocs[i].size;
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -198,16 +239,12 @@
+@@ -197,16 +242,12 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -4106,13 +4153,14 @@
      return CELL_OK;
  }
  
-@@ -262,88 +299,47 @@
+@@ -265,106 +306,47 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
 -    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
 -    uint32_t size        = LV2_ARG_U32(ctx, 1);
 -
+-    bump_lock();
 +    const uint64_t out = LV2_ARG_U64(ctx, 0);
 +    /* Original LV2 rounds container reservations down to complete 1 MiB units. */
 +    const uint64_t size = LV2_ARG_U64(ctx, 1) & ~UINT64_C(0xFFFFF);
@@ -4125,13 +4173,19 @@
 +    for (int i = 0; i < SYS_MEMORY_CONTAINER_MAX; ++i)
          if (!g_sys_mem_containers[i].active) { slot = i; break; }
 -    }
--    if (slot < 0)
--        return (int64_t)(int32_t)CELL_EAGAIN;
+-    if (slot < 0) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN;
+-    }
+-    if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
+-    }
 -
 -    sys_mem_container_info* c = &g_sys_mem_containers[slot];
 -    c->active     = 1;
 -    c->total_size = size;
 -    c->used_size  = 0;
+-    s_total_allocated += size;
+-    bump_unlock();
 -
 -    uint32_t container_id = (uint32_t)(slot + 1);
 -    if (id_out_addr != 0) {
@@ -4145,6 +4199,10 @@
 - * sys_memory_container_destroy
 - *
 - * r3 = container_id
+- *
+- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
+- * reused, and freeing that allocation later would charge the new container.
+- * Otherwise its memory goes back to the default pool.
 - * -----------------------------------------------------------------------*/
 +    if (slot < 0 || s_next_container_id > INT32_MAX) { bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN; }
 +    sys_mem_container_info* ct = &g_sys_mem_containers[slot];
@@ -4161,11 +4219,18 @@
 -    if (container_id == 0 || container_id > SYS_MEMORY_CONTAINER_MAX)
 -        return (int64_t)(int32_t)CELL_ESRCH;
 -
+-    bump_lock();
 -    sys_mem_container_info* c = &g_sys_mem_containers[container_id - 1];
--    if (!c->active)
--        return (int64_t)(int32_t)CELL_ESRCH;
+-    if (!c->active) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH;
+-    }
+-    if (c->used_size) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
+-    }
 -
 -    c->active = 0;
+-    s_total_allocated -= c->total_size;
+-    bump_unlock();
 -    return CELL_OK;
 -}
 -
@@ -4230,7 +4295,7 @@
      return CELL_OK;
  }
  
-@@ -362,12 +358,14 @@
+@@ -383,12 +365,14 @@
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
      uint64_t addr = ((uint64_t)s_mapper_bump_ptr + alignment - 1u) & ~(alignment - 1u);
@@ -4246,7 +4311,7 @@
          { VM_SYS_VM_BASE, (uint64_t)VM_SYS_VM_BASE + VM_SYS_VM_SIZE },
          { VM_HLE_INJECT_BASE, (uint64_t)VM_HLE_INJECT_BASE + VM_HLE_INJECT_SIZE }
      };
-@@ -390,9 +388,14 @@
+@@ -411,9 +395,14 @@
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -4264,7 +4329,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -461,22 +464,54 @@
+@@ -482,22 +471,54 @@
  int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
  {
      uint64_t key      = LV2_ARG_U64(ctx, 0);
@@ -4324,7 +4389,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -484,6 +519,38 @@
+@@ -505,6 +526,38 @@
      }
  
      return CELL_OK;
@@ -4363,7 +4428,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -556,21 +623,49 @@
+@@ -577,21 +630,49 @@
      uint32_t addr   = LV2_ARG_U32(ctx, 0);
      uint32_t shm_id = LV2_ARG_U32(ctx, 1);
      /* uint32_t flags = LV2_ARG_U32(ctx, 2); */
@@ -4422,7 +4487,7 @@
  }
 --- a/libs/video/cellGcmSys.c
 +++ b/libs/video/cellGcmSys.c
-@@ -15,6 +15,7 @@
+@@ -17,6 +17,7 @@
  #include "../../runtime/platform/win32_compat.h"
  #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
  #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
@@ -4430,7 +4495,7 @@
  #include "../../runtime/spu/spu_coherency.h" /* the blit row copy's reservation bookkeeping */
  #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
  #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
-@@ -74,7 +75,7 @@
+@@ -77,7 +78,7 @@
   * -----------------------------------------------------------------------*/
  
  static int  s_gcm_initialized = 0;
@@ -4439,7 +4504,7 @@
  static u32  s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
  /* Flip requests (each puts the status back to WAITING) and the request a
   * pending flip completion was marked for: a completion delivered late must not
-@@ -100,6 +101,17 @@
+@@ -103,6 +104,17 @@
   * while it's blocked in the FIFO-wrap recycle callback -- would show a
   * clear+few-draws frame as a visible flicker). */
  static volatile u32 s_flip_request_count = 0;
@@ -4457,7 +4522,7 @@
  
  u32 cellGcm_flip_request_count(void)
  {
-@@ -150,8 +162,10 @@
+@@ -155,8 +167,10 @@
  
  int cellGcm_take_flip_pending(void)
  {
@@ -4468,7 +4533,7 @@
      return v;
  }
  
-@@ -164,6 +178,15 @@
+@@ -169,6 +183,15 @@
      if (rsx_draw_engine_enabled())
          rsx_draw_engine_note_flip(bufferId);
  }
@@ -4484,7 +4549,7 @@
  
  
  /* The two JUMP encodings of the RSX FIFO: the old 0x20000000 | offset, and the new offset | 1 (the low two bits are 01
-@@ -269,6 +292,9 @@
+@@ -274,6 +297,9 @@
   * completes (cellGcmTickFlip), not also when it is requested. */
  static int gcm_flipcb_on_tick_only(void)
  {
@@ -4494,7 +4559,57 @@
      static int v = -1;
      if (v < 0) v = getenv("GCM_FLIPCB_ONTICK") ? 1 : 0;
      return v;
-@@ -368,10 +394,10 @@
+@@ -360,26 +386,58 @@
+ 
+ /* Tile configuration (up to 15 tiles, 8 commonly used) */
+ static CellGcmTileInfo s_tiles[CELL_GCM_MAX_TILE_COUNT];
++#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
++#endif
+ 
+ /* Every RSX client reads and writes tiled main memory through the tiling
+  * (rsx_tiling.h): publish what is bound. */
+-static void gcm_tile_publish(u32 index)
++static void gcm_tile_publish(u32 index, const CellGcmTileInfo* previous)
+ {
+     const CellGcmTileInfo* t = &s_tiles[index];
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_gpu_protect(u32, u32, u32);
++    for (u32 i = 0; t->bound && i < CELL_GCM_MAX_TILE_COUNT; ++i) {
++        const CellGcmTileInfo* other = &s_tiles[i];
++        if (i != index && other->bound && ((t->tile ^ other->tile) & 1u) == 0 &&
++            (t->format || other->format) && (u64)t->offset < (u64)other->offset + other->size &&
++            (u64)other->offset < (u64)t->offset + t->size) {
++            fprintf(stderr, "[native-blocked] compressed tile alias needs verified conversion\n");
++            fflush(stderr); ps3_native_stop();
++        }
++    }
++    if ((t->bound && t->format) || (previous->bound && previous->format)) {
++        const rsx_backend* backend = rsx_get_backend();
++        if ((t->bound && (t->format != 9 || (t->tile & 1u))) || !backend || !backend->set_tile ||
++            !backend->set_tile(backend->userdata, index, previous, t)) {
++            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated ownership transition tile=%u comp=%u\n", index, t->format);
++            fflush(stderr); ps3_native_stop();
++        }
++        if (!ps3_native_gpu_protect(index, t->bound && t->format ? 0xC0000000u + t->offset : 0,
++                                   t->bound && t->format ? t->size : 0)) {
++            fprintf(stderr, "[native-blocked] compressed RSX memory protection transition failed\n");
++            fflush(stderr); ps3_native_stop();
++        }
++    }
++#endif
+     if (t->bound) rsx_tiling_set(index, t->tile & 1u, t->offset, t->size, t->pitch, t->bank);
+     else          rsx_tiling_set(index, 0, 0, 0, 0, 0);
+ }
+ 
+ static void gcm_tiles_publish(void)
+ {
+-    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; i++) gcm_tile_publish(i);
++    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; i++) {
++        const CellGcmTileInfo previous = s_tiles[i];
++        memset(&s_tiles[i], 0, sizeof s_tiles[i]);
++        gcm_tile_publish(i, &previous);
++    }
  }
  
  /* Zcull configuration (8 zcull regions) */
@@ -4506,7 +4621,7 @@
  
  /* NV4097_SET_CONTEXT_DMA_REPORT (0x1A8): where NV4097_GET_REPORT writes.
   * Local (0xFEED0000, the default): the s_report_data slots above, read back
-@@ -397,7 +423,10 @@
+@@ -417,7 +475,10 @@
   * recompiled game can poll them via vm_read32; cellGcmGetLabelAddress returns a
   * guest address into this window (16-byte spaced as on hardware). A host array
   * pointer would be read as a guest offset and land out of bounds. */
@@ -4518,7 +4633,7 @@
  #define GCM_LABEL_STRIDE      0x10u
  static u32 s_labels[CELL_GCM_MAX_LABEL_COUNT];
  
-@@ -407,7 +436,7 @@
+@@ -427,7 +488,7 @@
   * pointer would be read through vm_base as a guest address and never update, so
   * every FIFO-space / cellGcmFinish wait would hang. Placed just past the 256
   * label slots (0x03000000..0x03001000). Fields are big-endian (vm_write32). */
@@ -4527,7 +4642,7 @@
  
  /* Synthetic guest code EA for the FIFO command-buffer-full callback. The title's
   * inline gcmReserve calls context->callback(context, count) when `current` nears
-@@ -552,6 +581,8 @@
+@@ -572,6 +633,8 @@
          printf("[cellGcmSys] WARNING: already initialized\n");
          return CELL_GCM_ERROR_FAILURE;
      }
@@ -4536,25 +4651,27 @@
  
      memset(s_display_buffers, 0, sizeof(s_display_buffers));
      memset(s_display_buffer_set, 0, sizeof(s_display_buffer_set));
-@@ -561,7 +592,7 @@
+@@ -579,9 +642,8 @@
+     memset(&s_control, 0, sizeof(s_control));
+     memset(s_io_mappings, 0, sizeof(s_io_mappings));
      __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
-     memset(s_tiles, 0, sizeof(s_tiles));
+-    memset(s_tiles, 0, sizeof(s_tiles));
      gcm_tiles_publish();
 -    memset(s_zcull, 0, sizeof(s_zcull));
 +    rsx_zcull_reset();
      memset(s_report_data, 0, sizeof(s_report_data));
      s_report_dma = 0xFEED0000u;
      memset(s_labels, 0, sizeof(s_labels));
-@@ -593,7 +624,7 @@
+@@ -613,7 +675,7 @@
      s_second_v_handler = NULL;
-     s_last_flip_time = get_timestamp_ns();
+     s_last_flip_time = ps3_system_time_us();
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
 -    s_flip_mode = CELL_GCM_DISPLAY_VSYNC;
 +    s_flip_mode[0] = s_flip_mode[1] = CELL_GCM_DISPLAY_VSYNC;
      s_debug_level = CELL_GCM_DEBUG_LEVEL0;
      s_vblank_count = 0;
      s_io_map_reserved = 0;
-@@ -656,8 +687,9 @@
+@@ -676,8 +738,9 @@
  u32 cellGcmSetupContext(u32 ctx_out_addr, u32 cmdSize, u32 ioSize, u32 ioAddress,
                          CellGcmGuestAlloc galloc, CellGcmGuestWrite32 gwrite32)
  {
@@ -4566,7 +4683,7 @@
  
      /* PSL1GHT's gcmInitBody passes ioAddress = 0, expecting gcm to allocate the
       * IO region itself (the official SDK has the app allocate and pass it).
-@@ -667,7 +699,7 @@
+@@ -687,7 +750,7 @@
      if (ioAddress == 0 && galloc)
          ioAddress = galloc(ioSize ? ioSize : 0x100000, 0x100000);
  
@@ -4575,7 +4692,7 @@
  
      u32 cmdbuf = ioAddress;                 /* FIFO lives at the IO region start */
      {
-@@ -681,7 +713,7 @@
+@@ -701,7 +764,7 @@
                     s_ring_begin, s_ring_end, seg / 1024, 10);
          }
      }
@@ -4584,7 +4701,7 @@
      if (cdata && gwrite32) {
          gwrite32(cdata + 0x0, cmdbuf);              /* begin   */
          /* end: the wrap JUMP's slot, as in the SDK (#648); with GCM_FIFO_SEGMENT
-@@ -691,7 +723,7 @@
+@@ -711,7 +774,7 @@
          /* Command-buffer-full callback: a guest OPD {func, toc} routed to
           * hle_gcm_callback -> cellGcm_fifo_recycle. Without a real callback the
           * ring never recycles and the FIFO wedges once `current` reaches `end`. */
@@ -4593,7 +4710,7 @@
          if (opd) {
              gwrite32(opd + 0x0, GCM_FIFO_CALLBACK_SENTINEL_EA);  /* func EA */
              gwrite32(opd + 0x4, 0);                              /* toc (unused) */
-@@ -753,7 +785,7 @@
+@@ -773,7 +836,7 @@
  void cellGcmSetFlipMode(u32 mode)
  {
      printf("[cellGcmSys] SetFlipMode(mode=%u)\n", mode);
@@ -4602,16 +4719,16 @@
  }
  
  /* NID: 0xC44D8F34 */
-@@ -766,7 +798,7 @@
+@@ -786,7 +849,7 @@
  #ifdef _WIN32
      __declspec(dllimport) void __stdcall Sleep(unsigned long);
  #endif  /* elsewhere: runtime/platform/win32_compat.h */
--    for (int i = 0; i < 64 && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING; i++)
-+    for (int i = 0; i < 64 && cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING; i++)
+-    for (int i = 0; i < 64 && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING; i++) {
++    for (int i = 0; i < 64 && cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING; i++) {
+         if (s_flip_pacing != 0) gcm_flip_adaptive_poll();
          Sleep(1);
-     /* A flip still WAITING after the bound is left to the tick. Forcing DONE
-      * here skipped its completion: the tick only completes WAITING flips, so
-@@ -796,6 +828,9 @@
+     }
+@@ -818,6 +881,9 @@
  /* NID: 0xE315A0B2 */
  u32 cellGcmGetFlipStatus(void)
  {
@@ -4621,18 +4738,19 @@
      /* Avoid host-calling the guest OPDs directly (they're not valid host
       * function pointers). Use cellGcmTickVBlank() / TickFlip() instead,
       * which dispatch via g_ps3_guest_caller — see below. */
-@@ -807,8 +842,8 @@
+@@ -829,9 +895,9 @@
        static int fd = -1; if (fd < 0) fd = getenv("FLIP_DBG") ? 1 : 0;
        if (fd && PS3_LOG_FIRST(n, 24))
            fprintf(stderr, "[FLIP] GetFlipStatus -> %u (0=DONE 1=WAITING)%c",
 -                  s_flip_status, 10); }
--    return s_flip_status;
 +                  status, 10); }
+     if (s_flip_pacing != 0) gcm_flip_adaptive_poll();
+-    return s_flip_status;
 +    return status;
  }
  
  /* Host-side ticks. The game's host driver (e.g. flow main.cpp) calls
-@@ -949,6 +984,9 @@
+@@ -1011,6 +1077,9 @@
  
  void ppu_gcm_pump(void)
  {
@@ -4642,7 +4760,7 @@
      /* Every HLE call and timer sleep pumps, tens of thousands of times a
       * second, and almost always nothing is pending. Look before taking the
       * pump and swapping the pending words out: three atomic operations on
-@@ -990,8 +1028,12 @@
+@@ -1048,8 +1117,12 @@
           * the flip handler, and hung with get == put on exactly that. Leave
           * the newer flip WAITING for the next tick. */
          FLIP_LOCK();
@@ -4656,7 +4774,7 @@
          FLIP_UNLOCK();
          if (s_flip_handler_opd && g_ps3_guest_caller) {
              ydkj_restore_handler_opd(s_flip_handler_opd, s_flip_handler_code);
-@@ -1008,7 +1050,68 @@
+@@ -1066,7 +1139,68 @@
  
  /* Back-compat: the old direct entry points now just mark a tick pending (so any
   * caller other than the ticker still works) -- delivery stays on the main thread. */
@@ -4726,17 +4844,17 @@
  /* Only deliver a flip completion when a flip is actually outstanding.
   *
   * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
-@@ -1023,6 +1126,9 @@
+@@ -1081,6 +1215,9 @@
   * the callback IS the flip interrupt -- no flip, no callback. */
  void cellGcmTickFlip(void)
  {
 +#ifdef PS3_NATIVE_STRICT
 +    if (cellGcm_syscall_context_bound()) return;
 +#endif
+     if (gcm_flip_adaptive()) { gcm_flip_adaptive_poll(); return; }
      /* Same rule as cellGcm_request_tick: a flip still ahead of the drain has
       * not happened yet. */
-     FLIP_LOCK();
-@@ -1070,6 +1176,24 @@
+@@ -1129,6 +1266,24 @@
  }
  
  static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
@@ -4761,7 +4879,7 @@
  static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
  static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
  static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
-@@ -1669,6 +1793,14 @@
+@@ -1728,6 +1883,14 @@
   * and halved the frame rate). Call AFTER draining. */
  int cellGcm_take_flip_pending_synced(void)
  {
@@ -4776,7 +4894,7 @@
      if (!s_flip_pending) return 0;
      u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
      u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
-@@ -1887,7 +2019,7 @@
+@@ -1971,7 +2134,7 @@
                  if (m == 0x64u) s_sema_offset = v;
                  else if (m == 0x6Cu) {
                      atomic_thread_fence(memory_order_release);
@@ -4785,7 +4903,7 @@
                      labels++;
                  } else if (m == 0x01A4u || m == 0x1D6Cu || m == 0x1D70u || m == 0x1D74u) {
                      rsx_process_method(&s_resync_state, m, v);
-@@ -1930,6 +2062,17 @@
+@@ -2014,6 +2177,17 @@
  
  static void gcm_ref_push_at(u32 v, u32 getoff)
  {
@@ -4803,7 +4921,7 @@
      { static int _d = -1; if (_d < 0) _d = getenv("GCM_REFLOG") ? 1 : 0;
        if (_d) fprintf(stderr, "[refq] drained fence 0x%X at getoff=%08X\n", v, getoff); }
      u32 t = s_ref_qtail;
-@@ -2027,6 +2170,10 @@
+@@ -2148,6 +2322,10 @@
  
  void cellGcm_ref_on_poll(void)
  {
@@ -4814,10 +4932,10 @@
      /* Pace: leave each published value observable for >= ~200us of spins
       * (equality-waiters at any poll rate see every value; still ~5000/s so
       * loading's fence storms clear in seconds, not minutes). */
-@@ -2230,6 +2377,61 @@
- static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live)
- {
-     extern u32 g_rsx_last_reference;
+@@ -2361,6 +2539,61 @@
+      * for NV406E RELEASE. */
+     if ((m == 0x1D70u || m == 0x1D74u) && !gcm_get_eq_put())
+         vm_write32(GCM_CONTROL_GUEST_ADDR + 4, end_off);
 +#ifdef PS3_NATIVE_STRICT
 +    if (cellGcm_syscall_context_bound() &&
 +        (m == NV4097_SET_CONTEXT_DMA_COLOR_A || m == NV4097_SET_CONTEXT_DMA_COLOR_B ||
@@ -4876,7 +4994,7 @@
      /* #466: rsx_state feeds only the legacy vtable backend. With the draw
       * engine up and no vtable registered, the state it builds is never read,
       * so only the methods with effects outside it are worth handing over.
-@@ -2248,6 +2450,7 @@
+@@ -2379,6 +2612,7 @@
       * tells the title every queried object is occluded. */
      if (m == 0x1A8) s_report_dma = v;
      if (m == 0x1800) {
@@ -4884,7 +5002,7 @@
          const u32 off = v & 0xFFFFFFu, idx = off / 16u;
          const u32 val = (v >> 24) == 1u ? 0xFFFFu : 0u;
          const u64 ts = gcm_report_timestamp();
-@@ -2266,6 +2469,7 @@
+@@ -2397,6 +2631,7 @@
              s_report_data[idx].timestamp = ts;
              s_report_data[idx].value = val;
          }
@@ -4892,7 +5010,7 @@
      }
  }
  
-@@ -2315,6 +2519,10 @@
+@@ -2446,6 +2681,10 @@
   * RSX-thread profiles, so each is read once and cached, like the other knobs. */
  static void gcm_rsx_process_fifo_unlocked(void)
  {
@@ -4903,7 +5021,7 @@
      { static unsigned _n = 0; static unsigned long long _t0 = 0;
        extern unsigned long long ps3_ms_now(void);
        _n++;
-@@ -2547,7 +2755,90 @@
+@@ -2678,7 +2917,90 @@
          if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off))
              park_off = 0;
  
@@ -4994,7 +5112,7 @@
              /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
               * this word into the FIFO instead of calling any import. Fire the
               * flip (status/count/handler) and STOP this drain so the ticker's
-@@ -2596,6 +2887,9 @@
+@@ -2727,6 +3049,9 @@
               * 3 MB ring at boot, wraps, and a walker stopping at every flip
               * then crawled ~1 KB a tick while the title wrote over the
               * commands ahead of it. */
@@ -5004,7 +5122,7 @@
              if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES)
                  { why = "flip"; break; }
              continue;
-@@ -2715,14 +3009,16 @@
+@@ -2846,14 +3171,16 @@
                  s_report_hold_pass = 1;
                  break;
              }
@@ -5023,7 +5141,7 @@
                      { static int sn = 0, recdbg = -1; if (recdbg < 0) recdbg = getenv("GCM_RECDBG") ? 1 : 0;
                        if (recdbg && PS3_LOG_FIRST(sn, 12))
                          fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
-@@ -2731,8 +3027,28 @@
+@@ -2862,8 +3189,28 @@
                          ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
                          s_ft_sema_t0 = 0;
                      }
@@ -5054,7 +5172,7 @@
                          /* The RSX has fetched past a RELEASE before its
                           * semaphore write lands, so a guest that sees the
                           * label must also see `get` past the command. `get`
-@@ -2755,8 +3071,12 @@
+@@ -2886,8 +3233,12 @@
               * ever writes would wedge the drain permanently, and RELEASE on
               * its own is the half that unblocks a waiting guest. */
              static int blk = -1; static unsigned blk_ms;
@@ -5067,7 +5185,7 @@
              if (blk) {
                  /* GCM_SEMA_ACQUIRE_MS=<ms>: a bounded wait. The hardware waits
                   * for ever; an emulated producer that never comes (a boot-time
-@@ -3330,11 +3650,24 @@
+@@ -3461,11 +3812,24 @@
      if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
          return CELL_GCM_ERROR_INVALID_VALUE;
  
@@ -5092,7 +5210,7 @@
  
      /* Tell the live engine too, or it has no registered scanout to present and
       * falls back to whatever surface happens to be current. Display buffers are
-@@ -3550,29 +3883,53 @@
+@@ -3682,33 +4046,53 @@
  /* NID: 0xA2478CA3 */
  s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
  {
@@ -5109,7 +5227,7 @@
 -    gcm_set_current_display_buffer(bufferId);
 -    s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
 -    s_flip_request_count++;
--    s_last_flip_time = get_timestamp_ns();
+-    s_last_flip_time = ps3_system_time_us();
 -
 -    /* Invoke the guest flip handler via OPD resolution -- s_flip_handler holds
 -     * the raw guest OPD (e.g. 0x530D70); calling it as a host function pointer
@@ -5118,7 +5236,10 @@
 -    if (s_flip_handler_opd && g_ps3_guest_caller && !gcm_flipcb_on_tick_only())
 -        g_ps3_guest_caller(s_flip_handler_opd, 0, 0, 0, 0, 0, 0, 0, 0);
 -
--    return CELL_OK;
+-    /* The buffer id, not CELL_OK: a title can keep this and later pass it to
+-     * cellGcmSetFlipImmediate. MLB The Show 16 does, so with 0 here every
+-     * flip named buffer 0 while it rendered into 0 and 1 in turn, and the
+-     * picture stepped back to the older buffer. */
 +    const u32 context = (u32)(uintptr_t)ctx;
 +#ifdef PS3_NATIVE_STRICT
 +    if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM || !s_display_buffer_set[bufferId]) return CELL_GCM_ERROR_FAILURE;
@@ -5164,12 +5285,12 @@
 +        atomic_thread_fence(memory_order_release);
 +        vm_write32(GCM_CONTROL_GUEST_ADDR, vm_read32(GCM_CONTROL_GUEST_ADDR) + 4);
 +    }
-+    return (s32)bufferId;
+     return (s32)bufferId;
 +#endif
  }
  
  /* NID: 0x1BFAB6EE */
-@@ -3717,6 +4074,9 @@
+@@ -3853,6 +4237,9 @@
          return CELL_OK;
      }
  
@@ -5179,7 +5300,7 @@
      /* Auto-map unmapped main memory. On real hardware PSL1GHT pre-maps its
       * whole RSX heap in gcmInitBody, so its libraries never call MapMainMemory
       * before handing an EA to the RSX (Tiny3D's command ring lives in an
-@@ -4114,12 +4474,16 @@
+@@ -4250,12 +4637,16 @@
      if (index >= CELL_GCM_MAX_REPORT_COUNT)
          return 0;
  
@@ -5196,7 +5317,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4127,11 +4491,13 @@
+@@ -4263,16 +4654,19 @@
   * -----------------------------------------------------------------------*/
  
  /* NID: 0x0B4B62D5 */
@@ -5214,7 +5335,13 @@
  
      if (ps3_log_verbose())
          printf("[cellGcmSys] SetTile(index=%u, loc=%u, offset=0x%X, size=0x%X, pitch=%u)\n",
-@@ -4145,7 +4511,7 @@
+                index, location, offset, size, pitch);
+ 
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].offset = offset;
+     s_tiles[index].size   = size;
+     s_tiles[index].pitch  = pitch;
+@@ -4281,14 +4675,18 @@
      s_tiles[index].bank   = bank;
      /* SetTile binds too (as it does on RPCS3), so a
       * title that never calls BindTile still has its tiles in force. */
@@ -5223,8 +5350,9 @@
  
      /* Build tile register value (simplified) */
      s_tiles[index].tile  = (location << 0) | (pitch << 8);
-@@ -4153,6 +4519,10 @@
-     gcm_tile_publish(index);
+     s_tiles[index].limit = offset + size - 1;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
  
      return CELL_OK;
 +}
@@ -5234,7 +5362,7 @@
  }
  
  /* NID: 0x06EDEA25 */
-@@ -4168,20 +4538,9 @@
+@@ -4304,20 +4702,9 @@
          printf("[cellGcmSys] SetZcull(index=%u, offset=0x%X, %ux%u)\n",
                 index, offset, width, height);
  
@@ -5258,7 +5386,18 @@
  }
  
  /* NID: 0x2BB1F1E5 */
-@@ -4203,8 +4562,8 @@
+@@ -4327,8 +4714,9 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] BindTile(index=%u)\n", index);
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].bound = 1;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4339,8 +4727,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] BindZcull(index=%u)\n", index);
@@ -5269,7 +5408,18 @@
  }
  
  /* NID: 0x75843042 */
-@@ -4226,8 +4585,8 @@
+@@ -4350,8 +4738,9 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] UnbindTile(index=%u)\n", index);
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].bound = 0;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4362,8 +4751,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] UnbindZcull(index=%u)\n", index);
@@ -5280,7 +5430,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4311,7 +4670,7 @@
+@@ -4447,7 +4836,7 @@
                         u32 pitch, u8 comp, u16 base, u8 bank)
  {
      /* Delegates to existing SetTile */
@@ -5289,7 +5439,7 @@
  }
  
  /* Default FIFO size — configures command buffer size before init */
-@@ -4407,7 +4766,7 @@
+@@ -4543,7 +4932,7 @@
      printf("[cellGcmSys] Terminate\n");
  
      s_gcm_initialized = 0;
@@ -5298,16 +5448,18 @@
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
      s_debug_level = CELL_GCM_DEBUG_LEVEL0;
      s_vblank_count = 0;
-@@ -4424,7 +4783,7 @@
+@@ -4558,9 +4947,8 @@
+     memset(&s_control, 0, sizeof(s_control));
+     memset(s_io_mappings, 0, sizeof(s_io_mappings));
      __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
-     memset(s_tiles, 0, sizeof(s_tiles));
+-    memset(s_tiles, 0, sizeof(s_tiles));
      gcm_tiles_publish();
 -    memset(s_zcull, 0, sizeof(s_zcull));
 +    rsx_zcull_reset();
      memset(s_report_data, 0, sizeof(s_report_data));
      s_report_dma = 0xFEED0000u;
      memset(s_labels, 0, sizeof(s_labels));
-@@ -4508,7 +4867,7 @@
+@@ -4644,7 +5032,7 @@
          printf("[cellGcmSys] WARNING: GetZcullInfo index %u out of range\n", index);
          return NULL;
      }
@@ -5316,7 +5468,7 @@
  }
  
  /* Return display buffer info by index */
-@@ -4591,7 +4950,20 @@
+@@ -4727,7 +5115,20 @@
  s32 cellGcmSetFlipImmediate(u32 bufferId)
  {
      printf("[cellGcmSys] SetFlipImmediate(bufferId=%u)\n", bufferId);
@@ -5337,7 +5489,18 @@
  }
  
  /* Set flip status directly */
-@@ -4750,7 +5122,7 @@
+@@ -4790,8 +5191,9 @@
+ 
+     printf("[cellGcmSys] SetInvalidateTile(index=%u)\n", index);
+ 
+-    s_tiles[index].bound = 0;
++    const CellGcmTileInfo previous = s_tiles[index];
+     memset(&s_tiles[index], 0, sizeof(CellGcmTileInfo));
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4886,7 +5288,7 @@
  u32 cellGcm_syscall_bringup(u32 local_size)
  {
      if (!s_gcm_initialized)
@@ -5346,7 +5509,7 @@
      if (local_size)
          s_config.localSize = local_size;
      s_gcm_syscall_mode = 1;
-@@ -4762,12 +5134,50 @@
+@@ -4898,12 +5300,50 @@
   * `lwz r3,0x18(r9)` / `addi r3,r3,64`), so the syscall returns this minus 0x40
   * and the driver's own flushes land exactly where the walker reads. */
  u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
@@ -5397,7 +5560,7 @@
      populate_offset_table(ea, io, size);
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
-@@ -4777,6 +5187,9 @@
+@@ -4913,6 +5353,9 @@
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -5407,7 +5570,7 @@
  }
  
  void cellGcm_syscall_iounmap(u32 io, u32 size)
-@@ -4790,10 +5203,69 @@
+@@ -4926,10 +5369,72 @@
  /* sys_rsx_context_attribute(0x001): the driver's explicit FIFO reset. Move the
   * walker with it -- leaving s_fifo_getoff where it was makes the next drain walk
   * from a stale offset through whatever the driver has since overwritten. */
@@ -5416,13 +5579,16 @@
 +{
 +    extern void ps3_native_stop(void);
 +    rsx_backend* backend = rsx_get_backend();
++    if (s_fifo_getoff != vm_read32(GCM_CONTROL_GUEST_ADDR))
++        gcm_rsx_process_fifo_unlocked();
 +    if (s_fifo_getoff != vm_read32(GCM_CONTROL_GUEST_ADDR) ||
 +        (backend && (!backend->submit || !backend->submit(backend->userdata)))) {
-+        fprintf(stderr, "[native-blocked] RSX context change would discard uncompleted commands\n");
++        fprintf(stderr, "[native-blocked] RSX context change would discard uncompleted commands get=0x%X put=0x%X\n",
++                s_fifo_getoff, vm_read32(GCM_CONTROL_GUEST_ADDR));
 +        fflush(stderr); ps3_native_stop();
 +    }
 +}
-+int cellGcm_syscall_tile(u32 index, u32 location, u32 offset, u32 size, u32 pitch, u32 base, u32 bank, int bound)
++int cellGcm_syscall_tile(u32 index, u32 location, u32 offset, u32 size, u32 pitch, u32 comp, u32 base, u32 bank, int bound)
 +{
 +    if (bound) {
 +        const u32 limit = location ? 0x10000000u : s_config.localSize;
@@ -5434,7 +5600,7 @@
 +    }
 +    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
 +    gcm_syscall_require_idle();
-+    s32 result = bound ? gcm_set_tile((u8)index, (u8)location, offset, size, pitch, 0, (u16)base, (u8)bank, 1)
++    s32 result = bound ? gcm_set_tile((u8)index, (u8)location, offset, size, pitch, (u8)comp, (u16)base, (u8)bank, 1)
 +                       : cellGcmUnbindTile((u8)index);
 +    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
 +    return result;
@@ -5480,15 +5646,15 @@
 +}
 --- a/libs/system/sysPrxForUser.c
 +++ b/libs/system/sysPrxForUser.c
-@@ -7,6 +7,7 @@
-  */
+@@ -8,6 +8,7 @@
  
+ #include "../../runtime/memory/vm_watch_hooks.h"
  #include "sysPrxForUser.h"
 +s32 sys_process_is_stack(u32 address) { return (address >> 28) == 0xDu; }
  #include "../../runtime/memory/vm.h"
  #include <ps3emu/guest_call.h>
  #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32: translate + byte-swap */
-@@ -58,6 +59,31 @@
+@@ -59,6 +60,31 @@
  static void slot_lock(void)   { pthread_mutex_lock(&s_slot_lock); }
  static void slot_unlock(void) { pthread_mutex_unlock(&s_slot_lock); }
  #endif
@@ -5520,7 +5686,7 @@
  
  /* Reset all lwmutex/lwcond state — call before CRT redirect to game main */
  void sys_lwmutex_reset_all(void)
-@@ -201,7 +227,12 @@
+@@ -202,7 +228,12 @@
  
  s32 sys_process_getpid(void)
  {
@@ -5534,7 +5700,7 @@
  }
  
  s32 sys_process_get_number_of_object(u32 object_type, u32* count)
-@@ -373,6 +404,7 @@
+@@ -374,6 +405,7 @@
  
  s32 _sys_strncmp(const char* s1, const char* s2, u32 size)
  {
@@ -5542,7 +5708,7 @@
      const char* a = (const char*)yz_g2h(s1); const char* b = (const char*)yz_g2h(s2);
      if (!a || !b) return -1;
      return strncmp(a, b, size);
-@@ -380,15 +412,25 @@
+@@ -381,15 +413,25 @@
  
  void* _sys_memset(void* dst, s32 val, u32 size)
  {
@@ -5568,7 +5734,7 @@
      return dst;
  }
  
-@@ -455,44 +497,33 @@
+@@ -456,44 +498,33 @@
      return CELL_EAGAIN;
  }
  
@@ -5637,9 +5803,9 @@
  }
  
  s32 sys_lwmutex_create(sys_lwmutex_t_hle* lwmutex, const sys_lwmutex_attribute_t* attr)
-@@ -867,6 +898,14 @@
- static u32 s_heap_bump = 0;
- static u32 s_heap_bin[YZ_BINS];          /* guest EA of each free list head */
+@@ -947,6 +978,14 @@
+     return 1;
+ }
  
 +int ps3_sysprx_heap_range_backed(u32 address, u32 size)
 +{
@@ -5652,23 +5818,23 @@
  static u32 yz_bin_for(u32 need)
  {
      u32 b = 4;                            /* 16 bytes minimum */
-@@ -877,6 +916,7 @@
- static u32 yz_heap_alloc(u32 size, u32 align)
+@@ -958,6 +997,7 @@
+ static u32 yz_heap_alloc_locked(u32 size, u32 align)
  {
      if (align < 16) align = 16;
 +    if (align & (align - 1u)) return 0;
      /* Anything larger than the window can never fit, and letting it through
       * wrapped `need` (size + align + 16 in 32 bits) to a tiny bin: a block far
       * smaller than the caller asked for. */
-@@ -896,6 +936,7 @@
+@@ -976,6 +1016,7 @@
           * YZ_HEAP_END and hand out an address outside the window. */
-         if ((1u << b) > YZ_HEAP_END - s_heap_bump) { slot_unlock(); return 0; }
+         if ((1u << b) > YZ_HEAP_END - s_heap_bump) return 0;
          raw = s_heap_bump;
 +        if (vm_commit(raw, 1u << b) != CELL_OK) { slot_unlock(); return 0; }
          s_heap_bump += (1u << b);
      }
-     slot_unlock();
-@@ -1163,8 +1204,13 @@
+ 
+@@ -1315,8 +1356,13 @@
  
  s32 sys_process_get_paramsfo(void* buf)
  {
@@ -5801,7 +5967,7 @@
  }
 --- a/templates/project/main.cpp
 +++ b/templates/project/main.cpp
-@@ -72,6 +72,11 @@
+@@ -75,6 +75,11 @@
  void     ppu_fs_register(void);               /* cellFs over the real game directory */
  void     lv2_init_syscalls(void);             /* the lv2 syscall table */
  int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
@@ -5813,7 +5979,7 @@
  
  /* This project's own: load whatever real system PRX modules the title needs
   * into guest RAM and register their exports. stubs.cpp has the empty version
-@@ -107,6 +112,10 @@
+@@ -110,6 +115,10 @@
  
  /* The GCM half of the frame clock. */
  void     cellGcmTickVBlank(void);
@@ -5824,7 +5990,7 @@
  void     cellGcmTickFlip(void);
  int      cellGcm_take_flip_pending(void);
  void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
-@@ -179,6 +188,8 @@
+@@ -183,6 +192,8 @@
   * took. A hidden or occluded window makes present block hard, and pacing the
   * ticks behind it paces the whole game behind it. */
  static volatile LONG g_frames_presented = 0;
@@ -5833,7 +5999,7 @@
  
  /* Frames handed to the backend at a guest FLIP boundary -- one per frame the
   * guest actually finished. The presents made before the guest's first flip, so
-@@ -186,7 +197,11 @@
+@@ -190,7 +201,11 @@
   * and are deliberately not counted. */
  extern "C" unsigned ppu_boot_frames_presented(void)
  {
@@ -5845,7 +6011,7 @@
  }
  
  static void present_guest_frame(void)
-@@ -203,10 +218,10 @@
+@@ -207,10 +222,10 @@
      if (!title || !*title) title = "ps3recomp";
  
      int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
@@ -5857,7 +6023,7 @@
      ULONGLONG next_tick = GetTickCount64();
  
      for (;;) {
-@@ -214,9 +229,19 @@
+@@ -222,9 +237,19 @@
          ULONGLONG now = GetTickCount64();
  
          int fired = 0;
@@ -5879,7 +6045,7 @@
              /* Present a pending flip BEFORE draining any further. The flip
               * fires at a get==put frame boundary on the guest thread, so the
               * batch held right now is exactly the completed frame; presenting
-@@ -224,8 +249,8 @@
+@@ -232,8 +257,8 @@
               * mixed one. */
              if (rsx_ok && cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -5889,17 +6055,18 @@
              /* Drain the FIFO every tick. This is what writes the RSX sync-fence
               * labels the game's per-frame logic blocks on, so it has to keep
               * advancing at 60 Hz even while present() throttles. */
-@@ -233,7 +258,9 @@
+@@ -241,8 +266,10 @@
              next_tick += 16;             /* ~60 Hz */
              fired++;
          }
 +#ifndef PS3_NATIVE_STRICT
          if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
+         if (auto poll = port_extension()->frame_poll) poll();
 +#endif
  
          /* Drain at the outer cadence too, not only on the 16 ms tick: titles
           * fence every render pass on a label the drain writes, and one wave of
-@@ -242,7 +269,6 @@
+@@ -251,7 +278,6 @@
          if (rsx_ok) {
              if (cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -5907,7 +6074,7 @@
              }
              cellGcm_rsx_process_fifo();
  
-@@ -253,16 +279,8 @@
+@@ -262,16 +288,8 @@
                  ps3_host_quit("window closed");
                  continue;
              }
@@ -5926,7 +6093,7 @@
          }
      }
      return 0;
-@@ -415,9 +433,9 @@
+@@ -439,9 +457,9 @@
       * inflates every shorter wait the title makes and throttles the whole
       * thing. POSIX timers are already fine-grained. */
      timeBeginPeriod(1);
@@ -5938,8 +6105,8 @@
 +    setvbuf(stdout, NULL, _IONBF, 0);
      printf("=== ps3recomp game runner ===\n");
  
-     if (!alloc_guest_vm()) {
-@@ -430,6 +448,34 @@
+     /* Build extensions (port_extension.h): null unless one is registered. */
+@@ -457,6 +475,34 @@
          fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
          return 1;
      }
@@ -5974,8 +6141,8 @@
  
      derive_vfs_root(argv[1]);
      printf("[boot] VFS root: %s\n", ppu_vfs_root);
-@@ -446,15 +492,20 @@
-     g_ps3_guest_caller = harness_guest_caller;
+@@ -476,15 +522,20 @@
+     if (port_extension()->stop) std::atexit(port_extension_stop_once);
      CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
  
 -    printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
@@ -7059,7 +7226,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2532,6 +3145,12 @@
+@@ -2538,6 +3151,12 @@
      return CELL_OK;
  }
  
@@ -7072,7 +7239,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2539,6 +3158,22 @@
+@@ -2545,6 +3164,22 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -7095,7 +7262,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2590,7 +3225,9 @@
+@@ -2596,7 +3231,9 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -7105,7 +7272,7 @@
  
      /* sys_ss_get_open_psid (console PSN/NP identity) — LBP 1.30 reads it during
       * boot; the unimplemented stub left the out-param as garbage. */
-@@ -2630,7 +3267,10 @@
+@@ -2636,7 +3273,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -7117,7 +7284,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2677,7 +3317,11 @@
+@@ -2692,7 +3332,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -7139,12 +7306,18 @@
  #include "../spu/spu_workload.h"   /* spu_elf_image_size, spu_workload_dispatch_async */
  #include <string.h>
  #include <stdlib.h>               /* getenv */
-@@ -27,20 +28,15 @@
+@@ -33,25 +34,15 @@
  
  /* Table lock for allocation */
  #ifdef _WIN32
 -static CRITICAL_SECTION s_evt_table_lock;
--static int              s_evt_table_lock_init = 0;
+-static INIT_ONCE        s_evt_table_lock_once = INIT_ONCE_STATIC_INIT;
+-static BOOL CALLBACK evt_table_lock_init(PINIT_ONCE once, PVOID param, PVOID* ctx)
+-{
+-    (void)once; (void)param; (void)ctx;
+-    InitializeCriticalSection(&s_evt_table_lock);
+-    return TRUE;
+-}
 -#else
 -static pthread_mutex_t  s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
 +static SRWLOCK s_evt_table_lock = SRWLOCK_INIT;
@@ -7155,16 +7328,15 @@
  static void evt_table_lock(void)
  {
  #ifdef _WIN32
--    if (!s_evt_table_lock_init) {
--        InitializeCriticalSection(&s_evt_table_lock);
--        s_evt_table_lock_init = 1;
--    }
+-    /* Host producers (cellAudio's thread, SPURS, SPU groups) take this lock too, so the
+-     * first use can race: initialise exactly once. */
+-    InitOnceExecuteOnce(&s_evt_table_lock_once, evt_table_lock_init, NULL, NULL);
 -    EnterCriticalSection(&s_evt_table_lock);
 +    AcquireSRWLockExclusive(&s_evt_table_lock);
  #else
      pthread_mutex_lock(&s_evt_table_lock);
  #endif
-@@ -49,7 +45,7 @@
+@@ -60,7 +51,7 @@
  static void evt_table_unlock(void)
  {
  #ifdef _WIN32
@@ -7173,7 +7345,7 @@
  #else
      pthread_mutex_unlock(&s_evt_table_lock);
  #endif
-@@ -67,7 +63,15 @@
+@@ -153,7 +144,15 @@
  
  /* Last event pushed to each queue, for EVT_RECV_KICK. */
  static sys_event_t s_last_evt[SYS_EVENT_QUEUE_MAX];
@@ -7189,15 +7361,15 @@
  
  static uint64_t bswap64(uint64_t v)
  {
-@@ -134,6 +138,7 @@
+@@ -219,6 +218,7 @@
+ 
      sys_event_queue_info* q = &g_sys_event_queues[slot];
      memset(q, 0, sizeof(*q));
-     q->active   = 1;
 +    ++s_queue_generation[slot];
      q->key      = key;
      q->capacity = size;
      q->type     = SYS_PPU_QUEUE;
-@@ -165,10 +170,23 @@
+@@ -246,10 +246,23 @@
      uint64_t key         = LV2_ARG_U64(ctx, 2);
      int32_t  size        = LV2_ARG_S32(ctx, 3);
  
@@ -7222,34 +7394,34 @@
  
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -182,6 +200,7 @@
+@@ -262,6 +275,7 @@
+ 
      sys_event_queue_info* q = &g_sys_event_queues[slot];
      memset(q, 0, sizeof(*q));
-     q->active   = 1;
 +    ++s_queue_generation[slot];
      q->key      = key;
      q->capacity = size;
      q->head     = 0;
-@@ -423,6 +442,9 @@
-         return (int64_t)(int32_t)CELL_ESRCH;
-     }
- 
+@@ -534,6 +548,9 @@
+                                           uint32_t queue_id, uint32_t event_addr,
+                                           uint64_t timeout_us)
+ {
 +    if (q->type != SYS_PPU_QUEUE) return (int64_t)(int32_t)CELL_EINVAL;
 +
 +#ifndef PS3_NATIVE_STRICT
      /* SPURS bring-up: when a PPU thread is about to block forever for SPU
       * completion (libsre created the taskset correctly but never started its SPU
       * kernel), drive the title's REAL lifted SPU task runtime (image 22 @guest
-@@ -532,6 +554,8 @@
+@@ -643,6 +660,8 @@
          spu_dispatch_frame_by_queue(queue_id, 0);
      }
  
 +#endif
 +
+     EVT_TEST_HOOK("event.receive.before_lock", queue_id);
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
-     if (!q->active) {                   /* destroyed since the unlocked test */
-@@ -542,6 +566,7 @@
+@@ -654,6 +673,7 @@
       * for its EBUSY / FORCE decision and to know when we are out. */
      q->waiters++;
  
@@ -7257,7 +7429,7 @@
      /* EVT_RECV_KICK=<qid>:<ms>: an infinite wait on that queue that sees
       * nothing for <ms> gets the last event pushed to the queue re-delivered.
       * For a completion queue whose producer intermittently loses a wakeup:
-@@ -570,6 +595,7 @@
+@@ -682,6 +702,7 @@
              }
          }
      }
@@ -7265,7 +7437,7 @@
      if (timeout_us == 0) {
          while (q->count == 0 && q->active && !q->cancelled) {
              SleepConditionVariableCS(&q->not_empty, &q->lock, INFINITE);
-@@ -578,19 +604,6 @@
+@@ -690,19 +711,6 @@
              q->waiters--;
              LeaveCriticalSection(&q->lock);
              return (int64_t)(int32_t)CELL_ECANCELED;
@@ -7285,7 +7457,7 @@
          }
      } else {
          /* Wait to an absolute deadline. A fixed `timeout_us / 1000` per wait
-@@ -708,6 +721,7 @@
+@@ -820,6 +828,7 @@
          (unsigned long long)evt.source, (unsigned long long)evt.data1,
          (unsigned long long)evt.data2); }
  
@@ -7293,7 +7465,7 @@
      /* Also write the (legacy) guest memory buffer in big-endian, for callers that
       * pass a real sys_event_t* and read from it. */
      if (event_addr != 0) {
-@@ -717,6 +731,7 @@
+@@ -829,6 +838,7 @@
          out[2] = bswap64(evt.data2);
          out[3] = bswap64(evt.data3);
      }
@@ -7301,7 +7473,7 @@
      /* Diagnostic: prove the blocked receiver was WOKEN and is returning an event
       * (vs. staying blocked forever). Distinguishes a wake bug from game logic. */
      /* Was hardcoded to queue 1, which makes every other queue look silent: the
-@@ -828,8 +843,10 @@
+@@ -962,8 +972,10 @@
  /* Helper to enqueue an event into a queue */
  static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
  {
@@ -7312,8 +7484,8 @@
      /* EVT_PUSHLOG=<qid>: log every push to that queue with the host caller, to
       * find which producer feeds a queue when nothing logs a port_send. */
      { static int s_q = -1; if (s_q < 0) { const char* e = getenv("EVT_PUSHLOG"); s_q = e ? atoi(e) : 0; }
-@@ -903,11 +920,9 @@
-     return event_queue_push(q, &evt);
+@@ -1046,11 +1058,9 @@
+     return rc;
  }
  
 -int64_t sys_event_port_create(ppu_context* ctx)
@@ -7327,7 +7499,7 @@
  
      evt_table_lock();
  
-@@ -917,7 +932,7 @@
+@@ -1060,7 +1070,7 @@
      }
      if (slot < 0) {
          evt_table_unlock();
@@ -7336,7 +7508,7 @@
      }
  
      sys_event_port_info* p = &g_sys_event_ports[slot];
-@@ -930,11 +945,22 @@
+@@ -1073,11 +1083,22 @@
      uint32_t port_id = (uint32_t)(slot + 1);
      fprintf(stderr, "[evt] port_create -> id=%u type=%d name=0x%llX\n",
              port_id, (int)port_type, (unsigned long long)name);
@@ -7363,7 +7535,7 @@
      return CELL_OK;
  }
  
-@@ -953,6 +979,11 @@
+@@ -1096,6 +1117,11 @@
          return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
      }
  
@@ -7375,7 +7547,7 @@
      p->active = 0;
      evt_table_unlock();
      return CELL_OK;
-@@ -980,6 +1011,11 @@
+@@ -1123,6 +1149,11 @@
      if (!g_sys_event_queues[queue_id - 1].active) {
          evt_table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
@@ -7387,10 +7559,12 @@
      }
  
      if (p->connected_queue != 0) {
-@@ -998,6 +1034,23 @@
+@@ -1139,6 +1170,23 @@
+      * exists". */
+     fprintf(stderr, "[evt] port_connect_local(port=%u -> q=%u)\n", port_id, queue_id);
      return CELL_OK;
- }
- 
++}
++
 +int64_t sys_event_port_connect_ipc(ppu_context* ctx)
 +{
 +    const uint32_t port_id = (uint32_t)ctx->gpr[3];
@@ -7406,12 +7580,10 @@
 +    else if (port->connected_queue) result = (int32_t)CELL_EISCONN;
 +    else port->connected_queue = (int32_t)queue;
 +    evt_table_unlock(); return result;
-+}
-+
+ }
+ 
  int64_t sys_event_port_disconnect(ppu_context* ctx)
- {
-     uint32_t port_id = LV2_ARG_U32(ctx, 0);
-@@ -1060,6 +1113,25 @@
+@@ -1225,6 +1273,25 @@
  
  int64_t sys_event_port_send(ppu_context* ctx)
  {
@@ -7437,28 +7609,25 @@
      uint32_t port_id = LV2_ARG_U32(ctx, 0);
      uint64_t data1   = LV2_ARG_U64(ctx, 1);
      uint64_t data2   = LV2_ARG_U64(ctx, 2);
-@@ -1148,6 +1220,7 @@
-     }
+@@ -1327,6 +1394,7 @@
  
+     event_queue_end((uint32_t)qidx);
      return CELL_OK;
 +#endif
  }
  
  /* =========================================================================
-@@ -1646,12 +1719,6 @@
+@@ -1825,9 +1893,6 @@
      memset(g_sys_event_ports,  0, sizeof(g_sys_event_ports));
      memset(g_sys_event_flags,  0, sizeof(g_sys_event_flags));
  
 -#ifdef _WIN32
--    if (!s_evt_table_lock_init) {
--        InitializeCriticalSection(&s_evt_table_lock);
--        s_evt_table_lock_init = 1;
--    }
+-    InitOnceExecuteOnce(&s_evt_table_lock_once, evt_table_lock_init, NULL, NULL);
 -#endif
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1664,6 +1731,7 @@
+@@ -1840,6 +1905,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);
@@ -7538,7 +7707,7 @@
  
  /* ppu_loader.cpp - PPU reservation bookkeeping. The ppu_memory.h inlines call
   * these on every store so lwarx/stwcx reservations can be broken; with no PPU
-@@ -121,6 +148,46 @@
+@@ -126,6 +153,46 @@
  uint32_t g_spu_image_src_ea = 0;
  uint32_t g_spu_image_ls_start = 0;
  uint32_t g_spu_image_span = 0;
@@ -7588,7 +7757,7 @@
  
 --- a/runtime/syscalls/sys_semaphore.c
 +++ b/runtime/syscalls/sys_semaphore.c
-@@ -222,7 +222,12 @@
+@@ -251,7 +251,12 @@
      int32_t  initial      = LV2_ARG_S32(ctx, 2);
      int32_t  max_val      = LV2_ARG_S32(ctx, 3);
  
@@ -7639,8 +7808,8 @@
 +extern int g_ps3_sdk_version_valid; /* Loader-validated metadata; strict mode requires it. */
  
  
- #define SYS_PPU_THREAD_CREATE           41
-@@ -104,6 +105,7 @@
+ /* 41 is _sys_ppu_thread_exit and 42 is the shared ENOSYS stub: the FW 4.93 stock
+@@ -109,6 +110,7 @@
  #define SYS_EVENT_PORT_CONNECT_LOCAL    136
  #define SYS_EVENT_PORT_DISCONNECT       137
  #define SYS_EVENT_PORT_SEND             138
@@ -7648,7 +7817,7 @@
  
  /* Canonical LV2 numbers (RPCS3 lv2.cpp ground truth). The previous 139-146
   * block was fictional and collided with the timer family: 141 was also
-@@ -127,6 +129,7 @@
+@@ -132,6 +134,7 @@
  #define SYS_LWMUTEX_LOCK                97
  #define SYS_LWMUTEX_UNLOCK              98
  #define SYS_LWMUTEX_TRYLOCK             99
@@ -7822,7 +7991,7 @@
      ap.add_argument("--relift", action="store_true", help="re-lift even if a prior lift exists")
      ap.add_argument("--skip-lift", action="store_true",
                      help="do not run the lifter; assume --lifted already populated (still fixes includes + emits registry)")
-@@ -139,10 +141,16 @@
+@@ -143,10 +145,16 @@
                      help="With --input: {sha256: image_id} pinning every registered program's "
                           "image id. A registered program missing from the map is an error, so "
                           "ids are reviewed and stable instead of content-derived")
@@ -7839,7 +8008,7 @@
  
      elfs = sorted(glob.glob(os.path.join(args.images, "*.elf")))
      if not elfs:
-@@ -203,7 +211,9 @@
+@@ -207,7 +215,9 @@
      write_registry(args, imgs, text_fps)
  
  
@@ -7850,7 +8019,7 @@
      L = []
      L.append(f"/* {os.path.basename(args.out)} -- GENERATED by tools/build_spu_workloads.py.")
      L.append(f" * Registers the {len(imgs)} lifted SPU images of \"{args.title}\" with the workload")
-@@ -214,6 +224,21 @@
+@@ -218,6 +228,21 @@
      L.append(" * Build note: add <repo>/runtime/spu to this target's include dirs (the lifted")
      L.append(' * sources use bare #include "spu_context.h" etc.). */')
      L.append('#include "spu_workload.h"')
@@ -7872,7 +8041,7 @@
      L.append("")
      L.append("extern void spu_begin_image(int image_id);")
      L.append("")
-@@ -221,15 +246,49 @@
+@@ -225,15 +250,49 @@
      for img, prefix, fp, ent in imgs:
          L.append(f"extern void {prefix}spu_func_{ent:08X}(spu_context*);")
          L.append(f"extern void {prefix}spu_recomp_register(void);")
@@ -8002,15 +8171,21 @@
                  functions, (offset, base, size) = detect_functions(blob, verbose=False)
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
-@@ -195,6 +227,7 @@
+@@ -195,11 +227,8 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
+-                ret_entries = set(getattr(args, 'return_entries', []) or [])
+-                want_ret = ('ALL' in ret_entries) or (name in ret_entries)
+-                if want_ret:
+-                    command += ['--return-entries', '--merge-chunks']
+-                elif getattr(args, 'merge_chunks', False):
 +                command += ['--return-entries']
-                 if getattr(args, 'merge_chunks', False):
++                if getattr(args, 'merge_chunks', False):
                      command += ['--merge-chunks']
                  result = subprocess.run(command, capture_output=True, text=True)
-@@ -210,7 +243,8 @@
+                 (outdir / 'lift.log').write_text(result.stdout + result.stderr)
+@@ -214,7 +243,8 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -8020,7 +8195,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -228,6 +262,35 @@
+@@ -232,6 +262,35 @@
              imgs.append((name, prefix, int(program['fingerprint'], 16), info['entry']))
              image_ids[name] = program['image_id']
              text_fps[name] = int(program['text_fingerprint'], 16)
@@ -8056,7 +8231,7 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -240,7 +303,7 @@
+@@ -244,7 +303,7 @@
          if usable:
              registry_args = type('RegistryArgs', (), dict(out=str(stage / registry.name), title='discovered SPU programs',
                                                          register_fn=args.register_fn, constructor=args.constructor))()
@@ -8173,7 +8348,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -505,6 +509,7 @@
+@@ -519,6 +523,7 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -8181,7 +8356,7 @@
  static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
  {
      lsa &= SPU_LS_MASK;
-@@ -513,6 +518,9 @@
+@@ -527,6 +532,9 @@
      p[1] = (uint8_t)(val >> 16);
      p[2] = (uint8_t)(val >> 8);
      p[3] = (uint8_t)(val);
@@ -8191,7 +8366,7 @@
  }
  
  /* Local-store quadword access.
-@@ -765,6 +773,9 @@
+@@ -779,6 +787,9 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -8201,7 +8376,7 @@
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
          spu_ls_write_diag(ctx, lsa, val);
  }
-@@ -866,7 +877,11 @@
+@@ -880,7 +891,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -8214,7 +8389,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -915,6 +930,13 @@
+@@ -929,6 +944,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -8230,7 +8405,18 @@
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
 --- a/runtime/spu/spu_dma.h
 +++ b/runtime/spu/spu_dma.h
-@@ -597,6 +597,9 @@
+@@ -40,6 +40,10 @@
+  * Returns 1 if the range is safe to memcpy. */
+ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_gpu_access(uint64_t, uint64_t);
++    ps3_native_gpu_access(ea, size);
++#endif
+     /* The VM reserves the full 32-bit guest space but only commits specific
+      * regions (main mem, stack, RSX). A DMA to an uncommitted page must
+      * commit it on demand rather than crash. A bitmap caches the per-64K-page
+@@ -662,6 +666,9 @@
            } }
          /* GET: main memory -> local store */
          memcpy(ls_ptr, ea_ptr, size);
@@ -8303,7 +8489,7 @@
  
      /* Culling */
      int cull_face_enable;
-@@ -457,7 +469,27 @@
+@@ -457,7 +469,31 @@
  
      /* Texture */
      void (*bind_texture)(void* userdata, u32 unit, const rsx_texture_state* tex);
@@ -8317,8 +8503,12 @@
 +     * 1 = accepted and GPU complete, 0 = temporarily unavailable, -1 = unsupported. */
 +    int (*scanout)(void* userdata, u32 offset, u32 pitch, u32 width, u32 height);
 +    /* Apply a ZCULL region after completing prior GPU work. No implicit clear
-+     * or presentation. Zero means unsupported; the RSX must not publish it. */
++     * or presentation. Zero rejects; 2 additionally confirms that overlapping
++     * cull storage is still unused. Its first use requires verified invalidation. */
 +    int (*set_zcull)(void* userdata, u32 index, const CellGcmZcullInfo* region);
++    /* Complete prior work, validate compressed-region lifetime and retain the
++     * previous contents. Zero rejects the transition before guest resumes. */
++    int (*set_tile)(void* userdata, u32 index, const CellGcmTileInfo* previous, const CellGcmTileInfo* next);
  } rsx_backend;
 +
 +/* One RSX region table, shared by original kernel packets and GCM HLE. */
@@ -8333,15 +8523,24 @@
  void rsx_set_backend(rsx_backend* backend);
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -137,6 +137,7 @@
+@@ -17,6 +17,7 @@
+ #ifdef _WIN32
+ 
+ #include <time.h>
++#include <stddef.h>
+ #include <stdarg.h>
+ #include "ps3emu/log_first.h"
+ #include "rsx_d3d12_backend.h"
+@@ -140,6 +141,8 @@
      u32 rt_w, rt_h;     /* surface clip dims at record time (offscreen RT size) */
      u32 rt_fmt;         /* RSX surface colour format (SET_SURFACE_FORMAT [4:0]) */
      u32 zeta_off;       /* depth surface (SET_SURFACE_ZETA_OFFSET) when the surface has one */
 +    int zcull_region;   /* canonical RSX region associated with this depth surface */
++    int compressed_tile;
      int no_color;       /* colour target NONE with a depth surface: a depth-only pass */
      /* Guest viewport rect at draw time (target pixels). Sub-viewport layouts
       * (wave's debug tiles) position quads with this, not with constants --
-@@ -150,6 +151,8 @@
+@@ -153,6 +156,8 @@
      u32   clear_mask;   /* CLEAR_SURFACE bits: 0x01 depth, 0x02 stencil, 0xF0 colour */
      float clear_z;
      u8    clear_s;
@@ -8350,7 +8549,7 @@
      /* Indexed VP draw (upload_tris_vp_ix): ib_first/index_count are u32
       * indices into vp_ib, relative to the vertex at vb_byte_offset. */
      int   indexed;
-@@ -182,10 +185,11 @@
+@@ -185,10 +190,11 @@
      u32                   gen;         /* bumped by every draw or clear that writes it */
      u32                   conv_gen;    /* gen its colour copy was made from */
      u64                   last_frame;  /* frame_count of the last pass that bound it */
@@ -8358,13 +8557,13 @@
  } OffDS;
 -#define MAX_OFF_DS   6
 +#define MAX_OFF_DS   8
- #define RT_SRV_BASE  5   /* SRV heap slots 5..68 hold offscreen-RT SRVs */
--#define DS_SRV_BASE  70  /* SRV heap slots 70..81 hold depth + stencil SRVs (2 per OffDS) */
-+#define DS_SRV_BASE  70  /* SRV heap slots 70..85 hold depth + stencil SRVs (2 per OffDS) */
+ #define RT_SRV_BASE  5   /* SRV heap slots 5..132 hold offscreen-RT SRVs */
+-#define DS_SRV_BASE  135 /* SRV heap slots 135..146 hold depth + stencil SRVs (2 per OffDS) */
++#define DS_SRV_BASE  135 /* SRV heap slots 135..150 hold depth + stencil SRVs (2 per OffDS) */
  /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
   * so multi-unit fragment programs see all their textures. */
  #define DRAW_SRV_BASE 256
-@@ -292,6 +296,17 @@
+@@ -295,6 +301,17 @@
      ID3D12Resource*            render_targets[FRAME_COUNT];
      ID3D12CommandAllocator*    cmd_allocators[FRAME_COUNT];
      ID3D12GraphicsCommandList* cmd_list;
@@ -8382,7 +8581,7 @@
  
      /* Synchronization */
      ID3D12Fence* fence;
-@@ -418,6 +433,40 @@
+@@ -421,6 +438,40 @@
  } D3D12State;
  
  static D3D12State s_d3d;
@@ -8423,7 +8622,7 @@
  char g_rsx_title_base[128] = "ps3recomp";
  static u32 s_dbg_last_draws = 0;
  static u64 s_req_verts = 0, s_req_draws = 0, s_drop_draws = 0;
-@@ -655,6 +704,12 @@
+@@ -658,6 +709,12 @@
  /* ---------------------------------------------------------------------------
   * Win32 window
   * -----------------------------------------------------------------------*/
@@ -8436,7 +8635,7 @@
  
  static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  {
-@@ -1409,11 +1464,18 @@
+@@ -1438,11 +1495,18 @@
  {
      u32 fi = s_d3d.frame_index;
      s_d3d.fence_values[fi]++;
@@ -8454,47 +8653,92 @@
 +#ifdef PS3_NATIVE_STRICT
 +        if (FAILED(event_result)) report_failure("queue fence event");
 +#endif
-         /* NEVER wait unbounded here: this runs on the vblank ticker, which also
-          * drives the guest's vblank handlers, the FIFO drain, and the fence
-          * publication. A device removal (TDR) leaves the D3D12 fence unsignaled
-@@ -1424,8 +1486,15 @@
-          * carry on (subsequent D3D calls fail visibly but the game keeps
-          * running headless). */
-         for (int tries = 0; tries < 3; tries++) {
--            if (WaitForSingleObject(s_d3d.fence_event, 2000) != WAIT_TIMEOUT)
-+            DWORD wait_result = WaitForSingleObject(s_d3d.fence_event, 2000);
-+            if (wait_result != WAIT_TIMEOUT) {
+         /* Wait for as long as the device is alive. Callers reset the command allocator, rewrite the upload rings and
+          * release evicted objects once this returns, so giving up on a GPU that is only slow (loaded, shared, a first
+          * use cache flush) corrupts the command stream under a batch that is still running. The one wait that must be
+@@ -1452,6 +1516,10 @@
+          * FIFO drain and the fence publication). A removed device is logged and carried on headless; every 2 s on a
+          * live device a STUCK line says what is being waited for. */
+         fence_wait_alive("wait_for_gpu", s_d3d.fence_values[fi]);
 +#ifdef PS3_NATIVE_STRICT
-+                const u64 completed = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
-+                if (wait_result != WAIT_OBJECT_0 || completed == UINT64_MAX || completed < s_d3d.fence_values[fi])
-+                    report_failure("queue fence did not complete");
-+#endif
-                 return;
-+            }
-             HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
-             printf("[D3D12] wait_for_gpu STUCK %ds: want %llu got %llu removed=0x%08lX\n",
-                    2 * (tries + 1),
-@@ -1436,6 +1505,9 @@
-             if (rr != 0 /* S_OK: device still alive, keep waiting a bit */)
-                 break;
-         }
-+#ifdef PS3_NATIVE_STRICT
-+        report_failure("queue fence timeout");
++        const u64 completed = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
++        if (completed == UINT64_MAX || completed < s_d3d.fence_values[fi]) report_failure("queue fence did not complete");
 +#endif
      }
  }
  
-@@ -3656,9 +3728,19 @@
+@@ -3671,13 +3739,80 @@
+ 
+ /* The draw's depth surface (none when the surface format has no depth), and
+  * whether it is a depth-only pass: colour target NONE with a depth surface. */
++static int compressed_tile_range(u32 offset, u64 bytes)
++{
++    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; ++i) {
++        const CellGcmTileInfo* t = cellGcmGetTileInfo((u8)i);
++        if (t && t->bound && t->format && !(t->tile & 1u) && (u64)offset + bytes > t->offset &&
++            (u64)offset < (u64)t->offset + t->size) return (int)i;
++    }
++    return -1;
++}
++static u64 texture_storage_extent(const rsx_texture_state* t)
++{
++    rsx_tex_level levels[RSX_MAX_TEXTURE_LEVELS];
++    const u32 fmt = (t->format >> 8) & 255u;
++    const u32 w = t->image_rect >> 16, h = t->image_rect & 0xFFFFu;
++    const u32 count = rsx_texture_mip_chain(fmt, w, h, t->format >> 16, t->control3 & 0xFFFFFu, levels);
++    if (!count) return 0;
++    if (t->format & 4u) return (u64)rsx_texture_cube_face_stride(fmt, w, h, count, t->control3 & 0xFFFFFu) * 6;
++    const u32 depth = ((t->format >> 4) & 15u) == 3 ? t->control3 >> 20 : 1;
++    return ((u64)levels[count - 1].offset + levels[count - 1].tl.face_bytes) * (depth ? depth : 1);
++}
+ static void rec_zeta(D3D12DrawRecord* dr)
  {
      const rsx_state* st = s_d3d.current_rsx_state;
      dr->zeta_off = 0;
 +    dr->zcull_region = -1;
++    dr->compressed_tile = -1;
      dr->no_color = 0;
++#ifdef PS3_NATIVE_STRICT
++    if (st) {
++        for (u32 i = 0; i < 4; ++i)
++            if ((st->color_target & (1u << i)) && compressed_tile_range(st->surface_color_offset[i],
++                (u64)st->surface_color_pitch[i] * ((u64)st->surface_clip_y + st->surface_clip_h)) >= 0)
++                report_failure("compressed colour alias needs verified conversion");
++        for (u32 i = 0; i < RSX_MAX_TEXTURES; ++i)
++            if ((st->textures[i].control0 & 0x80000000u) && (st->textures[i].format & 3u) == 1 &&
++                compressed_tile_range(st->textures[i].offset, texture_storage_extent(&st->textures[i])) >= 0)
++                report_failure("compressed texture alias needs verified conversion");
++        for (u32 i = 0; i < RSX_MAX_VERTEX_TEXTURES; ++i)
++            if ((st->vertex_textures[i].control0 & 0x80000000u) && (st->vertex_textures[i].format & 3u) == 1 &&
++                compressed_tile_range(st->vertex_textures[i].offset, texture_storage_extent(&st->vertex_textures[i])) >= 0)
++                report_failure("compressed vertex texture alias needs verified conversion");
++    }
++#endif
      if (!st || !((st->surface_format >> 5) & 7u)) return;
      dr->zeta_off = st->surface_zeta_offset;
++    dr->compressed_tile = compressed_tile_range(dr->zeta_off,
++        (u64)st->surface_zeta_pitch * ((u64)st->surface_clip_y + st->surface_clip_h));
++#ifdef PS3_NATIVE_STRICT
++    if (dr->compressed_tile >= 0) {
++        const CellGcmTileInfo* t = cellGcmGetTileInfo((u8)dr->compressed_tile);
++        const u64 width = (u64)st->surface_clip_x + st->surface_clip_w;
++        const u64 height = (u64)st->surface_clip_y + st->surface_clip_h;
++        if (dr->zeta_off < t->offset || t->format != 9 || ((st->surface_format >> 5) & 7u) != 2 ||
++            ((st->surface_format >> 12) & 15u) || st->surface_zeta_pitch != t->pitch ||
++            width * 4 > t->pitch || !height || (u64)dr->zeta_off + (height - 1) * t->pitch + width * 4 > (u64)t->offset + t->size)
++            report_failure("compressed depth format, pitch or extent unsupported");
++    }
++#endif
 +    dr->zcull_region = rsx_zcull_find(dr->zeta_off);
 +    if (dr->zcull_region >= 0) {
 +        const CellGcmZcullInfo* region = rsx_zcull_get((u32)dr->zcull_region);
++        for (u32 i = 0; i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
++            const CellGcmZcullInfo* other = rsx_zcull_get(i);
++            if (i != (u32)dr->zcull_region && other->bound &&
++                (u64)region->cullStart < (u64)other->cullStart + (u64)other->width * other->height &&
++                (u64)other->cullStart < (u64)region->cullStart + (u64)region->width * region->height)
++                report_failure("overlapping ZCULL use needs verified invalidation");
++        }
 +        if (((st->surface_format >> 5) & 7u) != region->zFormat ||
 +            ((st->surface_format >> 12) & 15u) != region->aaFormat ||
 +            (u64)st->surface_clip_x + st->surface_clip_w > region->width ||
@@ -8504,7 +8748,7 @@
      dr->no_color = st->color_target == 0 && dr->zeta_off != 0;
  }
  
-@@ -3700,6 +3782,19 @@
+@@ -3719,6 +3854,19 @@
                  st->surface_format, st->color_target, st->surface_color_offset[0], st->surface_color_offset[1],
                  st->surface_zeta_offset, st->surface_clip_w, st->surface_clip_h,
                  cellGcmOffsetIsDisplay(raw), cellGcmOffsetIsDisplay(raw) ? 0 : raw); } } }
@@ -8524,7 +8768,7 @@
      if (cellGcmOffsetIsDisplay(raw)) return 0;
      /* RT_DISPLAY_BY_SIZE=1: also treat a single-target surface whose clip
       * exactly matches the display resolution as the backbuffer.
-@@ -3738,6 +3833,10 @@
+@@ -3757,6 +3905,10 @@
  
  static int off_rt_find(u32 off)
  {
@@ -8535,7 +8779,7 @@
      if (!off) return -1;
      for (int i = 0; i < MAX_OFF_RTS; i++)
          if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) return i;
-@@ -3776,6 +3875,10 @@
+@@ -3795,6 +3947,10 @@
          for (int i = 0; i < MAX_OFF_RTS; i++)
              if (!s_d3d.off_rt[i].res) { slot = i; break; }
          if (slot < 0) {   /* evict an entry not used this frame */
@@ -8546,7 +8790,7 @@
              for (int i = 0; i < MAX_OFF_RTS; i++)
                  if (!s_d3d.off_rt[i].used) { slot = i; break; }
              if (slot < 0) return -1;
-@@ -3820,7 +3923,18 @@
+@@ -3839,7 +3995,18 @@
                    (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
                    (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
          u32 pitch = (w * bpp + 255) & ~255u;
@@ -8566,7 +8810,7 @@
          if (vm_base && src != 0xFFFFFFFFu) {
              D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
              D3D12_RESOURCE_DESC bd = {0};
-@@ -4005,13 +4119,20 @@
+@@ -4024,13 +4191,20 @@
          OffDS* z = &s_d3d.off_ds[i];
          z->last_frame = s_d3d.frame_count;
          if (w <= z->w && h <= z->h) return i;
@@ -8587,7 +8831,7 @@
          }
      }
      if (s_d3d.off_ds[i].res) {
-@@ -4045,6 +4166,7 @@
+@@ -4064,6 +4238,7 @@
      z->off = off; z->w = w; z->h = h;
      z->st = D3D12_RESOURCE_STATE_DEPTH_WRITE;
      z->cleared = 0; z->gen = 0; z->conv_gen = 0xFFFFFFFFu;
@@ -8595,7 +8839,7 @@
      z->last_frame = s_d3d.frame_count;
      D3D12_DEPTH_STENCIL_VIEW_DESC dv = {0};
      dv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-@@ -4167,6 +4289,7 @@
+@@ -4186,6 +4361,7 @@
   * render-to-texture pass) must still run -- it is what fills the texture a
   * later batch samples -- but presenting it would show a half-built frame. */
  static int s_present_this_frame = 1;
@@ -8603,7 +8847,7 @@
  
  /* Resolve a DRAW_*_TEX value: a hex raw offset, or the literal "duck" for the
   * content-identified duck texture. */
-@@ -4530,6 +4653,12 @@
+@@ -4593,6 +4769,12 @@
  {
      double _rf0 = perf_on() ? perf_now() : 0.0;
      u32 fi = s_d3d.frame_index;
@@ -8616,13 +8860,13 @@
  
      /* Drain the GPU before touching shared upload resources (vp_vb vertices,
       * vp_cb constants, per-frame texture staging): the previous frame's draws
-@@ -4810,8 +4939,12 @@
+@@ -4873,8 +5055,12 @@
          for (int _m = 0; _m < 3; _m++)
              if (dr->is_vp && dr->rt_mrt[_m])
                  off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
 -        if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
 -            off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
-+        if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color || dr->zcull_region >= 0)) {
++        if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color || dr->zcull_region >= 0 || dr->compressed_tile >= 0)) {
 +            const int depth = off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
 +#ifdef PS3_NATIVE_STRICT
 +            if (depth < 0) report_failure("depth surface capacity or preserving resize is unsupported");
@@ -8631,7 +8875,7 @@
          for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
      }
      for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
-@@ -5053,6 +5186,8 @@
+@@ -5116,6 +5302,8 @@
      /* Set render target + depth */
      s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
  
@@ -8640,7 +8884,7 @@
      /* Clear color and depth */
      s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(
          s_d3d.cmd_list, rtv_handle, s_d3d.clear_color, 0, NULL);
-@@ -5060,6 +5195,7 @@
+@@ -5123,6 +5311,7 @@
          s_d3d.cmd_list, dsv_handle,
          D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
          1.0f, 0, 0, NULL);
@@ -8648,7 +8892,7 @@
  
      /* Set viewport and scissor */
      D3D12_VIEWPORT viewport = {0, 0, (float)s_d3d.width, (float)s_d3d.height, 0.0f, 1.0f};
-@@ -5170,14 +5306,18 @@
+@@ -5233,14 +5422,18 @@
                  last_topo = dr->topology;
              }
              u32 start_vert = dr->vb_byte_offset / VERTEX_STRIDE;
@@ -8668,7 +8912,7 @@
          int any = 0;
          for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++)
              if (s_d3d.draws[d].is_vp) { any = 1; break; }
-@@ -5187,6 +5327,10 @@
+@@ -5250,6 +5443,10 @@
              (s_d3d.tex_ready && s_d3d.pipeline_state_vp) ? s_d3d.pipeline_state_vp
                                                           : s_d3d.pipeline_state_vp_color;
          if (!vpso) vpso = s_d3d.pipeline_state_vp;
@@ -8679,7 +8923,7 @@
          { static int cap = -1, n = 0;
            if (cap < 0) { const char* e = getenv("VP_SUBMIT"); cap = e ? atoi(e) : 0; }
            if (cap && n < cap) { n++;
-@@ -5198,9 +5342,11 @@
+@@ -5261,9 +5458,11 @@
              fprintf(stderr, "[VPPASS] records=%u is_vp=%u clears=%u any=%d vpso=%p rootsig=%p\n",
                      s_d3d.draw_count, nvp, nclr, any,
                      (void*)vpso, (void*)s_d3d.vp_root_sig); } }
@@ -8693,16 +8937,16 @@
              s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
              s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
                  s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb));
-@@ -5272,7 +5418,7 @@
+@@ -5335,7 +5534,7 @@
                      wantm[_m] = (dr->rt_mrt[_m] && !dr->no_color) ? off_rt_find(dr->rt_mrt[_m]) : -1;
                  /* The draw's own depth surface, or the shared buffer for a pass
                   * without one (and for display targets, as before). */
 -                const int wantz = (dr->zeta_off && (want >= 0 || dr->no_color))
-+                const int wantz = (dr->zeta_off && (want >= 0 || dr->no_color || dr->zcull_region >= 0))
++                const int wantz = (dr->zeta_off && (want >= 0 || dr->no_color || dr->zcull_region >= 0 || dr->compressed_tile >= 0))
                                  ? off_ds_find(dr->zeta_off) : -1;
                  if (want != cur_rt || wantm[0] != cur_m[0] ||
                      wantm[1] != cur_m[1] || wantm[2] != cur_m[2] ||
-@@ -5306,6 +5452,7 @@
+@@ -5369,6 +5568,7 @@
                                                                 dr->no_color ? NULL : rh, FALSE, &cur_dsv);
                      s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
                      s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &sc);
@@ -8710,7 +8954,7 @@
                      if (wantz >= 0) {
                          /* A depth surface keeps its contents across passes; the
                           * guest clears it when it wants it cleared. */
-@@ -5319,6 +5466,7 @@
+@@ -5382,6 +5582,7 @@
                          s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, dsv_handle,
                              D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
                      }
@@ -8718,7 +8962,7 @@
                      cur_z = wantz; cur_nc = dr->no_color; force_rebind = 0;
                      /* RT_CLEARDBG=2: magenta-clear the surface the DRAWS bind,
                       * at the moment they bind it. The guest's own clears may go
-@@ -5366,6 +5514,7 @@
+@@ -5429,6 +5630,7 @@
                      for (int _m = 0; _m < 3; _m++) cur_m[_m] = wantm[_m];
                  }
                  if (dr->is_clear) {
@@ -8726,7 +8970,7 @@
                      D3D12_CPU_DESCRIPTOR_HANDLE rh =
                          (cur_rt >= 0) ? off_rt_rtv(cur_rt) : rtv_handle;
                      /* RT_CLEARDBG=1: clear offscreen targets to magenta rather
-@@ -5383,22 +5532,33 @@
+@@ -5446,22 +5648,33 @@
                              (((dr->clear_mask & 0x1u) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
                               ((dr->clear_mask & 0x2u) ? D3D12_CLEAR_FLAG_STENCIL : 0));
                          s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, cur_dsv,
@@ -8764,10 +9008,10 @@
                          }
                      continue;
                  }
-@@ -5414,9 +5574,21 @@
-                                                 dr->fp_ctrl, dr->cmask, dr->cull,
-                                                 dr_cube_mask(dr),
+@@ -5479,9 +5692,22 @@
                                                  unnorm_mask, unnorm_dim, dr->zs_key) : NULL;
+                 if (dpso) s_d3d12_stats.vp_guest_fp++;
+                 else s_d3d12_stats.vp_fallback_ps++;   /* no guest FP, or its PSO failed */
 +#ifdef PS3_NATIVE_STRICT
 +                if (!s_d3d.vp_ready || !dr->fp_addr || !dpso) report_failure("draw lacks compiled original shaders");
 +#endif
@@ -8775,18 +9019,19 @@
                                                           dpso ? dpso : vpso);
                  s_d3d.cmd_list->lpVtbl->OMSetStencilRef(s_d3d.cmd_list, dr->stencil_ref & 0xFFu);
 +#ifdef PS3_NATIVE_STRICT
-+                if (dr->zcull_region >= 0 && cur_z >= 0) {
++                if ((dr->zcull_region >= 0 || dr->compressed_tile >= 0) && cur_z >= 0) {
 +                    const OffDS* z = &s_d3d.off_ds[cur_z];
 +                    for (u32 plane = 0; plane < 2; ++plane)
 +                        if ((dr->zs_key & (plane ? 1u << 5 : 1u)) &&
 +                            (dr->rt_w > z->valid_w[plane] || dr->rt_h > z->valid_h[plane]))
-+                            report_failure("bound ZCULL surface needs guest depth/stencil initialization");
++                            report_failure(dr->compressed_tile >= 0 ? "compressed surface needs guest depth/stencil initialization" :
++                                "bound ZCULL surface needs guest depth/stencil initialization");
 +                }
 +#endif
                  if (cur_z >= 0 && (dr->zs_key & (2u | (1u << 5)))) s_d3d.off_ds[cur_z].gen++;
                  /* Per-draw viewport: the guest rect when sane, else the
                   * full target. Scissor tracks the same rect. */
-@@ -5511,6 +5683,8 @@
+@@ -5576,6 +5802,8 @@
                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
                            s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
                    } }
@@ -8795,7 +9040,7 @@
                  if (dr->indexed) {
                      if (!ib_bound) {
                          D3D12_INDEX_BUFFER_VIEW ibv;
-@@ -5526,6 +5700,9 @@
+@@ -5591,6 +5819,9 @@
                  } else
                  s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list,
                      dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
@@ -8805,7 +9050,7 @@
                  /* VP_SUBMIT=<N>: prove the VP pass actually reaches the GPU.
                   * "records exist" and "draws were submitted" are different
                   * claims, and every blank-output investigation conflates them. */
-@@ -5733,6 +5910,7 @@
+@@ -5798,6 +6029,7 @@
          }
        } }
  
@@ -8813,7 +9058,7 @@
      /* CELLMARK_DUMP_MINDRAWS=<N>: only consider frames carrying at least N draw
       * records. Most render_frame calls come from the guest flip with a batch the
       * clear boundary already drained, so they present an empty backbuffer -- and
-@@ -5744,13 +5922,29 @@
+@@ -5809,13 +6041,29 @@
        /* draw_count is already reset by here; s_dbg_last_draws holds the
         * count this frame actually rendered. */
        if (mind > 0 && s_dbg_last_draws < (u32)mind) goto skip_dump_consider; }
@@ -8849,7 +9094,7 @@
      { static int mind2 = -1;
        if (mind2 < 0) { const char* e = getenv("CELLMARK_DUMP_MINDRAWS");
                         mind2 = e ? atoi(e) : 0; }
-@@ -5799,9 +5993,41 @@
+@@ -5864,9 +6112,41 @@
      }
  
      /* Close and execute */
@@ -8892,7 +9137,7 @@
  
      /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
       * frame. The legacy (is_vp=0) DrawInstanced path silently produced ZERO
-@@ -5956,11 +6182,17 @@
+@@ -6021,11 +6301,17 @@
      /* Present, on the vblank unless D3D12_VSYNC=0: that one is for measuring a
       * title past the display's rate. Skipped for an offscreen-only batch. */
      if (s_present_this_frame) {
@@ -8912,7 +9157,7 @@
      }
      rdoc_frame_end();
  
-@@ -5973,7 +6205,7 @@
+@@ -6038,7 +6324,7 @@
      {
          static ULONGLONG s_tt0 = 0;
          static u64 s_tframes = 0;
@@ -8921,7 +9166,7 @@
          ULONGLONG tnow = GetTickCount64();
          if (s_tt0 == 0) s_tt0 = tnow;
          if (tnow - s_tt0 >= 1000 && s_d3d.hwnd) {
-@@ -5983,7 +6215,10 @@
+@@ -6048,7 +6334,10 @@
                       g_rsx_title_base,
                       s_tframes * 1000.0 / (double)(tnow - s_tt0),
                       s_dbg_last_draws, s_d3d.width, s_d3d.height);
@@ -8933,7 +9178,7 @@
              s_tframes = 0;
              s_tt0 = tnow;
          }
-@@ -6049,7 +6284,7 @@
+@@ -6114,7 +6403,7 @@
       * it would strobe the bare backbuffer clear. Keep accumulating -- the
       * composite draw that targets the display presents the whole chain, in
       * order, in one command list. Empty batches still present (boot/idle). */
@@ -8942,7 +9187,7 @@
      for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
          if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
              flip_has_display = 1;
-@@ -6072,6 +6307,7 @@
+@@ -6153,6 +6442,7 @@
  static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
  {
      (void)ud;
@@ -8950,7 +9195,7 @@
  
      /* Convert RSX ARGB u32 to float[4] RGBA */
      float cc[4];
-@@ -6089,6 +6325,28 @@
+@@ -6170,6 +6460,28 @@
  
      u32 rt_w = 0, rt_h = 0, mrt[3] = {0, 0, 0};
      u32 rt = current_rt_off(&rt_w, &rt_h, mrt);
@@ -8979,7 +9224,7 @@
  
      /* An OFFSCREEN clear is just an ordered op in the current frame's pass
       * chain (demosaic clears each effect pass's surface) -- record it, don't
-@@ -7193,6 +7451,9 @@
+@@ -7274,6 +7586,9 @@
  
  static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -8989,7 +9234,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7457,6 +7718,9 @@
+@@ -7541,6 +7856,9 @@
  
  static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -8999,7 +9244,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7850,6 +8114,87 @@
+@@ -7936,6 +8254,114 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend s_d3d12_backend = {0};
@@ -9020,6 +9265,33 @@
 +        (region->bound && (!region->offset || region->zFormat != 2 || region->aaFormat || region->zcullFormat != 1))) return 0;
 +    if (!d3d12_submit(user)) return 0;
 +    if (region->bound && off_ds_get(region->offset, region->width, region->height) < 0) return 0;
++    int unused_alias = 0;
++    for (u32 i = 0; region->bound && i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
++        const CellGcmZcullInfo* other = rsx_zcull_get(i);
++        if (i == index || !other->bound || (u64)region->cullStart >= (u64)other->cullStart + (u64)other->width * other->height ||
++            (u64)other->cullStart >= (u64)region->cullStart + (u64)region->width * region->height) continue;
++        const int a = off_ds_find(region->offset), b = off_ds_find(other->offset);
++        if (other->offset == region->offset || a < 0 || b < 0 || s_d3d.off_ds[a].gen || s_d3d.off_ds[b].gen) return 0;
++        unused_alias = 1;
++    }
++    // 4.93 LV1 215FD0 validates bounds and writes the region's seven registers;
++    // it does not reject overlapping cull storage or initialize depth contents.
++    return unused_alias ? 2 : 1;
++}
++static int d3d12_set_tile(void* user, u32 index, const CellGcmTileInfo* previous, const CellGcmTileInfo* next)
++{
++    if (!s_d3d.initialized || index >= CELL_GCM_MAX_TILE_COUNT || !previous || !next || !d3d12_submit(user)) return 0;
++    if (next->bound && (next->format != 9 || (next->tile & 1u))) return 0;
++    if (!memcmp(previous, next, offsetof(CellGcmTileInfo, bound) + sizeof next->bound)) return 1;
++    // No physical import/export is verified yet. Never reinterpret or discard
++    // existing depth contents, including an overlapping view with another pitch.
++    for (u32 i = 0; i < MAX_OFF_DS; ++i)
++        if (s_d3d.off_ds[i].res && s_d3d.off_ds[i].gen) return 0;
++    if (next->bound) for (u32 i = 0; i < MAX_OFF_RTS; ++i) {
++        const OffRT* r = &s_d3d.off_rt[i];
++        if (r->res && (u64)r->off < (u64)next->offset + next->size &&
++            (u64)next->offset < (u64)r->off + (((u64)r->w * 16 + 255) & ~255ull) * r->h) return 0;
++    }
 +    return 1;
 +}
 +static int d3d12_report(void* user, u32 method, u32 argument, u64* timestamp, u32* value)
@@ -9087,25 +9359,26 @@
  
  /* ---------------------------------------------------------------------------
   * Public API
-@@ -7858,6 +8203,7 @@
- int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
- {
+@@ -7947,6 +8373,7 @@
+      * as always. */
+     if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
      memset(&s_d3d, 0, sizeof(s_d3d));
 +    s_pending_display_content = 0;
      s_d3d.width = width;
      s_d3d.height = height;
      s_d3d.clear_color[0] = 0.0f;
-@@ -7903,6 +8249,9 @@
+@@ -7992,6 +8419,10 @@
      s_d3d12_backend.begin_frame       = d3d12_begin_frame;
      s_d3d12_backend.end_frame         = d3d12_end_frame;
      s_d3d12_backend.present           = d3d12_present;
 +    s_d3d12_backend.submit            = d3d12_submit;
 +    s_d3d12_backend.scanout           = d3d12_scanout;
 +    s_d3d12_backend.set_zcull         = d3d12_set_zcull;
++    s_d3d12_backend.set_tile          = d3d12_set_tile;
      s_d3d12_backend.clear             = d3d12_clear;
      s_d3d12_backend.set_render_target = d3d12_set_render_target;
      s_d3d12_backend.set_viewport      = d3d12_set_viewport;
-@@ -7913,6 +8262,7 @@
+@@ -8002,6 +8433,7 @@
      s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
      s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
      s_d3d12_backend.bind_texture      = d3d12_bind_texture;
@@ -9113,7 +9386,7 @@
  
      rsx_set_backend(&s_d3d12_backend);
  
-@@ -7930,6 +8280,9 @@
+@@ -8019,6 +8451,9 @@
      wait_for_gpu();
  
      /* Release D3D12 resources */
@@ -9123,7 +9396,7 @@
      if (s_d3d.vertex_buffer) {
          s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
          s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
-@@ -7963,6 +8316,14 @@
+@@ -8052,6 +8487,14 @@
  
  int rsx_d3d12_backend_pump_messages(void)
  {
@@ -9138,7 +9411,7 @@
      MSG msg;
      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
          if (msg.message == WM_QUIT) return -1;
-@@ -7997,7 +8358,7 @@
+@@ -8086,7 +8529,7 @@
       * empty present is a flip/drain race and wipes the screen for a frame
       * (wave: black flashes and layout flicker between frames). */
      static int s_seen_content = 0;
@@ -9200,7 +9473,7 @@
      print(f"Wrote {args.out} ({len(elf)} bytes, "
 --- a/libs/video/rsx_commands.c
 +++ b/libs/video/rsx_commands.c
-@@ -27,6 +27,89 @@
+@@ -45,6 +45,92 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend* s_backend = NULL;
@@ -9260,25 +9533,28 @@
 +        region->zcullDir > 1 || region->zcullFormat > 1 || region->sFunc > 7 ||
 +        region->sRef > 255 || region->sMask > 255 ||
 +        (u64)region->offset + area * (region->zFormat == 1 ? 2 : 4) > local_size)) return -17;
++    int unused_alias_required = 0;
 +    for (u32 i = 0; region->bound && i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
 +        const CellGcmZcullInfo* old = &s_zcull_regions[i];
 +        if (i == index || !old->bound) continue;
-+        if (old->offset == region->offset ||
-+            ((u64)region->cullStart < (u64)old->cullStart + (u64)old->width * old->height &&
-+             (u64)old->cullStart < (u64)region->cullStart + area)) {
++        if (old->offset == region->offset) {
 +#ifdef PS3_NATIVE_STRICT
 +            extern void ps3_native_stop(void);
-+            fprintf(stderr, "[native-blocked] overlapping ZCULL regions require validated alias invalidation\n");
++            fprintf(stderr, "[native-blocked] overlapping ZCULL depth identity requires verified region priority new=%u old=%u offset=0x%X\n", index, i, region->offset);
 +            fflush(stderr); ps3_native_stop();
 +#else
 +            return -17;
 +#endif
 +        }
++        if ((u64)region->cullStart < (u64)old->cullStart + (u64)old->width * old->height &&
++            (u64)old->cullStart < (u64)region->cullStart + area) unused_alias_required = 1;
 +    }
-+    if (!s_backend || !s_backend->set_zcull || !s_backend->set_zcull(s_backend->userdata, index, region)) {
++    const int applied = s_backend && s_backend->set_zcull ? s_backend->set_zcull(s_backend->userdata, index, region) : 0;
++    if (!applied || (unused_alias_required && applied != 2)) {
 +#ifdef PS3_NATIVE_STRICT
 +        extern void ps3_native_stop(void);
-+        fprintf(stderr, "[native-blocked] backend cannot apply ZCULL region %u\n", index);
++        fprintf(stderr, "[native-blocked] backend cannot apply ZCULL region %u alias=%d offset=0x%X start=0x%X width=%u height=%u\n",
++                index, unused_alias_required, region->offset, region->cullStart, region->width, region->height);
 +        fflush(stderr); ps3_native_stop();
 +#else
 +        if (s_backend) return -17;
@@ -9290,7 +9566,7 @@
  
  /* Last NV406E_SET_REFERENCE value seen in the FIFO. The title writes a
   * reference then spins on the GCM control register's `ref` field until the RSX
-@@ -51,6 +134,7 @@
+@@ -69,6 +155,7 @@
  void rsx_state_init(rsx_state* state)
  {
      memset(state, 0, sizeof(rsx_state));
@@ -9298,7 +9574,7 @@
      /* RSX reset value for the constant vertex attributes is (0,0,0,1); a zeroed
       * struct would leave w at 0. */
      for (int _i = 0; _i < RSX_MAX_VERTEX_ATTRIBS; _i++)
-@@ -439,6 +523,18 @@
+@@ -457,6 +544,18 @@
      { static int _rt=-1; if(_rt<0){ const char* e=getenv("RSX_TRACE");
          _rt = e ? (atoi(e) > 1 ? atoi(e) : 250) : 0; }
        if(_rt){ static int _m=0; if(PS3_LOG_FIRST(_m, _rt)) fprintf(stderr,"[rsxm] method=0x%04X data=0x%08X\n", method, data); } }
@@ -9317,7 +9593,7 @@
      /* Vertex-program constants and microcode are most of a frame's method
       * stream (God of War HD: about 140k constant vec4s and 70k microcode
       * headers a second), and their handlers sat behind every check below.
-@@ -523,6 +619,15 @@
+@@ -541,6 +640,15 @@
            s_sem_ctx = data;
        }
        if (method == 0x1D6C) { s_sem_off = data; return 0; }
@@ -9333,7 +9609,7 @@
        if ((method == 0x1D70 || method == 0x1D74) && s_sem_ctx == 0xFEED0001u) {
          extern void vm_write32(uint32_t a, uint32_t v);
          extern u32 gcm_io_offset_to_ea(u32 io);
-@@ -542,17 +647,19 @@
+@@ -564,17 +672,19 @@
           * 0x00010000 != 1 and spun forever (gcm/cube sample hang after init).
           * Apply the same swap the hardware does so the pre-swap cancels out. */
          u32 val = (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
@@ -9356,7 +9632,7 @@
          return 0;
        } }
      if ((method >= 0x200 && method <= 0x23C) ||
-@@ -653,7 +760,10 @@
+@@ -675,7 +785,10 @@
                if (!_first) fprintf(stderr, "[RSX] CLEAR_SURFACE new mask=0x%X color=0x%08X\n",
                                     data, state->color_clear_value); } }
          if (s_backend && s_backend->clear) {
@@ -9368,7 +9644,7 @@
              u8 stencil = state->zstencil_clear_value & 0xFF;
              s_backend->clear(s_backend->userdata, data,
                             state->color_clear_value, depth, stencil);
-@@ -913,7 +1023,7 @@
+@@ -935,7 +1048,7 @@
              }
          }
          ps3_ms("rsx:draw_arrays");
@@ -9377,7 +9653,7 @@
              s_backend->draw_arrays(s_backend->userdata, state->primitive_type, first, count);
          return 0;
      }
-@@ -939,7 +1049,7 @@
+@@ -961,7 +1074,7 @@
          u32 count = ((data >> 24) & 0xFF) + 1;
          { static int _d=0; if (PS3_LOG_FIRST(_d, 8)) fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n", state->primitive_type, first, count, state->index_array_offset, state->index_array_dma); }
          ps3_ms("rsx:draw_indexed");
@@ -9388,7 +9664,7 @@
          return 0;
 --- a/tools/spu_lifter.py
 +++ b/tools/spu_lifter.py
-@@ -541,6 +541,15 @@
+@@ -556,6 +556,15 @@
                        start: int, end: int) -> LiftedFunction:
          func = LiftedFunction(name=f"{self.prefix}spu_func_{start:08X}",
                                start_addr=start, end_addr=end)
@@ -9404,28 +9680,31 @@
  
          internal: set[int] = set()
          for insn in insns:
-@@ -946,9 +955,9 @@
+@@ -999,11 +1008,11 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
 -                return (f"{link} {{ int32_t _si = (int32_t)ctx->image_id; {rs}"
 +                return (f"{link} {{ SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
+                         f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                          f"ctx->host_depth++; {self.prefix}spu_func_{tgt:08X}(ctx); "
--                        f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; spu_img_restore(ctx, _si);{rr} }}")
-+                        f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
+                         f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; "
+-                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
++                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1012,10 +1021,10 @@
+@@ -1067,11 +1076,11 @@
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
 -                    f"int32_t _si = (int32_t)ctx->image_id; {rs}"
 +                    f"SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
+                     f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                      f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
                      f"spu_indirect_branch(ctx); spu_drain_call(ctx, {self._pc(addr + 4)}); "
--                    f"ctx->host_depth--; spu_img_restore(ctx, _si);{rr} }}")
-+                    f"ctx->host_depth--; spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
+-                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
++                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
@@ -9605,7 +9884,7 @@
          if (s_rumble[i].sent_ms && pad_now_ms() - s_rumble[i].sent_ms >= PAD_RUMBLE_RENEW_MS)
              pad_sdl_rumble_send(i);
  
-@@ -726,7 +774,15 @@
+@@ -739,7 +787,15 @@
               * cared. SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0 in the
               * environment still wins over this. */
              SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -9622,7 +9901,7 @@
          }
          s_sdl_inited = 1;
      }
-@@ -780,21 +836,31 @@
+@@ -793,21 +849,31 @@
  {
      static unsigned long long s_last_ms = 0;
      unsigned long long now = pad_now_ms();
@@ -9655,7 +9934,7 @@
      pad_unlock();
  }
  
-@@ -831,7 +897,11 @@
+@@ -844,7 +910,11 @@
      /* What is there at start is the baseline; only later changes are
       * flagged CELL_PAD_STATUS_ASSIGN_CHANGES. */
      for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
@@ -9668,7 +9947,7 @@
          s_port_changed[i] = 0;
      }
  
-@@ -869,6 +939,35 @@
+@@ -882,6 +952,35 @@
  
  s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
  {
@@ -9704,7 +9983,7 @@
      { static int _once = 0;
        if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
      if (!s_pad_initialized)
-@@ -1208,6 +1307,7 @@
+@@ -1228,6 +1327,7 @@
              vm_write16((unsigned long long)ea + 4 + (unsigned int)_i * 2, data->button[_i]);
      }
      return CELL_OK;
@@ -9712,7 +9991,7 @@
  }
  
  /* cellPadGetInfo (v1 API, NID 0x3AAAD464) — used by PSL1GHT's ioPadGetInfo.
-@@ -1268,6 +1368,7 @@
+@@ -1288,6 +1388,7 @@
  
      /* Poll to get latest connection state */
      pad_poll_backend();
@@ -9720,7 +9999,7 @@
  
      /* Build in a local host struct, then copy to guest memory big-endian. */
      CellPadInfo2 _in; CellPadInfo2* info = &_in;
-@@ -1275,18 +1376,24 @@
+@@ -1295,18 +1396,24 @@
      info->max_connect = s_max_connect;
  
      u32 connected = 0;
@@ -9751,7 +10030,7 @@
              info->device_type[i]       = CELL_PAD_DEV_TYPE_STANDARD;
              connected++;
          } else {
-@@ -1294,6 +1401,7 @@
+@@ -1314,6 +1421,7 @@
          }
      }
      info->now_connect = connected;
@@ -9759,7 +10038,7 @@
  
      /* copy to guest big-endian (CellPadInfo2 is all u32 fields) */
      {
-@@ -1368,13 +1476,17 @@
+@@ -1388,13 +1496,17 @@
      printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
             port_no, port_setting);
  
@@ -9784,7 +10063,7 @@
      return CELL_OK;
  }
  
-@@ -1468,6 +1580,51 @@
+@@ -1488,6 +1600,51 @@
  
  s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
  {
@@ -9836,7 +10115,7 @@
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
  
-@@ -1502,6 +1659,7 @@
+@@ -1522,6 +1679,7 @@
  #endif
  
      return CELL_OK;
@@ -10386,7 +10665,7 @@
 +}
 --- a/libs/system/cellSysutil.c
 +++ b/libs/system/cellSysutil.c
-@@ -374,6 +374,10 @@
+@@ -382,6 +382,10 @@
  static s32 sysutil_language(void)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -10397,7 +10676,7 @@
 +#endif
      static const struct { const char* code; s32 id; } k[] = {
          {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-@@ -409,4 +413,11 @@
+@@ -417,4 +421,11 @@
              if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
      }
 +#ifdef PS3_NATIVE_STRICT
@@ -10409,7 +10688,7 @@
 +#endif
      printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
      return lang;
-@@ -415,4 +426,13 @@
+@@ -423,4 +434,13 @@
  s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -10423,7 +10702,7 @@
 +#endif
      if (!value_ea)
          return CELL_SYSUTIL_ERROR_VALUE;
-@@ -424,6 +444,20 @@
+@@ -432,6 +452,20 @@
          break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
 +#ifdef PS3_NATIVE_STRICT
@@ -10444,7 +10723,7 @@
 +#endif
      case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -450,5 +484,12 @@
+@@ -458,5 +492,12 @@
      }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -10459,7 +10738,7 @@
  }
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
-@@ -164,6 +164,7 @@
+@@ -167,6 +167,7 @@
  s32 cellGameGetParamInt(s32 id, s32* value);
  
  s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);
@@ -10483,9 +10762,9 @@
 +extern void ps3_native_stop(void);
 +#endif
  
- /* ---------------------------------------------------------------------------
-  * Globals
-@@ -97,7 +104,11 @@
+ #ifdef PS3_SYNC_TEST_HOOKS
+ extern int ps3_sync_test_hook(const char* point, uint32_t id);
+@@ -132,7 +139,11 @@
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
  #endif
@@ -10497,7 +10776,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -110,6 +121,16 @@
+@@ -145,6 +156,16 @@
  {
      uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
@@ -10514,7 +10793,7 @@
  
      rw_table_lock();
      int slot = -1;
-@@ -144,7 +165,15 @@
+@@ -179,7 +200,15 @@
      r->readers = 0;
      r->writer  = 0;
  #else
@@ -10530,9 +10809,9 @@
      r->writer_tid = 0;
      r->readers = 0;
  #endif
-@@ -171,6 +200,9 @@
+@@ -210,6 +239,9 @@
          rw_table_unlock();
-         return (int64_t)(int32_t)CELL_ESRCH;
+         return (int64_t)(int32_t)CELL_EBUSY;
      }
 +#ifdef PS3_NATIVE_STRICT
 +    if (r->readers || r->writer_tid) { rw_table_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
@@ -10540,7 +10819,7 @@
  
      /* lv2 refuses while any reader or the writer holds it (CELL_EBUSY). It used
       * to free the slot under the holders, whose later unlock then hit a
-@@ -193,8 +225,50 @@
+@@ -232,8 +264,50 @@
      return CELL_OK;
  }
  
@@ -10591,7 +10870,7 @@
      uint32_t rwlock_id  = LV2_ARG_U32(ctx, 0);
      uint64_t timeout    = LV2_ARG_U64(ctx, 1);   /* us, 0 = forever */
  
-@@ -218,6 +292,9 @@
+@@ -260,6 +334,9 @@
  
  int64_t sys_rwlock_tryrlock(ppu_context* ctx)
  {
@@ -10601,7 +10880,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -243,6 +320,9 @@
+@@ -289,6 +366,9 @@
  
  int64_t sys_rwlock_runlock(ppu_context* ctx)
  {
@@ -10611,7 +10890,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -281,6 +361,9 @@
+@@ -332,6 +412,9 @@
  
  int64_t sys_rwlock_wlock(ppu_context* ctx)
  {
@@ -10621,7 +10900,7 @@
      uint32_t rwlock_id  = LV2_ARG_U32(ctx, 0);
      uint64_t timeout    = LV2_ARG_U64(ctx, 1);   /* us, 0 = forever */
  
-@@ -318,6 +401,9 @@
+@@ -378,6 +461,9 @@
  
  int64_t sys_rwlock_trywlock(ppu_context* ctx)
  {
@@ -10631,7 +10910,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -348,6 +434,9 @@
+@@ -416,6 +502,9 @@
  
  int64_t sys_rwlock_wunlock(ppu_context* ctx)
  {
@@ -10810,7 +11089,7 @@
  int64_t sys_mutex_create(ppu_context* ctx);
 --- a/runtime/syscalls/sys_fs.c
 +++ b/runtime/syscalls/sys_fs.c
-@@ -330,6 +330,10 @@
+@@ -384,6 +384,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_open(ppu_context* ctx)
  {
@@ -10821,7 +11100,7 @@
      uint32_t path_addr  = LV2_ARG_PTR(ctx, 0);
      int32_t  flags      = LV2_ARG_S32(ctx, 1);
      uint32_t fd_out     = LV2_ARG_PTR(ctx, 2);
-@@ -527,6 +531,10 @@
+@@ -586,6 +590,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_read(ppu_context* ctx)
  {
@@ -10832,7 +11111,7 @@
      int32_t  fd         = LV2_ARG_S32(ctx, 0);
      uint32_t buf_addr   = LV2_ARG_PTR(ctx, 1);
      uint64_t size       = LV2_ARG_U64(ctx, 2);
-@@ -635,6 +643,10 @@
+@@ -698,6 +706,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_close(ppu_context* ctx)
  {
@@ -10843,7 +11122,7 @@
      int32_t fd = LV2_ARG_S32(ctx, 0);
  
      int slot = fd - 3;
-@@ -665,6 +677,10 @@
+@@ -728,6 +740,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_lseek(ppu_context* ctx)
  {
@@ -10854,7 +11133,7 @@
      int32_t  fd        = LV2_ARG_S32(ctx, 0);
      int64_t  offset    = LV2_ARG_S64(ctx, 1);
      int32_t  whence    = LV2_ARG_S32(ctx, 2);
-@@ -762,6 +778,10 @@
+@@ -820,6 +836,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_stat(ppu_context* ctx)
  {
@@ -10865,7 +11144,7 @@
      uint32_t path_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t stat_addr = LV2_ARG_PTR(ctx, 1);
  
-@@ -794,6 +814,10 @@
+@@ -852,6 +872,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_fstat(ppu_context* ctx)
  {
@@ -10878,7 +11157,7 @@
  
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -31,6 +31,16 @@
+@@ -32,6 +32,16 @@
                                              uint64_t data2,  uint64_t data3);
  extern uint32_t sys_event_find_queue_by_key(uint64_t key);
  extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
@@ -10895,7 +11174,7 @@
  
  /* ---------------------------------------------------------------------------
   * Backend selection
-@@ -161,6 +171,15 @@
+@@ -163,6 +173,15 @@
  /* Output mix buffer (stereo, one block worth) */
  static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
  
@@ -10911,7 +11190,7 @@
  /* ---------------------------------------------------------------------------
   * Host audio output backend
   * -----------------------------------------------------------------------*/
-@@ -207,9 +226,15 @@
+@@ -209,9 +228,15 @@
  static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
  {
      if (s_sdl_audio_dev) {
@@ -10930,7 +11209,7 @@
  }
  
  /* SDL queues without bound: keep about four blocks ahead of the device. */
-@@ -238,6 +263,8 @@
+@@ -240,6 +265,8 @@
  static IAudioRenderClient*  s_wasapi_render = NULL;
  static HANDLE               s_wasapi_event  = NULL;
  static UINT32               s_wasapi_buf_frames = 0;
@@ -10939,7 +11218,7 @@
  
  static int audio_backend_init(void)
  {
-@@ -248,6 +275,10 @@
+@@ -250,6 +277,10 @@
          printf("[cellAudio] CoInitializeEx failed: 0x%08lX\n", hr);
          return -1;
      }
@@ -10950,7 +11229,7 @@
  
      IMMDeviceEnumerator* enumerator = NULL;
      hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
-@@ -326,10 +357,12 @@
+@@ -328,10 +359,12 @@
          CloseHandle(s_wasapi_event);
          s_wasapi_event = NULL;
      } else {
@@ -10967,7 +11246,7 @@
  
      hr = s_wasapi_client->lpVtbl->GetService(
          s_wasapi_client, &IID_IAudioRenderClient, (void**)&s_wasapi_render);
-@@ -340,12 +373,20 @@
+@@ -342,12 +375,20 @@
          return -1;
      }
  
@@ -10989,7 +11268,7 @@
      if (s_wasapi_client) {
          s_wasapi_client->lpVtbl->Stop(s_wasapi_client);
      }
-@@ -361,17 +402,29 @@
+@@ -363,17 +404,29 @@
          CloseHandle(s_wasapi_event);
          s_wasapi_event = NULL;
      }
@@ -11021,7 +11300,7 @@
          g_audio_dropped += num_samples - available;
          num_samples = available;
      }
-@@ -387,9 +440,13 @@
+@@ -389,9 +442,13 @@
          static int mute = -1;
          if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
          memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
@@ -11038,7 +11317,7 @@
  }
  
  /* Frames the device can take right now; -1 with no device open. */
-@@ -417,6 +474,52 @@
+@@ -419,6 +476,52 @@
  
  
  #endif /* AUDIO_BACKEND_WASAPI */
@@ -11091,7 +11370,7 @@
  
  /* ---------------------------------------------------------------------------
   * Mixing
-@@ -468,7 +571,7 @@
+@@ -470,7 +573,7 @@
          u32 nch    = (u32)port->param.nChannel;
          u32 nblock = (u32)port->param.nBlock;
          float level = port->param.level;
@@ -11100,7 +11379,7 @@
          if (level > 1.0f) level = 1.0f;
  
          /* Read one block at the current read_index */
-@@ -516,16 +619,14 @@
+@@ -518,16 +621,14 @@
                  left = right = ld_be_f32(&src[s]) * level;
              }
  
@@ -11124,7 +11403,7 @@
              }
  
              s_mix_buffer[s * 2 + 0] += left;
-@@ -535,7 +636,8 @@
+@@ -537,7 +638,8 @@
          /* Firmware clears a ring-buffer block after consuming it. Besides
           * preventing stale PCM from replaying when a producer stalls, the
           * cleared block is an observable consumption signal for producers. */
@@ -11134,7 +11413,7 @@
  
          /* Keep the monotonic counter for tags/timestamps, but publish the
           * ring slot to the guest. SurMixer multiplies this value by the block
-@@ -621,8 +723,11 @@
+@@ -623,8 +725,11 @@
       * With no device, pace on the performance counter instead. */
      LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
      unsigned long long blocks = 0;
@@ -11147,30 +11426,25 @@
          if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
  #if AUDIO_BACKEND_WASAPI
          /* Device queue under half a block: it is about to play silence (an
-@@ -684,7 +789,12 @@
-     printf("[cellAudio] Mixing thread started\n");
+@@ -700,13 +805,16 @@
+     audio_pace_init(&pacer, now_ns);
  
      unsigned long blocks = 0; float peak = 0.0f;
 -    while (s_mix_thread_running) {
 +    while (__atomic_load_n(&s_mix_thread_running, __ATOMIC_ACQUIRE)) {
-+        const int room = audio_backend_room();
-+#ifdef PS3_NATIVE_STRICT
-+        if (room < 0) audio_output_failed();
-+#endif
-+        if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
-         audio_mix_one_block();
-         audio_dump_mix();
-         audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
-@@ -697,7 +807,7 @@
-           } }
+         clock_gettime(CLOCK_MONOTONIC, &clock);
+         now_ns = (uint64_t)clock.tv_sec * ns_per_second + (uint64_t)clock.tv_nsec;
  
-         u32 queued = audio_backend_queued_samples();
--        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 4) {
-+        if (queued >= CELL_AUDIO_BLOCK_SAMPLES * 4) {
-             usleep(5000);
-         } else {
-             usleep(2000);
-@@ -711,18 +821,18 @@
+         /* room() answers -1 while no device is open; the queue only guards the
+          * drift of a device that is. */
+         const int has_device = audio_backend_room() >= 0;
++#ifdef PS3_NATIVE_STRICT
++        if (!has_device) audio_output_failed();
++#endif
+         const u32 queued_blocks = has_device
+             ? audio_backend_queued_samples() / CELL_AUDIO_BLOCK_SAMPLES : 0;
+ 
+@@ -748,18 +856,18 @@
  
  static int audio_start_mix_thread(void)
  {
@@ -11192,7 +11466,7 @@
          return -1;
      }
      s_mix_thread_live = 1;
-@@ -732,10 +842,18 @@
+@@ -769,10 +877,18 @@
  
  static void audio_stop_mix_thread(void)
  {
@@ -11212,7 +11486,7 @@
          CloseHandle(s_mix_thread);
          s_mix_thread = NULL;
      }
-@@ -764,6 +882,11 @@
+@@ -801,6 +917,11 @@
       * waiting on work we cannot yet complete; failing here lets a title take its
       * silent path and keep going. Diagnostic first, workaround second. */
      if (getenv("PS3_NO_AUDIO")) {
@@ -11224,7 +11498,7 @@
          printf("[cellAudio] PS3_NO_AUDIO -- reporting audio unavailable\n");
          return (s32)CELL_AUDIO_ERROR_NOT_INIT;
      }
-@@ -777,6 +900,10 @@
+@@ -814,6 +935,10 @@
      mutex_init(&s_audio_mutex);
  
      if (audio_backend_init() < 0) {
@@ -11235,7 +11509,7 @@
          printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
          /* Don't fail -- games should still run without audio */
      }
-@@ -792,10 +919,15 @@
+@@ -829,10 +954,15 @@
        s_audio_start_us = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL; }
  #endif
      if (audio_start_mix_thread() < 0) {
@@ -11251,7 +11525,7 @@
      return CELL_OK;
  }
  
-@@ -867,6 +999,9 @@
+@@ -904,6 +1034,9 @@
      memset(&port->param, 0, sizeof(port->param));
      port->param.nChannel = nch;
      port->param.nBlock   = nblk;
@@ -11261,7 +11535,7 @@
      port->read_index  = 0;
      port->write_index = 0;
  
-@@ -890,7 +1025,7 @@
+@@ -927,7 +1060,7 @@
      }
  
      port->buffer = (float*)(vm_base + guest_buf);     /* host view of guest buffer */
@@ -11270,7 +11544,7 @@
      vm_write64(guest_ridx, 0);                        /* read index counter (u64, see below) */
  
      port->port_addr     = guest_buf;
-@@ -902,6 +1037,22 @@
+@@ -939,6 +1072,22 @@
      return CELL_OK;
  }
  
@@ -11293,7 +11567,7 @@
  s32 cellAudioPortClose(u32 portNum)
  {
      printf("[cellAudio] PortClose(port=%u)\n", portNum);
-@@ -910,7 +1061,7 @@
+@@ -947,7 +1096,7 @@
          return CELL_AUDIO_ERROR_NOT_INIT;
  
      if (portNum >= CELL_AUDIO_PORT_MAX)
@@ -11302,7 +11576,7 @@
  
      mutex_lock(&s_audio_mutex);
  
-@@ -938,13 +1089,19 @@
+@@ -975,13 +1124,19 @@
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
@@ -11327,7 +11601,7 @@
      s_ports[portNum].running = 1;
      mutex_unlock(&s_audio_mutex);
  
-@@ -958,13 +1115,18 @@
+@@ -995,13 +1150,18 @@
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
@@ -11433,7 +11707,7 @@
      return 0;
 --- a/libs/network/sceNpTrophy.c
 +++ b/libs/network/sceNpTrophy.c
-@@ -71,6 +71,20 @@
+@@ -74,6 +74,20 @@
  /* ID zero is the firmware invalid sentinel; retain all four usable slots. */
  static TrophyContext s_contexts[SCE_NP_TROPHY_MAX_CONTEXTS + 1];
  static TrophyHandle  s_handles[SCE_NP_TROPHY_MAX_HANDLES + 1];
@@ -11454,7 +11728,7 @@
  
  /* ---------------------------------------------------------------------------
   * Persistent storage helpers
-@@ -195,6 +209,15 @@
+@@ -212,6 +226,15 @@
  
  s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
  {
@@ -11470,7 +11744,7 @@
      (void)poolPtr; (void)poolSize; (void)containerId; (void)options;
  
      printf("[sceNpTrophy] Init()\n");
-@@ -210,6 +233,18 @@
+@@ -227,6 +250,18 @@
  
  s32 sceNpTrophyTerm(void)
  {
@@ -11505,7 +11779,7 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
 --- a/runtime/memory/vm.h
 +++ b/runtime/memory/vm.h
-@@ -67,6 +67,11 @@
+@@ -68,6 +68,11 @@
  #define VM_AUDIO_BASE       0x58000000u
  #define VM_AUDIO_PORT_SIZE  0x00200000u
  #define VM_AUDIO_SIZE       0x01000000u
@@ -11804,11 +12078,11 @@
 +        return cellGcm_syscall_zcull((u32)ctx->gpr[5], ctx->gpr[6], ctx->gpr[7], ctx->gpr[8]);
 +    }
 +    if (ctx->gpr[4] == 0x300) {
-+        extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, int);
++        extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
 +        const u64 tile = ctx->gpr[6], format = ctx->gpr[7];
 +        const u32 descriptor = (u32)(tile >> 32), limit = (u32)tile;
 +        if (ctx->gpr[5] >= CELL_GCM_MAX_TILE_COUNT || ctx->gpr[8]) return -17;
-+        if (!(descriptor & 3)) return cellGcm_syscall_tile((u32)ctx->gpr[5], 0, 0, 0, 0, 0, 0, 0);
++        if (!(descriptor & 3)) return cellGcm_syscall_tile((u32)ctx->gpr[5], 0, 0, 0, 0, 0, 0, 0, 0);
 +        const u32 location = (descriptor & 3) - 1, offset = descriptor & 0x7FFF0000u;
 +        const u32 end = (limit & 0x7FFF0000u) + 0x10000u;
 +        const u32 pitch = (u32)(format >> 32), comp = ((u32)format >> 26) & 15;
@@ -11817,12 +12091,12 @@
 +            descriptor != (offset | (bank << 4) | (location + 1) | (location << 31)) ||
 +            limit != ((end - 0x10000) | (location << 31)) ||
 +            (u32)format != (base | ((base + ((end - offset - 1) >> 16)) << 13) | (comp << 26) | (1u << 30))) return -17;
-+        if (comp) {
++        if (comp && comp != 9) {
 +            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated compression semantics index=%u location=%u offset=0x%X size=0x%X pitch=0x%X comp=%u base=%u bank=%u\n",
 +                    (u32)ctx->gpr[5], location, offset, end - offset, pitch, comp, base, bank);
 +            fflush(stderr); ps3_native_stop();
 +        }
-+        return cellGcm_syscall_tile((u32)ctx->gpr[5], location, offset, end - offset, pitch, base, bank, 1);
++        return cellGcm_syscall_tile((u32)ctx->gpr[5], location, offset, end - offset, pitch, comp, base, bank, 1);
 +    }
 +    if (ctx->gpr[4] == 0x101) {
 +        extern void cellGcm_syscall_set_sync_mode(u32, u32);
@@ -11943,13 +12217,16 @@
  int64_t sys_event_port_disconnect(ppu_context* ctx);
  int64_t sys_event_port_send(ppu_context* ctx);
  
-@@ -170,10 +172,13 @@
+@@ -170,6 +172,8 @@
  
  /* Resolve an event queue by its ipc_key; returns queue_id (1-based) or 0. */
  uint32_t sys_event_find_queue_by_key(uint64_t key);
 +/* Host bindings retain the queue identity, rather than a recycled slot index. */
 +uint64_t sys_event_queue_generation(uint32_t queue_id);
  
+ /* The periodic timer's send: pushes {source, data1, data2, *next_expire} and
+  * advances *next_expire by period_usec, unless the queue is gone (returns 0,
+@@ -181,6 +185,7 @@
  /* Create a queue without a guest context (for HLE libs that must hand the
   * game a queue id, e.g. cellAudioCreateNotifyEventQueue). 0 = table full. */
  uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
@@ -11959,19 +12236,17 @@
   * Used by cellSpursFinalize: after it, no job completion can ever arrive, and
 --- a/include/ps3emu/error_codes.h
 +++ b/include/ps3emu/error_codes.h
-@@ -143,7 +143,8 @@
- #define CELL_PAD_ERROR_INVALID_PARAMETER    (CELL_ERROR_BASE_PAD | 0x02)
+@@ -145,6 +145,7 @@
  #define CELL_PAD_ERROR_ALREADY_OPENED       (CELL_ERROR_BASE_PAD | 0x03)
  #define CELL_PAD_ERROR_NOT_OPENED           (CELL_ERROR_BASE_PAD | 0x04)
--#define CELL_PAD_ERROR_NO_DEVICE            (CELL_ERROR_BASE_PAD | 0x05)
-+#define CELL_PAD_ERROR_NO_DEVICE            (CELL_ERROR_BASE_PAD | 0x07)
+ #define CELL_PAD_ERROR_NO_DEVICE            (CELL_ERROR_BASE_PAD | 0x07)
 +#define CELL_PAD_ERROR_UNSUPPORTED_GAMEPAD  (CELL_ERROR_BASE_PAD | 0x08)
  
  /* audio errors */
  #define CELL_AUDIO_ERROR_ALREADY_INIT       (CELL_ERROR_BASE_AUDIO | 0x01)
 --- a/libs/input/cellPad.h
 +++ b/libs/input/cellPad.h
-@@ -164,6 +164,7 @@
+@@ -166,6 +166,7 @@
  /* Actuator (vibration) parameter */
  typedef struct CellPadActParam {
      u8 motor[CELL_PAD_ACTUATOR_MAX];
@@ -12018,7 +12293,7 @@
  
  /* Memory access helpers (provided by runtime) */
  #ifdef __cplusplus
-@@ -1115,6 +1145,34 @@
+@@ -1124,6 +1154,34 @@
          # Instructions in [start, end), located via a cached sorted index so
          # this is O(log N + span) rather than a full O(N) scan per call.
          range_insns = self._range_insns(instructions, start, end)
@@ -12053,7 +12328,7 @@
  
          # Collect branch targets within the function for labels
          internal_targets: set[int] = set()
-@@ -2084,7 +2142,8 @@
+@@ -2093,7 +2151,8 @@
          # stack). LR holds the target (set by the preceding mtlr); dispatch like
          # bctrl, then CONTINUE (link = call).
          if mn == "blrl":
@@ -12063,7 +12338,7 @@
  
          if mn == "b":
              target = ops[0]
-@@ -4178,7 +4237,31 @@
+@@ -4197,7 +4256,31 @@
                        f"extern int {g};", "#endif"]
          lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
          lines.append("    PPU_MM_SNAP")
@@ -12096,7 +12371,7 @@
              lines.append(f"    {bline}" if not bline.endswith(":") else bline)
  
          # If a function doesn't end with blr/b/bctr (a return or unconditional
-@@ -4213,6 +4296,13 @@
+@@ -4232,6 +4315,13 @@
                        f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
                  lines.append(f"        /* missing continuation 0x{func.fallthrough_to:08X}: halt */ return;")
  

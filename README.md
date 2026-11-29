@@ -135,8 +135,8 @@ runtime/HLE; Original GPU/Native GPU; original system/games; session supervisor/
 host adapters. Their current ownership and approval rules are in [AGENTS.md](AGENTS.md).
 
 The submodule base and `deps.lock.json` fix ps3recomp to
-**`de4f090328ea08bef6b2f15caec0b85e343a7ece`** (upstream HEAD inspected on
-2026-11-14). A hash-locked generic patch adds strict stops for missing direct/
+**`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`** (upstream HEAD inspected on
+2026-11-29, after v0.20.0). A hash-locked generic patch adds strict stops for missing direct/
 indirect PPU targets, unhandled LV2 and SPU interpretation, gates HLE dispatch
 to audited services, retains registered process-spawn callbacks, uses live
 memory accounting and correct UTC wall time on Windows. No runtime
@@ -289,10 +289,13 @@ the requested boot module sequence. The real EBOOT prints `Modules loaded` and
 with a completed semaphore fence. Shared LV2 contracts preserve opaque process
 parameters, authenticated privilege checks, config subscriptions and unclaimed
 input state. RSX mode `0x800` selects the original masked notification path.
-The latest real boot stops at tile 2, local offset `0x740000`, size `0x3A0000`,
-pitch `0x1400`, compression 9 (separate stencil): its compression
-semantics are not yet validated or implemented. The tile is rejected before
-binding, rather than silently disabling compression. No network/TLS exchange,
+The mode-9 depth tile (local offset `0x740000`, size `0x3A0000`, pitch `0x1400`)
+now retains its real D3D12 depth/stencil surface. CPU/SPU accesses that require
+unverified physical compression conversion stop explicitly, as do dirty ownership
+changes and overlapping ZCULL use without verified invalidation. Unused ZCULL
+aliases may be configured; pending FIFO commands are drained before context changes.
+The latest real boot stops at RSX context packet `0x108` (VBlank frequency),
+arguments `1,2,1,0`, whose semantics still require audit. No network/TLS exchange,
 decoded audio, menu, rendered game frame or gameplay has been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the
@@ -408,7 +411,7 @@ recursion and try-lock errors have synthetic regressions. Contended priority
 inheritance remains blocked. Condition mutex reacquisition uses the same waiter queue.
 Module availability and per-API execution approval are separate. Attribute and
 video layouts, live mapper quota/backing, real waits/callbacks and disc boot
-metadata have focused synthetic regressions; compressed tiles remain blocked.
+metadata have focused synthetic regressions; unsupported compressed-memory conversions remain blocked.
 PPU worker creation/exit/join, priority lookup and SPU resource limits also have
 regressions. Windows waits enforce their monotonic deadline after the host timer
 wakes. Resource initialization does not enable unprepared SPU execution.

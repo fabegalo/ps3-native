@@ -10,6 +10,7 @@ add_custom_command(OUTPUT "${nids}" COMMAND "${Python3_EXECUTABLE}" "${PS3RECOMP
     --out "${nids}" --all DEPENDS ${hle_sources} "${PS3RECOMP_DIR}/tools/gen_hle_nids.py")
 add_executable(ps3-native-module ${lifted} "${nids}" src/native_guard.cpp src/module_hooks.cpp src/native_lle.cpp
     "${PS3RECOMP_DIR}/templates/project/main.cpp"
+    "${PS3RECOMP_DIR}/templates/project/port_extension.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp" "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp" "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp")
 target_include_directories(ps3-native-module PRIVATE "${PS3_NATIVE_RECOMP_DIR}"

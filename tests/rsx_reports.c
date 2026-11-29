@@ -178,6 +178,58 @@ int main(int argc, char** argv)
     rsx_test_vp_mov_out(expected_vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 1, 1);
     rsx_test_fp_mov_r0_col0(expected_fp, RSX_TEST_FP_SWZ_IDENT);
     if (memcmp(scene_vp, expected_vp, 32) || memcmp(vm_base + 0xC0030000u, expected_fp, 16)) return 82;
+    if (argc == 2 && !strncmp(argv[1], "zcull_alias_", 12)) {
+        CellGcmZcullInfo first_region = {0x100000,64,64,0,2,0,0,1,5,128,255,1};
+        CellGcmZcullInfo second_region = first_region; second_region.offset = 0x110000;
+        if (rsx_zcull_set(0, &first_region, 0x200000) || rsx_zcull_set(1, &second_region, 0x200000) ||
+            !rsx_zcull_get(0)->bound || !rsx_zcull_get(1)->bound) return 98;
+        if (strcmp(argv[1], "zcull_alias_use")) {
+            second_region.bound = 0;
+            if (rsx_zcull_set(1, &second_region, 0x200000)) return 99;
+        }
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00); method(NV4097_CLEAR_SURFACE, 3);
+        u64 stamp; u32 samples;
+        if (!d3d12_report(NULL, 0x17CC, 1, NULL, NULL)) return 100;
+        draw(); if (!report(&stamp, &samples) || samples != 4096) return 101;
+        if (!strcmp(argv[1], "zcull_alias_dirty")) {
+            second_region.bound = 1; rsx_zcull_set(1, &second_region, 0x200000); return 102;
+        }
+        puts("Verified unused ZCULL alias registration and removal before first use, without changing depth contents");
+        rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "compressed_", 11)) {
+        extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
+        local_word(0x100000, 0x12345678);
+        if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1) ||
+            cellGcmGetTileInfo(2)->format != 9 || !cellGcmGetTileInfo(2)->bound ||
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1) ||
+            cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0) || guest_word(0xC0100000) != 0x12345678 ||
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1)) return 90;
+        if (!strcmp(argv[1], "compressed_cpu_read")) return *(volatile u32*)(vm_base + 0xC0100000);
+        if (!strcmp(argv[1], "compressed_cpu_write")) { *(volatile u32*)(vm_base + 0xC0100000) = 1; return 91; }
+        if (!strcmp(argv[1], "compressed_copy")) { memcpy(vm_base + 0x10000000, vm_base + 0xC0100000, 64); return 91; }
+        if (!strcmp(argv[1], "compressed_alias")) { cellGcm_syscall_tile(3, 0, 0x100000, 0x10000, 512, 0, 16, 0, 1); return 91; }
+        if (strcmp(argv[1], "compressed_pitch")) method(NV4097_SET_SURFACE_PITCH_Z, 512);
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF5A);
+        if (strcmp(argv[1], "compressed_uninitialized")) method(NV4097_CLEAR_SURFACE, 3);
+        u64 stamp = 0; u32 samples = 0;
+        if (!d3d12_report(NULL, 0x17CC, 1, NULL, NULL)) return 92;
+        draw(); if (!report(&stamp, &samples) || samples != 4096) return 93;
+        if (!strcmp(argv[1], "compressed_dirty_unbind")) { cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0); return 91; }
+        if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 94;
+        draw(); if (!report(&stamp, &samples) || samples) return 95;
+        method(NV4097_SET_DEPTH_TEST_ENABLE, 0);
+        method(NV4097_SET_STENCIL_TEST_ENABLE, 1);
+        method(NV4097_SET_STENCIL_FUNC, 0x202); method(NV4097_SET_STENCIL_FUNC_MASK, 255);
+        method(NV4097_SET_STENCIL_MASK, 0);
+        for (u32 ref = 0x5A; ref <= 0x5B; ++ref) {
+            method(NV4097_SET_STENCIL_FUNC_REF, ref);
+            if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 96;
+            draw(); if (!report(&stamp, &samples) || samples != (ref == 0x5A ? 4096 : 0)) return 97;
+        }
+        puts("Verified mode-9 tile metadata, unmodified unused unbind, real GPU visible/hidden geometry and retained depth; physical memory remains guarded");
+        rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "probe")) {
         puts("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"d3d12\",\"width\":64,\"height\":64,\"samples\":1}");
         const int passed = zcull_probe_cases(probe_emit, probe_read, probe_bind, 0);

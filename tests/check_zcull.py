@@ -1,7 +1,16 @@
 import subprocess
 import sys
 
-for mode, reason in (('zcull_uninitialized', b'needs guest depth/stencil initialization'),
+for mode, reason in (('zcull_alias_use', b'overlapping ZCULL use needs verified invalidation'),
+                     ('zcull_alias_dirty', b'backend cannot apply ZCULL region'),
+                     ('compressed_cpu_read', b'compressed RSX memory access'),
+                     ('compressed_cpu_write', b'compressed RSX memory access'),
+                     ('compressed_copy', b'compressed RSX memory access'),
+                     ('compressed_alias', b'compressed tile alias'),
+                     ('compressed_pitch', b'compressed depth format'),
+                     ('compressed_uninitialized', b'needs guest depth/stencil initialization'),
+                     ('compressed_dirty_unbind', b'compressed RSX tiles need validated ownership transition'),
+                     ('zcull_uninitialized', b'needs guest depth/stencil initialization'),
                      ('zcull_format', b'does not cover the depth surface format or extent'),
                      ('report_unmapped', b'RSX report unsupported or invalid'),
                      ('report_misaligned', b'RSX report unsupported or invalid'),

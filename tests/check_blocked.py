@@ -4,6 +4,16 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode in ('gpu_protected_read', 'gpu_protected_write'):
+    result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or b'compressed RSX memory access' not in result.stderr:
+        raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
+
+for mode in ('mfc_protected_get', 'mfc_protected_put'):
+    result = subprocess.run([sys.argv[2], mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or b'compressed RSX memory access' not in result.stderr:
+        raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
+
 result = subprocess.run([sys.argv[1], 'input_query_unverified'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'input manager query requires audit' not in result.stderr:
     raise AssertionError(('unsupported input query', result.returncode, result.stderr[-2000:]))

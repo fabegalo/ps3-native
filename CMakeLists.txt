@@ -26,6 +26,7 @@ target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native
 target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native_system_manager.cpp")
 target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native_config.cpp")
 target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native_input.cpp")
+target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native_gpu_memory.cpp")
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(ps3recomp_runtime PRIVATE /clang:-ffp-contract=off)
 endif()

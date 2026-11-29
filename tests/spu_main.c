@@ -32,6 +32,18 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (vm_init() != 0) return 1;
+    if (argc > 1 && (!strcmp(argv[1], "mfc_protected_get") || !strcmp(argv[1], "mfc_protected_put"))) {
+        extern int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
+        if (vm_commit(0xC0100000, 0x10000) || !ps3_native_gpu_protect(2, 0xC0100000, 0x10000)) return 1;
+        spu_context_init(&ctx, 0);
+        spu_wrch(&ctx, MFC_LSA, spu_splat_u32(0x8000));
+        spu_wrch(&ctx, MFC_EAH, spu_splat_u32(0));
+        spu_wrch(&ctx, MFC_EAL, spu_splat_u32(0xC0100000));
+        spu_wrch(&ctx, MFC_Size, spu_splat_u32(16));
+        spu_wrch(&ctx, MFC_TagID, spu_splat_u32(1));
+        spu_wrch(&ctx, MFC_Cmd, spu_splat_u32(!strcmp(argv[1], "mfc_protected_get") ? 64 : 32));
+        return 2;
+    }
     if (argc > 1 && !strncmp(argv[1], "variant", 7)) {
         spu_context_init(&ctx, 0); ctx.image_id = OWN_VARIANT_OWNER_ID;
         memcpy(ctx.ls + 0x100, own_variant_owner, sizeof own_variant_owner);

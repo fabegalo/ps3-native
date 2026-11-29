@@ -3,6 +3,7 @@
 #include "ps3emu/error_codes.h"
 #include "native_storage.h"
 #include "native_system_manager.h"
+extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 #include "vm.h"
 #include "spu_interp.h"
 #include "spu_workload.h"
@@ -221,6 +222,22 @@ static void call(ppu_context& ctx, const char* name, uint64_t a0) {
     ps3_hle_call(ps3_compute_nid(name), &ctx);
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && !strncmp(argv[1], "gpu_protected_", 14)) {
+        if (vm_init() || vm_commit(0xC0100000, 0x10000)) return 1;
+        *(volatile uint32_t*)(vm_base + 0xC0100000) = 0x12345678;
+        if (ps3_native_gpu_protect(15, 0xC0100000, 0x10000) ||
+            ps3_native_gpu_protect(2, 0xC0100001, 0x10000) ||
+            !ps3_native_gpu_protect(2, 0xC0100000, 0x10000)) return 2;
+        if (!strcmp(argv[1], "gpu_protected_read")) return *(volatile uint32_t*)(vm_base + 0xC0100000);
+        if (!strcmp(argv[1], "gpu_protected_write")) { *(volatile uint32_t*)(vm_base + 0xC0100000) = 1; return 3; }
+        if (strcmp(argv[1], "gpu_protected_lifetime")) return 4;
+        if (!ps3_native_gpu_protect(2, 0xC0100000, 0x10000) ||
+            ps3_native_gpu_protect(3, 0xC0100000, 0x10000) || !ps3_native_gpu_protect(2, 0, 0) ||
+            *(volatile uint32_t*)(vm_base + 0xC0100000) != 0x12345678) return 5;
+        *(volatile uint32_t*)(vm_base + 0xC0100000) = 0x87654321;
+        puts("Verified compressed VM guard bounds, overlap rejection, idempotence and unused release without changing memory");
+        vm_shutdown(); return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "input_query_unverified")) {
         lv2_init_syscalls(); ppu_context c{};
         c.gpr[11] = 514; c.gpr[3] = 13; c.gpr[4] = UINT64_MAX; c.gpr[5] = 1;
@@ -1132,9 +1149,19 @@ int main(int argc, char** argv) {
                 attribute(id, 0x10A, 0, 0x100000000ull, 0) != (u32)-17 || vm_read32(flip_status) != 0x80000123) return 19;
             rsx_backend fifo_backend{}; fifo_backend.submit = synthetic_submit;
             rsx_set_backend(&fifo_backend);
+            vm_write32(mapped, 0); vm_write32(mapped + 4, 0);
+            if (attribute(id, 1, 0, 8) || attribute(id, 1, 0, 0) ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x40) || vm_read32(VM_RSX_CONTEXT_BASE + 0x44)) return 48;
+            synthetic_submits = 0;
             if (attribute(id, 1, 4, 8) || vm_read32(VM_RSX_CONTEXT_BASE + 0x40) != 8 ||
                 vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 4 || synthetic_submits != 1 || synthetic_report_early) return 18;
-            if (!strcmp(argv[1], "rsx_context_fifo_pending")) { attribute(id, 1, 0, 0); return 2; }
+            if (!strcmp(argv[1], "rsx_context_fifo_pending")) {
+                if (attribute(id, 1, 0, 0)) return 49;
+                const u32 acquire[] = {0x40060, 0x66606660, 0x40064, 0x90, 0x40068, 0x12345678};
+                for (u32 i = 0; i < 6; ++i) vm_write32(mapped + i * 4, acquire[i]);
+                if (attribute(id, 1, 0, 24)) return 50;
+                attribute(id, 1, 0, 0); return 2;
+            }
             rsx_set_backend(nullptr);
             vm_shutdown(); std::puts("Verified RSX context backing, ABI, real interrupt delivery and shared control"); return 0;
         }

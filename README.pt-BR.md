@@ -136,7 +136,8 @@ Original GPU/Native GPU; sistema/jogos originais; supervisor/adaptadores.
 Responsabilidades atuais e validação de novas decisões estão em [AGENTS.md](AGENTS.md).
 
 O submódulo preservado e `deps.lock.json` fixam o ps3recomp em
-**`de4f090328ea08bef6b2f15caec0b85e343a7ece`**, HEAD consultado em 14/11/2026.
+**`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`**, HEAD consultado em 29/11/2026,
+posterior à versão v0.20.0.
 Um patch genérico com hashes fixos bloqueia destinos PPU diretos/indiretos
 ausentes, LV2 sem implementação e interpretação SPU; restringe HLE a serviços
 auditados e preserva callbacks registrados de saída/spawn; usa contabilidade
@@ -299,10 +300,14 @@ com conclusão de fence de semáforo. Os contratos compartilhados do LV2 preserv
 parâmetros opacos do processo, verificações de privilégios autenticados,
 assinaturas de configuração e o estado de entrada sem proprietário. O modo RSX
 `0x800` seleciona o caminho original de notificações mascaradas. O boot real
-mais recente para no tile 2, VRAM `0x740000`, tamanho `0x3A0000`, pitch `0x1400`,
-compressão 9 (stencil separado): sua semântica de compressão
-ainda não foi validada nem implementada. O vínculo é recusado antes de alterar
-o tile, sem desativar a compressão silenciosamente. Rede/TLS em uso, áudio
+preserva agora a superfície D3D12 real de profundidade/stencil do tile modo 9
+(VRAM `0x740000`, tamanho `0x3A0000`, pitch `0x1400`). Acessos CPU/SPU que exigem
+conversão física de compressão ainda não verificada param explicitamente, assim
+como mudanças de propriedade com dados e uso de ZCULL sobreposto sem invalidação
+verificada. Aliases ZCULL sem uso podem ser configurados; mudanças de contexto
+consomem primeiro os comandos FIFO pendentes. O boot real mais recente para no
+pacote RSX `0x108` (frequência VBlank), argumentos `1,2,1,0`, ainda em auditoria.
+Rede/TLS em uso, áudio
 decodificado, menu, quadro renderizado do jogo e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
@@ -421,7 +426,7 @@ por timeout, recursão e erros de try-lock têm regressões sintéticas. Heranç
 em disputa continua bloqueada. Condições retomam seu mutex pela mesma fila de waiters.
 Disponibilidade de módulo e execução de cada API são verificadas separadamente.
 Layouts de atributos/vídeo, quota e backing do mapper, esperas/callbacks e
-metadados de boot em disco têm regressões sintéticas; tiles comprimidos param.
+metadados de boot em disco têm regressões sintéticas; conversões de memória comprimida sem suporte param.
 Criação/saída/join de threads PPU, consulta de prioridade e limites SPU também
 têm regressões. Esperas Windows conferem o prazo monotônico após o timer do host.
 Inicializar recursos não habilita execução SPU ainda não preparada.
