@@ -1,27 +1,41 @@
+#define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_lle.h"
 #include "vm.h"
+#include "guest_process.h"
+#include "ps3emu/error_codes.h"
 #include "ps3emu/nid.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <initializer_list>
 extern "C" {
 uint8_t* vm_base;
 uint32_t ppu_load_elf(const char*);
 void ps3_hle_call(uint32_t, ppu_context*);
 void ps3_hle_register(uint32_t, const char*, void*);
 int ppu_register_image_region(uint32_t, uint32_t);
+int ps3_native_guest_range_backed(uint32_t, uint32_t);
 void lv2_init_syscalls(void);
 int ppu_run(uint32_t, uint32_t);
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
 void ps3_indirect_call(ppu_context*);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+extern u32 g_ppu_main_stack_addr, g_ppu_main_stack_size;
 }
 static void extra_export(ppu_context* ctx) { ctx->gpr[3] += 1; }
 static void broken_start(ppu_context* ctx) { ++ctx->gpr[13]; ctx->gpr[3] = 0; }
 static void shared_start(ppu_context* ctx) { vm_write32(0x09000030, vm_read32(0x09000030) + 1); ctx->gpr[3] = 0; }
 static unsigned fs_bridge_calls = 0;
 static void fs_bridge(ppu_context* ctx) { ++fs_bridge_calls; ctx->gpr[11] = 802; lv2_syscall(ctx); }
+static void own_prx_exports(uint8_t* image, u32 base, const char* name, u32 nid, u32 opd) {
+    auto put=[&](u32 off,u32 value){ for(u32 i=0;i<4;++i) image[off+i]=(u8)(value>>(24-i*8)); };
+    image[0x300]=0x1C; image[0x303]=1; image[0x305]=1; image[0x307]=1;
+    put(0x310,base+0x340); put(0x314,base+0x360); put(0x318,base+0x364);
+    memcpy(image+0x340,name,strlen(name)+1); put(0x360,nid); put(0x364,opd);
+}
+static const char* prx_mode;
+static void prx_fixture_start(ppu_context* ctx) { shared_start(ctx); if (!strcmp(prx_mode, "prx_failure")) ctx->gpr[3] = 1; }
 static const char* crt_mode;
 static uint32_t crt_game_opd, crt_game_code, crt_game_toc;
 static void crt_aux_start(ppu_context* ctx) {
@@ -35,7 +49,9 @@ static void crt_program(ppu_context* ctx) {
     if (!strcmp(crt_mode, "crt_repeat")) { ctx->ctr = crt_game_code; ps3_indirect_call(ctx); }
     if (!strcmp(crt_mode, "crt_game_return")) return;
     puts("CRT fixture: entry OPD, argv, thread identity, replaced TLS, initialized PRX and real process exit verified");
-    ctx->gpr[11] = 22; ctx->gpr[3] = 17; lv2_syscall(ctx); std::abort();
+    ctx->gpr[11] = 22; ctx->gpr[3] = 17; ctx->gpr[4] = UINT64_MAX;
+    ctx->gpr[5] = !strcmp(crt_mode, "crt_exit_payload") ? 1 : 0;
+    lv2_syscall(ctx); std::abort();
 }
 static void crt_start(ppu_context* ctx) {
     if (ctx->gpr[11] != crt_game_opd || ctx->gpr[7] != ctx->thread_id ||
@@ -67,6 +83,111 @@ int main(int argc, char** argv) {
     if (argc < 2 || vm_init()) return 1;
     const u32 game_entry = ppu_load_elf(argv[1]);
     if (!game_entry) return 1;
+    if (argc == 3 && !strncmp(argv[2], "prx_", 4)) {
+        prx_mode = argv[2];
+        uint8_t image[4096]{};
+        auto put = [&](u32 off, u32 value) { for (u32 i = 0; i < 4; ++i) image[off+i] = (u8)(value >> (24-i*8)); };
+        put(0, 0x09000040); put(4, 0x09000800); put(8, 0x09000060); put(12, 0x09000800);
+        memcpy(image + 0x100, "/dev_flash/sys/external/own.sprx", sizeof("/dev_flash/sys/external/own.sprx"));
+        const NativeLleFunction functions[] = {{0x09000040, prx_fixture_start}, {0x09000060, extra_export}};
+        const NativeLleExport exports[] = {{0xD00DC001, 0x09000008}};
+        NativeLleModule module{"ownPrx", "ownLib", 0x09000000, sizeof image, image, functions, 2, exports, 1, 0x09000000};
+        own_prx_exports(image,0x09000000,"ownLib",0xD00DC001,0x09000008);
+        NativePrxIdentity identity{&module, "own.sprx", true,0x09000300,0x0900031C};
+        if (!ps3_native_prx_prepare(&identity) || ps3_native_prx_prepare(&identity)) return 60;
+        if (vm_commit(0x30000, 0x10000)) return 61;
+        g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
+        memcpy(vm_base + 0x30100, image + 0x100, sizeof("/dev_flash/sys/external/own.sprx"));
+        lv2_init_syscalls(); ppu_context c{}; c.thread_id = 42; c.gpr[1] = 0x3FF00;
+        auto call = [&](u32 sc, u64 a, u64 b=0, u64 d=0) { c.gpr[11]=sc; c.gpr[3]=a; c.gpr[4]=b; c.gpr[5]=d; lv2_syscall(&c); return (u32)c.gpr[3]; };
+        memcpy(vm_base+0x30600,"ownProcess",11);
+        vm_write64(0x30650,0x30); vm_write64(0x30658,1);
+        if (call(484,0x30600,0x30650)) return 84;
+        ps3_native_lle_start_all(&c);
+        if (ps3_native_guest_range_backed(0x09000000, sizeof image) || ps3_native_lle_start("ownLib", &c)) return 62;
+        if (!strcmp(prx_mode, "prx_early")) ps3_native_lle_dispatch(0xD00DC001, &c);
+        if (call(480, UINT64_MAX) != (u32)CELL_EFAULT) return 63;
+        if (!strcmp(prx_mode, "prx_path")) vm_write8(0x30118, 'X');
+        if (!strcmp(prx_mode, "prx_location")) vm_write8(0x30117, 'X');
+        if (!strcmp(prx_mode, "prx_flags")) call(480, 0x30100, 1);
+        const u32 id = call(480, 0x30100);
+        if (id != 0x23000000u) return 64;
+        if (!strcmp(prx_mode, "prx_repeat_load")) call(480, 0x30100);
+        vm_write64(0x31000, 0x28); vm_write64(0x31008, 1);
+        vm_write64(0x31010, 0xA5A5A5A5A5A5A5A5ull);
+        if (call(481, id, 0, 0x40000) != (u32)CELL_EFAULT || call(481, id) != (u32)CELL_EINVAL ||
+            call(481, 0, 0, 0x31000) != (u32)CELL_EINVAL || call(481, 0x7FFFFFFF, 0, 0x31000) != (u32)CELL_ESRCH ||
+            vm_read64(0x31010) != 0xA5A5A5A5A5A5A5A5ull) return 65;
+        if (!strcmp(prx_mode, "prx_descriptor")) vm_write32(0x09000000, 0x09000044);
+        if (!strcmp(prx_mode, "prx_export_table")) vm_write32(0x09000364,0x09000000);
+        if (call(481, id, 0, 0x31000) || vm_read64(0x31010) != 0x09000000 || vm_read64(0x31020) != UINT64_MAX || vm_read32(0x09000030)) return 66;
+        c.gpr[3]=9;
+        if (!ps3_native_lle_dispatch(0xD00DC001,&c) || c.gpr[3]!=10 || vm_read32(0x09000030)) return 85;
+        ps3_native_call_opd(&c, (u32)vm_read64(0x31010));
+        const u64 result = c.gpr[3];
+        if (vm_read32(0x09000030) != 1) return 67;
+        vm_write64(0x31008, 2); vm_write64(0x31018, result);
+        if (!strcmp(prx_mode, "prx_thread")) ++c.thread_id;
+        if (call(481, id, 0, 0x31000)) return 68;
+        c.gpr[3] = 7; c.gpr[2] = 0x11223344;
+        vm_write64((u32)c.gpr[1]+0x28, UINT64_MAX);
+        ps3_hle_call(0xD00DC001, &c);
+        if (c.gpr[3] != 8 || c.gpr[2] != 0x11223344 || vm_read64((u32)c.gpr[1]+0x28) != 0x11223344) return 69;
+        vm_write64(0x31008, 1); vm_write64(0x31010, UINT64_MAX);
+        if (call(481, id, 0, 0x31000) != 0x80011001u || vm_read64(0x31010) != UINT64_MAX) return 70;
+        const auto child = guest_process_create();
+        if (!child || !guest_process_bind(child) || !guest_process_map_private(0x30000, 0x10000)) return 71;
+        vm_write64(0x31000, 0x28); vm_write64(0x31008, 1);
+        c.gpr[3]=id; c.gpr[4]=0; c.gpr[5]=0x31000;
+        if (ps3_native_prx_start(&c) != (s32)CELL_ESRCH || ps3_native_lle_library("ownLib")) return 72;
+        if (!ps3_native_prx_prepare(&identity)) return 73;
+        memcpy(guest_process_base() + 0x30100, image + 0x100, sizeof("/dev_flash/sys/external/own.sprx"));
+        c.gpr[3]=0x30100; c.gpr[4]=c.gpr[5]=0;
+        const s64 child_id = ps3_native_prx_load(&c);
+        if (child_id != 0x23000100u || vm_read32(0x09000030)) return 74;
+        vm_write32(0x09000030, 0xB16B00B5);
+        if (!guest_process_bind(0) || !guest_process_destroy(child) || vm_read32(0x09000030) != 1) return 75;
+        uint8_t a_image[4096]{}, b_image[4096]{};
+        auto descriptor = [](uint8_t* bytes, u32 base) {
+            const u32 values[] = {base+0x20, base+0x8000};
+            for (u32 j=0;j<2;++j) for(u32 k=0;k<4;++k) bytes[j*4+k]=(u8)(values[j]>>(24-k*8));
+        };
+        descriptor(a_image,0x0A000000); descriptor(b_image,0x0B000000);
+        const NativeLleFunction a_fn[]={{0x0A000020,extra_export}}, b_fn[]={{0x0B000020,extra_export}};
+        const NativeLleExport a_ex[]={{0xD00DC002,0x0A000000}}, b_ex[]={{0xD00DC003,0x0B000000}};
+        NativeLleModule am{"ownA","ownA",0x0A000000,sizeof a_image,a_image,a_fn,1,a_ex,1};
+        NativeLleModule bm{"ownB","ownB",0x0B000000,sizeof b_image,b_image,b_fn,1,b_ex,1};
+        own_prx_exports(a_image,0x0A000000,"ownA",0xD00DC002,0x0A000000);
+        own_prx_exports(b_image,0x0B000000,"ownB",0xD00DC003,0x0B000000);
+        NativePrxIdentity ai{&am,"a.sprx",true,0x0A000300,0x0A00031C}, bi{&bm,"b.sprx",true,0x0B000300,0x0B00031C};
+        if (!ps3_native_prx_prepare(&ai) || !ps3_native_prx_prepare(&bi)) return 77;
+        memcpy(vm_base+0x30200,"/dev_flash/sys/external/a.sprx",sizeof("/dev_flash/sys/external/a.sprx"));
+        memcpy(vm_base+0x30300,"/dev_flash/sys/external/b.sprx",sizeof("/dev_flash/sys/external/b.sprx"));
+        vm_write64(0x30400,0x30200); vm_write64(0x30408,0x30300); vm_write64(0x30500,UINT64_MAX);
+        if (ps3_native_guest_range_backed(am.base,am.size) || ps3_native_guest_range_backed(bm.base,bm.size)) return 78;
+        c.gpr[6]=0; c.gpr[7]=0x30500;
+        if (!strcmp(prx_mode,"prx_batch_flags")) call(465,2,0x30400,1);
+        if (!strcmp(prx_mode,"prx_batch_unknown")) vm_write8(0x30318,'X');
+        const bool bad_output=!strcmp(prx_mode,"prx_batch_output");
+        if (bad_output) c.gpr[7]=UINT64_MAX;
+        const u32 loaded_result=call(465,2,0x30400);
+        if (!ps3_native_guest_range_backed(am.base,am.size) || !ps3_native_guest_range_backed(bm.base,bm.size)) return 79;
+        if (bad_output) {
+            if (loaded_result!=(u32)CELL_EFAULT || vm_read64(0x30500)!=UINT64_MAX) return 80;
+            puts("PRX batch: real mappings retained on the original late copy-out error"); return 0;
+        }
+        const u32 aid=vm_read32(0x30500),bid=vm_read32(0x30504);
+        if (loaded_result || !aid || !bid || aid==bid || aid==id || bid==id || aid==child_id || bid==child_id) return 81;
+        if (!strcmp(prx_mode,"prx_batch_early")) ps3_native_lle_dispatch(0xD00DC002,&c);
+        for (const u32 mid : {aid,bid}) {
+            vm_write64(0x31008,1);
+            if (call(481,mid,0,0x31000) || vm_read64(0x31010)!=UINT64_MAX || vm_read64(0x31020)!=UINT64_MAX) return 82;
+            vm_write64(0x31008,2); vm_write64(0x31018,0);
+            if (call(481,mid,0,0x31000)) return 83;
+        }
+        puts("PRX fixture: verified identity, deferred host start, real original entry, two-phase LV2 start, result gating, invalid/foreign IDs, import TOC slot and process isolation verified");
+        return 0;
+    }
     if (argc == 3 && !strncmp(argv[2], "crt", 3)) {
         crt_mode = argv[2]; crt_game_opd = game_entry;
         crt_game_code = vm_read32(game_entry); crt_game_toc = vm_read32(game_entry + 4);
@@ -247,6 +368,8 @@ int main(int argc, char** argv) {
     vm_write64(module->base + 0x180, 1);
     if (argc == 3 && !std::strcmp(argv[2], "changed_export")) vm_write32(module->exports[0].opd, module->base + 0x84);
     ppu_context ctx{};
+    if (vm_commit(0xD0000000, 0x100000)) return 76;
+    g_ppu_main_stack_addr = 0xD0000000; g_ppu_main_stack_size = 0x100000;
     ctx.thread_id = 17; ctx.gpr[1] = 0xD00FFE00; ctx.gpr[2] = 0x12345678;
     ctx.gpr[13] = 0x87654321; ctx.lr = 0x10000;
     vm_write64(ctx.gpr[1] + 0x70, 41);

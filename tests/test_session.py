@@ -14,14 +14,16 @@ def own_self():
     elf[:6] = b'\x7fELF\2\2'
     struct.pack_into('>Q', elf, 32, 64)
     struct.pack_into('>HH', elf, 54, 56, 1)
-    image = bytearray(304)
+    image = bytearray(336)
     image[:8] = b'SCE\0\0\0\0\2'; image[10:12] = b'\0\1'
     struct.pack_into('>Q', image, 16, len(image))
-    struct.pack_into('>QQ', image, 48, 128, 192)
-    struct.pack_into('>QQ', image, 88, 256, 48)
-    image[128:192] = elf[:64]; image[192:248] = elf[64:]
-    struct.pack_into('>IIQ', image, 256, 1, 48, 0)
-    image[272] = 0x40
+    struct.pack_into('>Q', image, 40, 112)
+    struct.pack_into('>QIIQQ', image, 112, 0x1122334455667788, 0, 4, 0, 0)
+    struct.pack_into('>QQ', image, 48, 160, 224)
+    struct.pack_into('>QQ', image, 88, 288, 48)
+    image[160:224] = elf[:64]; image[224:280] = elf[64:]
+    struct.pack_into('>IIQ', image, 288, 1, 48, 0)
+    image[304] = 0x40
     return bytes(elf), image
 
 
@@ -32,15 +34,15 @@ class SessionTests(unittest.TestCase):
             executable, image = own_self(); elf.write_bytes(executable); source.write_bytes(image)
             self.assertEqual(_self_control(source, elf), '40' + '00' * 31)
             for offset, data in ((16, struct.pack('>Q', 1024 * 1024 + 1)),
-                                 (88, struct.pack('>Q', 300)), (264, struct.pack('>Q', 1)),
-                                 (260, struct.pack('>I', 0)), (256, struct.pack('>I', 2)),
-                                 (128, b'X'), (192, b'X')):
+                                 (88, struct.pack('>Q', 300)), (296, struct.pack('>Q', 1)),
+                                 (292, struct.pack('>I', 0)), (288, struct.pack('>I', 2)),
+                                 (160, b'X'), (224, b'X'), (40, struct.pack('>Q', 144))):
                 bad = image.copy(); bad[offset:offset + len(data)] = data; source.write_bytes(bad)
                 with self.assertRaises(ValueError): _self_control(source, elf)
-            duplicate = image + image[256:304]
+            duplicate = image + image[288:336]
             struct.pack_into('>Q', duplicate, 16, len(duplicate))
             struct.pack_into('>Q', duplicate, 96, 96)
-            struct.pack_into('>Q', duplicate, 264, 1)
+            struct.pack_into('>Q', duplicate, 296, 1)
             source.write_bytes(duplicate)
             with self.assertRaisesRegex(ValueError, 'process control flags'): _self_control(source, elf)
 
@@ -95,6 +97,7 @@ class SessionTests(unittest.TestCase):
                 bind(root, original, elf, generation, build, self_path=self_path)
                 run(root, original, build)
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_CONTROL'], '40' + '00' * 31)
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_AUTHORITY'], '1122334455667788')
                 self_image[-1] ^= 1; self_path.write_bytes(self_image)
                 launch.reset_mock()
                 with self.assertRaisesRegex(ValueError, 'SELF process attributes changed'):

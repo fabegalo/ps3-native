@@ -18,6 +18,7 @@ extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" {
 uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
+void ppu_process_set_authority(uint64_t);
 #include "thread/spu_recomp.h"
 }
 #include "cellSysutil.h"
@@ -429,6 +430,25 @@ int main(int argc, char** argv) {
         if (!ppu_process_set_control(nullptr, 0)) return 8;
         puts("Process debug cleanup validates modes, original control attributes and empty object state");
         return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "process_authority") || !strcmp(argv[1], "authority_normalize"))) {
+        if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        u8 control[32]{};
+        if (!strcmp(argv[1], "authority_normalize")) control[0]=0x80;
+        if (!ppu_process_set_control(control, 32)) return 2;
+        ppu_process_set_authority(0x1122334455667788ull);
+        lv2_init_syscalls(); ppu_context c{};
+        vm_write64(0x31000, UINT64_MAX); vm_write64(0x31008, UINT64_MAX);
+        c.gpr[11]=871; c.gpr[3]=2; c.gpr[4]=0x31000; c.gpr[5]=UINT64_MAX;
+        lv2_syscall(&c);
+        if (c.gpr[3] || vm_read64(0x31000)!=0x1122334455667788ull || vm_read64(0x31008)!=UINT64_MAX) return 3;
+        c.gpr[11]=871; c.gpr[3]=2; c.gpr[4]=UINT64_MAX;
+        lv2_syscall(&c);
+        if (c.gpr[3] || vm_read64(0x31000)!=0x1122334455667788ull) return 4;
+        c.gpr[11]=871; c.gpr[3]=3; lv2_syscall(&c);
+        if ((u32)c.gpr[3]!=(u32)CELL_ENOSYS) return 5;
+        puts("Original SELF authority query: exact endian bytes, bounds, ignored copy-out error and denied debug query verified"); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "process_debug_unbound")) {
         lv2_init_syscalls(); ppu_context ctx{};

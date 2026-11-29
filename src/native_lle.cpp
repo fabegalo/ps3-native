@@ -1,3 +1,4 @@
+#define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_lle.h"
 #include "guest_process.h"
@@ -7,6 +8,10 @@
 #include <cstring>
 #include <array>
 #include <exception>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "ps3emu/error_codes.h"
 
 extern "C" int ppu_register_image_region(uint32_t, uint32_t);
 extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
@@ -22,20 +27,48 @@ struct Resident {
     const NativeLleModule* module = nullptr;
     std::atomic<int> started{0};
     std::atomic<bool> deferred{false};
+    std::atomic<bool> mapped{false};
+    // The same LV2 object serves host startup and original guest PRX syscalls.
+    std::string filename;
+    bool lifecycle_supported = false;
+    uint32_t exports_begin = 0, exports_end = 0;
+    std::atomic<bool> linked{false};
+    uint32_t id = 0;
+    uint64_t start_thread = 0;
+    ppu_context* start_context = nullptr;
 };
-// shortcut: 64 resident prepared modules; expand on measured firmware requirements.
-static std::array<Resident, 64> loaded;
-static std::atomic<size_t> loaded_count{0};
 static bool process_crt(const NativeLleModule* m) {
     return !std::strcmp(m->library, "sysPrxForUser");
 }
-static struct {
+struct ProcessBoot {
     std::atomic<int> phase{0};
     Resident* crt = nullptr;
     ppu_context* context = nullptr;
     uint64_t thread = 0, initial_sp = 0;
     uint32_t opd = 0, code = 0, toc = 0, stack_bottom = 0;
-} process_boot;
+};
+struct LleProcessState {
+    // shortcut: 64 resident prepared modules; expand on measured firmware requirements.
+    std::array<Resident, 64> modules;
+    std::atomic<size_t> count{0};
+    ProcessBoot boot;
+    std::mutex mutex;
+};
+static LleProcessState& lle_state() {
+    return *static_cast<LleProcessState*>(guest_process_runtime_state(GUEST_PROCESS_LLE_STATE,
+        []() -> void* { return new LleProcessState; },
+        [](void* p) { delete static_cast<LleProcessState*>(p); }));
+}
+#define loaded (lle_state().modules)
+#define loaded_count (lle_state().count)
+#define process_boot (lle_state().boot)
+static std::atomic<uint32_t> next_module_id{0};
+static constexpr uint32_t module_id(uint32_t ordinal) {
+    return 0x23000000u | (ordinal / 64) | ((ordinal % 64) << 8);
+}
+static_assert(module_id(63) == 0x23003F00u && module_id(64) == 0x23000001u && module_id(8191) == 0x23003F7Fu);
+extern "C" int ppu_prx_registered_export(const char*, uint32_t, uint32_t, int);
+extern "C" int32_t ppu_prx_register_library(uint64_t);
 static void require_root_process() {
     if (guest_process_current()) {
         std::fprintf(stderr, "[native-blocked] isolated process PRX ownership is not integrated\n");
@@ -70,10 +103,10 @@ static void bind_data(uint32_t slot, uint32_t value) {
     const uint8_t bytes[] = {uint8_t(value >> 24), uint8_t(value >> 16), uint8_t(value >> 8), uint8_t(value)};
     ppu_write_coherent(slot, bytes, sizeof bytes);
 }
-extern "C" int ps3_native_lle_load(const NativeLleModule* m) {
-    require_root_process();
+static int activate_module(Resident&);
+static int register_module(const NativeLleModule* m, bool activate) {
     const size_t count = loaded_count.load(std::memory_order_acquire);
-    for (size_t i = 0; i < count; ++i) if (loaded[i].module == m) return 1;
+    for (size_t i = 0; i < count; ++i) if (loaded[i].module == m) return !activate || activate_module(loaded[i]);
     if (count == loaded.size()) return 0;
     if (!m || !m->name || !m->library || !m->image || !m->functions || (m->export_count && !m->exports) ||
         !m->base || m->size < 8 || (uint64_t)m->base + m->size > 0x100000000ull ||
@@ -118,6 +151,7 @@ extern "C" int ps3_native_lle_load(const NativeLleModule* m) {
     }
     for (size_t i = 0; i < count; ++i) {
         const auto* previous = loaded[i].module;
+        if (m->base < uint64_t(previous->base) + previous->size && previous->base < end) return 0;
         if (has_library(previous, m->library) || !std::strncmp(m->name, previous->name, 28)) return 0;
         for (size_t j = 0; j < m->additional_library_count; ++j)
             if (has_library(previous, m->additional_libraries[j])) return 0;
@@ -129,24 +163,36 @@ extern "C" int ps3_native_lle_load(const NativeLleModule* m) {
         for (size_t i = 0; i < m->function_count; ++i) prepared |= m->functions[i].address == code;
         if (!prepared) return 0;
     }
+    loaded[count].module = m;
+    loaded[count].started.store(activate && !m->start_opd ? 2 : 0, std::memory_order_relaxed);
+    loaded_count.store(count + 1, std::memory_order_release);
+    if (activate && !activate_module(loaded[count])) {
+        loaded_count.store(count, std::memory_order_release); loaded[count].module = nullptr; return 0;
+    }
+    return 1;
+}
+extern "C" int ps3_native_lle_load(const NativeLleModule* m) { return register_module(m, true); }
+static int activate_module(Resident& resident) {
+    if (resident.mapped.load(std::memory_order_acquire)) return 1;
+    const auto* m = resident.module;
     if (!ppu_register_image_region(m->base, m->size)) return 0;
-    std::memcpy(vm_base + m->base, m->image, m->size);
+    std::memcpy((guest_process_current() ? guest_process_base() : vm_base) + m->base, m->image, m->size);
     for (size_t i = 0; i < m->function_count; ++i)
         ppu_register_function(m->functions[i].address, m->functions[i].entry);
-    loaded[count].module = m;
-    loaded[count].started.store(m->start_opd ? 0 : 2, std::memory_order_relaxed);
-    loaded_count.store(count + 1, std::memory_order_release);
+    resident.mapped.store(true, std::memory_order_release);
+    const size_t count = loaded_count.load(std::memory_order_acquire);
     for (size_t i = 0; i < m->data_import_count; ++i) {
         const auto& ref = m->data_imports[i];
         uint32_t target = 0;
-        for (size_t j = 0; j <= count; ++j)
-            if (const auto* e = find_data(loaded[j].module, ref.library, ref.nid)) target = e->address;
+        for (size_t j = 0; j < count; ++j)
+            if (loaded[j].mapped.load(std::memory_order_acquire)) if (const auto* e = find_data(loaded[j].module, ref.library, ref.nid)) target = e->address;
         // Preparation accepts only optional data imports (attributes 9), ADDR32,
         // zero addend and writable data slots. An absent weak export links null.
         bind_data(ref.slot, target);
     }
     for (size_t j = 0; j < count; ++j) {
         const auto* previous = loaded[j].module;
+        if (previous == m || !loaded[j].mapped.load(std::memory_order_acquire)) continue;
         for (size_t i = 0; i < previous->data_import_count; ++i) {
             const auto& ref = previous->data_imports[i];
             if (const auto* e = find_data(m, ref.library, ref.nid)) bind_data(ref.slot, e->address);
@@ -177,7 +223,7 @@ extern "C" int ps3_native_lle_start(const char* library, ppu_context* ctx) {
         auto& entry = loaded[i]; const auto* m = entry.module;
         if (!has_library(m, library)) continue;
         if (entry.started.load(std::memory_order_acquire) == 2) return 1;
-        if (process_crt(m)) return 0;
+        if (process_crt(m) || !entry.filename.empty()) return 0;
         int idle = 0;
         if (!entry.started.compare_exchange_strong(idle, 1)) return 0;
         const auto* original = m->image + m->start_opd - m->base;
@@ -225,8 +271,23 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
     const NativeLleModule* m = nullptr; const NativeLleExport* e = nullptr;
     for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i) {
         if (const auto* found = find_export(loaded[i].module, nid)) {
-            if (loaded[i].started.load(std::memory_order_acquire) != 2) {
-                std::fprintf(stderr, "[native-blocked] PRX export called before module start completed\n");
+            auto& resident = loaded[i];
+            if (process_crt(resident.module) && process_boot.phase.load(std::memory_order_acquire) == 1 &&
+                resident.started.load(std::memory_order_acquire) == 1) {
+                bool registered = true;
+                for (size_t j = 0; j < resident.module->export_count; ++j) {
+                    const auto& e = resident.module->exports[j];
+                    registered &= ppu_prx_registered_export(resident.module->library, e.nid, e.opd, 0) != 0;
+                }
+                for (size_t j = 0; j < resident.module->data_export_count; ++j) {
+                    const auto& e = resident.module->data_exports[j];
+                    registered &= ppu_prx_registered_export(e.library, e.nid, e.address, 1) != 0;
+                }
+                if (registered) resident.started.store(2, std::memory_order_release);
+            }
+            const int stage = resident.started.load(std::memory_order_acquire);
+            if (stage != 2 && !(stage == 1 && resident.linked.load(std::memory_order_acquire))) {
+                std::fprintf(stderr, "[native-blocked] PRX export called before original library linkage\n");
                 std::fflush(stderr); ps3_native_stop();
             }
             m = loaded[i].module; e = found; break;
@@ -239,12 +300,22 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
         std::fprintf(stderr, "[native-blocked] original PRX export descriptor changed nid=0x%08X\n", nid);
         std::fflush(stderr); ps3_native_stop();
     }
+    // Original import stubs save the caller's TOC before jumping through the OPD.
+    // The caller still executes ld r2,0x28(r1), even when the stub was lifted by NID.
+    const uint64_t sp = ctx->gpr[1], saved_toc = ctx->gpr[2];
+    if (sp > UINT32_MAX - 0x30u || (sp & 15) || !ps3_native_guest_range_backed((uint32_t)sp + 0x28, 8)) {
+        std::fprintf(stderr, "[native-blocked] original PRX import needs a valid caller frame\n");
+        std::fflush(stderr); ps3_native_stop();
+    }
+    uint8_t toc_bytes[8];
+    for (unsigned i=0; i<8; ++i) toc_bytes[i] = uint8_t(saved_toc >> (56-i*8));
+    ppu_write_coherent((uint32_t)sp + 0x28, toc_bytes, 8);
     ps3_native_call_opd(ctx, e->opd);
     return 1;
 }
 extern "C" void ps3_native_lle_start_all(ppu_context* ctx) {
     for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i)
-        if (!process_crt(loaded[i].module) && !loaded[i].deferred.load(std::memory_order_acquire) &&
+        if (!process_crt(loaded[i].module) && loaded[i].filename.empty() && !loaded[i].deferred.load(std::memory_order_acquire) &&
             !ps3_native_lle_start(loaded[i].module->library, ctx)) {
             std::fprintf(stderr, "[native-blocked] prepared PRX startup failed\n");
             std::fflush(stderr); ps3_native_stop();
@@ -261,6 +332,9 @@ extern "C" int ps3_native_lle_process_boot(ppu_context* ctx, uint32_t opd, uint3
         ctx->gpr[1] > UINT32_MAX || (ctx->gpr[1] & 15) || ctx->gpr[1] < stack_bottom ||
         !ps3_native_guest_range_backed((uint32_t)ctx->gpr[1], 0x80)) {
         std::fprintf(stderr, "[native-blocked] invalid process CRT entry contract\n"); std::fflush(stderr); ps3_native_stop();
+    }
+    if (!activate_module(*crt)) {
+        std::fprintf(stderr, "[native-blocked] original CRT image cannot be mapped\n"); std::fflush(stderr); ps3_native_stop();
     }
     const auto* m = crt->module;
     const auto* original = m->image + m->start_opd - m->base;
@@ -326,4 +400,168 @@ extern "C" void ps3_native_call_opd(ppu_context* ctx, uint32_t opd) {
     ctx->ctr = vm_read32(opd);
     ps3_indirect_call(ctx);
     ppu_aot_check_return(ctx, return_pc, return_stack, return_thread);
+}
+
+extern "C" int ps3_native_prx_prepare(const NativePrxIdentity* identity) {
+    if (!identity || !identity->module || !identity->filename) return 0;
+    const std::string filename(identity->filename);
+    if (filename.size() < 6 || filename.size() > 100 || !filename.ends_with(".sprx")) return 0;
+    for (const unsigned char c : filename)
+        if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_' && c != '.') return 0;
+    const auto* m = identity->module;
+    if (!identity->exports_begin || identity->exports_begin < m->base || identity->exports_end < identity->exports_begin ||
+        uint64_t(identity->exports_end) > uint64_t(m->base) + m->size) return 0;
+    auto& state = lle_state(); std::lock_guard lock(state.mutex);
+    Resident* found = nullptr;
+    for (size_t i = 0; i < loaded_count.load(); ++i) {
+        if (loaded[i].filename == filename) return 0;
+        if (loaded[i].module == identity->module) found = &loaded[i];
+    }
+    if (!found) {
+        if (!register_module(identity->module, false)) return 0;
+        found = &loaded[loaded_count.load() - 1];
+    }
+    if (!found->filename.empty() || found->started.load() == 1) return 0;
+    found->filename = filename; found->lifecycle_supported = identity->lifecycle_supported;
+    found->exports_begin = identity->exports_begin; found->exports_end = identity->exports_end;
+    found->started.store(0, std::memory_order_release);
+    return 1;
+}
+[[noreturn]] static void prx_blocked(const char* reason) {
+    std::fprintf(stderr, "[native-blocked] LV2 PRX lifecycle: %s\n", reason);
+    std::fflush(stderr); ps3_native_stop();
+}
+static bool read_prx_path(uint64_t address, std::string& path) {
+    for (uint64_t i = 0; i < 1024; ++i) {
+        if (address + i > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)(address + i), 1)) return false;
+        const char c = (char)vm_read8((uint32_t)(address + i));
+        if (!c) return true;
+        path += c;
+    }
+    prx_blocked("load path length requires audit"); return false;
+}
+static Resident& prepared_prx(const std::string& path) {
+    const std::string prefix = "/dev_flash/sys/external/";
+    if (!path.starts_with(prefix)) prx_blocked("unprepared load location");
+    for (size_t i = 0; i < loaded_count.load(); ++i) {
+        auto& module = loaded[i];
+        if (module.filename.empty() || path != prefix + module.filename) continue;
+        if (!module.lifecycle_supported) prx_blocked("module system exports require audit");
+        if (module.id || module.started.load() || process_crt(module.module)) prx_blocked("repeated load/reference semantics require audit");
+        return module;
+    }
+    std::fprintf(stderr, "[prx] unprepared request path=%s\n", path.c_str());
+    prx_blocked("requested original image is not prepared");
+}
+static uint32_t load_prx(Resident& module) {
+    if (!activate_module(module)) prx_blocked("original image mapping conflicts with live guest memory");
+    const uint32_t slot = next_module_id.fetch_add(1);
+    if (slot >= 8192) prx_blocked("module ID capacity exhausted");
+    // 4.93 0x7F4F8/0x12600: PRX type 0x23, 7-bit bucket, 6-bit slot.
+    // Handles are never reused in this supported lifecycle; generation remains zero.
+    const uint32_t id = module_id(slot);
+    module.id = id;
+    std::fprintf(stderr, "[prx] LV2 loaded prepared original %s id=%u\n", module.filename.c_str(), id);
+    return id;
+}
+extern "C" int64_t ps3_native_prx_load(ppu_context* ctx) {
+    if (ctx->gpr[4] || ctx->gpr[5]) prx_blocked("load flags/options require audit");
+    std::string path;
+    if (!read_prx_path(ctx->gpr[3], path)) return (int32_t)CELL_EFAULT;
+    auto& state = lle_state(); std::lock_guard lock(state.mutex);
+    return load_prx(prepared_prx(path));
+}
+extern "C" int64_t ps3_native_prx_load_list(ppu_context* ctx) {
+    const int32_t count = (int32_t)ctx->gpr[3];
+    if (count <= 0 || count > 64) prx_blocked("batch count requires audit");
+    if (ctx->gpr[5] || ctx->gpr[6]) prx_blocked("batch flags/options require audit");
+    const uint64_t paths = ctx->gpr[4];
+    if (paths > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)paths, (uint32_t)count*8)) return (int32_t)CELL_EFAULT;
+    std::vector<std::string> names((size_t)count);
+    for (int32_t i=0; i<count; ++i)
+        if (!read_prx_path(vm_read64(paths + (uint32_t)i*8), names[i])) return (int32_t)CELL_EFAULT;
+    auto& state = lle_state(); std::lock_guard lock(state.mutex);
+    std::vector<Resident*> modules;
+    for (const auto& name : names) {
+        auto* module = &prepared_prx(name);
+        for (auto* existing : modules) if (existing == module) prx_blocked("batch duplicate references require audit");
+        modules.push_back(module);
+    }
+    // 4.93 0x88B08 publishes IDs only after the whole load succeeds. Mapping
+    // failure stops explicitly until rollback/unload of live AOT images is audited.
+    for (auto* module : modules)
+        if (!activate_module(*module)) prx_blocked("batch mapping failed; rollback requires audit");
+    std::vector<uint32_t> ids;
+    for (auto* module : modules) ids.push_back(load_prx(*module));
+    // 0x81714..0x81738 performs copy-out after loading, preserving loaded objects
+    // on copy failure, and returns the copy error when the load itself succeeded.
+    const uint64_t output = ctx->gpr[7];
+    if (output > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)output, (uint32_t)count*4)) return (int32_t)CELL_EFAULT;
+    for (int32_t i=0; i<count; ++i) bind_data((uint32_t)output + (uint32_t)i*4, ids[i]);
+    return CELL_OK;
+}
+extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
+    // Retail 4.93 0x81358..0x81480: options are checked before ID lookup.
+    if (!ctx->gpr[5] || (int32_t)ctx->gpr[3] <= 0) return (int32_t)CELL_EINVAL;
+    const uint64_t option = ctx->gpr[5];
+    if (option > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)option, 0x28)) return (int32_t)CELL_EFAULT;
+    const uint32_t opt = (uint32_t)option;
+    if (vm_read64(opt) != 0x28) prx_blocked("start option layout requires audit");
+    if (ctx->gpr[4]) prx_blocked("start flags require audit");
+    const uint64_t phase = vm_read64(opt + 8);
+    if (phase != 1 && phase != 2) return (int32_t)0x80011001u;
+    auto& state = lle_state(); std::lock_guard lock(state.mutex);
+    Resident* module = nullptr;
+    for (size_t i = 0; i < loaded_count.load(); ++i)
+        if (loaded[i].id == (uint32_t)ctx->gpr[3]) module = &loaded[i];
+    if (!module) return (int32_t)CELL_ESRCH;
+    if (phase == 1) {
+        if (module->started.load()) return (int32_t)0x80011001u;
+        if (!ctx->thread_id) prx_blocked("start requires a guest thread");
+        if (module->module->start_opd) {
+            const auto* original = module->module->image + module->module->start_opd - module->module->base;
+            if (vm_read32(module->module->start_opd) != be32(original) || vm_read32(module->module->start_opd + 4) != be32(original + 4))
+                prx_blocked("original start descriptor changed");
+        }
+        // Retail 4.93 0x87B04..0x87B60 links public exports before calling module_start.
+        for (uint32_t header=module->exports_begin; header<module->exports_end; header+=0x1C) {
+            if (uint64_t(header)+0x1C > module->exports_end || vm_read8(header)!=0x1C)
+                prx_blocked("original export header layout requires audit");
+            const auto* bytes=module->module->image + header-module->module->base;
+            if (std::memcmp((guest_process_current()?guest_process_base():vm_base)+header,bytes,0x1C))
+                prx_blocked("original export header changed before linkage");
+            if (vm_read32(header+0x10)) {
+                const uint32_t count=uint32_t(vm_read16(header+6))+vm_read16(header+8)+vm_read16(header+10);
+                for (const uint32_t field : {0x14u,0x18u}) {
+                    const uint32_t table=vm_read32(header+field);
+                    if (count && (table<module->module->base || uint64_t(table)+uint64_t(count)*4>uint64_t(module->module->base)+module->module->size ||
+                        std::memcmp((guest_process_current()?guest_process_base():vm_base)+table,
+                            module->module->image+table-module->module->base,size_t(count)*4)))
+                        prx_blocked("original export table changed before linkage");
+                }
+                if (ppu_prx_register_library(header)) prx_blocked("original library link failed; rollback requires audit");
+            }
+        }
+        module->start_thread = ctx->thread_id; module->start_context = ctx;
+        module->linked.store(true, std::memory_order_release);
+        module->started.store(1, std::memory_order_release);
+        // 0x82288..0x82298 initializes absent !syslib entries to -1.
+        const uint64_t entry = module->module->start_opd ? module->module->start_opd : UINT64_MAX;
+        const uint8_t bytes[] = {uint8_t(entry >> 56),uint8_t(entry >> 48),uint8_t(entry >> 40),uint8_t(entry >> 32),
+                                uint8_t(entry >> 24),uint8_t(entry >> 16),uint8_t(entry >> 8),uint8_t(entry)};
+        ppu_write_coherent(opt + 0x10, bytes, 8);
+        const uint8_t absent[8] = {255,255,255,255,255,255,255,255};
+        ppu_write_coherent(opt + 0x20, absent, 8);
+        return CELL_OK;
+    }
+    if (module->started.load() != 1) return (int32_t)0x80011001u;
+    if (ctx != module->start_context || ctx->thread_id != module->start_thread) prx_blocked("completion from a different starter");
+    const uint64_t result = vm_read64(opt + 0x18);
+    if (result) {
+        module->started.store(3, std::memory_order_release);
+        prx_blocked("original module start failed; rollback requires audit");
+    }
+    module->started.store(2, std::memory_order_release);
+    std::fprintf(stderr, "[prx] LV2 original start completed library=%s id=%u\n", module->module->library, module->id);
+    return CELL_OK;
 }

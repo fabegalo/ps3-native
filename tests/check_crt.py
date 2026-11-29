@@ -9,8 +9,28 @@ if result.returncode != 17 or b'CRT fixture:' not in result.stdout or b'sys_proc
     raise AssertionError(('process CRT entry/exit', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
 for mode, message in (('crt_return', b'process CRT returned'), ('crt_game_return', b'process CRT returned'),
                       ('crt_descriptor', b'process CRT descriptor changed'),
-                      ('crt_export_early', b'export called before module start'),
+                      ('crt_exit_payload', b'LV2 requires audit syscall=22'),
+                      ('crt_export_early', b'export called before original library linkage'),
                       *[(name, b'process CRT handoff') for name in ('crt_repeat', 'crt_thread', 'crt_toc', 'crt_tls', 'crt_stack')]):
     result = subprocess.run([exe, elf, mode], capture_output=True, timeout=15)
     if result.returncode != 86 or message not in result.stderr:
         raise AssertionError((mode, result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+
+result = subprocess.run([exe, elf, 'prx_lifecycle'], capture_output=True, timeout=15)
+if result.returncode or b'PRX fixture:' not in result.stdout:
+    raise AssertionError(('PRX lifecycle', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+for mode, message in [('prx_early', b'export called before original library linkage'),
+                      ('prx_path', b'not prepared'), ('prx_location', b'unprepared load location'), ('prx_flags', b'load flags/options'),
+                      ('prx_repeat_load', b'repeated load/reference'),
+                      ('prx_failure', b'original module start failed'),
+                      ('prx_thread', b'different starter'), ('prx_descriptor', b'original start descriptor changed'),
+                      ('prx_export_table', b'original export table changed'),
+                      ('prx_batch_flags', b'batch flags/options'), ('prx_batch_unknown', b'not prepared'),
+                      ('prx_batch_early', b'export called before original library linkage')]:
+    result = subprocess.run([exe, elf, mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or message not in result.stderr:
+        raise AssertionError((mode, result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+
+result = subprocess.run([exe, elf, 'prx_batch_output'], capture_output=True, timeout=15)
+if result.returncode or b'PRX batch:' not in result.stdout:
+    raise AssertionError(('PRX batch copy-out', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))

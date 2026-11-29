@@ -41,3 +41,16 @@ extern "C" void ps3_native_lle_crt_target(ppu_context*, uint32_t);
 extern "C" const NativeLleModule* ps3_native_firmware_extra(size_t);
 extern "C" void ps3_native_call_opd(ppu_context*, uint32_t);
 extern "C" const NativeLleModule* ps3_native_firmware_definition(void);
+
+struct NativePrxIdentity {
+    const NativeLleModule* module;
+    const char* filename;
+    bool lifecycle_supported;
+    uint32_t exports_begin = 0, exports_end = 0;
+};
+extern "C" const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*);
+extern "C" int ps3_native_prx_prepare(const NativePrxIdentity*);
+extern "C" int64_t ps3_native_prx_load(ppu_context*);
+extern "C" int64_t ps3_native_prx_start(ppu_context*);
+
+extern "C" int64_t ps3_native_prx_load_list(ppu_context*);

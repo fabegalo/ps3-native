@@ -305,12 +305,19 @@ original `liblv2` CRT (330 AOT functions, 157 exports) now executes through the
 existing loader, initializes TLS/heap memory and registers `cellProcessElf` and
 `sysPrxForUser`. Combined ELF registration preserves ignored fields and null-range
 semantics; syscall 462 returns the original retail 4.93 `ENOSYS` without touching
-arguments. The latest real run stops at LV2 syscall 480 while requesting
-`/dev_flash/sys/external/libsysmodule.sprx`: guest PRX load/start lifecycle is not
-implemented. Original `libsysmodule` is prepared and Release-compiled offline
-(215 functions, 18 exports), not linked or executed. Synthetic CRT regressions
-verify EBOOT handoff, TLS replacement, PRX initialization, real process exit and
-invalid-entry rejection; real CRT-to-EBOOT handoff remains unverified. No
+arguments. LV2 now owns prepared PRX load IDs, batch loading and the two-phase
+original start protocol; exports link before original initialization, and the
+shared AOT import bridge preserves the caller's TOC save slot. Original SELF
+authority metadata supplies the audited process-identity query. The latest real
+20-second run executes original `libsysmodule` (215 functions, 18 exports), loads
+its seven core PRXs and enters original Sysutil initialization. Sysutil repeatedly
+receives `ESRCH` from shared-memory open (332, LR `0x0A01A054`) while waiting for
+the VSH IPC producer. VSH remains blocked on the unverified System Manager startup
+message described above. Repeated loads, unload/rollback and unsupported start
+options still stop explicitly. Synthetic regressions verify isolated PRX IDs and
+memory, batch publication, linkage order, TOC preservation, invalid-entry
+rejection, TLS replacement, EBOOT handoff and real process exit; real CRT-to-EBOOT
+handoff remains unverified. No
 network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
 been verified.
 

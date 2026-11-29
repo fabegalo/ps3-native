@@ -43,7 +43,7 @@ for mode in ('config_producer_unverified', 'config_filter_unverified', 'config_m
     if result.returncode != 86 or b'config listener requires verified' not in result.stderr:
         raise AssertionError(('config unknown producer/filter/mode', mode, result.returncode, result.stderr[-2000:]))
 
-for mode in ('access_unbound', 'access_elevated', 'access_delegated', 'access_command'):
+for mode in ('access_unbound', 'access_elevated', 'access_delegated', 'access_command', 'authority_normalize'):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'[native-blocked]' not in result.stderr:
         raise AssertionError(('access-control unimplemented grants are never denied or fabricated', mode,
@@ -168,7 +168,7 @@ result = subprocess.run([sys.argv[3], sys.argv[4], 'changed_export'], capture_ou
 if result.returncode != 86 or b'[native-blocked] original PRX export descriptor changed' not in result.stderr:
     raise AssertionError(('PRX export mutation', result.returncode, result.stderr[-2000:]))
 result = subprocess.run([sys.argv[3], sys.argv[4], 'not_started'], capture_output=True, timeout=15)
-if result.returncode != 86 or b'export called before module start' not in result.stderr:
+if result.returncode != 86 or b'export called before original library linkage' not in result.stderr:
     raise AssertionError(('PRX module-start order', result.returncode, result.stderr[-2000:]))
 for mode, expected in (('changed_start', b'start descriptor changed'), ('bad_start_abi', b'start violated PPU ABI')):
     result = subprocess.run([sys.argv[3], sys.argv[4], mode], capture_output=True, timeout=15)

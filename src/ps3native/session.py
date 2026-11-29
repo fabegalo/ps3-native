@@ -30,7 +30,7 @@ def _spawn_attributes(value):
     return value
 
 
-def _self_control(source, elf):
+def _self_metadata(source, elf):
     """Read original process attributes; structural pairing is not signature verification."""
     with source.open('rb') as stream:
         header = stream.read(112)
@@ -73,7 +73,15 @@ def _self_control(source, elf):
         records = records[length:]
     if flags is None:
         raise ValueError('Original SELF process control flags are missing')
-    return flags
+    appinfo = struct.unpack_from('>Q', header, 40)[0]
+    identity = part(appinfo, 32)
+    if appinfo + 32 > eh:
+        raise ValueError('Overlapping original SELF program identity')
+    return {'control': flags, 'authority_id': identity[:8].hex()}
+
+
+def _self_control(source, elf):
+    return _self_metadata(source, elf)['control']
 
 
 def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attributes=None, self_path=None):
@@ -82,7 +90,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     self_input = None
     if self_path is not None:
         self_path = Path(self_path).resolve()
-        self_input = {'path': str(self_path), 'sha256': digest(self_path), 'control': _self_control(self_path, elf)}
+        self_input = {'path': str(self_path), 'sha256': digest(self_path), **_self_metadata(self_path, elf)}
     _, lock = dependency(root)
     exe = build / ('ps3-native-module.exe' if os.name == 'nt' else 'ps3-native-module')
     if not exe.is_file():
@@ -135,7 +143,8 @@ def run(root, original, build, seconds=20, *, enter_button=None):
             raise ValueError(f'Prepared native artifact changed: {name}')
     self_input = receipt.get('self_input')
     if self_input is not None and (digest(Path(self_input['path'])) != self_input['sha256'] or
-            _self_control(Path(self_input['path']), Path(receipt['elf'])) != self_input['control']):
+            _self_metadata(Path(self_input['path']), Path(receipt['elf'])) !=
+            {key: self_input.get(key) for key in ('control', 'authority_id')}):
         raise ValueError('Original SELF process attributes changed')
     state = root / '.local/state'
     state.mkdir(parents=True, exist_ok=True)
@@ -145,7 +154,9 @@ def run(root, original, build, seconds=20, *, enter_button=None):
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
     boot_path = _boot_path(receipt.get('boot_path'))
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
-    if self_input is not None: env['PS3_BOOT_CONTROL'] = self_input['control']
+    if self_input is not None:
+        env['PS3_BOOT_CONTROL'] = self_input['control']
+        env['PS3_BOOT_AUTHORITY'] = self_input['authority_id']
     spawn = _spawn_attributes(receipt.get('spawn_attributes'))
     if spawn is not None:
         env['PS3_BOOT_PRIORITY'] = str(spawn['priority'])

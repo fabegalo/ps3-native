@@ -317,13 +317,21 @@ original da `liblv2`, já autorizado (330 funções AOT, 157 exports), agora exe
 pelo loader existente, inicializa memória de TLS/heap e registra `cellProcessElf`
 e `sysPrxForUser`. O registro combinado do ELF preserva campos ignorados e
 intervalos nulos; o syscall 462 retorna o `ENOSYS` original do varejo 4.93 sem
-tocar nos argumentos. O teste real mais recente para no syscall LV2 480, ao pedir
-`/dev_flash/sys/external/libsysmodule.sprx`: o ciclo de carga/início de PRX guest
-ainda não está implementado. A `libsysmodule` original foi preparada e compilada
-em Release offline (215 funções, 18 exports), sem vínculo ou execução. Regressões
-sintéticas verificam entrega ao EBOOT, troca de TLS, início de PRX, saída real e
-rejeição de entradas inválidas; a entrega real do CRT ao EBOOT continua sem
-validação. Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo
+tocar nos argumentos. O LV2 agora controla IDs, carga em lote e o protocolo de
+início original em duas fases dos PRXs preparados; exports são vinculados antes
+da inicialização original, e a ponte AOT de imports preserva o slot de TOC do
+chamador. A consulta auditada de identidade usa os metadados de autoridade do
+SELF original. O teste real mais recente, limitado a 20 segundos, executa a
+`libsysmodule` original (215 funções, 18 exports), carrega seus sete PRXs básicos
+e entra na inicialização do Sysutil original. O Sysutil recebe repetidamente
+`ESRCH` ao abrir memória compartilhada (332, LR `0x0A01A054`), aguardando o
+produtor de IPC do VSH. O VSH permanece bloqueado na mensagem de partida do
+System Manager ainda não verificada, descrita acima. Cargas repetidas,
+unload/rollback e opções de início sem suporte continuam parando explicitamente.
+Regressões sintéticas verificam isolamento de IDs e memória, publicação em lote,
+ordem de vínculo, preservação de TOC, entradas inválidas, troca de TLS, entrega
+ao EBOOT e saída real; a entrega real do CRT ao EBOOT continua sem validação.
+Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo
 e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as

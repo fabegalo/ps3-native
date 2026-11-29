@@ -27,6 +27,7 @@ extern "C" void ppu_write_coherent(u32, const void*, u32);
 extern "C" int ps3_sysprx_heap_range_backed(uint32_t, uint32_t);
 extern "C" __attribute__((weak)) const NativeLleModule* ps3_native_firmware_definition(void) { return nullptr; }
 extern "C" __attribute__((weak)) const NativeLleModule* ps3_native_firmware_extra(size_t) { return nullptr; }
+extern "C" __attribute__((weak)) const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*) { return nullptr; }
 extern "C" s32 sys_ppu_thread_once(u32, u32);
 extern "C" s32 sys_process_is_stack(u32);
 extern "C" s32 sys_process_get_paramsfo(void*);
@@ -648,8 +649,12 @@ extern "C" void ps3_load_prx_modules(void) {
 #endif
     auto path = (root / "PS3_GAME/PARAM.SFO").u8string();
     cellGame_init_from_paramsfo(reinterpret_cast<const char*>(path.c_str()));
+    auto register_original = [](const NativeLleModule* module) {
+        if (const auto* identity = ps3_native_firmware_identity(module)) return ps3_native_prx_prepare(identity);
+        return ps3_native_lle_load(module);
+    };
     if (const auto* module = ps3_native_firmware_definition()) {
-        if (!ps3_native_lle_load(module)) {
+        if (!register_original(module)) {
             std::fprintf(stderr, "[native-blocked] original PRX image overlaps existing memory or has invalid AOT bindings\n");
             std::fflush(stderr); ps3_native_stop();
         }
@@ -657,7 +662,7 @@ extern "C" void ps3_load_prx_modules(void) {
         std::fprintf(stderr, "[native] no original PRX modules prepared; unaudited firmware calls will stop\n");
     }
     for (size_t i = 0; const auto* module = ps3_native_firmware_extra(i); ++i)
-        if (!ps3_native_lle_load(module)) {
+        if (!register_original(module)) {
             std::fprintf(stderr, "[native-blocked] extra original PRX ownership, image or AOT bindings invalid\n");
             std::fflush(stderr); ps3_native_stop();
         }

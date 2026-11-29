@@ -151,7 +151,7 @@ extern "C" void ps3_native_hle_gate(uint32_t nid, ppu_context* ctx) {
         }
     }
     static const struct { const char* library; const char* prefix; } clients[] = {
-        {"cellResc", "cellResc"}, {"cellUserInfo", "cellUserInfo"},
+        {"cellSysmodule", "cellSysmodule"}, {"cellResc", "cellResc"}, {"cellUserInfo", "cellUserInfo"},
         {"cellSearchUtility", "cellSearch"}, {"cellSysutilAvc2", "cellSysutilAvc2"},
         {"cellPamf", "cellPamf"}, {"cellSail", "cellSail"},
         {"cellFiber", "cellFiber"}, {"libgem", "cellGem"}, {"cellCamera", "cellCamera"}
@@ -399,10 +399,12 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         std::fflush(stderr); ps3_native_stop();
     }
     const auto number = ctx->gpr[11];
-    if (number == 1 || number == 22 || number == 462) return;
+    if (number == 1 || number == 462) return;
+    // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
+    if (number == 22 && !ctx->gpr[5]) return;
     if (number == 25) return;
     if (number == 30) return;
-    if (number == 484 || number == 486) return;
+    if (number == 465 || number == 480 || number == 481 || number == 484 || number == 486) return;
     if (number == 988) return;
     if (number == 956) return;
     if (number == 871) return;
