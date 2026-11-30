@@ -4,6 +4,14 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode,message in [('prx_registration_namespace',b'HLE requires audit'),
+                     ('prx_registration_version',b'cannot satisfy import/version'),
+                     ('prx_registration_descriptor',b'original export descriptor changed'),
+                     ('prx_registration_frame',b'valid caller frame')]:
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+
 for profile, path in [('invalid', '/dev_flash/vsh/module/vsh.self'), ('reference', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN')]:
     env = {**os.environ, 'PS3_SM_BOOT_DIAGNOSTIC': profile, 'PS3_BOOT_PATH': path}
     result = subprocess.run([sys.argv[1], 'sm_params', 'experimental'], env=env, capture_output=True, timeout=15)

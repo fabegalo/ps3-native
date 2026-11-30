@@ -8,10 +8,38 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from ps3native.firmware import validate_prx, prepare_prx, firmware_artifacts, data_interfaces
-from lle_fixture import own_prx, own_prx_data_export, own_prx_data_import
+from ps3native.prx_identity import identity
+from lle_fixture import own_prx, own_prx_data_export, own_prx_data_import, own_prx_function_import
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_original_function_import_preserves_namespace_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp); source=d/'own.prx'; source.write_bytes(own_prx_function_import())
+            out=prepare_prx(ROOT,source,d/'cache',0x09000000,'ownSynthetic')
+            text=(out/'lift/ppu_recomp.c').read_text()
+            self.assertIn('ps3_native_prx_import("ownImport", 1u, 0xCAFEBABEu, ctx);',text)
+            self.assertNotIn('ps3_hle_call(0xCAFEBABEu, ctx);',text)
+
+    def test_original_identity_binds_location_and_region_backing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp); source=d/'own.prx'; source.write_bytes(own_prx())
+            out=prepare_prx(ROOT,source,d/'cache',0x09000000,'ownSynthetic')
+            value=identity(out)
+            self.assertEqual((value['guest_path'],value['memory_bytes']),('/dev_flash/sys/external/own.sprx',0x20000))
+            receipt=json.loads((out/'receipt.json').read_text())
+            original=d/'dev_flash/sys/internal/own.sprx'
+            receipt['inputs'][str(original)]='identity-test-only'
+            (out/'receipt.json').write_text(json.dumps(receipt))
+            self.assertEqual(identity(out)['guest_path'],'/dev_flash/sys/internal/own.sprx')
+            data=bytearray(source.read_bytes()); struct.pack_into('>I',data,124,5); source.write_bytes(data)
+            self.assertEqual(identity(out)['memory_bytes'],0x10000)
+            struct.pack_into('>Q',data,168,3); source.write_bytes(data)
+            self.assertEqual(identity(out)['memory_bytes'],0)
+            receipt['inputs'][str(d/'arbitrary/own.sprx')]=receipt['inputs'].pop(str(original))
+            (out/'receipt.json').write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError,'location'):identity(out)
+
     def test_ds_relocation_preserves_instruction_and_rejects_misalignment(self):
         sys.path.insert(0, str(ROOT / 'external/ps3recomp/tools'))
         from lift_prx import Prx

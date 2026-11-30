@@ -234,6 +234,8 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
         if len({nid for nid, _ in selected}) != len(selected):
             raise ValueError('Original PRX selected libraries have colliding NIDs')
         import_nids = {int(nid, 16) for entries in imports.values() for nid in entries}
+        if len(import_nids) != sum(map(len,imports.values())):
+            raise ValueError('Original PRX import namespaces have ambiguous NIDs')
         if import_nids & {nid for nid, _ in selected}:
             raise ValueError('PRX import/export NID ownership collision')
         _, text_va, text_size, _ = loads[0]
@@ -259,16 +261,42 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
         guard_sources(lifted)
         source_path = lifted / 'ppu_recomp.c'
         code = source_path.read_text(encoding='utf-8')
+        data=source.read_bytes(); phoff=struct.unpack_from('>Q',data,32)[0]
+        info=next(struct.unpack_from('>IIQQQQQQ',data,phoff+i*56)[4]
+                  for i in range(struct.unpack_from('>H',data,56)[0])
+                  if struct.unpack_from('>I',data,phoff+i*56)[0]==1)
+        first,last=struct.unpack_from('>II',data,info+0x2C)
+        versions={}
+        for cursor in range(first,last,0x2C):
+            if cursor+0x2C>last or image[cursor]!=0x2C:
+                raise ValueError('Original PRX import header is not prepared')
+            address=struct.unpack_from('>I',image,cursor+0x10)[0]-base
+            if not 0<=address<len(image): raise ValueError('Invalid original PRX import name')
+            end=image.find(b'\0',address,address+256)
+            if end<0: raise ValueError('Unterminated original PRX import name')
+            name=image[address:end].decode('ascii')
+            if name in versions: raise ValueError('Duplicate original PRX import namespace')
+            versions[name]=struct.unpack_from('>H',image,cursor+2)[0]
+        namespaces={int(nid,16):(library,versions[library]) for library,entries in imports.items() for nid in entries}
+        def import_call(match):
+            nid=int(match[1],16); library,version=namespaces[nid]
+            return f'ps3_native_prx_import({json.dumps(library)}, {version}u, 0x{nid:08X}u, ctx);'
+        code,count=re.subn(r'ps3_hle_call\(0x([A-Fa-f0-9]+)u, ctx\);',import_call,code)
+        if count!=len(import_nids): raise ValueError('Original PRX import dispatch is incomplete')
+        code=code.replace('#include "ppu_recomp.h"','#include "ppu_recomp.h"\n#include "native_lle.h"',1)
+        code,tracked=re.subn(r'(void func_[A-Fa-f0-9_]+\(ppu_context\* ctx\) \{)',
+                            lambda m:m[1]+f'\n    NativeLleExecution _execution(0x{base:08X}u);',code)
         table = code.split('const func_entry function_table[] = {', 1)[1].split('\n};', 1)[0]
         functions = sorted((int(address, 16), name) for address, name in re.findall(
             r'\{\s*0x([0-9A-Fa-f]+)ULL,\s*(func_[0-9A-Fa-f_]+),', table))
         if not functions or len(functions) != len({address for address, _ in functions}):
             raise ValueError('Invalid generated PRX function table')
+        if tracked!=len(functions): raise ValueError('Original PRX execution lifetime is not fully tracked')
         if any(not base <= address < base + len(image) for address, _ in functions):
             raise ValueError('Generated PRX function exceeds its image')
         prefix = 'prx_' + inputs[str(source)][:16] + '_'
         for path in (source_path, lifted / 'ppu_recomp.h'):
-            text = path.read_text(encoding='utf-8')
+            text = code if path == source_path else path.read_text(encoding='utf-8')
             text = re.sub(r'\bfunction_table_count\b', prefix + 'function_table_count', text)
             text = re.sub(r'\bfunction_table\b', prefix + 'function_table', text)
             path.write_text(text, encoding='utf-8', newline='\n')
@@ -294,7 +322,7 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
         function_exports = 'exports, sizeof(exports)/sizeof(exports[0])' if selected else 'nullptr, 0'
         bundle += ['static const NativeLleModule original_module = {',
                    f'{json.dumps(exports["module"])}, {json.dumps(library)}, 0x{base:08X}u, sizeof(image), image,',
-                   f'functions, sizeof(functions)/sizeof(functions[0]), {function_exports}, 0x{start_opd:08X}u{extra}', '};',
+                   f'functions, sizeof(functions)/sizeof(functions[0]), {function_exports}, 0x{start_opd:08X}u{extra}, true', '};',
                    'extern "C" const NativeLleModule* ps3_native_firmware_definition(void) { return &original_module; }', '']
         (stage / 'bundle.cpp').write_text('\n'.join(bundle), encoding='utf-8', newline='\n')
         if any(digest(Path(name)) != expected for name, expected in inputs.items()):

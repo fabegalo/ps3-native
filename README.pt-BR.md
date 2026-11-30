@@ -316,12 +316,21 @@ Um diagnóstico adicional explicitamente autorizado usa `--experimental-sm-boot
 `.local/state-memory-diagnostic`. Aplica a quota de referência não verificada de
 240 MiB do RPCS3 ao mesmo ledger LV2 e marca `experimental_memory_boot: true`.
 Overrides herdados, uso em jogos/fixtures e uso sem o perfil SM explícito são
-rejeitados. O VSH real passou pela reserva de 213 MiB e chegou ao syscall interno
-de criação de thread 52 (LR `0x0060CE90`, saída 86 após 1,171 segundos). O HLE
-existente cria e inicia a thread em uma operação; o kernel original separa criação
-(52) e início (53), incluindo os parâmetros TLS originais. Esse protocolo não foi
-habilitado tratando 52 como a chamada HLE. Nenhum quadro XMB ou gameplay foi
-verificado.
+rejeitados. O VSH real agora passa pela criação/início separados de threads PPU
+(52/53), esperas de condições do kernel, carga de PRX em contêiner de memória,
+imports originais com namespace/versão e pelo ciclo original de
+início/parada/descarga da `libfs_utility2`. A descarga revoga a memória guest,
+libera sua contabilização LV2 e rejeita chamadas AOT ativas ou antigas. Streams
+de diretório preservam nomes UTF-8 e descritores compartilhados; os volumes
+flash2/flash3 configurados retornam EBUSY verificado em mounts repetidos.
+As rotas FAT e UDF auditadas do `C0000006` preservam os resultados embutidos
+distintos EINVAL e ENOTSUP. O System Manager 382 registra a disponibilidade da
+fila com seu predicado original de permissão, sem gerar eventos.
+O módulo original seguinte, `sys_audio.sprx` (1.180 funções PPU preparadas e 116
+exports), carrega e executa seu inicializador; o boot real agora para na
+inicialização USB, syscall 530 (LR `0x0C955680`). O handler USB antigo que devolve
+sucesso temporizado e eventos zerados continua bloqueado. Nenhum quadro XMB ou
+gameplay foi verificado.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.
@@ -398,13 +407,12 @@ implementa o ciclo de vida do processo pai. O filho real inicializa SPURS/FIOS,
 abre `GOW1/exec/gow1.psarc` e inicia os módulos originais `libvdec`/`libsmvd2`
 por AOT quando solicita sua carga. A saída do decodificador não foi verificada.
 O cliente `sys_fs` original usa o armazenamento HLE existente por despacho LV2
-direto, evitando recursão no vínculo de imports. Contêineres de memória e o
-controle UDF somente de leitura `C0000006` têm regressões compartilhadas; o
-resultado ENOTSUP embutido deste último foi verificado no firmware 4.93, enquanto
-outros mounts/comandos param. O cliente original de troféus chega ao NID interno
-`0x886D0747` da `cellSysutil`. Com a `cellSysutil` original vinculada, seu
-inicializador aguarda o produtor IPC do VSH original e o diagnóstico expira em
-30 segundos antes da entrada do jogo. Nenhum menu ou gameplay foi mostrado.
+direto, evitando recursão no vínculo de imports. Contêineres de memória e controles
+de filesystem somente de leitura têm regressões compartilhadas. Após recompilar
+o filho e os clientes originais para o pin atual, o CRT original agora entra na
+`libsysmodule` com os atributos SELF verificados do filho. Seu inicializador
+original da `cellSysutil` aguarda o produtor IPC do VSH; o diagnóstico de
+30 segundos expira antes da entrada do jogo. Nenhum menu ou gameplay foi mostrado.
 
 O novo **God of War Collection (BCUS98229, 02.00)** tem catálogo somente de leitura
 e quatro ELF PPU extraídos localmente e validados estruturalmente. O EBOOT inicial

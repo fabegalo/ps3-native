@@ -11,6 +11,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 
 class FilesystemTests(unittest.TestCase):
+    def test_lv2_directory_stream_preserves_unicode_and_handles(self):
+        default=Path(__file__).resolve().parents[1]/'build/tests/generated'
+        fixture=Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR',default))
+        exe=fixture.parent/('ps3-native-contracts.exe' if os.name=='nt' else 'ps3-native-contracts')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); state=root/'estado ação'; state.mkdir()
+            (state/'pasta').mkdir(); (state/'own.txt').write_bytes(b'own fixture')
+            (state/'ação.txt').write_bytes(b'Unicode fixture')
+            third=root/'flash3'; third.mkdir(); (third/'own.txt').write_bytes(b'other volume')
+            env={**os.environ,'PS3_FLASH2_ROOT':str(state),'PS3_FLASH3_ROOT':str(third),'PS3_VFS_ROOT':str(root)}
+            result=subprocess.run([str(exe),'fs_dir',str(root)],env=env,capture_output=True,timeout=20)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertIn('[directory-entry] 2 ação.txt'.encode(),result.stdout)
+            self.assertIn(b'[directory-entry] 1 pasta',result.stdout)
+            self.assertIn(b'[directory-entry] 2 own.txt',result.stdout)
+            result=subprocess.run([str(exe),'fs_dir_flash3',str(root)],env=env,capture_output=True,timeout=20)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertIn(b'[directory-entry] 2 own.txt',result.stdout)
+            self.assertNotIn('ação.txt'.encode(),result.stdout)
+            for volume in ('flash2','flash3'):
+                result=subprocess.run([str(exe),'fs_udf_query',volume],env=env,capture_output=True,timeout=20)
+                self.assertEqual(result.returncode,0,(volume,result.stdout,result.stderr))
+            result=subprocess.run([str(exe),'fs_dir_mount_device',str(root)],env=env,capture_output=True,timeout=20)
+            self.assertEqual(result.returncode,86,(result.stdout,result.stderr))
+            self.assertIn(b'audited, configured device binding',result.stderr)
+    def test_directory_symlink_cannot_escape_configured_volume(self):
+        default=Path(__file__).resolve().parents[1]/'build/tests/generated'
+        fixture=Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR',default))
+        exe=fixture.parent/('ps3-native-contracts.exe' if os.name=='nt' else 'ps3-native-contracts')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); state=root/'flash2'; state.mkdir()
+            env={**os.environ,'PS3_FLASH2_ROOT':str(state),'PS3_VFS_ROOT':str(root)}
+            try: (state/'escape').symlink_to(root,target_is_directory=True)
+            except OSError: self.skipTest('Host denies the owned directory symlink fixture')
+            result=subprocess.run([str(exe),'fs_dir_escape',str(root)],env=env,capture_output=True,timeout=20)
+            self.assertEqual(result.returncode,86,(result.stdout,result.stderr))
+            self.assertIn(b'escaping or unavailable directory mount',result.stderr)
+
     def test_real_read_and_fail_closed_original_protection(self):
         default = Path(__file__).resolve().parents[1] / 'build/tests/generated'
         fixture = Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR', default))

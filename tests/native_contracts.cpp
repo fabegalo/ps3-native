@@ -5,7 +5,9 @@
 #include "ps3emu/error_codes.h"
 #include "native_storage.h"
 #include "native_system_manager.h"
+#include "native_lle.h"
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
+extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
 #include "spu_interp.h"
 #include "spu_workload.h"
@@ -110,6 +112,7 @@ static unsigned gcm_callbacks;
 static uint64_t callback_tls, callback_tid, callback_toc;
 static std::atomic<bool> continued_after_exit{false};
 static std::atomic<unsigned> thread_atexit_calls{0};
+static std::atomic<unsigned> thread_frame_destructors{0};
 static void native_thread_atexit(ppu_context* ctx) {
     if (!ctx->thread_id || ctx->gpr[2] != 0xABCD0000) std::abort();
     ++thread_atexit_calls;
@@ -204,6 +207,9 @@ static void synchronous_guest(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a
     ppu_guest_call(opd, a0,a1,a2,a3,a4,a5,a6,a7);
 }
 static void native_guest_thread(ppu_context* ctx) {
+    struct ExitScope { ~ExitScope() { ++thread_frame_destructors; } } scope;
+    const uint32_t points[] = {0}; uint64_t stacks[] = {0};
+    ppu_aot_frame frame(ctx,points,stacks,0);
     vm_write32((u32)ctx->gpr[3], 0xC0FFEE);
     vm_write64(ctx->gpr[1] - 32, 0xCAFEBABE);
     ctx->gpr[3] = 0x1122334455667788ull;
@@ -227,7 +233,78 @@ static void call(ppu_context& ctx, const char* name, uint64_t a0) {
     ctx.gpr[3] = a0;
     ps3_hle_call(ps3_compute_nid(name), &ctx);
 }
+static std::atomic<unsigned> staged_calls{0}, staged_release{0};
+static void staged_worker(ppu_context* c) {
+    vm_write64(0x32000,c->gpr[3]); vm_write64(0x32008,c->gpr[4]);
+    vm_write64(0x32010,c->gpr[13]); vm_write64(0x32018,c->gpr[2]);
+    staged_calls.store(1,std::memory_order_release);
+    while (!staged_release.load()) std::this_thread::yield();
+    c->gpr[3]=0xBEEF;
+}
 int main(int argc, char** argv) {
+    if (argc==2 && !strcmp(argv[1],"kernel_condition")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        ppu_thread_register_main(); g_ppu_threads[1].state=PPU_THREAD_STATE_RUNNING;
+        g_ppu_threads[1].ctx.thread_id=2; g_ppu_threads[1].priority=1001;
+        auto invoke=[](u64 tid,u32 n,u64 a,u64 b=0,u64 d=0) {
+            ppu_context c{};c.thread_id=tid;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        for (u32 protocol : {1u,2u}) {
+            vm_write32(0x31000,protocol);vm_write32(0x31004,0x10);
+            vm_write32(0x31008,0x200);vm_write32(0x3100C,0x2000);vm_write32(0x31040,0x200);
+            if (invoke(1,100,0x31100,0x31000)) return 2;
+            const u32 mid=vm_read32(0x31100);
+            if (invoke(1,105,0x31104,mid,0x31040)) return 3;
+            const u32 cid=vm_read32(0x31104);
+            if (invoke(2,107,cid)!=(u32)CELL_EPERM || invoke(1,103,mid) || invoke(1,103,mid)) return 4;
+            std::thread signaller([&] {
+                if (invoke(2,103,mid) || invoke(2,106,cid)!=(u32)CELL_EBUSY ||
+                    invoke(2,108,cid) || invoke(2,109,cid) || invoke(2,104,mid)) std::abort();
+            });
+            if (invoke(1,107,cid)) std::abort();
+            signaller.join();
+            if (g_sys_mutexes[mid-1].owner_tid!=1 || g_sys_mutexes[mid-1].lock_count!=2 ||
+                invoke(1,104,mid) || invoke(1,104,mid) || invoke(1,106,cid) || invoke(1,101,mid) ||
+                invoke(1,107,cid)!=(u32)CELL_ESRCH) return 5;
+        }
+        vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, recursion restore, ownership and busy destruction");return 0;
+    }
+
+    if (argc==2 && !strcmp(argv[1],"thread_staged")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_install_thread_trampoline();
+        ppu_context c{}; c.thread_id=ppu_thread_register_main();
+        vm_write32(0x31000,0x31100); vm_write32(0x31004,0x37030);
+        vm_write32(0x31100,0x12400); vm_write32(0x31104,0x76540000);
+        ppu_register_function(0x12400,staged_worker);
+        auto create=[&](u64 out,u64 parameters) {
+            c.gpr[11]=52; c.gpr[3]=out; c.gpr[4]=parameters;
+            c.gpr[5]=0x1122334455667788ull; c.gpr[6]=0x8877665544332211ull;
+            c.gpr[7]=1001; c.gpr[8]=0x10000; c.gpr[9]=1; c.gpr[10]=0;
+            lv2_syscall(&c); return (u32)c.gpr[3];
+        };
+        if (create(0x100031080ull,0x31000)!=(u32)CELL_EFAULT ||
+            create(0x31080,0x100031000ull)!=(u32)CELL_EFAULT || create(0x31080,0x31000)) return 2;
+        const u64 id=vm_read64(0x31080);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!id || staged_calls || g_ppu_threads[id-1].state!=PPU_THREAD_STATE_CREATED) return 3;
+        auto start=[&](u64 tid) { c.gpr[11]=53; c.gpr[3]=tid; lv2_syscall(&c); return (u32)c.gpr[3]; };
+        if (start(9999)!=(u32)CELL_ESRCH || start(id)) return 4;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while (!staged_calls.load(std::memory_order_acquire) && std::chrono::steady_clock::now()<until) std::this_thread::yield();
+        if (!staged_calls || vm_read64(0x32000)!=0x1122334455667788ull ||
+            vm_read64(0x32008)!=0x8877665544332211ull || vm_read64(0x32010)!=0x37030 ||
+            vm_read64(0x32018)!=0x76540000 || start(id)!=(u32)CELL_EBUSY) return 5;
+        staged_release=1;
+        c.gpr[11]=44; c.gpr[3]=id; c.gpr[4]=0x31088; lv2_syscall(&c);
+        if (c.gpr[3] || vm_read64(0x31088)!=0xBEEF || start(id)!=(u32)CELL_ESRCH) return 6;
+        vm_shutdown(); puts("Original PPU staged create/start: no early entry, OPD, TLS, two arguments, invalid ranges, repeated start and join"); return 0;
+    }
+
     if (argc == 2 && !strncmp(argv[1], "gpu_protected_", 14)) {
         if (vm_init() || vm_commit(0xC0100000, 0x10000)) return 1;
         *(volatile uint32_t*)(vm_base + 0xC0100000) = 0x12345678;
@@ -347,6 +424,17 @@ int main(int argc, char** argv) {
         if (!ppu_process_set_control(control, sizeof control)) return 3;
         const auto session = ps3_native_sm_begin();
         if (!session) return 4;
+        auto enable_events = [&] {
+            ctx.gpr[11] = 382; ctx.gpr[3] = UINT64_MAX;
+            lv2_syscall(&ctx); return ctx.gpr[3];
+        };
+        control[0] = 0x20;
+        if (!ppu_process_set_control(control, sizeof control) || enable_events() ||
+            ps3_native_sm_events_enabled(session)) return 18;
+        control[0] = 0x40;
+        if (!ppu_process_set_control(control, sizeof control) || enable_events() != 1 ||
+            enable_events() != 1 || !ps3_native_sm_events_enabled(session) ||
+            ps3_native_sm_events_enabled(session - 1)) return 19;
         if (argc == 3 && !strcmp(argv[2], "experimental")) {
             if (query() || vm_read64(0x31008) || vm_read64(0x31028) ||
                 vm_read64(0x31048) != 0x200 || vm_read64(0x31068) != 7) return 17;
@@ -385,6 +473,7 @@ int main(int argc, char** argv) {
         if (!ps3_native_sm_receive_boot(session, packet, 32) || query() || vm_read64(0x31008) != 0x56) return 15;
         const auto next = ps3_native_sm_begin();
         if (!next || next == session || ps3_native_sm_receive_boot(session, packet, 32)) return 11;
+        if (ps3_native_sm_events_enabled(next) || ps3_native_sm_events_enabled(session)) return 20;
         if (argc == 3 && !strcmp(argv[2], "reset")) { query(); return 12; }
         if (!ps3_native_sm_receive_boot(next, packet, 32) || query()) return 13;
         vm_shutdown(); puts("Synthetic SM packet mapping: four coherent u64s, permissions, write order, session reset and stale ingress"); return 0;
@@ -492,7 +581,9 @@ int main(int argc, char** argv) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
-        const char* path = argc == 3 && !strcmp(argv[2], "mount") ? "/dev_hdd0/own" : "/dev_bdvd/PS3_GAME/own";
+        const bool fat=argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3"));
+        const char* path = fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
+            argc == 3 && !strcmp(argv[2], "mount") ? "/dev_hdd0/own" : "/dev_bdvd/PS3_GAME/own";
         memcpy(vm_base + 0x31200, path, strlen(path) + 1);
         memset(vm_base + 0x31000, 0xA5, 0x28);
         vm_write32(0x31004, 0x20); vm_write32(0x31008, 0x10); vm_write32(0x3100C, 0x18);
@@ -503,13 +594,13 @@ int main(int argc, char** argv) {
             c.gpr[5] = argument; c.gpr[6] = 0x20; lv2_syscall(&c); return (u32)c.gpr[3];
         };
         if (query(UINT64_MAX) != (u32)CELL_EFAULT || query(0x31004) ||
-            vm_read32(0x3101C) != 0x80010037u || vm_read32(0x31020) ||
+            vm_read32(0x3101C) != (fat ? (u32)CELL_EINVAL : 0x80010037u) || vm_read32(0x31020) ||
             vm_read32(0x31000) != 0xA5A5A5A5 || vm_read32(0x31024) != 0xA5A5A5A5 ||
             vm_read32(0x31004) != 0x20 || vm_read32(0x31014) != 0x31200) return 2;
         vm_write32(0x31014, 0x3FFFF);
         vm_write32(0x3101C, 0xA5A5A5A5);
         if (query(0x31004) != (u32)CELL_EFAULT || vm_read32(0x3101C) != 0xA5A5A5A5) return 3;
-        vm_shutdown(); puts("Original UDF filesystem control result, endian layout, pointer bounds and untouched fields verified");
+        vm_shutdown(); puts("Original filesystem control result, endian layout, pointer bounds and untouched fields verified");
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "sysutil_clients")) {
@@ -763,7 +854,7 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("LV2 containers: reservation, quotas, page alignment, busy destroy, real backing, bounds and stale handles verified");
         return 0;
     }
-    if (argc == 2 && (!strcmp(argv[1], "prx_registration") || !strcmp(argv[1], "prx_registration_combined"))) {
+    if (argc == 2 && !strncmp(argv[1], "prx_registration",16)) {
         const bool combined = !strcmp(argv[1], "prx_registration_combined");
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
@@ -803,9 +894,11 @@ int main(int argc, char** argv) {
         c.ctr = vm_read32(vm_read32(0x31600)); c.gpr[2] = vm_read32(vm_read32(0x31600) + 4); ps3_indirect_call(&c); if (c.gpr[3] != 0xDEAD) return 7;
         vm_write8(0x31300, 0x1C); vm_write16(0x31302, 1); vm_write16(0x31304, 9);
         vm_write16(0x31306, 1); vm_write16(0x31308, 1); vm_write32(0x31310, 0x31120);
+        const bool unlink=!strcmp(argv[1],"prx_registration_unlink");
+        if (unlink) vm_write16(0x31308,0);
         vm_write32(0x31314, 0x31520); vm_write32(0x31318, 0x31540);
         vm_write32(0x31520, 0x11223344); vm_write32(0x31524, 0xAABBCCDD);
-        vm_write32(0x31318, 0x3FFFC);
+        vm_write32(0x31318, unlink ? 0x3FFFE : 0x3FFFC);
         if (call(486, 0x40000) != (u32)CELL_EFAULT ||
             call(486, 0x31300) || vm_read32(0x31600) != 0x31700) return 8;
         vm_write32(0x31318, 0x31540); vm_write32(0x31540, 0x31710);
@@ -813,6 +906,17 @@ int main(int argc, char** argv) {
         if (call(486, 0x31300) || vm_read32(0x31600) != 0x31710 || vm_read32(0x31604) != 0x31700) return 9;
         c.ctr = vm_read32(vm_read32(0x31600)); c.gpr[2] = vm_read32(vm_read32(0x31600) + 4); ps3_indirect_call(&c); if (c.gpr[3] != 42) return 10;
         if (call(486, 0x31300) || vm_read32(0x31600) != 0x31710 || vm_read32(0x31604) != 0x31700) return 11;
+        c.gpr[1]=0x3FF00; c.gpr[2]=0x12345678; c.thread_id=1; c.lr=0x12480;
+        const char* name=!strcmp(argv[1],"prx_registration_namespace") ? "otherLib" : "ownLib";
+        if (!strcmp(argv[1],"prx_registration_descriptor")) vm_write32(0x31714,0x30004);
+        if (!strcmp(argv[1],"prx_registration_frame")) c.gpr[1]=UINT64_MAX;
+        ps3_native_prx_import(name,!strcmp(argv[1],"prx_registration_version") ? 2 : 1,0x11223344,&c);
+        if (c.gpr[3]!=42 || c.gpr[2]!=0x12345678 || vm_read64(0x3FF28)!=0x12345678) return 12;
+        if (ppu_prx_unlink_libraries(0x31300,0x3131C)!=int(unlink) || vm_read32(0x31600)!=(unlink ? 0x31700u : 0x31710u)) return 13;
+        if (unlink) {
+            c.ctr=vm_read32(vm_read32(0x31600)); ps3_indirect_call(&c);
+            if (c.gpr[3]!=0xDEAD) return 14;
+        }
         vm_shutdown(); puts("Original PRX tables: pending weak imports, real error OPD, late AOT binding, opaque variable exports and invalid bounds verified");
         return 0;
     }
@@ -1555,6 +1659,37 @@ int main(int argc, char** argv) {
         ctx.gpr[1] = 0xD00FFFF0;
         ppu_vfs_root = argv[2];
         ppu_fs_register();
+        if (!strncmp(argv[1],"fs_dir",6)) {
+            const char* volume=!strcmp(argv[1],"fs_dir_flash3") ? "/dev_flash3" : "/dev_flash2";
+            auto raw=[&](u32 sc,u64 a,u64 b=0,u64 d=0) {
+                ctx.gpr[11]=sc; ctx.gpr[3]=a; ctx.gpr[4]=b; ctx.gpr[5]=d;
+                lv2_syscall(&ctx); return (u32)ctx.gpr[3];
+            };
+            strcpy((char*)vm_base+0x30300,!strcmp(argv[1],"fs_dir_mount_device") ? "unknown-device" : "CELL_FS_IOS:BUILTIN_FLASH");
+            strcpy((char*)vm_base+0x30400,"CELL_FS_FAT"); strcpy((char*)vm_base+0x30500,volume);
+            uint8_t attributes[32]{}; ppu_process_set_control(attributes,sizeof attributes);
+            if (raw(837,0x30300,0x30400,0x30500)!=(u32)CELL_EPERM) return 107;
+            attributes[0]=0x40; ppu_process_set_control(attributes,sizeof attributes);
+            ctx.gpr[6]=ctx.gpr[7]=ctx.gpr[8]=ctx.gpr[10]=0; ctx.gpr[9]=UINT64_MAX;
+            if (raw(837,UINT64_MAX,0x30400,0x30500)!=(u32)CELL_EFAULT || raw(837,0x30300,0x30400,0x30500)!=(u32)CELL_EBUSY) return 108;
+            strcpy((char*)vm_base+0x30000,!strcmp(argv[1],"fs_dir_escape") ? "/dev_flash2/escape" : volume);
+            vm_write32(0x31000,0xA5A5A5A5);
+            if (raw(805,0x30000,0x100031000ull)!=(u32)CELL_EFAULT || vm_read32(0x31000)!=0xA5A5A5A5) return 100;
+            if (raw(805,0x30000,0x31000)) return 101;
+            const u32 fd=vm_read32(0x31000);
+            if (raw(806,fd,0x32000,0)!=(u32)CELL_EFAULT || raw(806,fd,0x100032000ull,0x31010)!=(u32)CELL_EFAULT) return 102;
+            for (unsigned i=0;;++i) {
+                if (i>100 || raw(806,fd,0x32000,0x31010)) return 103;
+                const auto bytes=vm_read64(0x31010);
+                if (!bytes) break;
+                if (bytes!=258 || strlen((char*)vm_base+0x32002)!=vm_base[0x32001]) return 104;
+                printf("[directory-entry] %u %s\n",vm_base[0x32000],(char*)vm_base+0x32002);
+            }
+            if (raw(807,fd) || raw(807,fd)!=(u32)CELL_EBADF || raw(806,fd,0x32000,0x31010)!=(u32)CELL_EBADF) return 105;
+            strcpy((char*)vm_base+0x30000,(std::string(volume)+"/own.txt").c_str());
+            if (raw(805,0x30000,0x31000)!=(u32)CELL_ENOTDIR) return 106;
+            vm_shutdown(); return 0;
+        }
         if (!strncmp(argv[1], "fs_data", 7)) {
             ps3_load_prx_modules();
             g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
@@ -2461,7 +2596,7 @@ int main(int argc, char** argv) {
     ctx.gpr[11] = 44; ctx.gpr[3] = worker_id; ctx.gpr[4] = 0x39010; lv2_syscall(&ctx);
     if (ctx.gpr[3] || vm_read64(0x39010) != 0x1122334455667788ull ||
         vm_read32(0x39200) != 0xC0FFEE || continued_after_exit.load()) return 98;
-    if (thread_atexit_calls.load() != 1) return 274;
+    if (thread_atexit_calls.load() != 1 || thread_frame_destructors.load()!=1) return 274;
     call(ctx, "sys_ppu_thread_unregister_atexit", 0xD0101120);
     if (ctx.gpr[3]) return 275;
     call(ctx, "sys_ppu_thread_unregister_atexit", 0xD0101120);

@@ -34,3 +34,19 @@ for mode, message in [('prx_early', b'export called before original library link
 result = subprocess.run([exe, elf, 'prx_batch_output'], capture_output=True, timeout=15)
 if result.returncode or b'PRX batch:' not in result.stdout:
     raise AssertionError(('PRX batch copy-out', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+result = subprocess.run([exe, elf, 'prx_container'], capture_output=True, timeout=15)
+if result.returncode or b'PRX container:' not in result.stdout:
+    raise AssertionError(('PRX container', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+result = subprocess.run([exe, elf, 'prx_container_path'], capture_output=True, timeout=15)
+if result.returncode != 86 or b'not prepared' not in result.stderr:
+    raise AssertionError(('PRX container location', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+for mode,message in [('prx_container_thread',b'different stopper'),('prx_container_after_stop',b'before original library linkage'),
+                     ('prx_container_unstarted_unload',b'loaded/starting image requires audit'),
+                     ('prx_container_repeat_completion',b'no active original stop'),
+                     ('prx_container_active',b'tracked, inactive original code'),('prx_container_after_unload',b'inactive original PRX')]:
+    result=subprocess.run([exe,elf,mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stdout[-2000:],result.stderr[-2000:]))
+result=subprocess.run([exe,elf,'prx_container_refuse'],capture_output=True,timeout=15)
+if result.returncode or b'PRX stop refusal:' not in result.stdout:
+    raise AssertionError(('PRX stop refusal',result.returncode,result.stdout[-2000:],result.stderr[-2000:]))

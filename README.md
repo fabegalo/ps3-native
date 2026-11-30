@@ -303,12 +303,19 @@ An additional, explicitly authorized diagnostic uses `--experimental-sm-boot
 `.local/state-memory-diagnostic` storage. It applies RPCS3's unverified 240 MiB
 reference quota to the same LV2 ledger and labels the result
 `experimental_memory_boot: true`. Inherited overrides, game/fixture use and use
-without the explicit SM profile are rejected. The real VSH passed its 213 MiB
-reservation and reached internal thread creation syscall 52 (LR `0x0060CE90`,
-exit 86 after 1.171 seconds). The existing HLE creates and starts a thread in one
-operation; the original kernel separates creation (52) and start (53), including
-original TLS parameters. That protocol is not enabled by treating 52 as the HLE
-call. No XMB frame or gameplay has been verified.
+without the explicit SM profile are rejected. The real VSH now passes staged PPU
+thread creation/start (52/53), kernel condition waits, PRX loading on a memory
+container, namespace/version-aware original imports, and the original
+`libfs_utility2` start/stop/unload cycle. Unload revokes guest backing, releases its
+LV2 charge and rejects live or stale AOT calls. Directory streams preserve UTF-8
+names and shared file handles; configured flash2/flash3 volumes return verified
+EBUSY on repeated mount. The audited `C0000006` FAT and UDF branches retain their
+distinct embedded EINVAL and ENOTSUP results. System Manager 382 records event
+readiness with its original permission predicate, without generating events.
+The next original module, `sys_audio.sprx` (1,180 prepared PPU functions and 116
+exports), loads and executes its initializer; the real boot now stops at USB
+initialization syscall 530 (LR `0x0C955680`). The legacy USB handler's timed
+success/zero events remain blocked. No XMB frame or gameplay has been verified.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not
@@ -381,12 +388,11 @@ The real child initializes SPURS/FIOS, opens `GOW1/exec/gow1.psarc`, and starts 
 original `libvdec`/`libsmvd2` modules by AOT at its module-load request. Decoder
 output is not verified. The original `sys_fs` client now uses the existing HLE
 storage backend through direct LV2 dispatch, avoiding recursive import binding.
-Memory containers and the read-only UDF `C0000006` control have shared regressions;
-the latter's embedded ENOTSUP result is verified in firmware 4.93, while other
-mounts/control operations stop. Original trophy-client execution reaches internal
-`cellSysutil` NID `0x886D0747`. With original `cellSysutil` linked, its initializer
-waits for the original VSH IPC producer and the 30-second diagnostic expires
-before game entry. No game menu or gameplay has been shown.
+Memory containers and the read-only filesystem controls have shared regressions.
+After rebuilding the child and original clients for the current dependency pin,
+the original CRT now enters `libsysmodule` with the child's verified SELF control
+attributes. Its original `cellSysutil` initializer waits for the VSH IPC producer;
+the 30-second diagnostic expires before game entry. No game menu or gameplay has been shown.
 
 The added **God of War Collection (BCUS98229, 02.00)** has a read-only catalog and
 four locally decrypted, structurally validated PPU ELFs. Its initial EBOOT has

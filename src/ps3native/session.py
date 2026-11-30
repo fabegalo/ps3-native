@@ -116,7 +116,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
                'generation': {**{str(p.resolve()): digest(p) for p in generation.glob('ppu_recomp*.*')}, **spu_files, **firmware_files},
                'guard_sha256': digest(root / 'src/native_guard.cpp'),
                'own_sources': {str(p): digest(root / p) for p in
-                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
+                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
     target = build / 'module/receipt.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.pending')
@@ -175,11 +175,14 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     vfs = source.parent if source.name == 'PS3_GAME' or source.is_file() else source
     env.update(PS3_VFS_ROOT=str(vfs), PS3_HDD0_ROOT=str(state / 'dev_hdd0'),
                PS3_NATIVE_CONTENT_ID=original['id'],
-               PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_STDIO_UNBUFFERED='1')
+               PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_FLASH2_ROOT=str(state / 'dev_flash2'),
+               PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
     metadata = original.get('metadata', {}).get('PARAM.SFO', {})
     if isinstance(metadata.get('TITLE'), str): env['PS3_TITLE'] = metadata['TITLE']
     (state / 'dev_hdd0').mkdir(exist_ok=True)
     (state / 'dev_hdd1').mkdir(exist_ok=True)
+    (state / 'dev_flash2').mkdir(exist_ok=True)
+    (state / 'dev_flash3').mkdir(exist_ok=True)
     logs = root / '.local/session'
     logs.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()

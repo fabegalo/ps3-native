@@ -323,3 +323,25 @@ extern "C" void ps3_native_install_charge(uint64_t requested) {
     if (requested > 1024ull * 1024 * 1024 - written) stop("session write budget of 1 GiB exhausted");
     written += requested;
 }
+
+extern "C" int32_t ps3_native_fs_existing_mount(const char* device,const char* type,const char* guest,const char* translated) {
+    // Configured flash roots are already exposed by the same VFS translator.
+    // Retail 4.93 0x296D94..0x296DBC preserves EBUSY for an existing mount.
+    fs::path configured;
+#ifdef _WIN32
+    if (const auto* value=_wgetenv(!strcmp(guest,"/dev_flash3") ? L"PS3_FLASH3_ROOT" : L"PS3_FLASH2_ROOT")) configured=value;
+#else
+    if (const auto* value=getenv(!strcmp(guest,"/dev_flash3") ? "PS3_FLASH3_ROOT" : "PS3_FLASH2_ROOT")) configured=fs::u8path(value);
+#endif
+    std::error_code error;
+    const auto root=configured.empty() ? fs::path() : fs::canonical(configured,error);
+    bool served=!error && !root.empty() && fs::is_directory(root,error);
+    const auto actual=fs::canonical(fs::u8path(translated),error);
+    served=served && !error && actual==root;
+    if (strcmp(device,"CELL_FS_IOS:BUILTIN_FLASH") || strcmp(type,"CELL_FS_FAT") ||
+        (strcmp(guest,"/dev_flash2") && strcmp(guest,"/dev_flash3")) || !served) {
+        std::fprintf(stderr,"[native-blocked] filesystem mount needs an audited, configured device binding\n");
+        std::fflush(stderr); ps3_native_stop();
+    }
+    return (int32_t)CELL_EBUSY;
+}

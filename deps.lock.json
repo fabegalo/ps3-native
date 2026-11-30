@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "e9a33196390574045f567a7060ac7d725cb3ed3344b9691851db2cae97b38572",
+        "sha256": "ce1add8266e165ebd37890473d8d1a9495844a0c0f09f424c42b52ac53f19aa4",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "da11f04ac3d96c0caff64cfed87f3ab3fe3388d5e02ef1f75a26e10448e3eee4"
+            "after": "be007aff3a8ddb5bd8f81a0eddcf658a75812ae3302ca644b094c245e9df89c8"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -33,7 +33,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.c": {
             "before": "56a619b7a98e5d15d917f30c496f77792ab92b7748866130e062af5ffaeb5ec4",
-            "after": "8298f6edafaef39b46ac39aa084f1282ce13d365434ce499c97fd1e763f03908"
+            "after": "8b29530e1b8c3c44d6f0309d2b22ae2ed767d5f845ba85b43e4e98466fae9d61"
           },
           "libs/filesystem/edat.c": {
             "before": "3d72cf6398fcb134a753173bbfe29976f97642faff7bbfbb8fb52307ceb8dea2",
@@ -41,7 +41,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "2d1ccd8f65b77288fa74485aeb8e5ab1fcdb695fedf3175af949eea3444aff51"
+            "after": "a4d0d4338bf7f7bf652929444a4184746f4b1b03cac0f25844df1eefb185cf43"
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
@@ -69,7 +69,7 @@
           },
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "720b45a0daf5a1224d9eaf7a28d5a4e3df7d296170c2c33ad2da861602901bd5"
+            "after": "3c7a7bcc33f829b5d66d82909f336a570ef771573d7cdd251815d03c103654d7"
           },
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
@@ -93,7 +93,7 @@
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",
-            "after": "24e8f1bb0f223acdb2bdc3fa1d5596d3696ffca5ed0ba584e3ed4e03c531d4c8"
+            "after": "dc825ff6f5c6a9706265044b3d769dad4d73edbef4322a08758b7354a67003e6"
           },
           "runtime/spu/spu_raw.h": {
             "before": "7850a35a1eb66cd6ff52b96f29e7b0b8ff80d335fbc644efdfba7beb94ff6327",
@@ -105,7 +105,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "70d9cc8b7d76c074b36c0cd5c7af213e111da96b4ae3c6f7d2ba055e2b3bde31"
+            "after": "12a35a2b6f772ec1dd6c740d59798791f46718fefd0dbae01789e633a90df7fa"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -125,7 +125,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.h": {
             "before": "73f608cc2c494de6982e0b0336164c76aa67ec51608ec3bb45c70a65d9cde287",
-            "after": "75fb9106be9e3c6e761eac90d9bbd6a3c5a61e37bf95dade51182c8121f2cd5d"
+            "after": "379f361a361c05648f7b17ed20252ec2ef7a8469a80a288db13d7dd3c6fa0c57"
           },
           "runtime/syscalls/sdk_version_weak.c": {
             "before": "3fbd90fffb4ef47256a48f3fd375b167f44e110ecb811c4b33ecef4041d717ca",
@@ -217,7 +217,7 @@
           },
           "runtime/syscalls/sys_cond.c": {
             "before": "e4f42e22b4d489a982666d4fe5adac07299040ab6402272e5bd985a12e902100",
-            "after": "c117c4b282d440be9fac00de769c85e8f991edc81d2b13a05b093c01f218c76f"
+            "after": "eaae34d53a54e71c9ae2b3a027d565feffc0b6ec1eaac25a6d56b69848e62c1d"
           },
           "runtime/syscalls/sys_mutex.h": {
             "before": "0735527baef81a4f84bc2c8e9f36918c4883eb41cf603370a665f758d007caee",
@@ -225,7 +225,7 @@
           },
           "runtime/syscalls/sys_fs.c": {
             "before": "08a4799085009a0ecc50ae46afd531f704152ae2c92269aad592e48c828dad5f",
-            "after": "d549b26ae18e0ae7c1f150b68fc819bbc9e6a270d4a334c2905674a87b63265a"
+            "after": "3c4a051224551e1016b45cfe9250cb4183dc82422ad2cd50f24655d4df37e00c"
           },
           "libs/audio/cellAudio.c": {
             "before": "0fb012570fd42f782e9f5954ffe6b5342268837e0485fdee8d31023e9af70895",
@@ -278,6 +278,10 @@
           "tools/lift_prx.py": {
             "before": "39b66d5bd5c08a8720d6839f483aecc7586f18ad8c1bd3a79dbe39e827a44bc5",
             "after": "410127f5ff5fc5d83e3aaae42799573b7a9b26e02abeb8dee7ca01131fb7e2a5"
+          },
+          "runtime/platform/win32_dirent.h": {
+            "before": "cdb446f876ca1dec04a1268014bc7b4b33c67b06730c0a283201a11b0ae26501",
+            "after": "4b6683ffd7184d22160e100d8308c706a9ce89a11a424554677b0fbcb547aede"
           }
         }
       }

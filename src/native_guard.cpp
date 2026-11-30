@@ -69,7 +69,7 @@ static void filesystem_path(ppu_context* ctx) {
     // Relative names are rejected by the LV2 handlers before any host translation.
     if (path.size() < 1024 && (path.empty() || path[0] != '/')) return;
     bool mount = false;
-    for (const char* name : {"/dev_bdvd", "/app_home", "/dev_hdd0", "/dev_hdd1"}) {
+    for (const char* name : {"/dev_bdvd", "/app_home", "/dev_hdd0", "/dev_hdd1", "/dev_flash2", "/dev_flash3"}) {
         std::string prefix(name);
         mount |= path == prefix || path.starts_with(prefix + '/');
     }
@@ -402,9 +402,9 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
     if (number == 22 && !ctx->gpr[5]) return;
-    if (number == 25) return;
+    if (number == 25 || number == 52 || number == 53) return;
     if (number == 30) return;
-    if (number == 465 || number == 480 || number == 481 || number == 484 || number == 486) return;
+    if (number == 465 || (number >= 480 && number <= 484) || number == 486 || number == 497) return;
     if (number == 988) return;
     if (number == 956) return;
     if (number == 871) return;
@@ -412,10 +412,11 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 519 || number == 520) return;
     if (number == 510 || number == 512 || number == 514) return;
     if (number == 621) return;
-    if (number == 380) return;
+    if (number == 380 || number == 382) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
     if (number == 331) return;
     if (number == 817) return;
+    if (number == 837) return;
     if (number == 675 || number == 668 || number == 670 || number == 672 || number == 674 || number == 677) return;
     // Reservation capability is classified by the upstream LV2 address/rights contract.
     if (number == 14) return;
@@ -425,10 +426,11 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number >= 91 && number <= 94) return;
     if ((number >= 95 && number <= 99) || number == 117) return;
     if (number >= 100 && number <= 104) return;
-    if (number == 105 || number == 106) return;
+    if (number == 105 || number == 106 || number == 108 || number == 109) return;
+    if (number == 107 && !ctx->gpr[4]) return;
     if ((number >= 120 && number <= 125) || number == 127 || number == 148) return;
     if (number == 403) return;
-    if (number == 801 || number == 802 || number == 804 || number == 808 || number == 809 || number == 818) return;
+    if (number == 801 || number == 802 || (number >= 804 && number <= 809) || number == 818) return;
     if (number == 130) return;
     if (number == 138) return;
     if (number == 251) return;

@@ -14,6 +14,7 @@ namespace {
 std::mutex mutex;
 uint64_t epoch = 0;
 bool available = false;
+bool event_queue_ready = false;
 std::array<uint8_t, 16> boot{};
 uint64_t big_endian(const uint8_t* data, unsigned size) {
     uint64_t value = 0;
@@ -25,7 +26,7 @@ uint64_t big_endian(const uint8_t* data, unsigned size) {
 extern "C" uint64_t ps3_native_sm_begin(void) {
     std::lock_guard lock(mutex);
     if (epoch == UINT64_MAX) return 0;
-    ++epoch; available = false; boot.fill(0);
+    ++epoch; available = false; event_queue_ready = false; boot.fill(0);
     if (const char* diagnostic = std::getenv("PS3_SM_BOOT_DIAGNOSTIC")) {
         const char* path = std::getenv("PS3_BOOT_PATH");
         if (std::strcmp(diagnostic, "reference") || !path || std::strcmp(path, "/dev_flash/vsh/module/vsh.self")) {
@@ -40,6 +41,20 @@ extern "C" uint64_t ps3_native_sm_begin(void) {
         std::fflush(stderr);
     }
     return epoch;
+}
+extern "C" int32_t ps3_native_sm_enable_events(void) {
+    // 4.93 LV2 0xA5CC sets sysmgr +0x8C8 only for this attribute threshold;
+    // it returns the predicate (1/0), not a CELL error or fabricated event.
+    const int allowed = ppu_process_control_at_least(UINT64_C(0x4000000000000000));
+    if (allowed) {
+        std::lock_guard lock(mutex);
+        event_queue_ready = true;
+    }
+    return allowed;
+}
+extern "C" int ps3_native_sm_events_enabled(uint64_t session) {
+    std::lock_guard lock(mutex);
+    return session && session == epoch && event_queue_ready;
 }
 extern "C" int ps3_native_sm_receive_boot(uint64_t session, const uint8_t* message, size_t size) {
     // VUART framing and service 11 are audited at 4.93 LV2 0x264B68..0x264DB4.

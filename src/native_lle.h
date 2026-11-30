@@ -25,8 +25,17 @@ struct NativeLleModule {
     size_t data_export_count = 0;
     const NativeLleDataImport* data_imports = nullptr;
     size_t data_import_count = 0;
+    bool execution_tracked = false;
 };
-// Startup only; loaded modules remain resident until the session process ends.
+class NativeLleExecution {
+    void* resident;
+    uint64_t process;
+public:
+    explicit NativeLleExecution(uint32_t);
+    ~NativeLleExecution();
+    NativeLleExecution(const NativeLleExecution&) = delete;
+    NativeLleExecution& operator=(const NativeLleExecution&) = delete;
+};
 extern "C" int ps3_native_lle_load(const NativeLleModule*);
 extern "C" int ps3_native_lle_dispatch(uint32_t, ppu_context*);
 extern "C" int ps3_native_lle_owns(uint32_t);
@@ -47,10 +56,18 @@ struct NativePrxIdentity {
     const char* filename;
     bool lifecycle_supported;
     uint32_t exports_begin = 0, exports_end = 0;
+    const char* guest_path = nullptr;
+    uint32_t memory_bytes = 0;
+    uint32_t stop_opd = 0;
+    uint16_t attributes = 0;
 };
 extern "C" const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*);
 extern "C" int ps3_native_prx_prepare(const NativePrxIdentity*);
 extern "C" int64_t ps3_native_prx_load(ppu_context*);
+extern "C" int64_t ps3_native_prx_load_on_container(ppu_context*);
+extern "C" void ps3_native_prx_import(const char*, uint16_t, uint32_t, ppu_context*);
 extern "C" int64_t ps3_native_prx_start(ppu_context*);
+extern "C" int64_t ps3_native_prx_stop(ppu_context*);
+extern "C" int64_t ps3_native_prx_unload(ppu_context*);
 
 extern "C" int64_t ps3_native_prx_load_list(ppu_context*);

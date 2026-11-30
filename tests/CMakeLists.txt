@@ -130,6 +130,8 @@ set_tests_properties(runtime.system_manager.experimental PROPERTIES TIMEOUT 15
     ENVIRONMENT "PS3_SM_BOOT_DIAGNOSTIC=reference;PS3_BOOT_PATH=/dev_flash/vsh/module/vsh.self")
 set_tests_properties(runtime.process_debug PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.prx.registration COMMAND ps3-native-contracts prx_registration)
+add_test(NAME runtime.prx.unlink COMMAND ps3-native-contracts prx_registration_unlink)
+set_tests_properties(runtime.prx.unlink PROPERTIES TIMEOUT 15)
 add_test(NAME memory.container COMMAND ps3-native-contracts memory_container)
 add_test(NAME memory.hierarchy COMMAND ps3-native-contracts memory_hierarchy)
 set_tests_properties(memory.hierarchy PROPERTIES TIMEOUT 15)
@@ -193,3 +195,9 @@ add_test(NAME runtime.lle.libraries COMMAND ps3-native-lle "${gen}/ppu.elf" libr
 add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
 add_test(NAME runtime.lle.overlap COMMAND ps3-native-lle "${gen}/ppu.elf" overlap)
 set_tests_properties(runtime.lle.aot runtime.lle.deferred runtime.lle.fs_bridge runtime.lle.libraries runtime.lle.data runtime.lle.overlap PROPERTIES TIMEOUT 30)
+
+add_test(NAME runtime.thread.staged COMMAND ps3-native-contracts thread_staged)
+set_tests_properties(runtime.thread.staged PROPERTIES TIMEOUT 15)
+
+add_test(NAME runtime.condition.wait COMMAND ps3-native-contracts kernel_condition)
+set_tests_properties(runtime.condition.wait PROPERTIES TIMEOUT 15)

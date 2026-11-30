@@ -55,6 +55,22 @@ def own_prx_data_export():
     return bytes(data)
 
 
+def own_prx_function_import():
+    data=bytearray(own_prx()); data.extend(bytes(96))
+    struct.pack_into('>Q',data,208,240)
+    struct.pack_into('>II',data,0x14C,0x11C,0x148)
+    data[0x21C]=0x2C
+    struct.pack_into('>HHH',data,0x21E,1,9,1)
+    struct.pack_into('>III',data,0x22C,0x190,0x1A0,0x1A4)
+    data[0x290:0x299]=b'ownImport'
+    data[0x299]=0
+    struct.pack_into('>II',data,0x2A0,0xCAFEBABE,0xA0)
+    struct.pack_into('>4I',data,0x1A0,0xF8410028,0x3D600000,0x616B0000,0x4E800020)
+    for i,(slot,segment,addend) in enumerate([(0x2C,1,0x90),(0x30,1,0xA0),(0x34,1,0xA4),(0xA4,0,0xA0)],6):
+        struct.pack_into('>QHBBIQ',data,0x300+i*24,slot,0,segment,1,1,addend)
+    return bytes(data)
+
+
 def own_prx_data_import():
     data = bytearray(own_prx()); data.extend(bytes(120))
     struct.pack_into('>Q', data, 208, 264)
