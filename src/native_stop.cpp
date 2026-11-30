@@ -1,7 +1,11 @@
 #include <cstdlib>
 #include <cstdio>
 #include "../external/ps3recomp/runtime/ppu/ppu_context.h"
-extern "C" thread_local ppu_context* g_active_ctx;
+#ifdef _WIN32
+extern "C" __declspec(thread) ppu_context* g_active_ctx;
+#else
+extern "C" __thread ppu_context* g_active_ctx;
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #endif
