@@ -4,6 +4,17 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode,message in [('active',b'active DMA requires real host consumption and system SPU synchronization'),
+                     ('stale-queue',b'notification queue was destroyed or replaced'),
+                     ('mixer',b'HLE mixing cannot run concurrently'),
+                     ('raw-unimported',b'access to an unimported device mapping'),
+                     ('raw-revoked',b'access to an unimported device mapping'),
+                     ('unimported',b'access to an unimported device mapping'),
+                     ('revoked',b'access to an unimported device mapping')]:
+    result=subprocess.run([sys.argv[1],'rsxaudio',mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+
 for mode in ['mutation','ambiguous']:
     result=subprocess.run([sys.argv[1],'spu_system_group',mode],capture_output=True,timeout=15)
     if result.returncode!=86 or b'SPU initial image lacks exact AOT binding' not in result.stderr:

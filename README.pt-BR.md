@@ -344,10 +344,25 @@ ainda para explicitamente. Quatro de sete imagens SPU descobertas no VSH/áudio
 estão preparadas; imagens sem suporte não são registradas. Um descritor sintético
 separado executa e faz join por comparação exata com o código AOT; adulterações e
 identidades ambíguas são rejeitadas.
-A próxima parada real é `sys_rsxaudio_initialize` (650, LR `0x0C90E5BC`): o cliente
-original precisa do contrato do dispositivo RSX Audio e de seu ring compartilhado,
-ainda sem ligação com a saída de áudio host existente. O VSH não produziu quadro
-XMB nem áudio. Os 69 testes Windows Release passaram, incluindo regressões reais
+O VSH real agora inicializa/importa seu contexto RSX Audio único no LV2 (128 KiB),
+conecta três filas originais e prepara a entrega de interrupções. IDs, saídas
+endian, endereços dos buffers DMA, gerações das filas e revogação do mapeamento
+foram testados; o mixer HLE não pode executar enquanto o contexto original possui
+a saída. Um teste real no Windows também verifica a reutilização da saída após
+finalizar o dispositivo original.
+A próxima parada é o DMA serial ativo em `sys_rsxaudio_start_process` (657, LR
+`0x0C90E54C`): a porta serial original está habilitada, e as duas SPDIF, desabilitadas.
+O consumo host, a sincronização do SPU de sistema original e as interrupções de
+conclusão ainda precisam ser conectados. Não são fabricados amostras, timestamps
+ou eventos de conclusão. O relógio/formato PCM inicial de AV ainda precisa de uma
+fonte que comprove o estado de boot; a
+[referência de registradores da Sony no Linux](https://github.com/torvalds/linux/blob/master/sound/ppc/snd_ps3_reg.h)
+documenta campos/reset, mas não a configuração herdada nessa chamada do VSH.
+`ps3-native-contracts rsxaudio active` reproduz a rejeição sem arquivos originais
+(saída esperada 86). A comparação com hardware/referência precisa do ring serial
+e dos registradores AV `0x6000`, `0x6004`, `0x6200`..`0x6800` nessa mesma chamada.
+O VSH não produziu quadro XMB nem áudio original. Os 70 testes Windows Release
+passaram, incluindo regressões reais
 na GPU D3D12; isso valida boot original experimental, sem certificar gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura

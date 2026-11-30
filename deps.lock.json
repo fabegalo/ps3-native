@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "792f853d9e7e1822eae289669837d953a746622299d03b961a940b08c6c76285",
+        "sha256": "2dd52e61c0fc9de97f33fa0e102ccf8a7741cc1a0996154fe61f827016317c0e",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -105,7 +105,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "073392969e7d2c3464591a1aa34faf0be7abcf759cdfc7a0a976a1030a56cf87"
+            "after": "22b0c6802359b8810dd4f89b41d3ad30306e7752a37eff9a965b06ede89ffec9"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -229,7 +229,7 @@
           },
           "libs/audio/cellAudio.c": {
             "before": "0fb012570fd42f782e9f5954ffe6b5342268837e0485fdee8d31023e9af70895",
-            "after": "5d64fcba44f9781930b8907b270ddf901d1b0ca2f7ca86875ee61b0827e4762b"
+            "after": "47adb4f6fbdcf91ec39ab8650b5ff4f5087086bdb0249e82f6a4b305e549e5e6"
           },
           "libs/misc/cellAvconfExt.c": {
             "before": "a994079ff28e40a1bb78c1875c7373e3393728536153099447a2e62c7a15d713",

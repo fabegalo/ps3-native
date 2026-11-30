@@ -7,6 +7,7 @@
 #include "native_system_manager.h"
 #include "native_lle.h"
 #include "native_scheduler.h"
+#include "native_rsxaudio.h"
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
@@ -1324,6 +1325,91 @@ int main(int argc, char** argv) {
         if (info.gpr[3] || memcmp(vm_base + 0x31000, opaque, sizeof opaque) ||
             vm_read32(0x30FFC) != 0xA5A5A5A5 || vm_read32(0x31040) != 0xA5A5A5A5) return 4;
         vm_shutdown(); std::puts("Verified opaque process parameters, shared LV2/import state and failed-call preservation"); return 0;
+    }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"rsxaudio")) {
+        if(vm_init()||vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};
+        auto invoke=[&](u32 number,u64 a,u64 b=0) {
+            c.gpr[11]=number;c.gpr[3]=a;c.gpr[4]=b;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        vm_write32(0x31000,0xA5A5A5A5);
+        if(invoke(650,UINT64_C(0x100031000))!=(u32)CELL_EFAULT || invoke(650,0x40000)!=(u32)CELL_EFAULT ||
+            vm_read32(0x31000)!=0xA5A5A5A5 || invoke(650,0x31000)) return 2;
+        const u32 id=vm_read32(0x31000);
+        if(!id||invoke(650,0x31004)!=(u32)CELL_EINVAL || ps3_native_guest_range_backed(VM_AUDIO_BASE,4)) return 3;
+        if(argc==3 && !strcmp(argv[2],"mixer")) { cellAudioInit();return 4; }
+        if(argc==3 && !strcmp(argv[2],"unimported")) { vm_read32(VM_AUDIO_BASE);return 5; }
+        if(argc==3 && !strcmp(argv[2],"raw-unimported")) {
+            const volatile u32 value=*(volatile u32*)(vm_base+VM_AUDIO_BASE);(void)value;return 5;
+        }
+        vm_write64(0x31010,UINT64_MAX);
+        if(invoke(652,id+1,0x31010)!=(u32)CELL_ESRCH || invoke(652,id,UINT64_C(0x100031010))!=(u32)CELL_EFAULT ||
+            vm_read64(0x31010)!=UINT64_MAX || invoke(652,id,0x31010)) return 6;
+        const u32 address=(u32)vm_read64(0x31010);
+        if(address!=VM_AUDIO_BASE || !ps3_native_guest_range_backed(address,0x20000) ||
+            ps3_native_guest_range_backed(address+0x1FFFF,2) || vm_read32(address+0x1C6CC)!=0x8000 ||
+            vm_read32(address+0x1C6D0)!=0xDEADBEEF || vm_read64(address+0x1C7D0)) return 7;
+        vm_write32(address,0x12345678);
+        if(invoke(654,id)!=(u32)CELL_ESRCH || vm_read32(address+0x1C004)) return 12;
+        for(u32 port=0;port<3;++port) {
+            const u32 queue=sys_event_queue_create_direct(UINT64_C(0x8000FFFFFFFF0000)+port,16);
+            if(!queue) return 13;
+            vm_write32(address+0x1C694+port*0x14,queue);
+        }
+        if(invoke(654,id+1)!=(u32)CELL_ESRCH || invoke(654,id)) return 14;
+        for(u32 port=0;port<3;++port) {
+            const u32 ring=address+0x1C000+port*0x230;
+            if(vm_read32(ring+4)!=100 || vm_read32(ring+0x20)!=address+0x18000 ||
+               vm_read32(ring) || vm_read32(ring+8) || vm_read64(ring+0x28)) return 15;
+            for(u32 entry=0;entry<16;++entry) {
+                const u32 dma=vm_read32(ring+0x4C+entry*0x20);
+                const u32 offset=port==0?entry*0x1000:0x10000+(port-1)*0x4000+entry*0x400;
+                if(dma!=address+offset || !ps3_native_guest_range_backed(dma,port?0x400:0x1000) ||
+                   vm_read32(ring+0x30+entry*0x20)) return 16;
+            }
+        }
+        if(argc==3 && !strcmp(argv[2],"stale-queue")) {
+            const u32 queue=vm_read32(address+0x1C694);
+            c.gpr[3]=queue;c.gpr[4]=0;
+            if(sys_event_queue_destroy(&c)) return 20;
+            if(sys_event_queue_create_direct(UINT64_C(0x123456789),16)!=queue) return 21;
+            invoke(656,id);return 22;
+        }
+        if(invoke(656,id+1)!=(u32)CELL_ESRCH || invoke(656,id)) return 17;
+        if(argc==3 && !strcmp(argv[2],"active")) {
+            vm_write32(address+0x1C000,1);invoke(657,id);return 18;
+        }
+        for(u32 port=0;port<3;++port) {
+            vm_write64(address+0x1C7D0+port*0x100,0x123456789ABCDEF0);
+            vm_write32(address+0x1C7D8+port*0x100,17);
+        }
+        if(
+           invoke(657,id) || vm_read32(address+0x1C008) || vm_read64(address+0x1C028) ||
+           invoke(655,id+1)!=(u32)CELL_ESRCH || invoke(655,id)) return 17;
+        for(u32 port=0;port<3;++port)
+            if(vm_read64(address+0x1C7D0+port*0x100) || vm_read32(address+0x1C7D8+port*0x100)) return 19;
+        if(invoke(653,id,0x40000)!=(u32)CELL_EFAULT || !ps3_native_guest_range_backed(address,4)) return 8;
+        vm_write64(0x31010,0x11223344); // Original helper ignores this value.
+        if(invoke(653,id,0x31010) || ps3_native_guest_range_backed(address,4)) return 9;
+        if(argc==3 && !strcmp(argv[2],"revoked")) { vm_read32(address);return 10; }
+        if(argc==3 && !strcmp(argv[2],"raw-revoked")) {
+            const volatile u32 value=*(volatile u32*)(vm_base+address);(void)value;return 10;
+        }
+        if(invoke(652,id,0x31010) || vm_read32(address)!=0x12345678 || invoke(651,id) ||
+            ps3_native_guest_range_backed(address,4) || invoke(651,id)!=(u32)CELL_ESRCH ||
+            invoke(652,id,0x31010)!=(u32)CELL_ESRCH || invoke(650,0x31000) || vm_read32(0x31000)==id ||
+            invoke(651,vm_read32(0x31000))) return 11;
+        if(argc==3 && !strcmp(argv[2],"handoff")) {
+            ps3_load_prx_modules();c.gpr[1]=0x3FF00;
+            vm_write64(0x31200,2);vm_write64(0x31208,8);vm_write64(0x31210,0);vm_write32(0x31218,0x3F800000);
+            if(cellAudioInit()) return 23;
+            c.gpr[4]=0x31100;call(c,"cellAudioPortOpen",0x31200);
+            if(c.gpr[3] || cellAudioPortClose(vm_read32(0x31100)) || cellAudioQuit()) return 23;
+            if(invoke(650,0x31000) || invoke(651,vm_read32(0x31000))) return 24;
+            puts("Real host audio adapter reopened after original-device revocation, then released output ownership for a new original context");
+        }
+        vm_shutdown();puts("RSX Audio LV2 context: initialization bytes, coherent endian output, imported backing, revocation, retention and stale handles verified");return 0;
     }
     if (argc==2 && !strcmp(argv[1],"event_flag_create")) {
         if (vm_init()||vm_commit(0x30000,0x10000)) return 1;

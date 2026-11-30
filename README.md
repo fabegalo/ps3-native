@@ -328,10 +328,23 @@ retained; executing that configured switch protocol still stops explicitly.
 Four of seven discovered VSH/audio SPU images are prepared, with unsupported images
 unregistered. A separate synthetic descriptor executes and joins through exact
 AOT code matching; changed or ambiguous code is rejected.
-The next real stop is `sys_rsxaudio_initialize` (650, LR `0x0C90E5BC`): the original
-audio client needs the RSX Audio device/shared-ring contract, which is not connected
-to the existing host audio output. The VSH has not produced an XMB frame or audio.
-All 69 Windows Release tests pass, including real D3D12 GPU regressions; this is
+The real VSH now initializes/imports its single LV2 RSX Audio context (128 KiB),
+connects three original event queues and prepares interrupt delivery. IDs, endian
+outputs, DMA buffer addresses, queue generations and mapping revocation are tested;
+the HLE mixer cannot run while the original context owns the output. A real Windows
+audio test also verifies output reuse after original-device finalization.
+The next stop is active serial DMA in `sys_rsxaudio_start_process` (657, LR
+`0x0C90E54C`): the original serial port is enabled, with both SPDIF ports disabled.
+Host consumption, original system-SPU synchronization and completion interrupts
+are not connected yet. No samples, timestamps or completion events are fabricated.
+The initial AV clock/PCM mode still needs a verified boot-state source; the
+[Sony Linux register reference](https://github.com/torvalds/linux/blob/master/sound/ppc/snd_ps3_reg.h)
+documents fields/reset values, not the settings inherited at this VSH call.
+`ps3-native-contracts rsxaudio active` reproduces the rejection without original
+files (expected exit 86). Hardware/reference comparison needs the serial ring and
+AV registers `0x6000`, `0x6004`, `0x6200`..`0x6800` at that same call boundary.
+The VSH has not produced an XMB frame or original audio.
+All 70 Windows Release tests pass, including real D3D12 GPU regressions; this is
 experimental original boot evidence, not gameplay certification.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data

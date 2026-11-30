@@ -21,6 +21,7 @@ extern "C" int ppu_thread_stack_range_backed(uint32_t, uint32_t);
 extern "C" int ppu_callback_stack_range_backed(uint32_t, uint32_t);
 extern "C" int cellAudioGuestRangeBacked(uint32_t, uint32_t);
 extern "C" int sys_rsx_guest_range_backed(uint32_t, uint32_t);
+extern "C" int ps3_native_rsxaudio_range_backed(uint32_t,uint32_t);
 extern "C" uint32_t g_ppu_main_stack_addr, g_ppu_main_stack_size;
 extern "C" void ps3_native_gpu_access(uint64_t, uint64_t);
 static bool guest_backed(uint32_t address, uint32_t size) {
@@ -32,6 +33,7 @@ static bool guest_backed(uint32_t address, uint32_t size) {
          ppu_callback_stack_range_backed(address, size) ||
          cellAudioGuestRangeBacked(address, size) ||
          sys_rsx_guest_range_backed(address, size) ||
+         ps3_native_rsxaudio_range_backed(address,size) ||
          (address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size));
 }
 extern "C" int ps3_native_guest_range_backed(uint32_t address, uint32_t size) {
@@ -439,6 +441,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 173) return;
     if (number == 248) return;
     if (number == 82) return;
+    if (number >=650 && number<=657) return;
     if (number == 178 && guest_backed((u32)ctx->gpr[4], 4) && guest_backed((u32)ctx->gpr[5], 4)) return;
     if (number == 186 && (ctx->gpr[4] == 1 || ctx->gpr[4] == 2 || ctx->gpr[4] == 4)) return;
     if (number == 170 && guest_backed((uint32_t)ctx->gpr[6], 12) &&
