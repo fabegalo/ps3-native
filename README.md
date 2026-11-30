@@ -287,6 +287,17 @@ The repeated experimental boot now stops at that explicit boundary (exit 86 afte
 0.570 seconds), without publishing the legacy game quota or fabricating ENOMEM.
 All 59 local Release tests passed, including real D3D12 GPU checks. This remains
 experimental startup evidence, not an XMB frame or gameplay.
+Further static study of the local 4.93 CoreOS decrypted `default.spp`
+(`fd0de19b7c259c7550bd83303a71b9827d57c9005ad4076b24aedba7ae88e116`),
+using parameters from its original SPU verifier; both sections passed their HMAC
+checks. The `PS3_LPAR` profile specifies a 16 MiB real-mode area and a dynamic
+total, while `SCE_CELLOS_PME` specifies a `0x660000`-byte reservation. System
+Manager computes the PS3 partition total from hardware repository `muN/size`
+entries before subtracting that reservation; LV2 then accounts for its own memory.
+These profile fields do not establish the initial free VSH quota. The hardware
+repository inputs and complete kernel boot accounting remain unverified; no quota
+override was added. Decryption/integrity checks are separate from signature trust
+and original code execution.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not

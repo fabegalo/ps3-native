@@ -299,6 +299,18 @@ sem comprovação e não foi aumentada. O boot experimental repetido agora para 
 limite explícito (saída 86 após 0,570 segundos), sem publicar a quota antiga de jogo
 nem inventar ENOMEM. Os 59 testes Release locais passaram, incluindo verificações
 reais de GPU D3D12. Essa evidência é de boot experimental, sem quadro XMB ou gameplay.
+O estudo estático adicional do CoreOS local 4.93 decifrou `default.spp`
+(`fd0de19b7c259c7550bd83303a71b9827d57c9005ad4076b24aedba7ae88e116`),
+usando parâmetros do seu verificador SPU original; as duas seções passaram pelas
+verificações HMAC. O perfil `PS3_LPAR` define uma área de modo real de 16 MiB e um
+total dinâmico; `SCE_CELLOS_PME` define uma reserva de `0x660000` bytes. O System
+Manager calcula o total da partição PS3 a partir de entradas `muN/size` do
+repositório de hardware antes de descontar essa reserva; depois o LV2 contabiliza
+sua própria memória. Esses campos não comprovam a quota livre inicial do VSH.
+As entradas do repositório de hardware e a contabilização completa do boot do
+kernel seguem sem verificação; nenhum override de quota foi acrescentado.
+Decifração e integridade não equivalem a confiança na assinatura nem a execução
+do código original.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.
