@@ -1,4 +1,6 @@
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -26,6 +28,24 @@ struct InputOwnership {
     uint8_t registrations[3][7]{};
 };
 std::unique_ptr<InputOwnership> ownership;
+
+}
+
+extern "C" int32_t ps3_native_bluetooth_audio_query(uint32_t channel,
+    uint64_t a,uint64_t b,uint64_t c,uint64_t d) {
+    // Retail 4.93 0x25D19C..0x25D260 checks null outputs before the channel;
+    // 0x252C44 limits this wrapper to 0/1. Output copying follows a successful query.
+    if(!a || !b || !c || !d) return int32_t(CELL_EINVAL);
+    if(channel>1) return int32_t(0x80111003u);
+    const char* devices=std::getenv("PS3_BLUETOOTH_DEVICES");
+    if(!devices || std::strcmp(devices,"none")) {
+        std::fprintf(stderr,"[native-blocked] Bluetooth device routing must be explicitly configured\n");
+        std::fflush(stderr);ps3_native_stop();
+    }
+    // 0x23D5DC..0x23D5E4 returns 0x80113006 if the selected endpoint
+    // does not exist. With no Bluetooth device route registered, report that
+    // actual absence; the wrapper copies none of its four outputs on failure.
+    return int32_t(0x80113006u);
 }
 
 extern "C" int32_t ps3_native_input_query(uint32_t command, uint64_t buffer, uint64_t size) {

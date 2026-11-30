@@ -2,16 +2,20 @@
 #include "native_scheduler.h"
 #include "ps3emu/error_codes.h"
 #include <condition_variable>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 
 extern "C" int ppu_process_usb_initialize_allowed(void);
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
+extern "C" uint8_t* vm_base;
 extern "C" [[noreturn]] void ps3_native_stop(void);
 
 namespace {
@@ -22,6 +26,9 @@ struct Client {
     uint64_t receiver=0;
 };
 std::map<uint32_t, std::shared_ptr<Client>> clients;
+// 4.93 0x25AF20/0x25314C: global driver names, 32 slots, slot index as ID.
+struct Driver { std::string name; uint32_t type; };
+std::array<std::optional<Driver>,32> drivers;
 uint32_t serial = 0;
 [[noreturn]] void blocked(const char* reason) {
     std::fprintf(stderr,"[native-blocked] USB: %s\n",reason);
@@ -65,6 +72,32 @@ extern "C" int32_t ps3_native_usb_list(uint32_t handle, uint64_t output, int32_t
     // The configured bus exposes no host USB devices. No descriptor is made up,
     // and a zero-length copy (0x25DC88) does not touch the caller's array.
     return 0;
+}
+extern "C" int32_t ps3_native_usb_register_driver(uint32_t handle, uint64_t name, int32_t length, uint32_t type) {
+    // 0x25E49C validates null before the client, then copies length+1 bytes.
+    if (!name) return int32_t(CELL_EINVAL);
+    std::lock_guard lock(mutex);
+    const auto found=clients.find(handle);
+    if (found==clients.end()) return int32_t(CELL_ESRCH);
+    if (found->second->closing) blocked("driver registration overlaps client shutdown");
+    if (type!=0 && type!=4) blocked("driver registration type requires audit");
+    if (length<0 || length==INT32_MAX) blocked("invalid driver name allocation requires audit");
+    const auto size=uint32_t(length)+1;
+    if (!backed(name,size)) return int32_t(CELL_EFAULT);
+    const auto* bytes=reinterpret_cast<const char*>(vm_base+uint32_t(name));
+    const auto* end=static_cast<const char*>(std::memchr(bytes,0,size));
+    if (!end) blocked("unterminated driver name requires audit");
+    try {
+        const std::string value(bytes,end);
+        for (const auto& driver:drivers)
+            if (driver && driver->name==value) return int32_t(0x80111005u);
+        for (size_t i=0;i<drivers.size();++i) if (!drivers[i]) {
+            drivers[i]=Driver{value,type};
+            // Registration alone cannot create an attach event on an empty bus.
+            return int32_t(i);
+        }
+        return int32_t(0x80111009u);
+    } catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
 }
 extern "C" int32_t ps3_native_usb_receive(uint32_t handle, uint64_t a, uint64_t b, uint64_t c,uint64_t thread) {
     std::unique_lock lock(mutex);

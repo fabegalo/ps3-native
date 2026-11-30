@@ -350,20 +350,28 @@ endian, endereços dos buffers DMA, gerações das filas e revogação do mapeam
 foram testados; o mixer HLE não pode executar enquanto o contexto original possui
 a saída. Um teste real no Windows também verifica a reutilização da saída após
 finalizar o dispositivo original.
-A próxima parada é o DMA serial ativo em `sys_rsxaudio_start_process` (657, LR
-`0x0C90E54C`): a porta serial original está habilitada, e as duas SPDIF, desabilitadas.
-O consumo host, a sincronização do SPU de sistema original e as interrupções de
-conclusão ainda precisam ser conectados. Não são fabricados amostras, timestamps
-ou eventos de conclusão. O relógio/formato PCM inicial de AV ainda precisa de uma
+O kernel original envia pedidos iniciais de preenchimento ao armar o DMA;
+eles agora são entregues separadamente das conclusões de reprodução. O VSH real
+passa pelo início do módulo original de áudio, registra seus drivers USB e publica/
+consome o serviço original de áudio por eventos config do LV2. As regressões cobrem
+filas reais, cópias dos payloads, cabeçalhos endian, registro/remoção, assinaturas
+tardias e consumo dos eventos em falhas de tamanho/cópia. Listeners one-shot com
+correspondência e filas cheias ainda param explicitamente. A rota Bluetooth está
+explicitamente vazia; endpoints de áudio ausentes retornam o erro original auditado
+sem alterar as saídas. A parada real atual é `sys_storage_configure_medium_event`
+(612, LR `0x0050F0F8`), que configura notificações originais de mudança de mídia.
+O consumo host do áudio, a sincronização do SPU de sistema e as interrupções de
+conclusão da reprodução ainda precisam ser conectados. Não são fabricados amostras,
+timestamps ou conclusões. O relógio/formato PCM inicial de AV ainda precisa de uma
 fonte que comprove o estado de boot; a
 [referência de registradores da Sony no Linux](https://github.com/torvalds/linux/blob/master/sound/ppc/snd_ps3_reg.h)
 documenta campos/reset, mas não a configuração herdada nessa chamada do VSH.
-`ps3-native-contracts rsxaudio active` reproduz a rejeição sem arquivos originais
-(saída esperada 86). A comparação com hardware/referência precisa do ring serial
+`ps3-native-contracts rsxaudio active` verifica o reset dos rings ativos e os pedidos
+iniciais sem arquivos originais. A comparação com hardware/referência precisa do ring serial
 e dos registradores AV `0x6000`, `0x6004`, `0x6200`..`0x6800` nessa mesma chamada.
-O VSH não produziu quadro XMB nem áudio original. Os 70 testes Windows Release
-passaram, incluindo regressões reais
-na GPU D3D12; isso valida boot original experimental, sem certificar gameplay.
+O VSH não produziu quadro XMB nem áudio original. As regressões Windows Release
+incluem testes reais na GPU D3D12; isso valida boot original experimental,
+sem certificar gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.

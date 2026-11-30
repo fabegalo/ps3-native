@@ -74,6 +74,7 @@ class SessionTests(unittest.TestCase):
                         env = launch.call_args.kwargs['env']
                         self.assertEqual(env.get('PS3_ENTER_BUTTON'), button)
                         self.assertEqual(env['PS3_USB_DEVICES'],'none')
+                        self.assertEqual(env['PS3_BLUETOOTH_DEVICES'],'none')
                         self.assertNotIn('SPU_FALLBACK', env)
                         self.assertNotIn('PAD_SCRIPT', env)
                         self.assertNotIn('D3D12_VSYNC', env)
@@ -85,6 +86,8 @@ class SessionTests(unittest.TestCase):
                     run(root, original, build, experimental_sm_boot=True)
                 with self.assertRaisesRegex(ValueError,'USB forwarding'):
                     run(root, original, build, usb_devices='physical')
+                with self.assertRaisesRegex(ValueError,'Bluetooth forwarding'):
+                    run(root, original, build, bluetooth_devices='physical')
                 for invalid in ('relative', '/dev_flash/../file', '/dev_flash\\file', '/x\0y', '/' + 'x' * 1024):
                     with self.assertRaisesRegex(ValueError, 'boot path'):
                         bind(root, original, elf, generation, build, boot_path=invalid)
@@ -138,7 +141,7 @@ class SessionTests(unittest.TestCase):
                 launch.reset_mock()
                 with self.assertRaisesRegex(ValueError, 'cross or circle'):
                     run(root, original, build, enter_button='invalid')
-                for name in ('src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h'):
+                for name in ('src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_input.cpp', 'src/native_config.cpp'):
                     source = root / name; before = source.read_bytes()
                     source.write_bytes(before + b'changed storage contract')
                     with self.assertRaisesRegex(ValueError, 'artifact changed'):

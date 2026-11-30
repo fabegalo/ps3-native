@@ -125,9 +125,11 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, usb_devices='none'):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, usb_devices='none', bluetooth_devices='none'):
     if usb_devices != 'none':
         raise ValueError('USB forwarding is not implemented; supported device routing is none')
+    if bluetooth_devices != 'none':
+        raise ValueError('Bluetooth forwarding is not implemented; supported device routing is none')
     if type(experimental_memory_boot) is not bool or (experimental_memory_boot and
             (not experimental_sm_boot or not 0 < seconds <= 20)):
         raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 20 seconds')
@@ -164,6 +166,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     env = {k: v for k, v in env.items() if not k.upper().startswith(('YDKJ_', 'PPU_', 'SPU_', 'SPURS_', 'PS3_', 'PAD_', 'D3D12_', 'LBP_', 'GH3_', 'FS_', 'RSX_', 'GCM_', 'PSNR_', 'A2O_', 'SYS_HEAP_', 'TTY_'))}
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
     env['PS3_USB_DEVICES'] = usb_devices
+    env['PS3_BLUETOOTH_DEVICES'] = bluetooth_devices
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
@@ -206,7 +209,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
-            'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices}
+            'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices,
+            'bluetooth_devices': bluetooth_devices}
 
 
 def build_native(root, original, elf, generation, build):

@@ -342,6 +342,22 @@ int main(int argc, char** argv) {
         ppu_scheduler_finish(c.thread_id);vm_shutdown();
         puts(scheduler_pi ? "Verified mutex priority inheritance, live donor update and immediate withdrawal" : "Verified two-context admission, live priority preemption and exit/join");return 0;
     }
+    if (argc==2 && (!strcmp(argv[1],"bluetooth_empty") || !strcmp(argv[1],"bluetooth_profile"))) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        auto receive=[](u32 channel,u64 a=0x31000) {
+            ppu_context c{};c.gpr[11]=579;c.gpr[3]=channel;c.gpr[4]=a;
+            c.gpr[5]=0x31004;c.gpr[6]=0x31008;c.gpr[7]=0x3100C;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(receive(2,0)!=(u32)CELL_EINVAL || receive(2)!=0x80111003u ||
+           receive(UINT32_MAX)!=0x80111003u) return 2;
+        for(u32 offset=0;offset<16;offset+=4) vm_write32(0x31000+offset,0xA5A5A5A5);
+        if(!strcmp(argv[1],"bluetooth_profile")) { receive(0);return 3; }
+        if(receive(0)!=0x80113006u || receive(1)!=0x80113006u) return 4;
+        for(u32 offset=0;offset<16;offset+=4) if(vm_read32(0x31000+offset)!=0xA5A5A5A5) return 5;
+        vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
+    }
     if (argc>=2 && !strcmp(argv[1],"usb_empty")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
@@ -356,6 +372,19 @@ int main(int argc, char** argv) {
         if (argc==3) { invoke(530,0x31000); return 3; }
         if (invoke(530,0x100031000ull)!=(u32)CELL_EFAULT || invoke(530,0x31000) || invoke(530,0x31004)) return 4;
         const u32 first=vm_read32(0x31000),second=vm_read32(0x31004);
+        auto driver=[&](u32 handle,const char* name,u32 number=563) {
+            ppu_write_coherent(0x33000,name,(u32)strlen(name)+1);
+            return invoke(number,handle,0x33000,strlen(name));
+        };
+        if (invoke(563,0,0,0)!=(u32)CELL_EINVAL ||
+            invoke(563,0,0x33000,0)!=(u32)CELL_ESRCH ||
+            invoke(563,first,0x100033000ull,9)!=(u32)CELL_EFAULT ||
+            driver(first,"usb_video")!=0 || driver(second,"usb_video",535)!=0x80111005u) return 11;
+        for (u32 i=1;i<32;++i) {
+            const auto name="driver_"+std::to_string(i);
+            if (driver(second,name.c_str(),i%2 ? 535 : 563)!=i) return 12;
+        }
+        if (driver(first,"extra")!=0x80111009u || driver(first,"driver_31")!=0x80111005u) return 13;
         vm_write64(0x32000,0xA5A5A5A5A5A5A5A5ull);
         if (!first || first==second || invoke(532,first,0,0)!=(u32)CELL_EINVAL ||
             invoke(532,first,0x32000,255)!=(u32)CELL_EINVAL || invoke(532,first,0x32000,254) ||
@@ -382,7 +411,7 @@ int main(int argc, char** argv) {
                 invoke(532,handle,0x32000,1)!=(u32)CELL_ESRCH || invoke(532,second,0x32000,1)) return 9;
         }
         if (invoke(531,second)) return 10;
-        vm_shutdown(); puts("Configured empty USB bus: distinct clients, untouched enumeration, real pending waits, original close event, ordered copy faults and stale handles"); return 0;
+        vm_shutdown(); puts("Empty USB bus: real global driver registry, duplicates/capacity, client isolation, pending receive, close event and copy faults"); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"kernel_condition")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -518,6 +547,46 @@ int main(int argc, char** argv) {
             c.gpr[7] = size; c.gpr[8] = mode; c.gpr[9] = 0x31058;
             return invoke(519, config, service, 1, 0);
         };
+        const u64 service_key=UINT64_C(0x8000000000001030);
+        const auto service=[&](u32 config,u64 key,u64 data=0x32000,u64 size=52,u64 out=0x31060) {
+            c.gpr[7]=data;c.gpr[8]=size;c.gpr[9]=out;
+            return invoke(521,config,key,0,1);
+        };
+        if (!strcmp(argv[1],"config_once_match")) {
+            if (listen(first,service_key,0,0)) return 10;
+            service(second,service_key);return 11;
+        }
+        if (!strcmp(argv[1],"config_events")) {
+            for (u32 i=0;i<52;++i) vm_base[0x32000+i]=uint8_t(i+1);
+            if (listen(first,service_key)) return 10;
+            const u32 subscription=vm_read32(0x31058);
+            if (service(second,service_key)) return 11;
+            const u32 registered=vm_read32(0x31060);
+            memset(vm_base+0x32000,0xEE,52);
+            if (invoke(130,queue,0,1) || c.gpr[4]!=1 || c.gpr[5]!=first ||
+                c.gpr[6]>>32!=1 || c.gpr[7]!=92) return 12;
+            const u32 event=(u32)c.gpr[6];
+            memset(vm_base+0x33000,0xA5,100);
+            if (invoke(518,second,event,0x33000,100)!=(u32)CELL_ESRCH ||
+                invoke(518,first,event,0x33000,100) || vm_read32(0x33000)!=subscription ||
+                vm_read32(0x33004)!=1 || vm_read64(0x33008)!=service_key || vm_read64(0x33010) ||
+                vm_read64(0x33018)!=1 || vm_read32(0x33020)!=52 || vm_read32(0x33024)!=0xA5A5A5A5 ||
+                vm_read32(0x3305C)!=0xA5A5A5A5 || invoke(518,first,event,0x33000,100)!=(u32)CELL_ESRCH) return 13;
+            for (u32 i=0;i<52;++i) if(vm_base[0x33028+i]!=i+1) return 14;
+            if (invoke(522,second,registered) || invoke(130,queue,0,1) || c.gpr[6]>>32 || c.gpr[7]!=24) return 15;
+            const u32 removed=(u32)c.gpr[6];
+            if (invoke(518,first,removed,0x33000,24) || vm_read32(0x33004) ||
+                vm_read64(0x33008)!=service_key || vm_read64(0x33018)!=1) return 16;
+            // A later subscription receives retained registrations in order.
+            if (service(second,service_key) || listen(first,service_key)) return 17;
+            u32 event_ids[2];
+            for(auto& id:event_ids) { if(invoke(130,queue,0,1)) return 18;id=(u32)c.gpr[6]; }
+            if (event_ids[0]==event_ids[1] || invoke(518,first,event_ids[0],0x33000,91)!=(u32)CELL_EINVAL ||
+                invoke(518,first,event_ids[0],0x33000,100)!=(u32)CELL_ESRCH ||
+                invoke(518,first,event_ids[1],UINT64_MAX,100)!=(u32)CELL_EFAULT ||
+                invoke(518,first,event_ids[1],0x33000,100)!=(u32)CELL_ESRCH) return 19;
+            vm_shutdown();puts("Config events: real queue delivery, owned IDs, endian headers, immutable payload, registration/removal, late subscription, consumed size/copy failures");return 0;
+        }
         if (strcmp(argv[1], "config_session")) {
             const bool producer = !strcmp(argv[1], "config_producer_unverified");
             listen(first, producer ? 0x11 : UINT64_C(0x8000000000000002),
@@ -527,6 +596,15 @@ int main(int argc, char** argv) {
         }
         if (listen(first, UINT64_C(0x8000000000000002))) return 8;
         const u32 listener = vm_read32(0x31058);
+        if (service(0,1)!=(u32)CELL_EINVAL || service(0,service_key)!=(u32)CELL_ESRCH ||
+            service(first,service_key,UINT64_MAX)!=(u32)CELL_EFAULT ||
+            service(first,service_key,0x32000,52,UINT64_MAX)!=(u32)CELL_EFAULT ||
+            service(first,service_key)) return 12;
+        const u32 registered=vm_read32(0x31060);
+        if (service(second,service_key)) return 13;
+        const u32 another=vm_read32(0x31060);
+        if (registered==another || invoke(522,first,registered) || invoke(522,first,registered)!=(u32)CELL_ESRCH ||
+            invoke(522,second,another)) return 14;
         if (!listener || invoke(520, second, listener) != (u32)CELL_ESRCH ||
             invoke(130, queue, 0, 1) != (u32)CELL_ETIMEDOUT || invoke(520, first, listener) ||
             invoke(520, first, listener) != (u32)CELL_ESRCH ||
@@ -636,9 +714,12 @@ int main(int argc, char** argv) {
         vm_write32(0x31008, 0x100); vm_write32(0x3100C, 0x2000);
         vm_write64(0x31010, UINT64_C(0x8123456789ABCDEF)); vm_write32(0x31018, 1);
         vm_write32(0x31100, 0xA5A5A5A5); vm_write32(0x31108, 0xA5A5A5A5);
-        if (argc == 3) vm_write32(0x31018, 2); // Unsupported process-handle import must stop.
+        vm_write32(0x31018,2);vm_write32(0x31104,0xA5A5A5A5);
+        if (invoke(100,0x31104,0x31000)!=(u32)CELL_ESRCH || vm_read32(0x31104)!=0xA5A5A5A5) return 7;
+        vm_write32(0x31018,1);
         if (invoke(100, 0x31104, 0x31000)) return 2;
         const u32 id = vm_read32(0x31104);
+        if (argc==3) { vm_write32(0x31018,2);invoke(100,0x31104,0x31000);return 8; }
         vm_write32(0x31104, 0xA5A5A5A5);
         if (invoke(100, 0x31104, 0x31000) != (u32)CELL_EEXIST || vm_read32(0x31104) != 0xA5A5A5A5 ||
             vm_read32(0x31100) != 0xA5A5A5A5 || vm_read32(0x31108) != 0xA5A5A5A5) return 3;
@@ -1089,6 +1170,9 @@ int main(int argc, char** argv) {
         if (call(138, port, 0x1111222233334444ull, 0x5555666677778888ull, 0x9999AAAABBBBCCCCull) ||
             call(130, queue, 0, 1000) || c.gpr[4] != source || c.gpr[5] != 0x1111222233334444ull ||
             c.gpr[6] != 0x5555666677778888ull || c.gpr[7] != 0x9999AAAABBBBCCCCull) return 5;
+        if (call(133,0)!=(u32)CELL_ESRCH || call(138,port,1) || call(138,port,2) || call(133,queue) ||
+            call(130,queue,0,1)!=(u32)CELL_ETIMEDOUT || call(133,queue) ||
+            call(138,port,3) || call(130,queue,0,1) || c.gpr[5]!=3) return 8;
         if (call(129, queue, 0) || call(138, port) != (u32)CELL_ENOTCONN ||
             call(128, 0x31000, 0x31010, key, 2) || call(138, port) != (u32)CELL_ENOTCONN ||
             call(140, port, key)) return 6;
@@ -1208,11 +1292,23 @@ int main(int argc, char** argv) {
             for (auto& worker : workers) worker.join();
             if (count != 3 || order[0] != (protocol == 1 ? 0u : 1u) ||
                 order[1] != (protocol == 1 ? 1u : 0u) || order[2] != 2) return 9;
+            owner.gpr[5]=0x31200;owner.gpr[6]=0x4F776E436F6E6421ull;
+            if (call(owner,111,0,id)!=(u32)CELL_EFAULT || call(owner,111,0x31004,0)!=(u32)CELL_ESRCH ||
+                call(owner,111,0x31004,id)) return 12;
+            const u32 condition=vm_read32(0x31004);
+            const auto& stored=g_sys_conds[condition-1];
+            if (!stored.kernel_lw || stored.mutex_id || stored.protocol!=protocol || stored.lw_control!=0x31200 ||
+                memcmp(stored.name,"OwnCond!",8) || call(owner,106,condition)!=(u32)CELL_ESRCH ||
+                call(owner,108,condition)!=(u32)CELL_ESRCH) return 13;
+            owner.gpr[5]=1;
+            if (call(owner,116,condition,0)!=(u32)CELL_ESRCH || call(owner,116,condition,id) ||
+                call(owner,116,condition,id)) return 15;
             if (call(owner, 99, id) || call(owner, 96, id) || call(owner, 99, id) != (u32)CELL_ESRCH) return 10;
+            if (call(owner,112,condition) || call(owner,112,condition)!=(u32)CELL_ESRCH) return 14;
         }
         vm_write32(0x31000, 0xCAFEBABE);
         if (call(owner, 95, 0x31000, 3) != (u32)CELL_EINVAL || vm_read32(0x31000) != 0xCAFEBABE) return 11;
-        vm_shutdown(); puts("Kernel lwmutex: original control untouched, signal tokens, timeouts, FIFO/priority and lifetime verified");
+        vm_shutdown(); puts("Kernel lwmutex/lwcond: original controls untouched, copied protocol/name, distinct types, signal tokens, timeouts, ordering and lifetime verified");
         return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "mutex_queue", 11)) {
@@ -1369,16 +1465,54 @@ int main(int argc, char** argv) {
                    vm_read32(ring+0x30+entry*0x20)) return 16;
             }
         }
-        if(argc==3 && !strcmp(argv[2],"stale-queue")) {
+        if(argc==3 && (!strcmp(argv[2],"stale-queue") || !strcmp(argv[2],"stale-start"))) {
+            if(!strcmp(argv[2],"stale-start") && invoke(656,id)) return 25;
             const u32 queue=vm_read32(address+0x1C694);
+            const u64 generation=sys_event_queue_generation(queue);
             c.gpr[3]=queue;c.gpr[4]=0;
             if(sys_event_queue_destroy(&c)) return 20;
             if(sys_event_queue_create_direct(UINT64_C(0x123456789),16)!=queue) return 21;
-            invoke(656,id);return 22;
+            if(sys_event_queue_push_generation(queue,generation,7,8,9,10)!=(s32)CELL_ESRCH ||
+               g_sys_event_queues[queue-1].count) return 26;
+            invoke(!strcmp(argv[2],"stale-start")?657:656,id);return 22;
         }
         if(invoke(656,id+1)!=(u32)CELL_ESRCH || invoke(656,id)) return 17;
         if(argc==3 && !strcmp(argv[2],"active")) {
-            vm_write32(address+0x1C000,1);invoke(657,id);return 18;
+            for(u32 port=0;port<3;++port) {
+                const u32 ring=address+0x1C000+port*0x230;
+                vm_write32(ring,port!=1);vm_write32(ring+8,4);vm_write32(ring+0x10,16);
+                vm_write64(ring+0x28,123);
+                for(u32 entry=0;entry<16;++entry) {
+                    const u32 item=ring+0x30+entry*0x20;
+                    vm_write32(item,1);vm_write32(item+4,0xCAFE);
+                    vm_write64(item+8,123);vm_write64(item+0x10,456);
+                    vm_write32(item+0x18,address+entry*0x100);
+                }
+            }
+            if(invoke(657,id)) return 18;
+            u64 sources[3]{};
+            for(u32 port=0;port<3;++port) {
+                const u32 ring=address+0x1C000+port*0x230;
+                ppu_context receive{};receive.gpr[3]=vm_read32(address+0x1C694+port*0x14);
+                receive.gpr[4]=0x31300;receive.gpr[5]=1;receive.gpr[6]=0x31400;
+                if(sys_event_queue_tryreceive(&receive) || vm_read32(0x31400)!=(port!=1)) return 27;
+                if(port!=1) {
+                    sources[port]=vm_read64(0x31300);
+                    if(!sources[port] || vm_read64(0x31308)!=port || vm_read64(0x31310) ||
+                       vm_read64(0x31318) || vm_read32(ring+8) || vm_read64(ring+0x28)) return 28;
+                } else if(vm_read32(ring+8)!=4 || vm_read64(ring+0x28)!=123) return 29;
+                for(u32 entry=0;entry<16;++entry) {
+                    const u32 item=ring+0x30+entry*0x20;
+                    if(vm_read32(item)!=(port==1) || vm_read32(item+4)!=0xCAFE ||
+                       vm_read64(item+8)!=(port==1?123u:0u) || vm_read64(item+0x10)!=(port==1?456u:0u) ||
+                       vm_read32(item+0x18)!=address+entry*0x100) return 30;
+                }
+                if(sys_event_queue_tryreceive(&receive) || vm_read32(0x31400)) return 31;
+            }
+            if(sources[0]==sources[2] || invoke(658,id)) return 32;
+            for(u32 port=0;port<3;++port) vm_write32(address+0x1C000+port*0x230,0);
+            // The inactive ring must still be preserved by a later empty start.
+            vm_write32(address+0x1C238,0);vm_write64(address+0x1C258,0);
         }
         for(u32 port=0;port<3;++port) {
             vm_write64(address+0x1C7D0+port*0x100,0x123456789ABCDEF0);
@@ -1513,7 +1647,7 @@ int main(int argc, char** argv) {
             vm_read32(0x31008)!=0xA5A5A5A5 || sys_memory_range_backed(region,4)) return 5;
         // A fixed mapping and search must consume the same reservation.
         c.gpr[3]=region;c.gpr[4]=ids[0];c.gpr[5]=0x40000;
-        if (sys_mmapper_map_shared_memory(&c)) return 6;
+        if (invoke(334,region,ids[0],0x40000)) return 6;
         vm_write32(region,0x12345678);
         if (invoke(337,region,ids[1],0x40000,0x31008) || vm_read32(0x31008)!=region+0x10000 ||
             invoke(337,region,ids[2],0x40000,0x3100C) || vm_read32(0x3100C)!=region+0x100000 ||

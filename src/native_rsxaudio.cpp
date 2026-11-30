@@ -29,6 +29,7 @@ struct Queue { uint32_t id; uint64_t generation; };
 std::array<Queue,3> queues{};
 bool connected=false;
 bool notifications_prepared=false;
+uint32_t dma_armed=0;
 std::unique_ptr<std::array<uint8_t,size>> storage;
 [[noreturn]] void stop(const char* reason) {
     std::fprintf(stderr,"[native-blocked] RSX Audio: %s\n",reason);
@@ -52,6 +53,15 @@ void publish(uint32_t address,uint64_t value,unsigned count) {
     ppu_write_coherent(address,bytes,count);
 }
 bool owns(uint32_t id) { return handle && id==handle && owner.load()==guest_process_current(); }
+void reset_ring(unsigned port) {
+    const uint32_t ring=view+control+port*0x230;
+    publish(ring+4,100,4);publish(ring+8,0,4);publish(ring+0xC,0,4);
+    publish(ring+0x14,0,4);publish(ring+0x28,0,8);
+    for(unsigned entry=0;entry<16;++entry) {
+        const uint32_t item=ring+0x30+entry*0x20;
+        publish(item,0,4);publish(item+8,0,8);publish(item+0x10,0,8);
+    }
+}
 void revoke() {
     if (!imported.load()) return;
     // While unmapped, this storage is the sole backing. No audio consumer is
@@ -151,9 +161,8 @@ extern "C" int32_t ps3_native_rsxaudio_disconnect(uint32_t id) {
     std::lock_guard lock(mutex);
     if(!owns(id)) return int32_t(CELL_ESRCH);
     if(!connected) stop("closing an absent connection requires verified port-state semantics");
-    // No processing has started: its syscall remains blocked until the
-    // original kernel worker and real host consumption are integrated.
-    notifications_prepared=false;queues={};connected=false;return CELL_OK;
+    // Retire notification routes; no host playback consumer is active yet.
+    dma_armed=0;notifications_prepared=false;queues={};connected=false;return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_prepare(uint32_t id) {
     std::lock_guard lock(mutex);
@@ -164,8 +173,8 @@ extern "C" int32_t ps3_native_rsxaudio_prepare(uint32_t id) {
         if(sys_event_queue_generation(queue.id)!=queue.generation)
             stop("notification queue was destroyed or replaced");
     // 0xED138 -> 0x119604 prepares interrupt delivery. Retain its queue
-    // identities without launching a dummy task: active DMA cannot start until
-    // the original interrupt protocol has a real host-consumption producer.
+    // identities without launching a dummy task. Arming DMA emits its original
+    // prefill request; playback completions require a real consumption producer.
     notifications_prepared=true;
     return CELL_OK;
 }
@@ -173,17 +182,42 @@ extern "C" int32_t ps3_native_rsxaudio_start(uint32_t id) {
     std::lock_guard lock(mutex);
     if(!owns(id)) return int32_t(CELL_ESRCH);
     if(!notifications_prepared || !imported.load()) stop("start requires prepared interrupt delivery");
-    uint32_t active[3];
-    for(unsigned port=0;port<3;++port) active[port]=vm_read32(view+control+port*0x230);
-    if(active[0] || active[1] || active[2]) {
-        std::fprintf(stderr,"[rsxaudio] active ports serial=%u spdif0=%u spdif1=%u\n",active[0],active[1],active[2]);
-        stop("active DMA requires real host consumption and system SPU synchronization");
+    uint32_t next_armed=0;
+    for(unsigned port=0;port<3;++port) {
+        if(sys_event_queue_generation(queues[port].id)!=queues[port].generation)
+            stop("notification queue was destroyed or replaced");
+        if(vm_read32(view+control+port*0x230)) next_armed|=1u<<port;
     }
-    // 0xED06C..0xED0C4: clear underflow state; with all ports inactive,
-    // hardware enables no DMA channels and sends no initial events.
+    // Retail 4.93 0xED048..0xED134 and 0x10517C reset active rings before
+    // arming DMA. Buffer addresses and inactive rings are preserved.
+    for(unsigned port=0;port<3;++port) if(next_armed&(1u<<port)) reset_ring(port);
     for(unsigned port=0;port<3;++port) {
         publish(view+control+0x7D0+port*0x100,0,8);
         publish(view+control+0x7D8+port*0x100,0,4);
     }
+    dma_armed|=next_armed;
+    // 0xED0B4/0xED0E4/0xED0FC explicitly send (port,0,0) at startup,
+    // before any sample is consumed. This is a prefill request, not playback.
+    // Original kernel port names are generated object identities; use the
+    // real context identity and port instead of a hardcoded kernel pointer.
+    for(unsigned port=0;port<3;++port) if(next_armed&(1u<<port)) {
+        const auto& q=queues[port];
+        const int32_t result=sys_event_queue_push_generation(q.id,q.generation,
+            (uint64_t(handle)<<32)|(port+1),port,0,0);
+        if(result && result!=int32_t(CELL_EBUSY)) stop("startup notification lost its original queue");
+        // The original caller ignores a full queue (0xED0C4/0xED10C).
+    }
+    std::fprintf(stderr,"[rsxaudio] DMA armed mask=0x%X; initial prefill requested; no playback completion published\n",dma_armed);
+    return CELL_OK;
+}
+extern "C" int32_t ps3_native_rsxaudio_stop_process(uint32_t id) {
+    std::lock_guard lock(mutex);
+    if(!owns(id)) return int32_t(CELL_ESRCH);
+    if(!imported.load()) stop("stop requires imported control memory");
+    // 0xECF98 -> 0x11946C disables/drains DMA; no output consumer has
+    // started without an AV clock yet. 0xECFD4..0xED024 reset active rings.
+    dma_armed=0;
+    for(unsigned port=0;port<3;++port)
+        if(vm_read32(view+control+port*0x230)) reset_ring(port);
     return CELL_OK;
 }

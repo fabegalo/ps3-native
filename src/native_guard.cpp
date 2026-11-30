@@ -411,13 +411,13 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 956) return;
     if (number == 871) return;
     if (number == 516 || number == 517) return;
-    if (number == 519 || number == 520) return;
+    if (number >= 518 && number <= 522) return;
     if (number == 510 || number == 512 || number == 514) return;
     if (number == 621) return;
     if (number == 380 || number == 382) return;
-    if (number == 530 || number == 531 || number == 532 || number == 540) return;
+    if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
-    if (number == 331 || number == 337 || number == 339) return;
+    if (number == 331 || number == 334 || number == 337 || number == 339) return;
     if (number == 817) return;
     if (number == 837) return;
     if (number == 675 || number == 668 || number == 670 || number == 672 || number == 674 || number == 677) return;
@@ -431,17 +431,19 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number >= 100 && number <= 104) return;
     if (number == 105 || number == 106 || number == 108 || number == 109) return;
     if (number == 107 && !ctx->gpr[4]) return;
+    if (number == 111 || number == 112 || number == 116) return;
     if ((number >= 120 && number <= 125) || number == 127 || number == 148) return;
     if (number == 403) return;
     if (number == 801 || number == 802 || (number >= 804 && number <= 809) || number == 818) return;
-    if (number == 130) return;
+    if (number == 130 || number == 133) return;
     if (number == 138) return;
     if (number == 251) return;
     if (number == 185) return;
     if (number == 173) return;
     if (number == 248) return;
     if (number == 82) return;
-    if (number >=650 && number<=657) return;
+    if (number >=650 && number<=658) return;
+    if (number == 579) return;
     if (number == 178 && guest_backed((u32)ctx->gpr[4], 4) && guest_backed((u32)ctx->gpr[5], 4)) return;
     if (number == 186 && (ctx->gpr[4] == 1 || ctx->gpr[4] == 2 || ctx->gpr[4] == 4)) return;
     if (number == 170 && guest_backed((uint32_t)ctx->gpr[6], 12) &&

@@ -11,6 +11,7 @@ int32_t ps3_native_rsxaudio_connect(uint32_t handle);
 int32_t ps3_native_rsxaudio_disconnect(uint32_t handle);
 int32_t ps3_native_rsxaudio_prepare(uint32_t handle);
 int32_t ps3_native_rsxaudio_start(uint32_t handle);
+int32_t ps3_native_rsxaudio_stop_process(uint32_t handle);
 int ps3_native_rsxaudio_range_backed(uint32_t address,uint32_t size);
 #ifdef __cplusplus
 }

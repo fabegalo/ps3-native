@@ -333,18 +333,26 @@ connects three original event queues and prepares interrupt delivery. IDs, endia
 outputs, DMA buffer addresses, queue generations and mapping revocation are tested;
 the HLE mixer cannot run while the original context owns the output. A real Windows
 audio test also verifies output reuse after original-device finalization.
-The next stop is active serial DMA in `sys_rsxaudio_start_process` (657, LR
-`0x0C90E54C`): the original serial port is enabled, with both SPDIF ports disabled.
-Host consumption, original system-SPU synchronization and completion interrupts
-are not connected yet. No samples, timestamps or completion events are fabricated.
+The original kernel explicitly sends initial prefill requests when arming DMA;
+these are now delivered separately from playback completions. The real VSH passes
+the original audio module start, registers its USB drivers and publishes/consumes
+the original audio service through LV2 config events. Regressions cover real queue
+delivery, cloned payloads, endian headers, registration/removal, late listeners and
+event consumption on size/copy failures. Matching one-shot listeners and queue
+backpressure still stop explicitly. Bluetooth routing is explicitly empty; absent
+audio endpoints return the audited original error without changing outputs.
+The current real stop is `sys_storage_configure_medium_event` (612, LR
+`0x0050F0F8`), configuring the original storage medium notifications.
+Host audio consumption, original system-SPU synchronization and playback completion
+interrupts are not connected yet. No samples, timestamps or completions are fabricated.
 The initial AV clock/PCM mode still needs a verified boot-state source; the
 [Sony Linux register reference](https://github.com/torvalds/linux/blob/master/sound/ppc/snd_ps3_reg.h)
 documents fields/reset values, not the settings inherited at this VSH call.
-`ps3-native-contracts rsxaudio active` reproduces the rejection without original
-files (expected exit 86). Hardware/reference comparison needs the serial ring and
+`ps3-native-contracts rsxaudio active` verifies active-ring reset and initial requests
+without original files. Hardware/reference comparison needs the serial ring and
 AV registers `0x6000`, `0x6004`, `0x6200`..`0x6800` at that same call boundary.
 The VSH has not produced an XMB frame or original audio.
-All 70 Windows Release tests pass, including real D3D12 GPU regressions; this is
+Windows Release regressions include real D3D12 GPU tests; this is
 experimental original boot evidence, not gameplay certification.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data

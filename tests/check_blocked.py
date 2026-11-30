@@ -4,7 +4,12 @@ import os
 from pathlib import Path
 import tempfile
 
-for mode,message in [('active',b'active DMA requires real host consumption and system SPU synchronization'),
+result=subprocess.run([sys.argv[1],'bluetooth_profile'],capture_output=True,timeout=5,
+                      env={**os.environ,'PS3_BLUETOOTH_DEVICES':'unverified-forwarding'})
+if result.returncode!=86 or b'Bluetooth device routing must be explicitly configured' not in result.stderr:
+    raise AssertionError((result.returncode,result.stderr[-1000:]))
+
+for mode,message in [('stale-start',b'notification queue was destroyed or replaced'),
                      ('stale-queue',b'notification queue was destroyed or replaced'),
                      ('mixer',b'HLE mixing cannot run concurrently'),
                      ('raw-unimported',b'access to an unimported device mapping'),
@@ -93,6 +98,11 @@ for mode in ('config_producer_unverified', 'config_filter_unverified', 'config_m
     if result.returncode != 86 or b'config listener requires verified' not in result.stderr:
         raise AssertionError(('config unknown producer/filter/mode', mode, result.returncode, result.stderr[-2000:]))
 
+for mode in ('config_once_match',):
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)
+    if result.returncode!=86 or b'matching one-shot listener requires lifecycle audit' not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-1000:]))
+
 for mode in ('access_unbound', 'access_elevated', 'access_delegated', 'access_command', 'authority_normalize'):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'[native-blocked]' not in result.stderr:
@@ -140,7 +150,7 @@ for mode in ('pending', 'reset'):
         raise AssertionError(('missing System Manager message', mode, result.returncode, result.stderr[-2000:]))
 
 result = subprocess.run([sys.argv[1], 'mutex_named', 'open'], capture_output=True, timeout=15)
-if result.returncode != 86 or b'shared or adaptive LV2 mutex requires implementation' not in result.stderr:
+if result.returncode != 86 or b'named mutex import requires process-owned handle aliases' not in result.stderr:
     raise AssertionError(('named mutex import', result.returncode, result.stderr[-2000:]))
 
 result = subprocess.run([sys.argv[1], 'process_debug_unbound'], capture_output=True, timeout=15)
