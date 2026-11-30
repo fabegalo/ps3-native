@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "e8425d0b087d6465de94815ab58fbb9562a9964f67e69d31f13facd2815e0036",
+        "sha256": "2d822def4fad7e096f29e8adfe35dc5afcf6915277215b82ad29d3317ae07e37",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "7a0b67cb17305404b1e23d468adc8d5c3af03feabf55600914a0915efb7ef729"
+            "after": "b3076d36813c1075dbf0a1933941b48b60aa2516768795f74991edf381e94df6"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -105,7 +105,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "33216a667803c7951bae31487871e84943ac570e1208042c6f66ce2596f28786"
+            "after": "97b5366293fa2ae70ef9783f6ace6fb7a428c94a66a05378fcc92b84aab467fc"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -117,7 +117,7 @@
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
-            "after": "b61eede81789152d9a2f50fb50fa4ec2d158721ed249ec9067cdbbc379d988af"
+            "after": "77b30e17712aaaa9ea17f2fc1b13c25bcf19a70be8530d2416b29b1f1d65cf5e"
           },
           "runtime/syscalls/sys_semaphore.c": {
             "before": "73996fdaa3808a8669cd583d592a922381f3387806ae00d990cacb9927aa8484",

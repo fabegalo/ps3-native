@@ -347,17 +347,32 @@ import. One LV2 catalog supplies all three existing filesystem translators and
 publishes actual directory-backed HDD/flash/disc attachment changes through
 the config bus. Queue generations, removal/insertion order, failed copyout,
 Unicode paths and real reads are tested; raw sectors and geometry remain blocked.
-The current real stop is `sys_ss_get_cache_of_product_mode` (873, LR
+Without a product-mode exception, the real stop remains `sys_ss_get_cache_of_product_mode` (873, LR
 `0x0052BDE8`). The 4.93 kernel queries LV1 repository `ss/param/product/mode`,
 copies one byte and uses `0xFF` on repository-read failure. Neither the actual
 node value nor that failure has been established for this session.
 [RPCS3's fixed `0xFF`](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_ss.cpp)
-is not hardware evidence; the output stays untouched.
-`make -f tests/product_mode_probe.mk` builds a read-only probe with an existing
-PSL1GHT toolchain. Record its JSON with firmware/hash, hardware, caller authority
-and boot conditions; permission denial does not establish the node value.
-The probe has not been built with PSL1GHT or run on a PS3; the installed Clang
-has no PowerPC code-generation backend.
+is not hardware evidence. Permission/whitelist ordering and null-argument EINVAL
+are implemented; an unbound successful query remains blocked without writing.
+The separately authorized `--experimental-product-mode` requires
+`--experimental-sm-boot`, runs for at most 20 seconds, uses
+`.local/state-product-mode-diagnostic`, and marks `experimental_product_mode: true`.
+Only syscall 873 receives the explicitly unverified byte `0xFF`; inherited flags,
+fixture/game boot paths and invalid profiles are rejected. This does not extend
+the exception to other firmware, GPU or audio fields.
+The actual VSH run with all three authorized diagnostics passes 873, starts more
+original threads and stops at `sys_storage_get_device_info` (609, thread 25,
+LR `0x0050F124`) for flash device `0x0100000000000001`. Its 64-byte result includes
+sector count at `+0x28`, sector size at `+0x30` and flags at `+0x38`; this VSH caller
+reads flag `+0x3A`. Directory-backed volumes do not provide verified raw-device
+geometry or flags. The root check and absent-controller EINVAL mapping are tested;
+known devices without metadata still stop with their output untouched.
+`make -f tests/product_mode_probe.mk` and `make -f tests/storage_info_probe.mk`
+build read-only hardware probes with an existing PSL1GHT toolchain. The storage
+probe accepts an optional hexadecimal device ID and captures all 64 raw bytes.
+Record firmware/hash, model, caller authority and boot conditions with each JSON;
+permission denial does not establish a value. Neither probe has been built with
+PSL1GHT or run on a PS3; local PowerPC frontend syntax checks pass.
 Host audio consumption, original system-SPU synchronization and playback completion
 interrupts are not connected yet. No samples, timestamps or completions are fabricated.
 The initial AV clock/PCM mode still needs a verified boot-state source; the

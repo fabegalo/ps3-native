@@ -125,11 +125,14 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, usb_devices='none', bluetooth_devices='none'):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, usb_devices='none', bluetooth_devices='none'):
     if usb_devices != 'none':
         raise ValueError('USB forwarding is not implemented; supported device routing is none')
     if bluetooth_devices != 'none':
         raise ValueError('Bluetooth forwarding is not implemented; supported device routing is none')
+    if type(experimental_product_mode) is not bool or (experimental_product_mode and
+            (not experimental_sm_boot or not 0 < seconds <= 20)):
+        raise ValueError('Experimental product mode requires explicit System Manager diagnostics and at most 20 seconds')
     if type(experimental_memory_boot) is not bool or (experimental_memory_boot and
             (not experimental_sm_boot or not 0 < seconds <= 20)):
         raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 20 seconds')
@@ -158,7 +161,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     boot_path = _boot_path(receipt.get('boot_path'))
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
-    state = root / ('.local/state-memory-diagnostic' if experimental_memory_boot else
+    state = root / ('.local/state-product-mode-diagnostic' if experimental_product_mode else
+                    '.local/state-memory-diagnostic' if experimental_memory_boot else
                     '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
     state.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
@@ -169,6 +173,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     env['PS3_BLUETOOTH_DEVICES'] = bluetooth_devices
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
+    if experimental_product_mode: env['PS3_PRODUCT_MODE_DIAGNOSTIC'] = 'reference-ff'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
     if self_input is not None:
         env['PS3_BOOT_CONTROL'] = self_input['control']
@@ -215,6 +220,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
+            'experimental_product_mode': experimental_product_mode,
             'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices,
             'bluetooth_devices': bluetooth_devices}
 

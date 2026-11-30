@@ -7,6 +7,18 @@ import tempfile
 result=subprocess.run([sys.argv[1],'product_mode_unbound'],capture_output=True,timeout=5)
 if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
     raise AssertionError(('unbound product mode',result.returncode,result.stderr[-1000:]))
+for mode,message in [('product_mode_masked',b'syscall whitelist profile requires audit number=873'),
+                     ('product_mode_attributes',b'original SELF control attributes')]:
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-1000:]))
+for profile,path,sm in [('invalid','/dev_flash/vsh/module/vsh.self','reference'),
+                        ('reference-ff','/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN','reference'),
+                        ('reference-ff','/dev_flash/vsh/module/vsh.self','')]:
+    env={**os.environ,'PS3_PRODUCT_MODE_DIAGNOSTIC':profile,'PS3_SM_BOOT_DIAGNOSTIC':sm,'PS3_BOOT_PATH':path}
+    result=subprocess.run([sys.argv[1],'product_mode_experimental'],capture_output=True,timeout=5,env=env)
+    if result.returncode!=86 or b'product mode diagnostic requires explicit reference-ff, SM profile and original VSH boot path' not in result.stderr:
+        raise AssertionError(('product mode diagnostic boundary',result.returncode,result.stderr[-1000:]))
 
 result=subprocess.run([sys.argv[1],'bluetooth_profile'],capture_output=True,timeout=5,
                       env={**os.environ,'PS3_BLUETOOTH_DEVICES':'unverified-forwarding'})

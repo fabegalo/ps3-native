@@ -138,6 +138,11 @@ add_test(NAME runtime.process_authority COMMAND ps3-native-contracts process_aut
 set_tests_properties(runtime.process_authority PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_debug COMMAND ps3-native-contracts process_debug)
 add_test(NAME runtime.system_manager COMMAND ps3-native-contracts sm_params)
+add_test(NAME runtime.product_mode.arguments COMMAND ps3-native-contracts product_mode_null)
+set_tests_properties(runtime.product_mode.arguments PROPERTIES TIMEOUT 5)
+add_test(NAME runtime.product_mode.experimental COMMAND ps3-native-contracts product_mode_experimental)
+set_tests_properties(runtime.product_mode.experimental PROPERTIES TIMEOUT 5 ENVIRONMENT
+    "PS3_PRODUCT_MODE_DIAGNOSTIC=reference-ff;PS3_SM_BOOT_DIAGNOSTIC=reference;PS3_BOOT_PATH=/dev_flash/vsh/module/vsh.self")
 set_tests_properties(runtime.system_manager PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.system_manager.experimental COMMAND ps3-native-contracts sm_params experimental)
 set_tests_properties(runtime.system_manager.experimental PROPERTIES TIMEOUT 15

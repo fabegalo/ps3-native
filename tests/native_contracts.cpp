@@ -277,11 +277,27 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
-    if(argc==2 && !strcmp(argv[1],"product_mode_unbound")) {
-        ppu_context ctx{}; ctx.gpr[11]=873;ctx.gpr[3]=0x10000;
-        lv2_syscall(&ctx);return 1;
+    if(argc==2 && !strncmp(argv[1],"product_mode_",13)) {
+        lv2_init_syscalls();uint8_t control[32]{};
+        if(!strcmp(argv[1],"product_mode_masked")) control[27]=8;
+        if(strcmp(argv[1],"product_mode_attributes")) ppu_process_set_control(control,sizeof control);
+        ppu_context ctx{};ctx.gpr[11]=873;
+        if(!strcmp(argv[1],"product_mode_experimental")) {
+            if(vm_init() || vm_commit(0x10000,0x1000)) return 1;
+            g_ppu_main_stack_addr=0x10000;g_ppu_main_stack_size=0x1000;
+            memset(vm_base+0x10000,0xA5,32);ctx.gpr[3]=0x10009;
+            lv2_syscall(&ctx);if(ctx.gpr[3]) return 2;
+            for(unsigned i=0;i<32;++i) if(vm_base[0x10000+i]!=(i==9 ? 0xFF : 0xA5)) return 3;
+            vm_base[0x10009]=0xA5;ctx.gpr[3]=UINT64_C(0x100010009);lv2_syscall(&ctx);
+            if((u32)ctx.gpr[3]!=(u32)CELL_EFAULT || vm_base[0x10009]!=0xA5) return 4;
+            ctx.gpr[3]=0;lv2_syscall(&ctx);if((u32)ctx.gpr[3]!=(u32)CELL_EINVAL) return 5;
+            vm_shutdown();puts("Explicit product-mode diagnostic: one byte, intact canaries, null/wide errors");return 0;
+        }
+        ctx.gpr[3]=!strcmp(argv[1],"product_mode_unbound") ? 0x10000 : 0;
+        lv2_syscall(&ctx);
+        return strcmp(argv[1],"product_mode_null") || (u32)ctx.gpr[3]!=(u32)CELL_EINVAL;
     }
-    if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape"))) {
+    if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape") || !strcmp(argv[1],"storage_info_missing"))) {
         namespace fs=std::filesystem;
         const auto root=fs::u8path(argv[2]);
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -294,6 +310,10 @@ int main(int argc, char** argv) {
         char first[4096],second[4096],third[4096];
         if(!strcmp(argv[1],"storage_escape")) {
             ps3_native_storage_translate("/dev_hdd0/../escaped",first,sizeof first,nullptr);return 2;
+        }
+        if(!strcmp(argv[1],"storage_info_missing")) {
+            uint8_t root_control[32]{};root_control[0]=0x40;ppu_process_set_control(root_control,sizeof root_control);
+            invoke(609,UINT64_C(0x0100000000000001),0x31040);return 25;
         }
         const auto same=[&] {
             if(!ps3_native_storage_translate("/dev_hdd0/own",first,sizeof first,nullptr) ||
@@ -316,8 +336,13 @@ int main(int argc, char** argv) {
         if(invoke(128,0x31000,0x31010,0,32)) return 7;
         const u32 q=vm_read32(0x31000);uint8_t control[32]{};
         ppu_process_set_control(control,sizeof control);vm_write32(0x31040,0xA5A5A5A5);
+        if(invoke(609,UINT64_C(0x0100000000000001),0x31040)!=(u32)CELL_EPERM ||
+            vm_read32(0x31040)!=0xA5A5A5A5) return 24;
         if(invoke(612,0,q,0x31040)!=(u32)CELL_EPERM || vm_read32(0x31040)!=0xA5A5A5A5) return 8;
         control[0]=0x40;ppu_process_set_control(control,sizeof control);
+        if(invoke(609,UINT64_C(0x0101000000000042),0x31040)!=(u32)CELL_EINVAL ||
+            invoke(609,UINT64_C(0x0101000000000042),0)!=(u32)CELL_EINVAL ||
+            vm_read32(0x31040)!=0xA5A5A5A5) return 26;
         if(invoke(612,99,q,0x31040)!=(u32)CELL_ESRCH || invoke(612,0,0,0x31040)!=(u32)CELL_ESRCH ||
             invoke(612,0,q,UINT64_MAX)!=(u32)CELL_EFAULT || invoke(612,0,q,0x31040)) return 9;
         const u32 source=vm_read32(0x31040);std::set<u64> devices;

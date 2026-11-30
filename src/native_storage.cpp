@@ -166,6 +166,20 @@ extern "C" int32_t ps3_native_storage_medium(uint32_t device,uint32_t queue,uint
     ppu_write_coherent(uint32_t(output),bytes,4);
     return CELL_OK;
 } catch(const std::bad_alloc&) { storage::blocked("medium context allocation failed"); }
+extern "C" int32_t ps3_native_storage_info(uint64_t device,uint64_t output) {
+    // 4.93 0x27B6A8 checks root before lookup, and copies 64 bytes only on success.
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
+    storage::refresh(nullptr);
+    const uint64_t parent=device&UINT64_C(0xFFFFFF00FFFFFFFF);
+    std::lock_guard lock(storage::catalog_mutex);
+    bool found=false;
+    for(const auto& mount:storage::mounts) if(mount.device && mount.device==parent) found=true;
+    // 0x279B00 returns -5 for an absent controller; 0x27CFE8 maps it to EINVAL.
+    if(!found) return int32_t(CELL_EINVAL);
+    std::fprintf(stderr,"[native-blocked] storage info device=0x%016llX output=0x%llX: directory backing has no verified 64-byte block-device metadata; output remains untouched\n",
+        (unsigned long long)device,(unsigned long long)output);
+    std::fflush(stderr);ps3_native_stop();
+}
 namespace {
 namespace fs = std::filesystem;
 constexpr int32_t param = (int32_t)0x8002CB07u, failure = (int32_t)0x8002CB22u;

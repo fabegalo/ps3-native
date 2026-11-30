@@ -365,16 +365,33 @@ diretórios que sustentam HDD/flash/disco. Gerações de filas, ordem de remoç�
 falha de cópia, caminhos Unicode e leituras reais foram testados; setores brutos
 e geometria continuam bloqueados. Imports de mutex têm handles distintos para
 o mesmo objeto, preservando a condição após fechar o handle criador.
-A parada real atual é `sys_ss_get_cache_of_product_mode` (873, LR `0x0052BDE8`).
+Sem a exceção do modo de produto, a parada real permanece em
+`sys_ss_get_cache_of_product_mode` (873, LR `0x0052BDE8`).
 O kernel 4.93 consulta `ss/param/product/mode` no repositório LV1, copia um byte
 e usa `0xFF` se a leitura falhar. Nem o valor do nó nem essa falha foram comprovados
 para a sessão. O [`0xFF` fixo do RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_ss.cpp)
-não é evidência de hardware; a saída fica intacta.
-`make -f tests/product_mode_probe.mk` compila uma sonda somente de leitura com um
-PSL1GHT existente. Seu JSON precisa acompanhar firmware/hash, hardware, autoridade
-do processo e condições de boot; uma permissão negada não comprova o valor do nó.
-A sonda não foi compilada com PSL1GHT nem executada em PS3; o Clang instalado
-não tem backend de geração PowerPC.
+não é evidência de hardware. A ordem da permissão/whitelist e o EINVAL de argumento
+nulo estão implementados; a consulta sem fonte continua bloqueada sem escrever.
+A opção separadamente autorizada `--experimental-product-mode` exige
+`--experimental-sm-boot`, limita a sessão a 20 segundos, usa
+`.local/state-product-mode-diagnostic` e marca `experimental_product_mode: true`.
+Somente o syscall 873 recebe o byte explicitamente não verificado `0xFF`; flags
+herdadas, boot de fixtures/jogos e perfis inválidos são rejeitados. Isso não amplia
+a exceção para outros campos de firmware, GPU ou áudio.
+O VSH real com os três diagnósticos autorizados passa pelo 873, inicia mais threads
+originais e para em `sys_storage_get_device_info` (609, thread 25,
+LR `0x0050F124`) para a flash `0x0100000000000001`. O resultado de 64 bytes inclui
+quantidade de setores em `+0x28`, tamanho dos setores em `+0x30` e flags em `+0x38`;
+este chamador do VSH lê a flag `+0x3A`. Volumes em diretórios não fornecem geometria
+ou flags verificadas de dispositivo de blocos. A permissão root e o EINVAL de
+controlador ausente foram testados; dispositivos conhecidos sem metadados continuam
+parando sem alterar a saída.
+`make -f tests/product_mode_probe.mk` e `make -f tests/storage_info_probe.mk`
+compilam sondas somente de leitura com PSL1GHT existente. A sonda de armazenamento
+aceita um ID hexadecimal opcional e captura os 64 bytes. Registre firmware/hash,
+modelo, autoridade e condições de boot com cada JSON; permissão negada não comprova
+um valor. Nenhuma sonda foi compilada com PSL1GHT ou executada em PS3; as verificações
+locais de sintaxe para PowerPC passaram.
 O consumo host do áudio, a sincronização do SPU de sistema e as interrupções de
 conclusão da reprodução ainda precisam ser conectados. Não são fabricados amostras,
 timestamps ou conclusões. O relógio/formato PCM inicial de AV ainda precisa de uma
