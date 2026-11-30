@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "ce1add8266e165ebd37890473d8d1a9495844a0c0f09f424c42b52ac53f19aa4",
+        "sha256": "1b3b665d1c915beb51aa87375969aa76871c25052a7a883e81b82e7765187f33",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "be007aff3a8ddb5bd8f81a0eddcf658a75812ae3302ca644b094c245e9df89c8"
+            "after": "8745ae88adb3078a9e80b77cc163a1f35106fa87a1037fa4e606138be5f65a06"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -33,7 +33,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.c": {
             "before": "56a619b7a98e5d15d917f30c496f77792ab92b7748866130e062af5ffaeb5ec4",
-            "after": "8b29530e1b8c3c44d6f0309d2b22ae2ed767d5f845ba85b43e4e98466fae9d61"
+            "after": "802643854a469a64f1c0cd108df622fe0f9504bd949c2bf525c13e3b3675e9fb"
           },
           "libs/filesystem/edat.c": {
             "before": "3d72cf6398fcb134a753173bbfe29976f97642faff7bbfbb8fb52307ceb8dea2",
@@ -105,7 +105,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "12a35a2b6f772ec1dd6c740d59798791f46718fefd0dbae01789e633a90df7fa"
+            "after": "1acb4773dd69d94f45942eb1559162f3c0c50818c8bf8c2167fb6940abf35285"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -117,7 +117,7 @@
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
-            "after": "5c7e00d7da859c35cb09f44eb2987f66227446a7f346d122698ba23c27240813"
+            "after": "532d2c21209dbb228fa424ae69ee6e5af7b8761a015dc85010b358dfb1166c1d"
           },
           "runtime/syscalls/sys_semaphore.c": {
             "before": "73996fdaa3808a8669cd583d592a922381f3387806ae00d990cacb9927aa8484",

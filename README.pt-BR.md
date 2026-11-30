@@ -327,10 +327,17 @@ As rotas FAT e UDF auditadas do `C0000006` preservam os resultados embutidos
 distintos EINVAL e ENOTSUP. O System Manager 382 registra a disponibilidade da
 fila com seu predicado original de permissão, sem gerar eventos.
 O módulo original seguinte, `sys_audio.sprx` (1.180 funções PPU preparadas e 116
-exports), carrega e executa seu inicializador; o boot real agora para na
-inicialização USB, syscall 530 (LR `0x0C955680`). O handler USB antigo que devolve
-sucesso temporizado e eventos zerados continua bloqueado. Nenhum quadro XMB ou
-gameplay foi verificado.
+exports), carrega e executa seu inicializador. As sessões atualmente configuram
+nenhum periférico USB encaminhado (`usb_devices: "none"`). Os clientes USB têm IDs
+distintos, esperas/encerramento reais, saídas coerentes em ordem e arrays vazios de
+dispositivos intactos; perfis de permissão não verificados e encaminhamento físico
+continuam bloqueados. O VSH real passa pela inicialização USB e cria mais duas
+workers originais. Agora solicita alterar a prioridade da thread 12, já em
+execução, de 500 para 1, pelo syscall 47 (LR `0x0C9514FC`). Alterações antes do
+início da thread têm regressões; mudanças ao vivo continuam bloqueadas porque o
+runtime pinado apenas armazena seu valor e fornece dois níveis host na criação,
+sem a propagação necessária no escalonador. Não há sucesso temporizado, eventos
+USB artificiais, quadro XMB ou gameplay declarados.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.

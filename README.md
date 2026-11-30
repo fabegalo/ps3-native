@@ -313,9 +313,17 @@ EBUSY on repeated mount. The audited `C0000006` FAT and UDF branches retain thei
 distinct embedded EINVAL and ENOTSUP results. System Manager 382 records event
 readiness with its original permission predicate, without generating events.
 The next original module, `sys_audio.sprx` (1,180 prepared PPU functions and 116
-exports), loads and executes its initializer; the real boot now stops at USB
-initialization syscall 530 (LR `0x0C955680`). The legacy USB handler's timed
-success/zero events remain blocked. No XMB frame or gameplay has been verified.
+exports), loads and executes its initializer. Sessions currently configure no
+forwarded USB peripherals (`usb_devices: "none"`). USB clients have distinct IDs,
+real blocking receive/close lifetimes, coherent ordered output and untouched empty
+device arrays; unverified permission profiles and device forwarding stay blocked.
+The real VSH passes USB initialization and creates two more original workers.
+It now requests a live priority change for thread 12 from 500 to 1, through syscall
+47 (LR `0x0C9514FC`). Priority changes before thread start have regressions; live
+changes remain blocked because the pinned runtime only stores their value and
+provides two host priority levels at creation, without the required scheduler
+propagation. No timed success, synthetic USB events, XMB frame or gameplay is
+claimed.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not

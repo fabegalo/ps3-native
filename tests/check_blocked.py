@@ -4,6 +4,16 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode,env,message in [('permission',{'PS3_USB_DEVICES':'none'},b'whitelist profile'),
+                         ('routing',{'PS3_USB_DEVICES':'physical'},b'device routing')]:
+    result=subprocess.run([sys.argv[1],'usb_empty',mode],env={**os.environ,**env},capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+
+result=subprocess.run([sys.argv[1],'thread_staged','live_priority'],capture_output=True,timeout=15)
+if result.returncode!=86 or b'live thread priority requires scheduler propagation' not in result.stderr:
+    raise AssertionError(('live priority',result.returncode,result.stderr[-2000:]))
+
 for mode,message in [('prx_registration_namespace',b'HLE requires audit'),
                      ('prx_registration_version',b'cannot satisfy import/version'),
                      ('prx_registration_descriptor',b'original export descriptor changed'),

@@ -116,7 +116,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
                'generation': {**{str(p.resolve()): digest(p) for p in generation.glob('ppu_recomp*.*')}, **spu_files, **firmware_files},
                'guard_sha256': digest(root / 'src/native_guard.cpp'),
                'own_sources': {str(p): digest(root / p) for p in
-                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
+                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
     target = build / 'module/receipt.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.pending')
@@ -125,7 +125,9 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, usb_devices='none'):
+    if usb_devices != 'none':
+        raise ValueError('USB forwarding is not implemented; supported device routing is none')
     if type(experimental_memory_boot) is not bool or (experimental_memory_boot and
             (not experimental_sm_boot or not 0 < seconds <= 20)):
         raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 20 seconds')
@@ -161,6 +163,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     # Diagnostic overrides in the upstream must not silently change guest behavior.
     env = {k: v for k, v in env.items() if not k.upper().startswith(('YDKJ_', 'PPU_', 'SPU_', 'SPURS_', 'PS3_', 'PAD_', 'D3D12_', 'LBP_', 'GH3_', 'FS_', 'RSX_', 'GCM_', 'PSNR_', 'A2O_', 'SYS_HEAP_', 'TTY_'))}
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
+    env['PS3_USB_DEVICES'] = usb_devices
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
@@ -203,7 +206,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
-            'experimental_memory_boot': experimental_memory_boot}
+            'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices}
 
 
 def build_native(root, original, elf, generation, build):

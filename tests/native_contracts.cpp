@@ -242,6 +242,48 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
+    if (argc>=2 && !strcmp(argv[1],"usb_empty")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        uint8_t control[32]={};
+        if (argc==3 && !strcmp(argv[2],"permission")) control[27]=8;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        lv2_init_syscalls();
+        auto invoke=[](u32 number,u64 a,u64 b=0,u64 c=0,u64 d=0) {
+            ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; p.gpr[5]=c; p.gpr[6]=d;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
+        if (argc==3) { invoke(530,0x31000); return 3; }
+        if (invoke(530,0x100031000ull)!=(u32)CELL_EFAULT || invoke(530,0x31000) || invoke(530,0x31004)) return 4;
+        const u32 first=vm_read32(0x31000),second=vm_read32(0x31004);
+        vm_write64(0x32000,0xA5A5A5A5A5A5A5A5ull);
+        if (!first || first==second || invoke(532,first,0,0)!=(u32)CELL_EINVAL ||
+            invoke(532,first,0x32000,255)!=(u32)CELL_EINVAL || invoke(532,first,0x32000,254) ||
+            invoke(532,first,UINT64_MAX,0) || vm_read64(0x32000)!=0xA5A5A5A5A5A5A5A5ull) return 5;
+        for (bool fault : {false,true}) {
+            if (fault) { if (invoke(530,0x31000)) return 6; }
+            const auto handle=fault ? vm_read32(0x31000) : first;
+            if (fault && handle==first) return 7;
+            for (u32 off : {0u,16u,32u}) vm_write64(0x32000+off,0xA5A5A5A5A5A5A5A5ull);
+            std::atomic<bool> started{false},done{false}; u32 result=0;
+            std::thread receiver([&] {
+                started=true;
+                result=invoke(540,handle,0x32000,fault ? UINT64_MAX : 0x32010,0x32020);
+                done=true;
+            });
+            while (!started.load()) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            const bool early=done || vm_read64(0x32000)!=0xA5A5A5A5A5A5A5A5ull;
+            const auto closed=invoke(531,handle); receiver.join();
+            if (early || closed || result!=(fault ? (u32)CELL_EFAULT : 0u) || vm_read64(0x32000)!=4 ||
+                vm_read64(0x32010)!=(fault ? 0xA5A5A5A5A5A5A5A5ull : 0u) ||
+                vm_read64(0x32020)!=(fault ? 0xA5A5A5A5A5A5A5A5ull : 0u)) return 8;
+            if (invoke(531,handle)!=(u32)CELL_ESRCH || invoke(540,handle,0,0,0)!=(u32)CELL_ESRCH ||
+                invoke(532,handle,0x32000,1)!=(u32)CELL_ESRCH || invoke(532,second,0x32000,1)) return 9;
+        }
+        if (invoke(531,second)) return 10;
+        vm_shutdown(); puts("Configured empty USB bus: distinct clients, untouched enumeration, real pending waits, original close event, ordered copy faults and stale handles"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"kernel_condition")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
@@ -273,7 +315,7 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, recursion restore, ownership and busy destruction");return 0;
     }
 
-    if (argc==2 && !strcmp(argv[1],"thread_staged")) {
+    if (argc>=2 && !strcmp(argv[1],"thread_staged")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls(); ppu_install_thread_trampoline();
@@ -292,6 +334,10 @@ int main(int argc, char** argv) {
         const u64 id=vm_read64(0x31080);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (!id || staged_calls || g_ppu_threads[id-1].state!=PPU_THREAD_STATE_CREATED) return 3;
+        auto priority=[&](u64 tid,u32 value) { c.gpr[11]=47; c.gpr[3]=tid; c.gpr[4]=value; lv2_syscall(&c); return (u32)c.gpr[3]; };
+        if (priority(9999,1002)!=(u32)CELL_ESRCH || priority(id,3200)!=(u32)CELL_EINVAL || priority(id,1002)) return 7;
+        c.gpr[11]=48; c.gpr[3]=id; c.gpr[4]=0x31090; lv2_syscall(&c);
+        if (c.gpr[3] || vm_read32(0x31090)!=1002) return 8;
         auto start=[&](u64 tid) { c.gpr[11]=53; c.gpr[3]=tid; lv2_syscall(&c); return (u32)c.gpr[3]; };
         if (start(9999)!=(u32)CELL_ESRCH || start(id)) return 4;
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
@@ -299,6 +345,7 @@ int main(int argc, char** argv) {
         if (!staged_calls || vm_read64(0x32000)!=0x1122334455667788ull ||
             vm_read64(0x32008)!=0x8877665544332211ull || vm_read64(0x32010)!=0x37030 ||
             vm_read64(0x32018)!=0x76540000 || start(id)!=(u32)CELL_EBUSY) return 5;
+        if (argc==3) { priority(id,1001); return 9; }
         staged_release=1;
         c.gpr[11]=44; c.gpr[3]=id; c.gpr[4]=0x31088; lv2_syscall(&c);
         if (c.gpr[3] || vm_read64(0x31088)!=0xBEEF || start(id)!=(u32)CELL_ESRCH) return 6;

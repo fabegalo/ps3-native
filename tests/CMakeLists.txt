@@ -109,6 +109,8 @@ endif()
 add_test(NAME runtime.fail_closed COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_blocked.py"
     $<TARGET_FILE:ps3-native-contracts> $<TARGET_FILE:ps3-native-spu> $<TARGET_FILE:ps3-native-lle> "${gen}/ppu.elf" $<TARGET_FILE:ps3-native-audio>)
 add_test(NAME runtime.boot_services COMMAND ps3-native-contracts)
+add_test(NAME runtime.usb.empty COMMAND ps3-native-contracts usb_empty)
+set_tests_properties(runtime.usb.empty PROPERTIES TIMEOUT 15 ENVIRONMENT "PS3_USB_DEVICES=none")
 add_test(NAME runtime.sysutil.clients COMMAND ps3-native-contracts sysutil_clients)
 add_test(NAME runtime.semaphore.post COMMAND ps3-native-contracts semaphore_post)
 add_test(NAME runtime.semaphore.waiter COMMAND ps3-native-contracts semaphore_post_waiter)

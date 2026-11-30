@@ -402,7 +402,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
     if (number == 22 && !ctx->gpr[5]) return;
-    if (number == 25 || number == 52 || number == 53) return;
+    if (number == 25 || number == 47 || number == 52 || number == 53) return;
     if (number == 30) return;
     if (number == 465 || (number >= 480 && number <= 484) || number == 486 || number == 497) return;
     if (number == 988) return;
@@ -413,6 +413,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 510 || number == 512 || number == 514) return;
     if (number == 621) return;
     if (number == 380 || number == 382) return;
+    if (number == 530 || number == 531 || number == 532 || number == 540) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
     if (number == 331) return;
     if (number == 817) return;
