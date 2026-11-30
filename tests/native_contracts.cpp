@@ -343,6 +343,11 @@ int main(int argc, char** argv) {
         if (!ppu_process_set_control(control, sizeof control)) return 3;
         const auto session = ps3_native_sm_begin();
         if (!session) return 4;
+        if (argc == 3 && !strcmp(argv[2], "experimental")) {
+            if (query() || vm_read64(0x31008) || vm_read64(0x31028) ||
+                vm_read64(0x31048) != 0x200 || vm_read64(0x31068) != 7) return 17;
+            puts("Explicit experimental SM boot: four original u64 outputs retain reference values"); return 0;
+        }
         if (argc == 3 && !strcmp(argv[2], "pending")) { query(); return 5; }
         uint8_t packet[32] = {1,16,0,0,0,0,0,16,0,11};
         packet[16] = 2;

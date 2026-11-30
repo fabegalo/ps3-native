@@ -12756,6 +12756,67 @@
          lines.append("}")
          lines.append("")
          return lines
+@@ -4621,6 +4711,7 @@
+         # dispatcher only changes when the old pick validated strictly fewer
+         # targets.
+         _bases = []         # [(r_base, disp, base_is_ld, disp2, disp2_is_ld)]
++        constant_bases = {}
+         # Prefer the lwzx operand that the `add ..., base` feeding mtctr combines
+         # with the loaded offset. Both operands are often TOC-loaded, so "first
+         # candidate with a TOC-load definition" can pick an unrelated index reg
+@@ -4685,6 +4776,22 @@
+                 if w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r2)' in a[1]:
+                     disp = mem_disp(a[1]); r_base = cand
+                     base_is_ld = (w.mnemonic == 'ld')
++                elif w.mnemonic in ('addi', 'ori') and len(a) == 3 and a[1] == cand:
++                    # Inline tables can use lis/addi or lis/ori instead of a TOC slot.
++                    for previous in reversed([x for x in win_cand if x.addr < w.addr]):
++                        operands = [x.strip() for x in previous.operands.split(',')]
++                        if not operands or operands[0] != cand or previous.mnemonic.startswith(('st', 'lf')):
++                            continue
++                        if previous.mnemonic == 'lis' and len(operands) == 2:
++                            hi, lo = int(operands[1], 0) & 0xFFFF, int(a[2], 0) & 0xFFFF
++                            value = hi << 16
++                            if w.mnemonic == 'addi':
++                                value += lo - 0x10000 if lo & 0x8000 else lo
++                            else:
++                                value |= lo
++                            constant_bases[cand] = value & 0xFFFFFFFF
++                            disp = 0; r_base = cand
++                        break  # A clobber between lis and the low half invalidates it.
+                 elif w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r1)' in a[1]:
+                     # SPILLED base: the table address was TOC-loaded earlier,
+                     # stored to a stack slot, and reloaded at the dispatch
+@@ -4753,9 +4860,9 @@
+             if disp is not None:
+                 _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
+         _dbg(all_insns[i].addr, f"bases={_bases} toc={toc}")
+-        if not _bases or not toc:
++        if not _bases:
+             continue
+-        toc_candidates = toc if isinstance(toc, (list, tuple)) else [toc]
++        toc_candidates = (toc if isinstance(toc, (list, tuple)) else [toc or 0]) or [0]
+         best = []
+         best_key = (0, 0)
+         for r_base, disp, base_is_ld, disp2, disp2_is_ld in _bases:
+@@ -4841,7 +4948,7 @@
+             # and keep the one whose table decodes to the most in-text case
+             # targets (a wrong TOC reads unrelated data and validates 0 targets).
+             for cand in toc_candidates:
+-                if not cand:
++                if not cand and r_base not in constant_bases:
+                     continue
+                 def _read_ptr(_ea, _is_ld):
+                     # ELFv1 TOC entries are 64-bit; a table address always fits the
+@@ -4852,7 +4959,7 @@
+                     if read_u32(_ea):
+                         return None
+                     return read_u32((_ea + 4) & 0xFFFFFFFF)
+-                table_base = _read_ptr(cand + disp, base_is_ld)
++                table_base = constant_bases[r_base] if r_base in constant_bases else _read_ptr(cand + disp, base_is_ld)
+                 if table_base is not None and disp2 is not None:
+                     table_base = _read_ptr(table_base + disp2, disp2_is_ld)
+                 _dbg(all_insns[i].addr, f"r_base={r_base} cand_toc=0x{cand:X} table_base={None if table_base is None else hex(table_base)} count={count} is_offset={is_offset} text=[0x{text_lo:X},0x{text_hi:X})")
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
 @@ -0,0 +1,40 @@

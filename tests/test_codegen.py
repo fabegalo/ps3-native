@@ -11,6 +11,30 @@ from ps3native.boot_subset import pointer_table_seeds, select_boot
 
 
 class CodegenTests(unittest.TestCase):
+    def test_inline_jump_table_constant_base_and_clobber(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
+        from ppu_lifter import discover_jump_tables, PPULifter
+        from ppu_disasm import decode
+        # Own synthetic signed-offset table, including a negative addi low half.
+        for low_op, upper, low, table in [(14, 0x21, 0xF000, 0x20F000), (24, 0x20, 0xF000, 0x20F000)]:
+            words = [0x2B9F0001, (15 << 26) | (9 << 21) | upper,
+                     (low_op << 26) | (9 << 21) | (9 << 16) | low,
+                     (21 << 26) | (31 << 21) | (2 << 11) | (29 << 1),
+                     (31 << 26) | (9 << 16) | (23 << 1), 0x7C0007B4,
+                     (31 << 26) | (9 << 11) | (266 << 1), 0x7C0903A6, 0x4E800420,
+                     0x3860000B, 0x4E800020, 0x38600016, 0x4E800020]
+            insns = [decode(w, 0x1000 + i*4) for i,w in enumerate(words)]
+            memory = {table: (0x1024-table)&0xFFFFFFFF, table+4: (0x102C-table)&0xFFFFFFFF}
+            cases = discover_jump_tables(insns, memory.get, None, 0x1000, 0x2000, [0x1000])
+            self.assertEqual(cases, {0x1020: [0x1024, 0x102C]})
+            lifter = PPULifter(); lifter.jump_tables = cases
+            body = '\n'.join(lifter.lift_function(insns, 0x1000, 0x1034).body_lines)
+            self.assertIn('goto loc_00001024', body)
+            self.assertIn('goto loc_0000102C', body)
+            changed = words[:2] + [0x39200000] + words[2:]
+            clobbered = [decode(w, 0x1000+i*4) for i,w in enumerate(changed)]
+            self.assertEqual(discover_jump_tables(clobbered, memory.get, None, 0x1000, 0x2000, [0x1000]), {})
+
     def test_ppu_reachability_keeps_calls_and_excludes_data_after_returns(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
         from ppu_lifter import PPULifter

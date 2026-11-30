@@ -253,7 +253,7 @@ os bytes 1/2, a palavra +4 e o doubleword +8 do payload produzem quatro saídas
 big-endian **u64**, escritas na ordem de argumentos a,b,d,c. Regressões sintéticas
 cobrem permissões, estado pendente/reset, mensagem de sessão antiga, limites,
 escritas parciais e sentinelas. Ainda não há uma origem verificada para o payload
-de partida local; a execução real para explicitamente nesse ponto, sem motivo
+de partida local; a execução padrão para explicitamente nesse ponto, sem motivo
 de boot padrão ou valores fixos do RPCS3.
 O estudo offline localizou o produtor em `sysmgr_ss.fself`, embutido no ELF LV1
 4.93 verificado (offset do ELF interno `0x211D40`). Seu construtor `0x80019DB4`
@@ -267,7 +267,7 @@ localmente.
 O VSH foi regenerado para o pin `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`,
 recompilado em Release e executado novamente: a inicialização original ainda
 chega ao syscall 380 e para explicitamente pela mensagem ausente (saída 86 após
-1,093 segundos).
+1,171 segundos).
 O reprodutor somente de leitura `tests/sm_params_ps3_probe.c` pode ser construído
 com `make -f tests/sm_params_probe.mk`, usando uma instalação PSL1GHT existente.
 Ele exige um processo com a permissão apropriada, registra os quatro u64 e as
@@ -278,6 +278,20 @@ de hardware. Nenhum menu XMB ou frame
 original do VSH foi mostrado. Com o build local já vinculado ao VSH, a parada
 é reproduzível por
 `python src/ps3native/cli.py run .local/work/boot/firmware/system-game/vsh.elf --build-dir build`.
+O diagnóstico explicitamente autorizado acrescenta `--experimental-sm-boot`:
+somente no caminho VSH vinculado, fornece a=0, b=0, c=0x200, d=7, valores de
+referência não verificados usados pelo [RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_sm.cpp),
+preservando a ABI original de quatro u64. Usa `.local/state-sm-diagnostic` e marca
+o resultado `experimental_sm_boot: true`; overrides herdados e uso em fixtures ou
+jogos são rejeitados. Outros serviços não recebem resultados experimentais.
+Esse caminho real passou pelo 380 e revelou uma falha AOT nas tabelas de salto,
+corrigida genericamente para bases constantes `lis/addi` e `lis/ori`. A execução
+seguinte passou pelo salto, mas falhou ao reservar um contêiner de 213 MiB: o pool
+global atual também tem 213 MiB, já descontadas as alocações anteriores do VSH.
+O caminho original de erro para no syscall 353 de estatísticas de memória, ainda
+sem auditoria (saída 86 após 0,617 segundos). As quotas não foram aumentadas;
+a partição de memória e sua contabilização por processo ainda precisam de
+integração. Essa evidência é de boot experimental, sem quadro XMB ou gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.

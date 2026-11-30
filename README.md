@@ -245,7 +245,7 @@ and invalidates their availability on session reset. Firmware 4.93 maps payload
 bytes 1/2, word +4 and doubleword +8 to four big-endian **u64** outputs, written in
 argument order a,b,d,c. Synthetic regressions cover permissions, pending/reset
 state, stale ingress, bounds, partial writes and canaries. No verified startup
-payload source is available locally, so real execution stops explicitly there;
+payload source is available locally, so default execution stops explicitly there;
 no default boot reason or fixed RPCS3 values are substituted.
 Offline inspection located the producer in `sysmgr_ss.fself`, embedded in the
 verified 4.93 LV1 ELF (inner ELF file offset `0x211D40`). Its `0x80019DB4`
@@ -257,7 +257,7 @@ LPAR record at +`0x60`. These are proven data paths, not verified startup values
 the SYSCON response and session-specific state are still unavailable locally.
 The VSH generation was replaced for pin `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`,
 rebuilt in Release and executed again: original startup still reaches syscall 380
-and stops explicitly for the missing message (exit 86 after 1.093 seconds).
+and stops explicitly for the missing message (exit 86 after 1.171 seconds).
 A read-only hardware reproducer is `tests/sm_params_ps3_probe.c`, optionally built
 with `make -f tests/sm_params_probe.mk` using an existing PSL1GHT installation.
 It requires an appropriately permitted process, records all four u64s and canaries,
@@ -267,6 +267,19 @@ PowerPC code generation, and neither a linked hardware probe nor hardware result
 are available. No XMB menu or original VSH frame has been shown.
 With the existing local VSH-bound build, reproduce the same stop using
 `python src/ps3native/cli.py run .local/work/boot/firmware/system-game/vsh.elf --build-dir build`.
+An explicitly authorized diagnostic adds `--experimental-sm-boot`: only for the
+bound VSH path, it supplies the unverified reference values a=0, b=0, c=0x200, d=7
+used by [RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_sm.cpp),
+with the original four-u64 ABI. It uses `.local/state-sm-diagnostic` and marks its
+result `experimental_sm_boot: true`; inherited overrides and fixture/game use
+are rejected. No other service gains experimental results. This real path passed
+380 and exposed an AOT jump-table defect, now corrected generically for constant
+`lis/addi` and `lis/ori` bases. The next run passed that switch but failed a 213 MiB
+container reservation: the current global pool is itself 213 MiB, with prior VSH
+allocations already charged. Its original error path stops at unaudited memory
+statistics syscall 353 (exit 86 after 0.617 seconds). Quotas have not been inflated;
+the memory partition and process accounting still need integration. This is
+experimental startup evidence, not an XMB frame or gameplay.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not

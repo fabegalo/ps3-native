@@ -4,6 +4,12 @@ import os
 from pathlib import Path
 import tempfile
 
+for profile, path in [('invalid', '/dev_flash/vsh/module/vsh.self'), ('reference', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN')]:
+    env = {**os.environ, 'PS3_SM_BOOT_DIAGNOSTIC': profile, 'PS3_BOOT_PATH': path}
+    result = subprocess.run([sys.argv[1], 'sm_params', 'experimental'], env=env, capture_output=True, timeout=15)
+    if result.returncode != 86 or b'explicit reference profile and VSH boot path' not in result.stderr:
+        raise AssertionError(('experimental SM boundary', result.returncode, result.stderr[-2000:]))
+
 for mode, message in (('semaphore_post_identity', b'semaphore waiter has no guest identity'),
                       ('semaphore_post_priority', b'semaphore waiter has no guest priority')):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)

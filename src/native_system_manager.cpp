@@ -1,6 +1,8 @@
 #include "native_system_manager.h"
 #include <array>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 extern "C" int ppu_process_control_at_least(uint64_t);
@@ -24,6 +26,19 @@ extern "C" uint64_t ps3_native_sm_begin(void) {
     std::lock_guard lock(mutex);
     if (epoch == UINT64_MAX) return 0;
     ++epoch; available = false; boot.fill(0);
+    if (const char* diagnostic = std::getenv("PS3_SM_BOOT_DIAGNOSTIC")) {
+        const char* path = std::getenv("PS3_BOOT_PATH");
+        if (std::strcmp(diagnostic, "reference") || !path || std::strcmp(path, "/dev_flash/vsh/module/vsh.self")) {
+            std::fprintf(stderr, "[native-blocked] System Manager diagnostic requires the explicit reference profile and VSH boot path\n");
+            std::fflush(stderr); ps3_native_stop();
+        }
+        // Explicit diagnostic exception: these reference values have no verified
+        // hardware provenance. Preserve the original four-u64 output ABI.
+        boot = {2,0,0,0,0,0,2,0,0,0,0,0,0,0,0,7};
+        available = true;
+        std::fprintf(stderr, "[native-experimental] System Manager boot a=0 b=0 c=0x200 d=7; unverified reference values, diagnostic only\n");
+        std::fflush(stderr);
+    }
     return epoch;
 }
 extern "C" int ps3_native_sm_receive_boot(uint64_t session, const uint8_t* message, size_t size) {

@@ -39,6 +39,7 @@ def main(argv=None):
         p.add_argument('source', nargs='?', type=Path)
         if command == 'run':
             p.add_argument('--enter-button', choices=['cross', 'circle'], help='Explicit confirmation-button preference')
+            p.add_argument('--experimental-sm-boot', action='store_true', help='VSH-only diagnostic with unverified System Manager reference values and separate local state')
         if command in ('prepare', 'run'):
             p.add_argument('--fixture', choices=['ppu', 'spu'])
             p.add_argument('--build-dir', type=Path, default=ROOT / 'build')
@@ -55,6 +56,8 @@ def main(argv=None):
             print(json.dumps({'runnable': False, 'blocker': 'Original VSH/XMB loading, PRX dependency binding and system/game lifecycle are not implemented.'}))
             return 3
         if getattr(args, 'fixture', None):
+            if getattr(args, 'experimental_sm_boot', False):
+                raise ValueError('Experimental System Manager boot requires a bound original VSH')
             if args.source:
                 raise ValueError('Fixture mode does not accept user content')
             build = args.build_dir.resolve()
@@ -99,7 +102,8 @@ def main(argv=None):
         elif args.command == 'run':
             receipt_path = args.build_dir / 'module/receipt.json'
             if receipt_path.is_file() and json.loads(receipt_path.read_text(encoding='utf-8'))['original_id'] == result['id']:
-                result = run(ROOT, result, args.build_dir.resolve(), enter_button=args.enter_button)
+                result = run(ROOT, result, args.build_dir.resolve(), enter_button=args.enter_button,
+                             experimental_sm_boot=args.experimental_sm_boot)
                 print(json.dumps(result, ensure_ascii=True, indent=2))
                 return result['exit'] if not result['stop'] else 3
             result['blocker'] = 'No hash-bound native module prepared for this input revision.'
