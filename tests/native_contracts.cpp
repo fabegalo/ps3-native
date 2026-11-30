@@ -6,6 +6,7 @@
 #include "native_storage.h"
 #include "native_system_manager.h"
 #include "native_lle.h"
+#include "native_scheduler.h"
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
@@ -19,6 +20,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "sys_ppu_thread.h"
 #include "sys_cond.h"
 #include "sys_semaphore.h"
+#include "sys_event.h"
 extern "C" {
 uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
@@ -234,6 +236,35 @@ static void call(ppu_context& ctx, const char* name, uint64_t a0) {
     ps3_hle_call(ps3_compute_nid(name), &ctx);
 }
 static std::atomic<unsigned> staged_calls{0}, staged_release{0};
+static std::atomic<bool> scheduler_low_started{false},scheduler_high_started{false},scheduler_release{false};
+static std::atomic<uint64_t> scheduler_counter{0};
+static std::atomic<int32_t> scheduler_restored{-1};
+static bool scheduler_pi=false;
+static uint32_t scheduler_mutex=0;
+static uint32_t scheduled_call(ppu_context* c,uint32_t number,uint64_t a,uint64_t b=0) {
+    c->gpr[11]=number;c->gpr[3]=a;c->gpr[4]=b;lv2_syscall(c);return (u32)c->gpr[3];
+}
+static void scheduler_low(ppu_context* c) {
+    if (scheduler_pi && scheduled_call(c,102,scheduler_mutex)) std::abort();
+    scheduler_low_started=true;
+    while (!scheduler_release.load()) { ++scheduler_counter; ppu_scheduler_checkpoint(c->thread_id); }
+    if (scheduler_pi) {
+        if (scheduled_call(c,104,scheduler_mutex)) std::abort();
+        int32_t p; if (!ppu_thread_priority(c->thread_id,&p)) std::abort(); scheduler_restored=p;
+    }
+    c->gpr[3]=0x10;
+}
+static void scheduler_high(ppu_context* c) {
+    if (scheduler_pi) {
+        if (scheduled_call(c,102,scheduler_mutex)) std::abort();
+        scheduler_high_started=true;
+        if (scheduled_call(c,104,scheduler_mutex)) std::abort();
+    } else {
+        scheduler_high_started=true;
+        while (!scheduler_release.load()) ppu_scheduler_checkpoint(c->thread_id);
+    }
+    c->gpr[3]=0x20;
+}
 static void staged_worker(ppu_context* c) {
     vm_write64(0x32000,c->gpr[3]); vm_write64(0x32008,c->gpr[4]);
     vm_write64(0x32010,c->gpr[13]); vm_write64(0x32018,c->gpr[2]);
@@ -242,6 +273,74 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
+    if (argc>=2 && (!strcmp(argv[1],"scheduler") || !strcmp(argv[1],"scheduler_pi") || !strcmp(argv[1],"scheduler_privileged"))) {
+        scheduler_pi=!strcmp(argv[1],"scheduler_pi");
+        const bool privileged=!strcmp(argv[1],"scheduler_privileged");
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_install_thread_trampoline();
+        ppu_context c{};c.thread_id=ppu_thread_register_main_priority(1000);
+        if (privileged) {
+            uint8_t control[32]{};ppu_process_set_control(control,sizeof(control));
+            if (scheduled_call(&c,47,c.thread_id,(u64)(int64_t)-200)!=(u32)CELL_EINVAL) return 16;
+            control[0]=0x20;ppu_process_set_control(control,sizeof(control));
+        }
+        if (scheduler_pi) {
+            vm_write32(0x31000,3);vm_write32(0x31004,0x20);
+            vm_write32(0x31008,0x200);vm_write32(0x3100C,0x2000);
+            c.gpr[5]=0;if(scheduled_call(&c,100,0x31040,0x31000)) return 2;
+            scheduler_mutex=vm_read32(0x31040);
+        }
+        ppu_register_function(0x12400,scheduler_low);ppu_register_function(0x12500,scheduler_high);
+        ppu_thread_scheduler_begin();
+        if (argc==3 && !strcmp(argv[2],"foreign")) {
+            std::thread foreign([] { ppu_scheduler_checkpoint(1); });foreign.join();return 12;
+        }
+        if (argc==3 && !strcmp(argv[2],"unregistered")) { ppu_scheduler_checkpoint(64);return 13; }
+        if (argc==3 && !strcmp(argv[2],"process")) {
+            auto other=guest_process_create();if(!other || !guest_process_bind(other)) return 14;
+            ppu_scheduler_checkpoint(1);return 15;
+        }
+        auto create=[&](u32 slot,u32 entry,int priority) {
+            vm_write32(0x31100+slot*16,entry);vm_write32(0x31104+slot*16,0x76540000);
+            vm_write32(0x31200+slot*8,0x31100+slot*16);vm_write32(0x31204+slot*8,0x37030);
+            c.gpr[5]=0;c.gpr[6]=0;c.gpr[7]=priority;c.gpr[8]=0x10000;c.gpr[9]=1;c.gpr[10]=0;
+            if(scheduled_call(&c,52,0x31300+slot*8,0x31200+slot*8)) std::abort();
+            return vm_read64(0x31300+slot*8);
+        };
+        const auto low=create(0,0x12400,1500),high=create(1,0x12500,scheduler_pi?1:privileged?3199:1600);
+        if (scheduled_call(&c,53,low)) return 3;
+        auto wait=[&](auto predicate) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while (!predicate()) { ppu_scheduler_checkpoint(c.thread_id);std::this_thread::yield();if(std::chrono::steady_clock::now()>until) std::abort(); }
+        };
+        wait([&]{return scheduler_low_started.load();});
+        if (scheduled_call(&c,53,high)) return 4;
+        if (scheduler_pi) {
+            wait([&]{int32_t p;return __atomic_load_n(&g_sys_mutexes[scheduler_mutex-1].waiters,__ATOMIC_SEQ_CST)==1 && ppu_thread_priority(low,&p) && p==1;});
+            int32_t effective;
+            if (!ppu_thread_priority(low,&effective) || effective!=1) return 5;
+            const auto queried=scheduled_call(&c,48,low,0x31400);
+            if (queried || vm_read32(0x31400)!=1) {
+                fprintf(stderr,"Inherited priority query status=%08X value=%u effective=%d\n",queried,vm_read32(0x31400),effective);return 5;
+            }
+            if (scheduled_call(&c,47,high,5) || !ppu_thread_priority(low,&effective) || effective!=5) return 6;
+        } else {
+            if (scheduler_high_started) return 7;
+            if (scheduled_call(&c,47,high,privileged?(u64)(int64_t)-200:1)) return 8;
+            wait([&]{return scheduler_high_started.load();});
+            if (privileged && (scheduled_call(&c,48,high,0x31400) || (int32_t)vm_read32(0x31400)!=-200)) return 17;
+            const auto counter=scheduler_counter.load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (counter!=scheduler_counter.load()) return 9;
+        }
+        scheduler_release=true;
+        if (scheduled_call(&c,44,low,0x31500) || vm_read64(0x31500)!=0x10 ||
+            scheduled_call(&c,44,high,0x31508) || vm_read64(0x31508)!=0x20) return 10;
+        if (scheduler_pi && (scheduler_restored!=1500 || !scheduler_high_started || scheduled_call(&c,101,scheduler_mutex))) return 11;
+        ppu_scheduler_finish(c.thread_id);vm_shutdown();
+        puts(scheduler_pi ? "Verified mutex priority inheritance, live donor update and immediate withdrawal" : "Verified two-context admission, live priority preemption and exit/join");return 0;
+    }
     if (argc>=2 && !strcmp(argv[1],"usb_empty")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
@@ -769,7 +868,7 @@ int main(int argc, char** argv) {
             case 330:return (u32)sys_mmapper_allocate_address(&c);
             case 331:return (u32)sys_mmapper_free_address(&c);
             case 332:return (u32)sys_mmapper_allocate_shared_memory(&c);
-            case 337:return (u32)sys_mmapper_map_shared_memory(&c);
+            case 334:return (u32)sys_mmapper_map_shared_memory(&c);
             case 348:return (u32)sys_memory_allocate(&c);
             case 349:return (u32)sys_memory_free(&c);
             case 350:return (u32)sys_memory_allocate_from_container(&c);
@@ -800,7 +899,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"memory_hierarchy_unbound")) { direct(352,0x31000); return 7; }
         if (sys_memory_bind_process(child,parent) || sys_memory_bind_process(UINT64_MAX,parent) ||
             !sys_memory_bind_process(0,parent) || sys_memory_bind_process(0,parent)) return 8;
-        if (foreign_shared) { direct(337,0x40000000,foreign_shared,0x4000F); return 27; }
+        if (foreign_shared) { direct(334,0x40000000,foreign_shared,0x4000F); return 27; }
         if (!strcmp(argv[1],"memory_hierarchy_reset")) { sys_memory_init(nullptr); return 9; }
         if (!strcmp(argv[1],"memory_hierarchy_live_reset")) {
             if (!guest_process_bind(0)) return 10;
@@ -810,7 +909,7 @@ int main(int argc, char** argv) {
         const u32 virtual_address=vm_read32(0x3101C);
         if (!strcmp(argv[1],"memory_hierarchy_mapped_release")) {
             if (direct(332,UINT64_C(0xFFFF000000000000),0x10000,0x200,0x31018) ||
-                direct(337,virtual_address,vm_read32(0x31018),0x4000F)) return 28;
+                direct(334,virtual_address,vm_read32(0x31018),0x4000F)) return 28;
             direct(331,virtual_address); return 29;
         }
         if (!virtual_address || guest_process_range_backed(virtual_address,0x10000) ||
@@ -1225,6 +1324,144 @@ int main(int argc, char** argv) {
         if (info.gpr[3] || memcmp(vm_base + 0x31000, opaque, sizeof opaque) ||
             vm_read32(0x30FFC) != 0xA5A5A5A5 || vm_read32(0x31040) != 0xA5A5A5A5) return 4;
         vm_shutdown(); std::puts("Verified opaque process parameters, shared LV2/import state and failed-call preservation"); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"event_flag_create")) {
+        if (vm_init()||vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};
+        auto create=[&](u64 out=0x31000,u64 attr=0x31100) {
+            c.gpr[11]=82;c.gpr[3]=out;c.gpr[4]=attr;c.gpr[5]=0xFEDCBA9876543210ull;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        vm_write32(0x31000,0xA5A5A5A5);
+        vm_write32(0x31100,2);vm_write32(0x31104,0x200);vm_write32(0x31114,0x10000);
+        memcpy(vm_base+0x31118,"OwnFlag!",8);
+        if (create(UINT64_C(0x100031000))!=(u32)CELL_EFAULT || create(0x31000,0x3FFF0)!=(u32)CELL_EFAULT) return 2;
+        vm_write32(0x31114,0);
+        if (create()!=(u32)CELL_EINVAL || vm_read32(0x31000)!=0xA5A5A5A5) return 3;
+        vm_write32(0x31114,0x10000);
+        if (create()) return 4;
+        const u32 id=vm_read32(0x31000);const auto& f=g_sys_event_flags[id-1];
+        if (!id || f.protocol!=2 || f.type!=0x10000 || f.pattern!=0xFEDCBA9876543210ull || memcmp(f.name,"OwnFlag!",8)) return 5;
+        vm_write32(0x31114,0x20000);
+        if (create()||vm_read32(0x31000)==id) return 6;
+        vm_write32(0x31104,0x100);vm_write32(0x31110,1);vm_write64(0x31108,0x80004D494F323221ull);
+        if (create()) return 7;
+        const u32 named=vm_read32(0x31000);
+        if (create()!=(u32)CELL_EEXIST || vm_read32(0x31000)!=named ||
+            g_sys_event_flags[named-1].ipc_key!=0x80004D494F323221ull) return 8;
+        vm_write64(0x31108,0);
+        if (create()!=(u32)CELL_EINVAL) return 9;
+        vm_shutdown();puts("LV2 event flags: original attribute offsets, initial 64-bit pattern, distinct IDs and rejected inputs verified");return 0;
+    }
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "spu_system_group")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};uint8_t control[32]{};
+        if (!ppu_process_set_control(control,sizeof(control))) return 2;
+        vm_write32(0x31008,0x20A);vm_write32(0x31020,0xA5A5A5A5);
+        auto create = [&](u32 count,int32_t priority) {
+            c.gpr[11]=170;c.gpr[3]=0x31020;c.gpr[4]=count;c.gpr[5]=(u64)(int64_t)priority;
+            c.gpr[6]=0x31000;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if (create(1,6)!=(u32)CELL_EINVAL || vm_read32(0x31020)!=0xA5A5A5A5) return 3;
+        control[0]=0x40;if (!ppu_process_set_control(control,sizeof(control))) return 4;
+        if (create(2,6)!=(u32)CELL_EINVAL || create(1,-1)!=(u32)CELL_EINVAL || create(1,256)!=(u32)CELL_EINVAL || create(1,6)) return 5;
+        const u32 id=vm_read32(0x31020);
+        if (!id || id==0xA5A5A5A5 || create(1,6)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=id) return 6;
+        // Original clients fill this descriptor without visiting the HLE parser.
+        const u32 words[]={(0x00du<<21)|(29u<<7)|7u,(0x10du<<21)|(28u<<7)|7u,0x102u,0x40200000u};
+        for (u32 i=0;i<4;++i) vm_write32(0x31500+i*4,words[i]);
+        vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
+        vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
+        spu_begin_image(901);thread_spu_recomp_register();spu_begin_image(0);
+        const spu_overlay_code_segment code{0x100,16,vm_base+0x31500};
+        if (!spu_overlay_register_initial_image(901,&code,1)) return 7;
+        if (argc==3 && !strcmp(argv[2],"ambiguous")) {
+            spu_begin_image(902);thread_spu_recomp_register();spu_begin_image(0);
+            if (!spu_overlay_register_initial_image(902,&code,1)) return 8;
+        }
+        c.gpr[11]=172;c.gpr[3]=0x31024;c.gpr[4]=id;c.gpr[5]=1;c.gpr[6]=0x31600;c.gpr[7]=0x31900;c.gpr[8]=0x31800;
+        lv2_syscall(&c);if(c.gpr[3]) return 9;
+        const u32 tid=vm_read32(0x31024);
+        if (argc==3 && !strcmp(argv[2],"configuration")) {
+            auto configure = [&](u32 group,u64 last) {
+                c.gpr[11]=248;c.gpr[3]=group;c.gpr[4]=0x10F;c.gpr[5]=0x14D5;c.gpr[6]=0x2BC;c.gpr[7]=last;
+                lv2_syscall(&c);return (u32)c.gpr[3];
+            };
+            control[0]=0;ppu_process_set_control(control,sizeof(control));
+            if (configure(id,0xA5A)!=(u32)CELL_ENOSYS) return 13;
+            control[0]=0x40;ppu_process_set_control(control,sizeof(control));
+            if (configure(UINT32_MAX,0xA5A)!=(u32)CELL_ESRCH || configure(id,0)!=(u32)CELL_EINVAL ||
+                configure(id,0xA5A) || configure(id,0xA5A)!=(u32)CELL_ESTAT) return 14;
+        }
+        if (argc==3 && !strcmp(argv[2],"mutation")) vm_write32(0x31500,words[0]^1);
+        c.gpr[11]=173;c.gpr[3]=id;lv2_syscall(&c);if(c.gpr[3]) return 10;
+        c.gpr[11]=190;c.gpr[3]=tid;c.gpr[4]=42;if(!lv2_try_syscall(&c)||c.gpr[3]) return 11;
+        c.gpr[11]=178;c.gpr[3]=id;c.gpr[4]=0x31028;c.gpr[5]=0x3102C;lv2_syscall(&c);
+        if(c.gpr[3]||vm_read32(0x31028)!=2||vm_read32(0x3102C)) return 12;
+        vm_shutdown();puts("Original system SPU: privilege, class reservation and descriptor without HLE parser executed through verified AOT and joined");return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "mapper_search")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_context c{};
+        auto invoke = [&](u32 number,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=number;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if (invoke(330,0x10000000,0,0,0x31000)) return 2;
+        const u32 region=vm_read32(0x31000);
+        u32 ids[3];
+        for (unsigned i=0;i<3;++i) {
+            if (invoke(332,UINT64_C(0xFFFF000000000000),i==2 ? 0x100000 : 0x10000,i==2 ? 0x400 : 0x200,0x31004)) return 3;
+            ids[i]=vm_read32(0x31004);
+        }
+        if (invoke(352,0x31010)) return 4;
+        const u32 available=vm_read32(0x31014);
+        vm_write32(0x31008,0xA5A5A5A5);
+        if (invoke(337,region,UINT32_MAX,0x40000,0x31008)!=(u32)CELL_ESRCH ||
+            invoke(337,region+0x100000,ids[0],0x40000,0x31008)!=(u32)CELL_EINVAL ||
+            invoke(337,region,ids[0],0x40000,UINT64_C(0x100031008))!=(u32)CELL_EFAULT ||
+            invoke(337,region,ids[0],0x40000,0x40000)!=(u32)CELL_EFAULT ||
+            vm_read32(0x31008)!=0xA5A5A5A5 || sys_memory_range_backed(region,4)) return 5;
+        // A fixed mapping and search must consume the same reservation.
+        c.gpr[3]=region;c.gpr[4]=ids[0];c.gpr[5]=0x40000;
+        if (sys_mmapper_map_shared_memory(&c)) return 6;
+        vm_write32(region,0x12345678);
+        if (invoke(337,region,ids[1],0x40000,0x31008) || vm_read32(0x31008)!=region+0x10000 ||
+            invoke(337,region,ids[2],0x40000,0x3100C) || vm_read32(0x3100C)!=region+0x100000 ||
+            !sys_memory_range_backed(region+0x10000,0x10000) ||
+            !sys_memory_range_backed(region+0x100000,0x100000) || vm_read32(region)!=0x12345678) return 7;
+        const u32 large=vm_read32(0x3100C);
+        if (vm_read32(large) || vm_read32(large+0xFFFFC)) return 8;
+        vm_write32(large+0xFFFFC,0xABCDEF01);
+        if (vm_read32(region)!=0x12345678 || vm_read32(large+0xFFFFC)!=0xABCDEF01 ||
+            invoke(352,0x31010) || vm_read32(0x31014)!=available) return 9;
+        uint8_t control[32]{};const u64 authority=0x1070000500000001ull;
+        if (!ppu_process_set_control(control,sizeof(control))) return 10;
+        ppu_process_set_authority(authority);
+        auto extended = [&](u64 key,u64 input=0x31080,u64 count=1,u64 output=0x31020) {
+            c.gpr[11]=339;c.gpr[3]=key;c.gpr[4]=0x10000;c.gpr[5]=0x200;
+            c.gpr[6]=input;c.gpr[7]=count;c.gpr[8]=output;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        vm_write64(0x31080,authority);vm_write64(0x31088,UINT64_MAX);vm_write64(0x31090,1);
+        vm_write32(0x31020,0xA5A5A5A5);
+        if (extended(0x1234,0x31080,0)!=(u32)CELL_EINVAL || extended(0x1234,0x31080,17)!=(u32)CELL_EINVAL ||
+            extended(0x1234,0x3FFF8)!=(u32)CELL_EFAULT ||
+            extended(0x1234,0x31080,1,UINT64_C(0x100031020))!=(u32)CELL_EFAULT ||
+            vm_read32(0x31020)!=0xA5A5A5A5 || extended(0x1234)) return 11;
+        const u32 restricted=vm_read32(0x31020);
+        vm_write64(0x31090,3);
+        if (invoke(337,region,restricted,0x40000,0x31024)!=(u32)CELL_EPERM ||
+            extended(0x1234)!=(u32)CELL_EEXIST || extended(0x1235)) return 12;
+        const u32 writable=vm_read32(0x31020);
+        if (g_sys_mmapper_shared[writable-1].access_count!=1 ||
+            g_sys_mmapper_shared[writable-1].access[0].rights!=3 ||
+            invoke(337,region,writable,0x40000,0x31024)) return 13;
+        vm_write64(0x31090,2);
+        if (extended(0x1236)!=(u32)CELL_EPERM) return 14;
+        vm_shutdown();puts("LV2 mapper search: object sizes, shared reservation holes, alignment, backing, quota and rejected outputs verified");return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "mapper_named", 12)) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;

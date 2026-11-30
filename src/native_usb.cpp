@@ -1,4 +1,5 @@
 #include "native_usb.h"
+#include "native_scheduler.h"
 #include "ps3emu/error_codes.h"
 #include <condition_variable>
 #include <cstdio>
@@ -18,6 +19,7 @@ std::mutex mutex;
 struct Client {
     std::condition_variable changed;
     bool receiving = false, closing = false;
+    uint64_t receiver=0;
 };
 std::map<uint32_t, std::shared_ptr<Client>> clients;
 uint32_t serial = 0;
@@ -64,18 +66,19 @@ extern "C" int32_t ps3_native_usb_list(uint32_t handle, uint64_t output, int32_t
     // and a zero-length copy (0x25DC88) does not touch the caller's array.
     return 0;
 }
-extern "C" int32_t ps3_native_usb_receive(uint32_t handle, uint64_t a, uint64_t b, uint64_t c) {
+extern "C" int32_t ps3_native_usb_receive(uint32_t handle, uint64_t a, uint64_t b, uint64_t c,uint64_t thread) {
     std::unique_lock lock(mutex);
     const auto found=clients.find(handle);
     if (found==clients.end()) return int32_t(CELL_ESRCH);
     const auto client=found->second;
     if (client->receiving || client->closing) blocked("multiple receiver ordering requires audit");
-    client->receiving=true; client->changed.notify_all();
+    client->receiving=true;client->receiver=thread;client->changed.notify_all();
     // The empty bus has no attach/detach/transfer events. Original finalize
     // 0x25E108 sends {4,0,0} to an outstanding receiver before retiring its ID.
+    ppu_scheduler_block_current();
     client->changed.wait(lock,[&] { return client->closing; });
     const bool copied=publish(a,4) && publish(b,0) && publish(c,0);
-    client->receiving=false; client->changed.notify_all();
+    client->receiving=false;client->receiver=0;client->changed.notify_all();
     return copied ? CELL_OK : int32_t(CELL_EFAULT);
 }
 extern "C" int32_t ps3_native_usb_finalize(uint32_t handle) {
@@ -84,7 +87,10 @@ extern "C" int32_t ps3_native_usb_finalize(uint32_t handle) {
     if (found==clients.end()) return int32_t(CELL_ESRCH);
     const auto client=found->second;
     if (client->closing) blocked("concurrent finalizers require audit");
-    client->closing=true; client->changed.notify_all();
+    client->closing=true;
+    if (client->receiver) ppu_scheduler_wake(client->receiver);
+    client->changed.notify_all();
+    if (client->receiving) ppu_scheduler_block_current();
     client->changed.wait(lock,[&] { return !client->receiving; });
     clients.erase(handle);
     return CELL_OK;

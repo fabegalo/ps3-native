@@ -1,0 +1,37 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void ppu_scheduler_begin(void);
+int ppu_scheduler_enabled(void);
+void ppu_scheduler_register(uint64_t, int32_t*);
+void ppu_scheduler_start(uint64_t);
+void ppu_scheduler_attach(uint64_t);
+void ppu_scheduler_cancel_start(uint64_t, int);
+void ppu_scheduler_checkpoint(uint64_t);
+void ppu_scheduler_finish(uint64_t);
+void ppu_scheduler_block_current(void);
+void ppu_scheduler_wake(uint64_t);
+void ppu_scheduler_yield_current(void);
+void ppu_scheduler_set_priority(uint64_t, int32_t*, int32_t);
+int32_t ppu_scheduler_effective_priority(uint64_t, int32_t);
+void ppu_scheduler_wait_for(uint64_t, uint64_t, uint64_t);
+void ppu_scheduler_release(uint64_t, uint64_t);
+void ppu_thread_scheduler_begin(void);
+#ifdef __cplusplus
+}
+class PpuSchedulerService {
+    uint64_t thread;
+    int exceptions;
+public:
+    explicit PpuSchedulerService(uint64_t);
+    ~PpuSchedulerService();
+};
+class PpuSchedulerThread {
+    uint64_t thread;
+public:
+    explicit PpuSchedulerThread(uint64_t);
+    ~PpuSchedulerThread();
+};
+#endif

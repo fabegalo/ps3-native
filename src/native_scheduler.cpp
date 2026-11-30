@@ -1,0 +1,182 @@
+#include "native_scheduler.h"
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <exception>
+#include <mutex>
+#include <thread>
+extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" uint64_t guest_process_current(void);
+namespace {
+enum State { vacant, dormant, ready, running, blocked, exited };
+struct Thread {
+    State state=vacant;
+    int32_t* base=nullptr;
+    int32_t effective=0;
+    uint64_t sequence=0, waits_for=0, wait_key=0;
+    std::thread::id owner;
+};
+std::array<Thread,64> threads;
+std::array<std::atomic<bool>,64> preempt;
+std::atomic<bool> enabled{false};
+std::mutex mutex;
+std::condition_variable changed;
+uint64_t sequence=0;
+thread_local uint64_t current=0;
+thread_local bool permit=false;
+[[noreturn]] void stop(const char* reason) {
+    std::fprintf(stderr,"[native-blocked] PPU scheduler: %s\n",reason);
+    std::fflush(stderr); ps3_native_stop();
+}
+Thread& get(uint64_t id) {
+    if (!id || id>threads.size()) stop("unregistered thread identity");
+    auto& t=threads[id-1];
+    if (!t.base || t.state==vacant || t.state==exited) stop("inactive thread identity");
+    return t;
+}
+bool precedes(const Thread& a,const Thread& b) {
+    return a.effective<b.effective || (a.effective==b.effective && a.sequence<b.sequence);
+}
+unsigned rank(const Thread& t) {
+    unsigned n=0;
+    for (const auto& other:threads)
+        if ((other.state==ready || other.state==running) && &other!=&t && precedes(other,t)) ++n;
+    return n;
+}
+void update() {
+    for (auto& t:threads) if (t.base && t.state!=exited) t.effective=*t.base;
+    for (unsigned pass=0;pass<threads.size();++pass) {
+        bool altered=false;
+        for (const auto& t:threads) if (t.waits_for) {
+            auto& owner=get(t.waits_for);
+            if (t.effective<owner.effective) { owner.effective=t.effective; altered=true; }
+        }
+        if (!altered) break;
+    }
+    // Cell PPE has two hardware contexts (IBM Cell Programming Handbook §10).
+    // Timer quantum rotation requires a separately verified LV2 time-slice value.
+    for (unsigned i=0;i<threads.size();++i)
+        preempt[i].store(threads[i].state!=running || rank(threads[i])>=2,std::memory_order_release);
+    changed.notify_all();
+}
+void owner(Thread& t,uint64_t id) {
+    const auto host=std::this_thread::get_id();
+    if (t.owner==std::thread::id{}) stop("unattached host worker");
+    if (t.owner!=host || (current && current!=id)) stop("guest identity crossed host workers");
+    current=id;
+}
+}
+extern "C" int ppu_scheduler_enabled(void) { return enabled.load(std::memory_order_acquire); }
+extern "C" void ppu_scheduler_begin(void) {
+    std::lock_guard lock(mutex);
+    if (enabled.load()) stop("session already owns a scheduler");
+    threads={}; sequence=0; current=0; permit=false;
+    enabled.store(true,std::memory_order_release);
+}
+extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex);
+    if (!id || id>threads.size() || !base) stop("invalid thread registration");
+    auto& t=threads[id-1];
+    if (t.state!=vacant && t.state!=exited) stop("live thread slot reused");
+    t={}; t.state=dormant; t.base=base; update();
+}
+extern "C" void ppu_scheduler_start(uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex); auto& t=get(id);
+    if (t.state!=dormant) stop("thread start state mismatch");
+    t.state=ready; t.sequence=++sequence; update();
+}
+extern "C" void ppu_scheduler_attach(uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex);auto& t=get(id);
+    const auto host=std::this_thread::get_id();
+    if ((t.owner!=std::thread::id{} && t.owner!=host) || (current && current!=id))
+        stop("guest identity crossed host workers");
+    t.owner=host;current=id;
+}
+extern "C" void ppu_scheduler_cancel_start(uint64_t id,int abandon) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex); auto& t=get(id);
+    if (t.state!=ready || t.owner!=std::thread::id{}) stop("started worker cannot be cancelled");
+    t.state=abandon ? exited : dormant; update();
+}
+extern "C" void ppu_scheduler_checkpoint(uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    if (guest_process_current()) stop("isolated process scheduling requires integration");
+    if (!id || id>threads.size()) stop("unregistered thread identity");
+    if (current==id && permit && !preempt[id-1].load(std::memory_order_acquire)) return;
+    std::unique_lock lock(mutex); auto& t=get(id); owner(t,id);
+    if (t.state==running && rank(t)<2) return;
+    if (t.state==dormant) stop("unstarted worker executed AOT code");
+    if (t.state==blocked) t.sequence=++sequence;
+    t.state=ready; permit=false; update();
+    changed.wait(lock,[&] {
+        unsigned count=0; for (const auto& other:threads) count+=other.state==running;
+        return count<2 && rank(t)<2;
+    });
+    t.state=running; permit=true; update();
+}
+extern "C" void ppu_scheduler_block_current(void) {
+    if (!ppu_scheduler_enabled() || !current) return;
+    std::lock_guard lock(mutex); auto& t=get(current); owner(t,current);
+    if (t.state==blocked) return;
+    if (!((t.state==running && permit) || (t.state==ready && !permit))) stop("blocking without an execution permit");
+    t.state=blocked; permit=false; update();
+}
+extern "C" void ppu_scheduler_wake(uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex);auto& t=get(id);
+    if (t.state==blocked) { t.state=ready;t.sequence=++sequence;update(); }
+}
+extern "C" void ppu_scheduler_yield_current(void) {
+    if (!ppu_scheduler_enabled() || !current) return;
+    {
+        std::lock_guard lock(mutex); auto& t=get(current); owner(t,current);
+        t.sequence=++sequence; t.state=ready; permit=false; update();
+    }
+    ppu_scheduler_checkpoint(current);
+}
+extern "C" void ppu_scheduler_finish(uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex); auto& t=get(id); owner(t,id);
+    for (const auto& other:threads) if (other.waits_for==id) stop("thread exited while owning an inherited dependency");
+    t.state=exited; t.waits_for=0; current=0; permit=false; update();
+}
+extern "C" void ppu_scheduler_set_priority(uint64_t id,int32_t* base,int32_t value) {
+    std::lock_guard lock(mutex);
+    if (ppu_scheduler_enabled() && get(id).base!=base) stop("priority record is not authoritative");
+    *base=value;
+    if (ppu_scheduler_enabled()) update();
+}
+extern "C" int32_t ppu_scheduler_effective_priority(uint64_t id,int32_t fallback) {
+    if (!ppu_scheduler_enabled()) return fallback;
+    std::lock_guard lock(mutex);
+    if (id && id<=threads.size() && threads[id-1].base && threads[id-1].state==exited) return *threads[id-1].base;
+    return get(id).effective;
+}
+extern "C" void ppu_scheduler_wait_for(uint64_t waiter,uint64_t id,uint64_t key) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex); auto& t=get(waiter);
+    uint64_t cursor=id;
+    for (unsigned i=0;cursor && i<=threads.size();++i) {
+        if (cursor==waiter || i==threads.size()) stop("cyclic priority inheritance requires deadlock handling");
+        cursor=get(cursor).waits_for;
+    }
+    t.waits_for=id; t.wait_key=id ? key : 0; update();
+}
+extern "C" void ppu_scheduler_release(uint64_t key,uint64_t id) {
+    if (!ppu_scheduler_enabled()) return;
+    std::lock_guard lock(mutex);
+    for (auto& t:threads) if (t.wait_key==key && t.waits_for==id) { t.waits_for=0; t.wait_key=0; }
+    update();
+}
+PpuSchedulerService::PpuSchedulerService(uint64_t id):thread(id),exceptions(std::uncaught_exceptions()) {
+    ppu_scheduler_checkpoint(thread);
+}
+PpuSchedulerService::~PpuSchedulerService() {
+    if (std::uncaught_exceptions()==exceptions) ppu_scheduler_checkpoint(thread);
+}
+PpuSchedulerThread::PpuSchedulerThread(uint64_t id):thread(id) { ppu_scheduler_attach(id); ppu_scheduler_checkpoint(id); }
+PpuSchedulerThread::~PpuSchedulerThread() { ppu_scheduler_finish(thread); }

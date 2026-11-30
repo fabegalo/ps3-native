@@ -415,7 +415,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 380 || number == 382) return;
     if (number == 530 || number == 531 || number == 532 || number == 540) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
-    if (number == 331) return;
+    if (number == 331 || number == 337 || number == 339) return;
     if (number == 817) return;
     if (number == 837) return;
     if (number == 675 || number == 668 || number == 670 || number == 672 || number == 674 || number == 677) return;
@@ -437,10 +437,13 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 251) return;
     if (number == 185) return;
     if (number == 173) return;
+    if (number == 248) return;
+    if (number == 82) return;
     if (number == 178 && guest_backed((u32)ctx->gpr[4], 4) && guest_backed((u32)ctx->gpr[5], 4)) return;
     if (number == 186 && (ctx->gpr[4] == 1 || ctx->gpr[4] == 2 || ctx->gpr[4] == 4)) return;
     if (number == 170 && guest_backed((uint32_t)ctx->gpr[6], 12) &&
-        (vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x18 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0)) return;
+        (vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x18 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x20A ||
+         vm_read32((uint32_t)ctx->gpr[6] + 8) == 0)) return;
     if (number == 172 && guest_backed((uint32_t)ctx->gpr[7], 12) &&
         (vm_read32((uint32_t)ctx->gpr[7] + 8) & ~2u) == 0 && guest_backed((uint32_t)ctx->gpr[6], 16) &&
         vm_read32((uint32_t)ctx->gpr[6]) == 0) return;

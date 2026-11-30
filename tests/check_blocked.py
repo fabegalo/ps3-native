@@ -4,6 +4,21 @@ import os
 from pathlib import Path
 import tempfile
 
+for mode in ['mutation','ambiguous']:
+    result=subprocess.run([sys.argv[1],'spu_system_group',mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or b'SPU initial image lacks exact AOT binding' not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+
+result=subprocess.run([sys.argv[1],'spu_system_group','configuration'],capture_output=True,timeout=15)
+if result.returncode!=86 or b'verified scheduling and notifications parameters=271,5333,700,2650' not in result.stderr:
+    raise AssertionError(('system SPU switching',result.returncode,result.stderr[-2000:]))
+
+for mode,message in [('foreign',b'crossed host workers'),('unregistered',b'inactive thread identity'),
+                     ('process',b'isolated process scheduling requires integration')]:
+    result=subprocess.run([sys.argv[1],'scheduler',mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+
 for mode,env,message in [('permission',{'PS3_USB_DEVICES':'none'},b'whitelist profile'),
                          ('routing',{'PS3_USB_DEVICES':'physical'},b'device routing')]:
     result=subprocess.run([sys.argv[1],'usb_empty',mode],env={**os.environ,**env},capture_output=True,timeout=15)

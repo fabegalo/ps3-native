@@ -317,13 +317,22 @@ exports), loads and executes its initializer. Sessions currently configure no
 forwarded USB peripherals (`usb_devices: "none"`). USB clients have distinct IDs,
 real blocking receive/close lifetimes, coherent ordered output and untouched empty
 device arrays; unverified permission profiles and device forwarding stay blocked.
-The real VSH passes USB initialization and creates two more original workers.
-It now requests a live priority change for thread 12 from 500 to 1, through syscall
-47 (LR `0x0C9514FC`). Priority changes before thread start have regressions; live
-changes remain blocked because the pinned runtime only stores their value and
-provides two host priority levels at creation, without the required scheduler
-propagation. No timed success, synthetic USB events, XMB frame or gameplay is
-claimed.
+The real VSH now passes thread 12's live priority change from 500 to 1. The same
+runtime owns PPU admission at offline AOT checkpoints, blocking/wakeups and mutex
+priority inheritance; privileged priorities use the original SELF predicate.
+No timer quantum is guessed; scheduling isolated child processes remains blocked.
+The boot also passes shared-memory search/mapping, original memory ACL creation,
+the resident system SPU group and its original thread descriptor, named event-flag
+creation, and the priority -200 audio worker. System SPU switch parameters are
+retained; executing that configured switch protocol still stops explicitly.
+Four of seven discovered VSH/audio SPU images are prepared, with unsupported images
+unregistered. A separate synthetic descriptor executes and joins through exact
+AOT code matching; changed or ambiguous code is rejected.
+The next real stop is `sys_rsxaudio_initialize` (650, LR `0x0C90E5BC`): the original
+audio client needs the RSX Audio device/shared-ring contract, which is not connected
+to the existing host audio output. The VSH has not produced an XMB frame or audio.
+All 69 Windows Release tests pass, including real D3D12 GPU regressions; this is
+experimental original boot evidence, not gameplay certification.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not
@@ -498,7 +507,8 @@ No selector transition or gameplay is verified. Original and derived
 proprietary files remain outside Git.
 Kernel mutex creation/destruction, FIFO/guest-priority waiters, timeout cancellation,
 recursion and try-lock errors have synthetic regressions. Contended priority
-inheritance remains blocked. Condition mutex reacquisition uses the same waiter queue.
+inheritance has live donor-update and withdrawal regressions with the PPU scheduler
+active; it remains blocked without that scheduler. Condition mutex reacquisition uses the same waiter queue.
 Module availability and per-API execution approval are separate. Attribute and
 video layouts, live mapper quota/backing, real waits/callbacks and disc boot
 metadata have focused synthetic regressions; unsupported compressed-memory conversions remain blocked.

@@ -11,6 +11,18 @@ from ps3native.boot_subset import pointer_table_seeds, select_boot
 
 
 class CodegenTests(unittest.TestCase):
+    def test_scheduler_checkpoints_cover_entry_and_backward_branch(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from ppu_lifter import PPULifter
+        from ppu_disasm import decode
+        words=[0x38630001,0x48000004,0x3863FFFF,0x4082FFFC,0x4E800020]
+        lifter=PPULifter()
+        function=lifter.lift_function([decode(w,0x1000+i*4) for i,w in enumerate(words)],0x1000,0x1014)
+        lifter.functions=[function]
+        text=lifter.emit_source()
+        self.assertIn('void func_00001000(ppu_context* ctx) {\n    PPU_SCHEDULE(ctx);',text)
+        self.assertIn('loc_00001008:\n    PPU_SCHEDULE(ctx);',text)
+        self.assertIn('goto loc_00001008',text)
     def test_inline_jump_table_constant_base_and_clobber(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
         from ppu_lifter import discover_jump_tables, PPULifter

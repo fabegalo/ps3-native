@@ -331,13 +331,24 @@ exports), carrega e executa seu inicializador. As sessões atualmente configuram
 nenhum periférico USB encaminhado (`usb_devices: "none"`). Os clientes USB têm IDs
 distintos, esperas/encerramento reais, saídas coerentes em ordem e arrays vazios de
 dispositivos intactos; perfis de permissão não verificados e encaminhamento físico
-continuam bloqueados. O VSH real passa pela inicialização USB e cria mais duas
-workers originais. Agora solicita alterar a prioridade da thread 12, já em
-execução, de 500 para 1, pelo syscall 47 (LR `0x0C9514FC`). Alterações antes do
-início da thread têm regressões; mudanças ao vivo continuam bloqueadas porque o
-runtime pinado apenas armazena seu valor e fornece dois níveis host na criação,
-sem a propagação necessária no escalonador. Não há sucesso temporizado, eventos
-USB artificiais, quadro XMB ou gameplay declarados.
+continuam bloqueados. O VSH real agora passa pela mudança ao vivo da prioridade
+da thread 12 de 500 para 1. O mesmo runtime controla a admissão PPU nos checkpoints
+AOT preparados offline, bloqueios/despertares e herança de prioridade dos mutexes;
+prioridades privilegiadas usam o predicado do SELF original. Nenhum quantum de
+timer é presumido; escalonar processos guest filhos isolados continua bloqueado.
+O boot também passa pela busca/mapeamento de memória compartilhada, criação das
+ACLs originais, grupo SPU residente de sistema e seu descritor original, criação
+de event flag nomeada e pela worker de áudio de prioridade -200. Os parâmetros
+de troca do SPU de sistema são preservados; executar esse protocolo configurado
+ainda para explicitamente. Quatro de sete imagens SPU descobertas no VSH/áudio
+estão preparadas; imagens sem suporte não são registradas. Um descritor sintético
+separado executa e faz join por comparação exata com o código AOT; adulterações e
+identidades ambíguas são rejeitadas.
+A próxima parada real é `sys_rsxaudio_initialize` (650, LR `0x0C90E5BC`): o cliente
+original precisa do contrato do dispositivo RSX Audio e de seu ring compartilhado,
+ainda sem ligação com a saída de áudio host existente. O VSH não produziu quadro
+XMB nem áudio. Os 69 testes Windows Release passaram, incluindo regressões reais
+na GPU D3D12; isso valida boot original experimental, sem certificar gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.
@@ -519,7 +530,8 @@ Nenhuma transição para o seletor ou gameplay foi verificado.
 Originais e derivados proprietários permanecem fora do Git.
 Criação/destruição de mutexes do kernel, waiters em FIFO/prioridade guest, cancelamento
 por timeout, recursão e erros de try-lock têm regressões sintéticas. Herança de prioridade
-em disputa continua bloqueada. Condições retomam seu mutex pela mesma fila de waiters.
+em disputa tem regressões de atualização do doador e retirada com o escalonador
+PPU ativo; continua bloqueada sem ele. Condições retomam seu mutex pela mesma fila de waiters.
 Disponibilidade de módulo e execução de cada API são verificadas separadamente.
 Layouts de atributos/vídeo, quota e backing do mapper, esperas/callbacks e
 metadados de boot em disco têm regressões sintéticas; conversões de memória comprimida sem suporte param.
