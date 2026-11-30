@@ -285,13 +285,20 @@ preservando a ABI original de quatro u64. Usa `.local/state-sm-diagnostic` e mar
 o resultado `experimental_sm_boot: true`; overrides herdados e uso em fixtures ou
 jogos são rejeitados. Outros serviços não recebem resultados experimentais.
 Esse caminho real passou pelo 380 e revelou uma falha AOT nas tabelas de salto,
-corrigida genericamente para bases constantes `lis/addi` e `lis/ori`. A execução
-seguinte passou pelo salto, mas falhou ao reservar um contêiner de 213 MiB: o pool
-global atual também tem 213 MiB, já descontadas as alocações anteriores do VSH.
-O caminho original de erro para no syscall 353 de estatísticas de memória, ainda
-sem auditoria (saída 86 após 0,617 segundos). As quotas não foram aumentadas;
-a partição de memória e sua contabilização por processo ainda precisam de
-integração. Essa evidência é de boot experimental, sem quadro XMB ou gameplay.
+corrigida genericamente para bases constantes `lis/addi` e `lis/ori`. Essa execução
+expôs o antigo pool global de 213 MiB: as alocações anteriores do VSH impediam sua
+reserva seguinte de um contêiner de 213 MiB. O LV2 agora contabiliza reservas
+pai/filho e quotas por processo em um único ledger, com propriedade das alocações
+privadas, herança de quotas e proteção contra destruição com recursos ativos.
+Regressões sintéticas verificam esgotamento, liberação, isolamento e devolução
+exata de capacidade; não certificam execução simultânea de VSH/jogo. Reservas
+vazias de endereços do mapper não comprometem mais RAM. Backing compartilhado entre
+processos, liberação de reservas mapeadas e política de privilégios dos contêineres
+ainda sem verificação param explicitamente. A quota inicial original do VSH segue
+sem comprovação e não foi aumentada. O boot experimental repetido agora para nesse
+limite explícito (saída 86 após 0,570 segundos), sem publicar a quota antiga de jogo
+nem inventar ENOMEM. Os 59 testes Release locais passaram, incluindo verificações
+reais de GPU D3D12. Essa evidência é de boot experimental, sem quadro XMB ou gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.

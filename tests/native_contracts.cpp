@@ -1,4 +1,6 @@
+#define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
+#include "guest_process.h"
 #include "ps3emu/nid.h"
 #include "ps3emu/error_codes.h"
 #include "native_storage.h"
@@ -20,6 +22,7 @@ uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
 void ppu_process_set_authority(uint64_t);
 #include "thread/spu_recomp.h"
+#include "sys_memory.h"
 }
 #include "cellSysutil.h"
 #include "cellGame.h"
@@ -613,6 +616,101 @@ int main(int argc, char** argv) {
         }
         vm_shutdown(); puts("LV2 semaphore post: real count, signed ABI, overflow, handle lifetime and rejected inputs verified");
         return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "memory_hierarchy", 16)) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_context c{};
+        auto direct = [&](u32 number,u64 a,u64 b=0,u64 d=0,u64 e=0) -> u32 {
+            c.gpr[3]=a; c.gpr[4]=b; c.gpr[5]=d; c.gpr[6]=e;
+            switch(number) {
+            case 324:return (u32)sys_memory_container_create(&c);
+            case 325:return (u32)sys_memory_container_destroy(&c);
+            case 343:return (u32)sys_memory_container_get_size(&c);
+            case 330:return (u32)sys_mmapper_allocate_address(&c);
+            case 331:return (u32)sys_mmapper_free_address(&c);
+            case 332:return (u32)sys_mmapper_allocate_shared_memory(&c);
+            case 337:return (u32)sys_mmapper_map_shared_memory(&c);
+            case 348:return (u32)sys_memory_allocate(&c);
+            case 349:return (u32)sys_memory_free(&c);
+            case 350:return (u32)sys_memory_allocate_from_container(&c);
+            default:return (u32)sys_memory_get_user_memory_size(&c);
+            }
+        };
+        if (direct(352,0x31000)) return 2;
+        const u32 initial=vm_read32(0x31004);
+        if (!strcmp(argv[1],"memory_hierarchy_resource_policy")) {
+            for (unsigned i=0; i<10; ++i) if (direct(324,0x31014,0x100000)) return 24;
+            direct(324,0x31014,0x100000); return 25;
+        }
+        if (direct(348,0x10000,0x200,0x31010) || direct(324,0x31014,0x400000)) return 3;
+        const u32 root_address=vm_read32(0x31010), parent=vm_read32(0x31014);
+        if ((parent & 0xFFFF0000u) != 0x3F000000u) return 21;
+        vm_write32(root_address,0xABCD1234);
+        if (direct(352,0x31000)) return 4;
+        const u32 reserved=vm_read32(0x31004);
+        if (reserved != initial-0x410000) return 5;
+        u32 foreign_shared=0;
+        if (!strcmp(argv[1],"memory_hierarchy_foreign_shared")) {
+            if (direct(332,UINT64_C(0xFFFF000000000000),0x10000,0x200,0x31018)) return 26;
+            foreign_shared=vm_read32(0x31018);
+        }
+        const auto child=guest_process_create();
+        if (!child || !guest_process_bind(child) || !guest_process_map_private(0x30000,0x10000)) return 6;
+        if (!strcmp(argv[1],"memory_hierarchy_unbound")) { direct(352,0x31000); return 7; }
+        if (sys_memory_bind_process(child,parent) || sys_memory_bind_process(UINT64_MAX,parent) ||
+            !sys_memory_bind_process(0,parent) || sys_memory_bind_process(0,parent)) return 8;
+        if (foreign_shared) { direct(337,0x40000000,foreign_shared,0x4000F); return 27; }
+        if (!strcmp(argv[1],"memory_hierarchy_reset")) { sys_memory_init(nullptr); return 9; }
+        if (!strcmp(argv[1],"memory_hierarchy_live_reset")) {
+            if (!guest_process_bind(0)) return 10;
+            sys_memory_init(nullptr); return 11;
+        }
+        if (direct(330,0x10000000,0,0x10000000,0x3101C)) return 19;
+        const u32 virtual_address=vm_read32(0x3101C);
+        if (!strcmp(argv[1],"memory_hierarchy_mapped_release")) {
+            if (direct(332,UINT64_C(0xFFFF000000000000),0x10000,0x200,0x31018) ||
+                direct(337,virtual_address,vm_read32(0x31018),0x4000F)) return 28;
+            direct(331,virtual_address); return 29;
+        }
+        if (!virtual_address || guest_process_range_backed(virtual_address,0x10000) ||
+            sys_memory_range_backed(virtual_address,4) || direct(331,virtual_address) ||
+            direct(331,virtual_address)!=(u32)CELL_EINVAL) return 20;
+        if (direct(352,0x31000) || vm_read32(0x31000)!=0x400000 || vm_read32(0x31004)!=0x400000 ||
+            direct(348,0x100000,0x400,0x31010)) return 12;
+        const u32 first=vm_read32(0x31010);
+        if (first != root_address) return 13;
+        vm_write32(first,0x76543210);
+        const auto sibling=guest_process_create();
+        if (!sibling || !guest_process_bind(sibling) || !guest_process_map_private(0x30000,0x10000) ||
+            !sys_memory_bind_process(child,UINT32_MAX) || direct(352,0x31000) ||
+            vm_read32(0x31004)!=0x300000 || direct(348,0x10000,0x200,0x31010)) return 22;
+        const u32 sibling_address=vm_read32(0x31010);
+        vm_write32(sibling_address,0xBADF00D);
+        if (!guest_process_bind(child) || vm_read32(first)!=0x76543210 || direct(352,0x31000) ||
+            vm_read32(0x31004)!=0x2F0000 || !guest_process_bind(sibling) || direct(349,sibling_address) ||
+            !guest_process_bind(0) || !guest_process_destroy(sibling) || !guest_process_bind(child)) return 23;
+        if (direct(324,0x31014,0x300000)) return 14;
+        const u32 nested=vm_read32(0x31014);
+        if (direct(352,0x31000) || vm_read32(0x31000)!=0x100000 || vm_read32(0x31004) ||
+            direct(348,0x10000,0x200,0x31018)!=(u32)CELL_ENOMEM ||
+            direct(325,parent)!=(u32)CELL_EBUSY || direct(349,first) ||
+            direct(350,0x100000,nested,0x400,0x31010) ||
+            direct(350,0x10000,nested,0x200,0x31018)) return 15;
+        const u32 second=vm_read32(0x31010), other=vm_read32(0x31018);
+        vm_write32(second,0x11223344);
+        if (!guest_process_bind(0) || guest_process_destroy(child) ||
+            vm_read32(root_address)!=0xABCD1234 ||
+            direct(349,other)!=(u32)CELL_EINVAL || sys_memory_range_backed(other,4) ||
+            direct(352,0x31000) || vm_read32(0x31004)!=reserved ||
+            direct(325,parent)!=(u32)CELL_EBUSY) return 16;
+        if (!guest_process_bind(child) || vm_read32(second)!=0x11223344 ||
+            direct(325,nested)!=(u32)CELL_EBUSY || direct(349,second) || direct(349,other) ||
+            direct(325,nested) || direct(352,0x31000) || vm_read32(0x31000)!=0x400000 ||
+            vm_read32(0x31004)!=0x400000) return 17;
+        if (!guest_process_bind(0) || !guest_process_destroy(child) || direct(325,parent) ||
+            direct(349,root_address) || direct(352,0x31000) || vm_read32(0x31004)!=initial) return 18;
+        vm_shutdown(); puts("Hierarchical LV2 memory: inherited reservation, nested quotas, private backing, exhaustion, busy teardown and exact capacity return"); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "memory_container")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;

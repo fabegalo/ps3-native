@@ -274,11 +274,18 @@ with the original four-u64 ABI. It uses `.local/state-sm-diagnostic` and marks i
 result `experimental_sm_boot: true`; inherited overrides and fixture/game use
 are rejected. No other service gains experimental results. This real path passed
 380 and exposed an AOT jump-table defect, now corrected generically for constant
-`lis/addi` and `lis/ori` bases. The next run passed that switch but failed a 213 MiB
-container reservation: the current global pool is itself 213 MiB, with prior VSH
-allocations already charged. Its original error path stops at unaudited memory
-statistics syscall 353 (exit 86 after 0.617 seconds). Quotas have not been inflated;
-the memory partition and process accounting still need integration. This is
+`lis/addi` and `lis/ori` bases. That run exposed the legacy global 213 MiB pool:
+prior VSH allocations prevented its subsequent 213 MiB container reservation.
+LV2 now accounts for parent/child reservations and process-bound quotas in one
+ledger, with private allocation ownership, inherited quotas and busy teardown.
+Synthetic regressions verify exhaustion, release, isolation and exact capacity
+return; they do not certify simultaneous VSH/game execution. Empty mapper address
+reservations no longer commit RAM. Cross-process shared backing, release of live
+mapped reservations and unverified container privilege policy stop explicitly.
+The original initial VSH quota is still unverified and has not been increased.
+The repeated experimental boot now stops at that explicit boundary (exit 86 after
+0.570 seconds), without publishing the legacy game quota or fabricating ENOMEM.
+All 59 local Release tests passed, including real D3D12 GPU checks. This remains
 experimental startup evidence, not an XMB frame or gameplay.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data

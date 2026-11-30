@@ -131,6 +131,11 @@ set_tests_properties(runtime.system_manager.experimental PROPERTIES TIMEOUT 15
 set_tests_properties(runtime.process_debug PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.prx.registration COMMAND ps3-native-contracts prx_registration)
 add_test(NAME memory.container COMMAND ps3-native-contracts memory_container)
+add_test(NAME memory.hierarchy COMMAND ps3-native-contracts memory_hierarchy)
+set_tests_properties(memory.hierarchy PROPERTIES TIMEOUT 15)
+add_test(NAME memory.hierarchy.negative COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/check_memory.py" $<TARGET_FILE:ps3-native-contracts>)
+set_tests_properties(memory.hierarchy.negative PROPERTIES TIMEOUT 110)
 add_test(NAME memory.prx_malloc COMMAND ps3-native-contracts prx_malloc)
 add_test(NAME lv2.config.session COMMAND ps3-native-contracts config_session)
 add_test(NAME input.wrapper COMMAND ps3-native-contracts input_wrapper)
