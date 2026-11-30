@@ -184,6 +184,12 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_FLASH2_ROOT=str(state / 'dev_flash2'),
                PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
     metadata = original.get('metadata', {}).get('PARAM.SFO', {})
+    env['PS3_VFS_DISC'] = 'present' if metadata.get('CATEGORY') == 'DG' else 'none'
+    if boot_path and boot_path.startswith('/dev_flash/') and self_input:
+        relative = Path(*boot_path.split('/')[2:])
+        source_self = Path(self_input['path'])
+        if tuple(source_self.parts[-len(relative.parts):]) == relative.parts:
+            env['PS3_DEV_FLASH'] = str(source_self.parents[len(relative.parts) - 1])
     if isinstance(metadata.get('TITLE'), str): env['PS3_TITLE'] = metadata['TITLE']
     (state / 'dev_hdd0').mkdir(exist_ok=True)
     (state / 'dev_hdd1').mkdir(exist_ok=True)

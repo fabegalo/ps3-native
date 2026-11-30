@@ -26,6 +26,7 @@ std::map<uint32_t, Listener> listeners;
 std::map<uint32_t, Service> services;
 std::map<uint32_t, Event> events;
 uint32_t next_id = 0x10000;
+void (*storage_observer)(uint64_t,bool)=nullptr;
 [[noreturn]] void blocked(const char* reason) {
     std::fprintf(stderr,"[native-blocked] Config: %s\n",reason);
     std::fflush(stderr);ps3_native_stop();
@@ -72,6 +73,33 @@ void notify_all(uint32_t id,const Service& service,bool registered) {
         if (matches(service.key,service.verbosity,listener) &&
             (registered || listener.delivered.count(id))) notify(listener_id,listener,id,service,registered);
 }
+}
+
+extern "C" void ps3_native_config_storage_publish(uint64_t device,int registered) {
+    std::lock_guard lock(mutex);
+    auto found=services.end();
+    for(auto it=services.begin();it!=services.end();++it)
+        if(it->second.key==1 && it->second.user==device) { found=it;break; }
+    if(registered) {
+        if(found!=services.end()) blocked("duplicate storage service publication");
+        try { services.emplace(identity(),Service{0,1,device,1,{}}); }
+        catch(const std::bad_alloc&) { blocked("storage service allocation failed"); }
+    } else {
+        if(found==services.end()) blocked("missing storage service removal");
+        services.erase(found);
+    }
+    // 4.93 0x27DFF0/0x27DFD4 are the internal config-1 callbacks.
+    if(storage_observer) storage_observer(device,registered!=0);
+}
+extern "C" void ps3_native_config_storage_watch(void (*callback)(uint64_t,bool)) {
+    std::lock_guard lock(mutex);
+    if(storage_observer) {
+        if(storage_observer!=callback) blocked("storage observer replacement requires lifecycle audit");
+        return;
+    }
+    storage_observer=callback;
+    for(const auto& [id,service]:services)
+        if(service.key==1) callback(service.user,true);
 }
 
 extern "C" int32_t ps3_native_config_open(uint32_t queue, uint64_t output) {

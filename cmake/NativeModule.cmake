@@ -2,6 +2,11 @@ file(GLOB lifted CONFIGURE_DEPENDS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp*.c" "${P
 if(NOT lifted OR NOT EXISTS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp.h")
     message(FATAL_ERROR "Local AOT output is missing")
 endif()
+file(STRINGS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp.h" scheduler_version
+    REGEX "^#define PPU_AOT_SCHEDULER_VERSION[ \t]+1([ \t]|$)")
+if(NOT scheduler_version)
+    message(FATAL_ERROR "PPU AOT predates scheduler checkpoints; regenerate before building")
+endif()
 
 set_source_files_properties(${lifted} PROPERTIES LANGUAGE CXX)
 set(nids "${CMAKE_CURRENT_BINARY_DIR}/module/ppu_hle_nids.cpp")

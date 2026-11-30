@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 import tempfile
 
+result=subprocess.run([sys.argv[1],'product_mode_unbound'],capture_output=True,timeout=5)
+if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
+    raise AssertionError(('unbound product mode',result.returncode,result.stderr[-1000:]))
+
 result=subprocess.run([sys.argv[1],'bluetooth_profile'],capture_output=True,timeout=5,
                       env={**os.environ,'PS3_BLUETOOTH_DEVICES':'unverified-forwarding'})
 if result.returncode!=86 or b'Bluetooth device routing must be explicitly configured' not in result.stderr:
@@ -148,10 +152,6 @@ for mode in ('pending', 'reset'):
     result = subprocess.run([sys.argv[1], 'sm_params', mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'System Manager service 11 boot message is unavailable' not in result.stderr:
         raise AssertionError(('missing System Manager message', mode, result.returncode, result.stderr[-2000:]))
-
-result = subprocess.run([sys.argv[1], 'mutex_named', 'open'], capture_output=True, timeout=15)
-if result.returncode != 86 or b'named mutex import requires process-owned handle aliases' not in result.stderr:
-    raise AssertionError(('named mutex import', result.returncode, result.stderr[-2000:]))
 
 result = subprocess.run([sys.argv[1], 'process_debug_unbound'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'requires original SELF control attributes' not in result.stderr:

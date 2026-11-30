@@ -47,7 +47,7 @@ class FilesystemTests(unittest.TestCase):
             except OSError: self.skipTest('Host denies the owned directory symlink fixture')
             result=subprocess.run([str(exe),'fs_dir_escape',str(root)],env=env,capture_output=True,timeout=20)
             self.assertEqual(result.returncode,86,(result.stdout,result.stderr))
-            self.assertIn(b'escaping or unavailable directory mount',result.stderr)
+            self.assertTrue(b'escaping or unavailable directory mount' in result.stderr or b'path escapes its mount backing' in result.stderr, result.stderr)
 
     def test_real_read_and_fail_closed_original_protection(self):
         default = Path(__file__).resolve().parents[1] / 'build/tests/generated'

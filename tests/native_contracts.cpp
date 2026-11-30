@@ -46,6 +46,7 @@ void ppu_process_set_authority(uint64_t);
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <set>
 #ifdef _WIN32
 #include <process.h>
 #include <sys/timeb.h>
@@ -72,6 +73,8 @@ uint32_t ps3_process_spawn_callback(unsigned);
 extern uint32_t g_ppu_main_stack_addr, g_ppu_main_stack_size;
 extern const char* ppu_vfs_root;
 void ppu_fs_register(void);
+void sys_fs_translate_path(const char*,char*,int);
+int cellfs_translate_path(const char*,char*,size_t);
 void ps3_load_prx_modules(void);
 extern ps3_guest_caller_fn g_ps3_guest_caller;
 void cellGcmTickVBlank(void);
@@ -274,6 +277,95 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
+    if(argc==2 && !strcmp(argv[1],"product_mode_unbound")) {
+        ppu_context ctx{}; ctx.gpr[11]=873;ctx.gpr[3]=0x10000;
+        lv2_syscall(&ctx);return 1;
+    }
+    if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape"))) {
+        namespace fs=std::filesystem;
+        const auto root=fs::u8path(argv[2]);
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_fs_register();ppu_context c{};c.gpr[1]=0x3FF00;
+        auto invoke=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        char first[4096],second[4096],third[4096];
+        if(!strcmp(argv[1],"storage_escape")) {
+            ps3_native_storage_translate("/dev_hdd0/../escaped",first,sizeof first,nullptr);return 2;
+        }
+        const auto same=[&] {
+            if(!ps3_native_storage_translate("/dev_hdd0/own",first,sizeof first,nullptr) ||
+                cellfs_translate_path("/dev_hdd0/own",second,sizeof second)) return false;
+            sys_fs_translate_path("/dev_hdd0/own",third,sizeof third);
+            return !strcmp(first,second) && !strcmp(first,third) && fs::exists(fs::u8path(first));
+        };
+        if(!same()) return 3;
+        if(!ps3_native_storage_translate("/dev_flash2",first,sizeof first,nullptr) ||
+            fs::u8path(first)!=root/"flash2" ||
+            ps3_native_fs_existing_mount("CELL_FS_IOS:BUILTIN_FLASH","CELL_FS_FAT","/dev_flash2",first)!=(s32)CELL_EBUSY) return 19;
+        strcpy((char*)vm_base+0x31200,"/dev_hdd0/own");
+        c.gpr[4]=0;c.gpr[5]=0x31100;c.gpr[6]=c.gpr[7]=c.gpr[8]=0;
+        call(c,"cellFsOpen",0x31200);if(c.gpr[3]) return 4;
+        const u32 fd=vm_read32(0x31100);
+        c.gpr[4]=0x31300;c.gpr[5]=5;c.gpr[6]=0x31108;call(c,"cellFsRead",fd);
+        if(c.gpr[3] || vm_read64(0x31108)!=5 || memcmp(vm_base+0x31300,"owned",5)) return 5;
+        call(c,"cellFsClose",fd);if(c.gpr[3]) return 6;
+        vm_write32(0x31010,1);vm_write32(0x31014,1);
+        if(invoke(128,0x31000,0x31010,0,32)) return 7;
+        const u32 q=vm_read32(0x31000);uint8_t control[32]{};
+        ppu_process_set_control(control,sizeof control);vm_write32(0x31040,0xA5A5A5A5);
+        if(invoke(612,0,q,0x31040)!=(u32)CELL_EPERM || vm_read32(0x31040)!=0xA5A5A5A5) return 8;
+        control[0]=0x40;ppu_process_set_control(control,sizeof control);
+        if(invoke(612,99,q,0x31040)!=(u32)CELL_ESRCH || invoke(612,0,0,0x31040)!=(u32)CELL_ESRCH ||
+            invoke(612,0,q,UINT64_MAX)!=(u32)CELL_EFAULT || invoke(612,0,q,0x31040)) return 9;
+        const u32 source=vm_read32(0x31040);std::set<u64> devices;
+        const u64 event_source=UINT64_C(0x8000000000000000)|source;
+        for(unsigned i=0;i<2;++i) {
+            if(invoke(130,q,0,1000) || c.gpr[4]!=event_source || c.gpr[5]!=0x101 || c.gpr[6]) return 10;
+            devices.insert(c.gpr[7]);
+        }
+        if(devices!=std::set<u64>{UINT64_C(0x0101000000000007),UINT64_C(0x0100000000000001)} ||
+            invoke(130,q,0,1)!=(u32)CELL_ETIMEDOUT || invoke(128,0x31000,0x31010,0,32)) return 11;
+        const u32 q2=vm_read32(0x31000);
+        if(invoke(612,0,q2,0x31044) || vm_read32(0x31044)!=source || invoke(130,q2,0,1)!=(u32)CELL_ETIMEDOUT) return 12;
+        const auto change=[](const char* name,const fs::path& path) {
+#ifdef _WIN32
+            const std::wstring key(name,name+strlen(name));_wputenv_s(key.c_str(),path.c_str());
+#else
+            setenv(name,path.c_str(),1);
+#endif
+        };
+        const auto pair=[&](u32 queue,u64 device) {
+            for(u64 kind:{0x102ull,0x101ull})
+                if(invoke(130,queue,0,1000) || c.gpr[4]!=event_source || c.gpr[5]!=kind || c.gpr[6] || c.gpr[7]!=device) return false;
+            return true;
+        };
+        change("PS3_HDD0_ROOT",root/"other");
+        if(!same() || fs::u8path(first)!=root/"other"/"own" || !pair(q,UINT64_C(0x0101000000000007)) ||
+            !pair(q2,UINT64_C(0x0101000000000007))) return 13;
+        const auto epoch=sys_event_queue_generation(q);
+        if(invoke(129,q,0) || invoke(128,0x31000,0x31010,0,32) || vm_read32(0x31000)!=q || sys_event_queue_generation(q)==epoch) return 14;
+        change("PS3_FLASH3_ROOT",root/"other");
+        if(!same() || !pair(q2,UINT64_C(0x0100000000000001)) || invoke(130,q,0,1)!=(u32)CELL_ETIMEDOUT) return 15;
+        if(invoke(612,0,q,0x31040) || vm_read32(0x31040)!=source) return 16;
+        change("PS3_FLASH2_ROOT",root/"other");
+        if(!same() || !pair(q,UINT64_C(0x0100000000000001)) || !pair(q2,UINT64_C(0x0100000000000001))) return 17;
+        change("PS3_VFS_DISC",fs::path("present"));
+        if(!ps3_native_storage_translate("/dev_bdvd/firmware/own",first,sizeof first,nullptr) ||
+            fs::u8path(first)!=root/"firmware"/"own" || !fs::exists(fs::u8path(first))) return 20;
+        for(u32 route:{q,q2})
+            if(invoke(130,route,0,1000) || c.gpr[4]!=event_source || c.gpr[5]!=0x101 || c.gpr[6] ||
+                c.gpr[7]!=UINT64_C(0x0101000000000006)) return 21;
+        change("PS3_VFS_DISC",fs::path("none"));
+        if(!same()) return 22;
+        for(u32 route:{q,q2})
+            if(invoke(130,route,0,1000) || c.gpr[4]!=event_source || c.gpr[5]!=0x102 || c.gpr[6] ||
+                c.gpr[7]!=UINT64_C(0x0101000000000006)) return 23;
+        if(invoke(129,q,0) || invoke(129,q2,0)) return 18;
+        vm_shutdown();puts("Single storage catalog: Unicode backing, three VFS paths, real I/O, root permissions, initial media, remount ordering, stable context and stale queue rejection");return 0;
+    }
     if (argc>=2 && (!strcmp(argv[1],"scheduler") || !strcmp(argv[1],"scheduler_pi") || !strcmp(argv[1],"scheduler_privileged"))) {
         scheduler_pi=!strcmp(argv[1],"scheduler_pi");
         const bool privileged=!strcmp(argv[1],"scheduler_privileged");
@@ -719,7 +811,34 @@ int main(int argc, char** argv) {
         vm_write32(0x31018,1);
         if (invoke(100, 0x31104, 0x31000)) return 2;
         const u32 id = vm_read32(0x31104);
-        if (argc==3) { vm_write32(0x31018,2);invoke(100,0x31104,0x31000);return 8; }
+        if (argc==3) {
+            vm_write32(0x31018,2);
+            if(invoke(100,0x31104,0x31000)) return 8;
+            const u32 alias=vm_read32(0x31104);
+            if(invoke(100,0x31104,0x31000)) return 9;
+            const u32 other=vm_read32(0x31104);
+            if(alias==id || other==alias || invoke(103,id) || invoke(102,alias)!=(u32)CELL_EDEADLK ||
+                invoke(101,id)!=(u32)CELL_EBUSY || invoke(104,alias)) return 10;
+            vm_write32(0x31300,0x200);vm_write32(0x31304,0);vm_write64(0x31308,0);
+            ctx.gpr[5]=0x31300;
+            if(invoke(105,0x31110,alias)) return 11;
+            const u32 condition=vm_read32(0x31110);
+            if(invoke(101,id) || invoke(103,id)!=(u32)CELL_ESRCH || invoke(103,alias)) return 12;
+            g_ppu_threads[16].state=PPU_THREAD_STATE_RUNNING;g_ppu_threads[16].ctx.thread_id=17;g_ppu_threads[16].priority=1000;
+            g_ppu_threads[17].state=PPU_THREAD_STATE_RUNNING;g_ppu_threads[17].ctx.thread_id=18;g_ppu_threads[17].priority=1000;
+            std::thread signal([&] {
+                ppu_context c{};c.thread_id=18;
+                const auto raw=[&](u32 number,u32 handle) {c.gpr[11]=number;c.gpr[3]=handle;c.gpr[4]=0;lv2_syscall(&c);return (u32)c.gpr[3];};
+                if(raw(102,other) || raw(108,condition) || raw(104,other)) std::abort();
+            });
+            if(invoke(107,condition,0)) std::abort();signal.join();
+            if(g_sys_mutexes[id-1].owner_tid!=17 || invoke(104,other) || invoke(101,alias) ||
+                invoke(103,alias)!=(u32)CELL_ESRCH || invoke(101,other)!=(u32)CELL_EPERM ||
+                invoke(106,condition) || invoke(101,other) || invoke(101,other)!=(u32)CELL_ESRCH) return 13;
+            vm_write32(0x31018,1);
+            if(invoke(100,0x31104,0x31000) || invoke(101,vm_read32(0x31104))) return 14;
+            vm_shutdown();puts("Named mutex imports: distinct handles share one object, owner/condition lifetime, stale imports and final namespace release verified");return 0;
+        }
         vm_write32(0x31104, 0xA5A5A5A5);
         if (invoke(100, 0x31104, 0x31000) != (u32)CELL_EEXIST || vm_read32(0x31104) != 0xA5A5A5A5 ||
             vm_read32(0x31100) != 0xA5A5A5A5 || vm_read32(0x31108) != 0xA5A5A5A5) return 3;

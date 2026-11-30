@@ -244,8 +244,8 @@ de permissão na limpeza de depuração (988); o alias TTY do upstream fica desa
 na execução estrita. O parser verifica a correspondência dos cabeçalhos SELF/ELF
 e registra ambos os hashes; isso não verifica a assinatura do SELF. A criação
 exclusiva de mutex nomeado usa o mutex real existente, verifica chave duplicada
-e remove a chave na destruição. Políticas de abertura/importação e mutexes
-adaptativos continuam bloqueados.
+e remove a chave na destruição final. Imports de abertura têm handles distintos
+que retêm o mesmo objeto; mutexes adaptativos continuam bloqueados.
 O VSH real agora chega a `sys_sm_get_params` (380, LR `0x000CA040`). Um único estado
 de System Manager no LV2 é iniciado pela sessão host, recebe mensagens VUART do
 serviço 11 e invalida sua disponibilidade ao reiniciar a sessão. No firmware 4.93,
@@ -358,8 +358,23 @@ filas reais, cópias dos payloads, cabeçalhos endian, registro/remoção, assin
 tardias e consumo dos eventos em falhas de tamanho/cópia. Listeners one-shot com
 correspondência e filas cheias ainda param explicitamente. A rota Bluetooth está
 explicitamente vazia; endpoints de áudio ausentes retornam o erro original auditado
-sem alterar as saídas. A parada real atual é `sys_storage_configure_medium_event`
-(612, LR `0x0050F0F8`), que configura notificações originais de mudança de mídia.
+sem alterar as saídas. O VSH real passa por `sys_storage_configure_medium_event`
+(612) e pela abertura do mutex nomeado. Um catálogo LV2 único atende os três
+tradutores existentes de filesystem e publica pelo config as mudanças reais dos
+diretórios que sustentam HDD/flash/disco. Gerações de filas, ordem de remoção/inserção,
+falha de cópia, caminhos Unicode e leituras reais foram testados; setores brutos
+e geometria continuam bloqueados. Imports de mutex têm handles distintos para
+o mesmo objeto, preservando a condição após fechar o handle criador.
+A parada real atual é `sys_ss_get_cache_of_product_mode` (873, LR `0x0052BDE8`).
+O kernel 4.93 consulta `ss/param/product/mode` no repositório LV1, copia um byte
+e usa `0xFF` se a leitura falhar. Nem o valor do nó nem essa falha foram comprovados
+para a sessão. O [`0xFF` fixo do RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_ss.cpp)
+não é evidência de hardware; a saída fica intacta.
+`make -f tests/product_mode_probe.mk` compila uma sonda somente de leitura com um
+PSL1GHT existente. Seu JSON precisa acompanhar firmware/hash, hardware, autoridade
+do processo e condições de boot; uma permissão negada não comprova o valor do nó.
+A sonda não foi compilada com PSL1GHT nem executada em PS3; o Clang instalado
+não tem backend de geração PowerPC.
 O consumo host do áudio, a sincronização do SPU de sistema e as interrupções de
 conclusão da reprodução ainda precisam ser conectados. Não são fabricados amostras,
 timestamps ou conclusões. O relógio/formato PCM inicial de AV ainda precisa de uma
@@ -432,8 +447,10 @@ SELF original. O teste real mais recente, limitado a 20 segundos, executa a
 `libsysmodule` original (215 funções, 18 exports), carrega seus sete PRXs básicos
 e entra na inicialização do Sysutil original. O Sysutil recebe repetidamente
 `ESRCH` ao abrir memória compartilhada (332, LR `0x0A01A054`), aguardando o
-produtor de IPC do VSH. O VSH permanece bloqueado na mensagem de partida do
-System Manager ainda não verificada, descrita acima. Cargas repetidas,
+produtor de IPC do VSH. O AOT do jogo/clientes regenerado com os checkpoints
+atuais reproduz essa espera. O boot normal do VSH ainda precisa dos dados de
+partida do System Manager; o perfil experimental autorizado chega à lacuna
+separada do modo de produto, descrita acima. Cargas repetidas,
 unload/rollback e opções de início sem suporte continuam parando explicitamente.
 Regressões sintéticas verificam isolamento de IDs e memória, publicação em lote,
 ordem de vínculo, preservação de TOC, entradas inválidas, troca de TLS, entrega

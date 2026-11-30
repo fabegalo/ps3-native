@@ -7,6 +7,7 @@
 #include <cstring>
 #include <mutex>
 #include <map>
+#include <set>
 #include <cerrno>
 #include <sys/stat.h>
 #include "ps3emu/error_codes.h"
@@ -24,6 +25,147 @@
 #endif
 
 extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" int ppu_process_control_at_least(uint64_t);
+extern "C" uint64_t sys_event_queue_generation(uint32_t);
+extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+extern "C" int ps3_native_guest_range_backed(uint32_t,uint32_t);
+extern "C" void ppu_write_coherent(uint32_t,const void*,uint32_t);
+extern "C" void ps3_native_config_storage_publish(uint64_t,int);
+extern "C" void ps3_native_config_storage_watch(void (*)(uint64_t,bool));
+extern "C" void ps3_vfs_ps3game_fallback(char*,size_t);
+namespace storage {
+namespace fs=std::filesystem;
+// Logical GameOS device identities; directory backing provides file access,
+// never a fabricated disk geometry or a sector-addressable image.
+constexpr uint64_t hdd=UINT64_C(0x0101000000000007),flash=UINT64_C(0x0100000000000001),disc=UINT64_C(0x0101000000000006);
+struct Mount { std::string name;fs::path root;uint64_t device;bool readonly;uint64_t generation; };
+std::mutex catalog_mutex,medium_mutex;
+std::vector<Mount> mounts;
+uint64_t generation=0;
+fs::path base;
+std::map<uint32_t,uint64_t> medium_queues;
+uint32_t medium_source=0;
+[[noreturn]] void blocked(const char* reason) {
+    std::fprintf(stderr,"[native-blocked] storage device: %s\n",reason);
+    std::fflush(stderr);ps3_native_stop();
+}
+fs::path environment(const char* key) {
+#ifdef _WIN32
+    const std::wstring wide(key,key+strlen(key));
+    const auto* value=_wgetenv(wide.c_str());
+    return value ? fs::path(value) : fs::path();
+#else
+    const auto* value=getenv(key);
+    return value ? fs::u8path(value) : fs::path();
+#endif
+}
+bool contains(const fs::path& root,const fs::path& path) {
+    auto at=path.begin();
+    for(const auto& part:root) if(at==path.end() || *at++!=part) return false;
+    return true;
+}
+void refresh(const char* fallback) {
+    std::lock_guard lock(catalog_mutex);
+    std::vector<Mount> next;
+    const auto add=[&](const char* guest,fs::path root,uint64_t device,bool readonly) {
+        if(root.empty()) return;
+        std::error_code error;
+        if(!fs::exists(root,error) && (!error || error==std::errc::no_such_file_or_directory)) return;
+        root=fs::canonical(root,error);
+        if(error || !fs::is_directory(root,error) || error) blocked("configured backing is unavailable");
+        next.push_back(Mount{guest,std::move(root),device,readonly,0});
+    };
+    add("/dev_hdd0",environment("PS3_HDD0_ROOT"),hdd,false);
+    add("/dev_hdd1",environment("PS3_HDD1_ROOT"),hdd,false);
+    add("/dev_flash2",environment("PS3_FLASH2_ROOT"),flash,false);
+    add("/dev_flash3",environment("PS3_FLASH3_ROOT"),flash,false);
+    add("/dev_flash",environment("PS3_DEV_FLASH"),flash,true);
+    auto configured=environment("PS3_VFS_ROOT");
+    if(!configured.empty()) base=configured;
+    if(base.empty() && fallback && *fallback) base=fs::u8path(fallback);
+    if(!base.empty()) {
+        add("/app_home",base,0,true);add("/host_root",base,0,true);
+        const auto* profile=getenv("PS3_VFS_DISC");
+        if(!profile || !strcmp(profile,"present")) add("/dev_bdvd",base,disc,true);
+        else if(strcmp(profile,"none")) blocked("disc presence profile requires audit");
+    }
+    bool changed=next.size()!=mounts.size();
+    for(size_t i=0;!changed && i<next.size();++i)
+        changed=next[i].name!=mounts[i].name || next[i].root!=mounts[i].root;
+    if(!changed) return;
+    if(generation==UINT64_MAX) blocked("mount generation exhausted");
+    ++generation;
+    std::set<uint64_t> old_devices,new_devices,altered;
+    for(const auto& m:mounts) if(m.device) old_devices.insert(m.device);
+    for(auto& m:next) {
+        if(m.device) new_devices.insert(m.device);
+        m.generation=generation;
+        for(const auto& old:mounts) if(old.name==m.name && old.root!=m.root && m.device) altered.insert(m.device);
+    }
+    mounts=std::move(next);
+    // Lock order: catalog -> config -> medium; consumers never query the catalog.
+    for(auto device:old_devices) if(!new_devices.count(device) || altered.count(device)) ps3_native_config_storage_publish(device,0);
+    for(auto device:new_devices) if(!old_devices.count(device) || altered.count(device)) ps3_native_config_storage_publish(device,1);
+}
+void medium_change(uint64_t device,bool registered) {
+    std::lock_guard lock(medium_mutex);
+    for(auto it=medium_queues.begin();it!=medium_queues.end();) {
+        if(sys_event_queue_generation(it->first)!=it->second) { it=medium_queues.erase(it);continue; }
+        // 0x27DFF0/0x27DFD4 -> 0x27DE40: kind, zero, service user ID.
+        // 0x2B4CC uses the full internal port pointer; 612 copies its low word.
+        const auto result=sys_event_queue_push_generation(it->first,it->second,UINT64_C(0x8000000000000000)|medium_source,
+            registered ? 0x101 : 0x102,0,device);
+        if(result) blocked("medium notification delivery requires verified backpressure");
+        ++it;
+    }
+}
+}
+extern "C" int ps3_native_storage_translate(const char* guest,char* out,size_t capacity,const char* fallback) try {
+    if(!guest || !out || !capacity) return 0;
+    storage::refresh(fallback);
+    std::lock_guard lock(storage::catalog_mutex);
+    for(const auto& mount:storage::mounts) {
+        const size_t width=mount.name.size();
+        if(strncmp(guest,mount.name.c_str(),width) || (guest[width] && guest[width]!='/')) continue;
+        const char* relative=guest+width+(guest[width]=='/');
+        const auto path=*relative ? (mount.root/std::filesystem::u8path(relative)).lexically_normal() : mount.root;
+        std::error_code error;
+        const auto resolved=std::filesystem::weakly_canonical(path,error);
+        if(error || !storage::contains(mount.root,resolved)) storage::blocked("path escapes its mount backing");
+        const auto text=path.u8string();
+        if(text.size()>=capacity) storage::blocked("translated path exceeds output buffer");
+        memcpy(out,text.data(),text.size());out[text.size()]=0;
+        if(mount.readonly && mount.device!=storage::flash) {
+            ps3_vfs_ps3game_fallback(out,capacity);
+            const auto projected=std::filesystem::weakly_canonical(std::filesystem::u8path(out),error);
+            if(error || !storage::contains(mount.root,projected)) storage::blocked("content projection escapes its mount backing");
+        }
+        return 1;
+    }
+    if(!strncmp(guest,"/dev_hdd",8) || !strncmp(guest,"/dev_flash",10) || !strncmp(guest,"/dev_bdvd",9))
+        storage::blocked("requested device has no configured mount");
+    return 0;
+} catch(const std::exception&) { storage::blocked("host error while resolving a device mount"); }
+extern "C" int32_t ps3_native_storage_medium(uint32_t device,uint32_t queue,uint64_t output) try {
+    // 4.93 0x27C4B0 uses the root control predicate before object lookup.
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
+    if(device) return int32_t(CELL_ESRCH); // No raw device handles can be opened yet.
+    storage::refresh(nullptr);
+    const auto epoch=sys_event_queue_generation(queue);
+    if(!epoch) return int32_t(CELL_ESRCH);
+    uint32_t source;
+    {
+        std::lock_guard lock(storage::medium_mutex);
+        if(!storage::medium_source) storage::medium_source=0x2C000020; // Aligned opaque kernel-port identity, not a hardware address.
+        storage::medium_queues[queue]=epoch;source=storage::medium_source;
+    }
+    ps3_native_config_storage_watch(storage::medium_change);
+    // The original queue binding precedes copyout, including a failed copy.
+    if(output>UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(output),4)) return int32_t(CELL_EFAULT);
+    const uint8_t bytes[]={uint8_t(source>>24),uint8_t(source>>16),uint8_t(source>>8),uint8_t(source)};
+    ppu_write_coherent(uint32_t(output),bytes,4);
+    return CELL_OK;
+} catch(const std::bad_alloc&) { storage::blocked("medium context allocation failed"); }
 namespace {
 namespace fs = std::filesystem;
 constexpr int32_t param = (int32_t)0x8002CB07u, failure = (int32_t)0x8002CB22u;
@@ -38,16 +180,9 @@ bool component(const std::string& name) {
     return !name.empty() && name.size() < 32 && name != "." && name != ".." && name.find_first_of("/\\:") == name.npos;
 }
 fs::path root_path() {
-    fs::path root;
-#ifdef _WIN32
-    if (const auto* p = _wgetenv(L"PS3_HDD0_ROOT")) root = p;
-#else
-    if (const auto* p = std::getenv("PS3_HDD0_ROOT")) root = fs::u8path(p);
-#endif
-    if (root.empty()) stop("explicit HDD mount missing");
-    std::error_code ec;
-    root = fs::canonical(root, ec);
-    if (ec || !fs::is_directory(root, ec) || ec) stop("HDD mount is unavailable");
+    char translated[32768];
+    if(!ps3_native_storage_translate("/dev_hdd0",translated,sizeof translated,nullptr)) stop("explicit HDD mount missing");
+    const auto root=fs::u8path(translated);
     return root;
 }
 bool contained(const fs::path& root, const fs::path& path) {
@@ -327,20 +462,14 @@ extern "C" void ps3_native_install_charge(uint64_t requested) {
 extern "C" int32_t ps3_native_fs_existing_mount(const char* device,const char* type,const char* guest,const char* translated) {
     // Configured flash roots are already exposed by the same VFS translator.
     // Retail 4.93 0x296D94..0x296DBC preserves EBUSY for an existing mount.
-    fs::path configured;
-#ifdef _WIN32
-    if (const auto* value=_wgetenv(!strcmp(guest,"/dev_flash3") ? L"PS3_FLASH3_ROOT" : L"PS3_FLASH2_ROOT")) configured=value;
-#else
-    if (const auto* value=getenv(!strcmp(guest,"/dev_flash3") ? "PS3_FLASH3_ROOT" : "PS3_FLASH2_ROOT")) configured=fs::u8path(value);
-#endif
+    char registered[32768];
+    const bool bound=ps3_native_storage_translate(guest,registered,sizeof registered,nullptr)!=0;
     std::error_code error;
-    const auto root=configured.empty() ? fs::path() : fs::canonical(configured,error);
-    bool served=!error && !root.empty() && fs::is_directory(root,error);
     const auto actual=fs::canonical(fs::u8path(translated),error);
-    served=served && !error && actual==root;
+    const bool served=bound && !error && actual==fs::u8path(registered);
     if (strcmp(device,"CELL_FS_IOS:BUILTIN_FLASH") || strcmp(type,"CELL_FS_FAT") ||
         (strcmp(guest,"/dev_flash2") && strcmp(guest,"/dev_flash3")) || !served) {
-        std::fprintf(stderr,"[native-blocked] filesystem mount needs an audited, configured device binding\n");
+        std::fprintf(stderr,"[native-blocked] filesystem mount needs an audited, configured device binding device=%s type=%s guest=%s served=%u\n",device,type,guest,unsigned(served));
         std::fflush(stderr); ps3_native_stop();
     }
     return (int32_t)CELL_EBUSY;

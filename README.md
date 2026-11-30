@@ -237,8 +237,9 @@ now preserve the original permission decision for debug cleanup (988); the
 unsupported upstream TTY alias is disabled in strict execution. Attribute parsing
 checks SELF/ELF header correspondence and records both hashes; it is not SELF
 signature verification. Exclusive named mutex creation now uses the existing real
-mutex, checks key uniqueness and removes the key on destruction. Import/open
-policies and adaptive mutexes remain blocked.
+mutex, checks key uniqueness and removes the key on final destruction. Open-only
+imports have distinct handles retaining the same object, including condition
+wait/reacquire after closing the creator handle. Adaptive mutexes remain blocked.
 The real VSH now reaches `sys_sm_get_params` (380, LR `0x000CA040`). One LV2 System
 Manager state is initialized by the host session, accepts service-11 VUART messages
 and invalidates their availability on session reset. Firmware 4.93 maps payload
@@ -341,8 +342,22 @@ delivery, cloned payloads, endian headers, registration/removal, late listeners 
 event consumption on size/copy failures. Matching one-shot listeners and queue
 backpressure still stop explicitly. Bluetooth routing is explicitly empty; absent
 audio endpoints return the audited original error without changing outputs.
-The current real stop is `sys_storage_configure_medium_event` (612, LR
-`0x0050F0F8`), configuring the original storage medium notifications.
+The real VSH passes `sys_storage_configure_medium_event` (612) and named mutex
+import. One LV2 catalog supplies all three existing filesystem translators and
+publishes actual directory-backed HDD/flash/disc attachment changes through
+the config bus. Queue generations, removal/insertion order, failed copyout,
+Unicode paths and real reads are tested; raw sectors and geometry remain blocked.
+The current real stop is `sys_ss_get_cache_of_product_mode` (873, LR
+`0x0052BDE8`). The 4.93 kernel queries LV1 repository `ss/param/product/mode`,
+copies one byte and uses `0xFF` on repository-read failure. Neither the actual
+node value nor that failure has been established for this session.
+[RPCS3's fixed `0xFF`](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_ss.cpp)
+is not hardware evidence; the output stays untouched.
+`make -f tests/product_mode_probe.mk` builds a read-only probe with an existing
+PSL1GHT toolchain. Record its JSON with firmware/hash, hardware, caller authority
+and boot conditions; permission denial does not establish the node value.
+The probe has not been built with PSL1GHT or run on a PS3; the installed Clang
+has no PowerPC code-generation backend.
 Host audio consumption, original system-SPU synchronization and playback completion
 interrupts are not connected yet. No samples, timestamps or completions are fabricated.
 The initial AV clock/PCM mode still needs a verified boot-state source; the
@@ -410,8 +425,10 @@ authority metadata supplies the audited process-identity query. The latest real
 20-second run executes original `libsysmodule` (215 functions, 18 exports), loads
 its seven core PRXs and enters original Sysutil initialization. Sysutil repeatedly
 receives `ESRCH` from shared-memory open (332, LR `0x0A01A054`) while waiting for
-the VSH IPC producer. VSH remains blocked on the unverified System Manager startup
-message described above. Repeated loads, unload/rollback and unsupported start
+the VSH IPC producer. Rebuilt game/client AOT with current scheduler checkpoints
+reproduces this wait. Normal VSH boot still needs the System Manager startup data;
+the authorized experimental profile reaches the separate product-mode boundary
+described above. Repeated loads, unload/rollback and unsupported start
 options still stop explicitly. Synthetic regressions verify isolated PRX IDs and
 memory, batch publication, linkage order, TOC preservation, invalid-entry
 rejection, TLS replacement, EBOOT handoff and real process exit; real CRT-to-EBOOT

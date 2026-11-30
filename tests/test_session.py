@@ -75,6 +75,8 @@ class SessionTests(unittest.TestCase):
                         self.assertEqual(env.get('PS3_ENTER_BUTTON'), button)
                         self.assertEqual(env['PS3_USB_DEVICES'],'none')
                         self.assertEqual(env['PS3_BLUETOOTH_DEVICES'],'none')
+                        self.assertEqual(env['PS3_VFS_DISC'],'none')
+                        self.assertNotIn('PS3_DEV_FLASH',env)
                         self.assertNotIn('SPU_FALLBACK', env)
                         self.assertNotIn('PAD_SCRIPT', env)
                         self.assertNotIn('D3D12_VSYNC', env)
@@ -132,6 +134,16 @@ class SessionTests(unittest.TestCase):
                 run(root, original, build)
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_CONTROL'], '40' + '00' * 31)
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_AUTHORITY'], '1122334455667788')
+                firmware = root / 'own-flash'
+                vsh = firmware / 'vsh/module/vsh.self'
+                vsh.parent.mkdir(parents=True); vsh.write_bytes(self_image)
+                bind(root, original, elf, generation, build, self_path=vsh, boot_path='/dev_flash/vsh/module/vsh.self')
+                run(root, original, build)
+                self.assertEqual(Path(launch.call_args.kwargs['env']['PS3_DEV_FLASH']),firmware.resolve())
+                disc = {**original,'metadata':{'PARAM.SFO':{'CATEGORY':'DG'}}}
+                run(root, disc, build)
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_VFS_DISC'],'present')
+                bind(root, original, elf, generation, build, self_path=self_path)
                 self_image[-1] ^= 1; self_path.write_bytes(self_image)
                 launch.reset_mock()
                 with self.assertRaisesRegex(ValueError, 'SELF process attributes changed'):
