@@ -640,6 +640,7 @@ int main(int argc, char** argv) {
         };
         if (direct(352,0x31000)) return 2;
         const u32 initial=vm_read32(0x31004);
+        if (getenv("PS3_MEMORY_BOOT_DIAGNOSTIC") && vm_read32(0x31000)!=240u*1024u*1024u) return 30;
         if (!strcmp(argv[1],"memory_hierarchy_resource_policy")) {
             for (unsigned i=0; i<10; ++i) if (direct(324,0x31014,0x100000)) return 24;
             direct(324,0x31014,0x100000); return 25;

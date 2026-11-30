@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "61ab98defa6f1c5b03aec105f9ffcc7363b6b3a0f97b460e9b9b1fbb4926858e",
+        "sha256": "e9a33196390574045f567a7060ac7d725cb3ed3344b9691851db2cae97b38572",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -69,7 +69,7 @@
           },
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "66d2043f619d907a6681c7dfee2a7651f61ab4f96219acf5a438a03ca26a9ffc"
+            "after": "720b45a0daf5a1224d9eaf7a28d5a4e3df7d296170c2c33ad2da861602901bd5"
           },
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",

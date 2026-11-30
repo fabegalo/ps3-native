@@ -16,3 +16,13 @@ result = subprocess.run([sys.argv[1], 'memory_hierarchy'], capture_output=True, 
                         env={**os.environ, 'PS3_BOOT_PATH':'/dev_flash/vsh/module/vsh.self'})
 if result.returncode != 86 or b'original system boot memory quota is unavailable' not in result.stderr:
     raise AssertionError(('unverified system quota',result.returncode,result.stderr[-2000:]))
+profile={**os.environ,'PS3_BOOT_PATH':'/dev_flash/vsh/module/vsh.self',
+         'PS3_SM_BOOT_DIAGNOSTIC':'reference','PS3_MEMORY_BOOT_DIAGNOSTIC':'reference'}
+result=subprocess.run([sys.argv[1],'memory_hierarchy'],capture_output=True,timeout=15,env=profile)
+if result.returncode or b'unverified reference value, diagnostic only' not in result.stderr:
+    raise AssertionError(('experimental quota',result.returncode,result.stderr[-2000:]))
+for change in [{'PS3_BOOT_PATH':'/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN'},
+               {'PS3_SM_BOOT_DIAGNOSTIC':''},{'PS3_MEMORY_BOOT_DIAGNOSTIC':'invalid'}]:
+    result=subprocess.run([sys.argv[1],'memory_hierarchy'],capture_output=True,timeout=15,env={**profile,**change})
+    if result.returncode!=86 or b'memory diagnostic requires' not in result.stderr:
+        raise AssertionError(('invalid memory profile',change,result.returncode,result.stderr[-2000:]))

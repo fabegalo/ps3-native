@@ -308,9 +308,20 @@ Manager calcula o total da partição PS3 a partir de entradas `muN/size` do
 repositório de hardware antes de descontar essa reserva; depois o LV2 contabiliza
 sua própria memória. Esses campos não comprovam a quota livre inicial do VSH.
 As entradas do repositório de hardware e a contabilização completa do boot do
-kernel seguem sem verificação; nenhum override de quota foi acrescentado.
+kernel seguem sem verificação; a execução normal não aplica override de quota.
 Decifração e integridade não equivalem a confiança na assinatura nem a execução
 do código original.
+Um diagnóstico adicional explicitamente autorizado usa `--experimental-sm-boot
+--experimental-memory-boot` por até 20 segundos, com armazenamento separado em
+`.local/state-memory-diagnostic`. Aplica a quota de referência não verificada de
+240 MiB do RPCS3 ao mesmo ledger LV2 e marca `experimental_memory_boot: true`.
+Overrides herdados, uso em jogos/fixtures e uso sem o perfil SM explícito são
+rejeitados. O VSH real passou pela reserva de 213 MiB e chegou ao syscall interno
+de criação de thread 52 (LR `0x0060CE90`, saída 86 após 1,171 segundos). O HLE
+existente cria e inicia a thread em uma operação; o kernel original separa criação
+(52) e início (53), incluindo os parâmetros TLS originais. Esse protocolo não foi
+habilitado tratando 52 como a chamada HLE. Nenhum quadro XMB ou gameplay foi
+verificado.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.

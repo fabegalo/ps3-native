@@ -4829,7 +4829,7 @@
  
      return CELL_OK;
  }
-@@ -601,12 +858,35 @@
+@@ -601,12 +858,51 @@
   * -----------------------------------------------------------------------*/
  void sys_memory_init(lv2_syscall_table* tbl)
  {
@@ -4862,6 +4862,22 @@
 +    // is not evidence of its initial quota: never publish it or fabricate ENOMEM.
 +    const char* boot_path = getenv("PS3_BOOT_PATH");
 +    s_root_quota_known = !boot_path || strcmp(boot_path,"/dev_flash/vsh/module/vsh.self");
++#ifdef PS3_NATIVE_STRICT
++    const char* diagnostic = getenv("PS3_MEMORY_BOOT_DIAGNOSTIC");
++    if (diagnostic) {
++        const char* sm = getenv("PS3_SM_BOOT_DIAGNOSTIC");
++        if (strcmp(diagnostic,"reference") || s_root_quota_known || !sm || strcmp(sm,"reference")) {
++            bump_unlock();
++            fprintf(stderr,"[native-blocked] memory diagnostic requires the bound VSH and explicit reference SM profile\n");
++            fflush(stderr); ps3_native_stop();
++        }
++        // Maintainer-authorized diagnostic only: RPCS3's quota is not hardware evidence.
++        s_root_budget.total_size = 240u * 1024u * 1024u;
++        s_root_quota_known = 1;
++        fprintf(stderr,"[native-experimental] VSH memory quota 240 MiB: unverified reference value, diagnostic only\n");
++        fflush(stderr);
++    }
++#endif
 +    s_next_container_id = 1;
 +    memset(s_process_memory,0,sizeof(s_process_memory)); s_root_spu_reserved = 0;
      s_mapper_bump_ptr = SYS_MAPPER_BASE;

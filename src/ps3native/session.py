@@ -125,7 +125,10 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False):
+    if type(experimental_memory_boot) is not bool or (experimental_memory_boot and
+            (not experimental_sm_boot or not 0 < seconds <= 20)):
+        raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 20 seconds')
     if type(experimental_sm_boot) is not bool:
         raise ValueError('Experimental System Manager boot must be an explicit boolean')
     if enter_button is not None and enter_button not in ('cross', 'circle'):
@@ -151,13 +154,15 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     boot_path = _boot_path(receipt.get('boot_path'))
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
-    state = root / ('.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
+    state = root / ('.local/state-memory-diagnostic' if experimental_memory_boot else
+                    '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
     state.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     # Diagnostic overrides in the upstream must not silently change guest behavior.
     env = {k: v for k, v in env.items() if not k.upper().startswith(('YDKJ_', 'PPU_', 'SPU_', 'SPURS_', 'PS3_', 'PAD_', 'D3D12_', 'LBP_', 'GH3_', 'FS_', 'RSX_', 'GCM_', 'PSNR_', 'A2O_', 'SYS_HEAP_', 'TTY_'))}
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
+    if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
     if self_input is not None:
         env['PS3_BOOT_CONTROL'] = self_input['control']
@@ -194,7 +199,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     return {'exit': code, 'stop': reason, 'seconds': round(time.monotonic() - start, 3),
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
-            'experimental_sm_boot': experimental_sm_boot}
+            'experimental_sm_boot': experimental_sm_boot,
+            'experimental_memory_boot': experimental_memory_boot}
 
 
 def build_native(root, original, elf, generation, build):

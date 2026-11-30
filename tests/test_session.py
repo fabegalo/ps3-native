@@ -68,7 +68,7 @@ class SessionTests(unittest.TestCase):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0
                 launch.return_value.wait.return_value = 0
-                with patch.dict('os.environ', {'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
+                with patch.dict('os.environ', {'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
                     for button in (None, 'cross', 'circle'):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
@@ -79,6 +79,7 @@ class SessionTests(unittest.TestCase):
                         self.assertNotIn('PS3_BOOT_PATH', env)
                         self.assertNotIn('PS3_BOOT_CONTROL', env)
                         self.assertNotIn('PS3_SM_BOOT_DIAGNOSTIC', env)
+                        self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', env)
                 with self.assertRaisesRegex(ValueError, 'restricted'):
                     run(root, original, build, experimental_sm_boot=True)
                 for invalid in ('relative', '/dev_flash/../file', '/dev_flash\\file', '/x\0y', '/' + 'x' * 1024):
@@ -91,11 +92,24 @@ class SessionTests(unittest.TestCase):
                 self.assertTrue(result['experimental_sm_boot'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_SM_BOOT_DIAGNOSTIC'], 'reference')
                 self.assertEqual(launch.call_args.kwargs['cwd'], root / '.local/state-sm-diagnostic')
+                for options in ({}, {'experimental_sm_boot': True, 'seconds': 21},
+                                {'experimental_sm_boot': True, 'seconds': 0}):
+                    with self.assertRaisesRegex(ValueError, 'Experimental memory'):
+                        run(root, original, build, experimental_memory_boot=True, **options)
+                for invalid in (1, 'reference', None):
+                    with self.assertRaisesRegex(ValueError, 'Experimental memory'):
+                        run(root, original, build, experimental_sm_boot=True, experimental_memory_boot=invalid)
+                result = run(root, original, build, experimental_sm_boot=True, experimental_memory_boot=True)
+                self.assertTrue(result['experimental_memory_boot'])
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_MEMORY_BOOT_DIAGNOSTIC'], 'reference')
+                self.assertEqual(launch.call_args.kwargs['cwd'], root / '.local/state-memory-diagnostic')
                 for invalid in (1, 'reference', None):
                     with self.assertRaisesRegex(ValueError, 'explicit boolean'):
                         run(root, original, build, experimental_sm_boot=invalid)
                 result = run(root, original, build)
                 self.assertFalse(result['experimental_sm_boot'])
+                self.assertFalse(result['experimental_memory_boot'])
+                self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', launch.call_args.kwargs['env'])
                 self.assertNotIn('PS3_SM_BOOT_DIAGNOSTIC', launch.call_args.kwargs['env'])
                 self.assertEqual(launch.call_args.kwargs['cwd'], root / '.local/state')
                 for invalid in ({'priority': True, 'flags': 16}, {'priority': 3072, 'flags': 16},

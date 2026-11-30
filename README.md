@@ -296,8 +296,19 @@ Manager computes the PS3 partition total from hardware repository `muN/size`
 entries before subtracting that reservation; LV2 then accounts for its own memory.
 These profile fields do not establish the initial free VSH quota. The hardware
 repository inputs and complete kernel boot accounting remain unverified; no quota
-override was added. Decryption/integrity checks are separate from signature trust
+override is applied in normal execution. Decryption/integrity checks are separate from signature trust
 and original code execution.
+An additional, explicitly authorized diagnostic uses `--experimental-sm-boot
+--experimental-memory-boot` for at most 20 seconds, with separate
+`.local/state-memory-diagnostic` storage. It applies RPCS3's unverified 240 MiB
+reference quota to the same LV2 ledger and labels the result
+`experimental_memory_boot: true`. Inherited overrides, game/fixture use and use
+without the explicit SM profile are rejected. The real VSH passed its 213 MiB
+reservation and reached internal thread creation syscall 52 (LR `0x0060CE90`,
+exit 86 after 1.171 seconds). The existing HLE creates and starts a thread in one
+operation; the original kernel separates creation (52) and start (53), including
+original TLS parameters. That protocol is not enabled by treating 52 as the HLE
+call. No XMB frame or gameplay has been verified.
 The public `system` command remains blocked.
 TTY output preserves binary bytes and real write counts. Read-only game-data
 checks validate paths, SFO category and output ranges; empty directories are not
