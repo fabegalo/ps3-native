@@ -43,6 +43,7 @@ void ppu_process_set_authority(uint64_t);
 #include <filesystem>
 #ifdef _WIN32
 #include <process.h>
+#include <sys/timeb.h>
 #else
 #include <unistd.h>
 #endif
@@ -2170,9 +2171,20 @@ int main(int argc, char** argv) {
     if (vm_read32(0x25004) != available - 0x10000) return 8;
     const u32 local_output = allocation + 0x100;
     vm_write8(local_output - 1, 0xA5); vm_write8(local_output + 16, 0x5A);
-    const auto local_before = std::time(nullptr);
+    // Bracket the same CRT clock used by cellRtc; time() can have a different
+    // second-boundary resolution on Windows.
+    auto local_epoch = []() -> std::time_t {
+#ifdef _WIN32
+        _timeb sample{};
+        if (_ftime_s(&sample)) std::abort();
+        return sample.time;
+#else
+        return std::time(nullptr);
+#endif
+    };
+    const auto local_before = local_epoch();
     call(ctx, "cellRtcGetCurrentClockLocalTime", local_output);
-    const auto local_after = std::time(nullptr);
+    const auto local_after = local_epoch();
     auto matches_local = [&](std::time_t epoch) {
         std::tm date{};
 #ifdef _WIN32
