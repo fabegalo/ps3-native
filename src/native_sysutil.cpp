@@ -3,6 +3,7 @@
 #include "../external/ps3recomp/runtime/syscalls/sys_mutex.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_cond.h"
 #include "../external/ps3recomp/libs/video/cellVideoOut.h"
+#include "../external/ps3recomp/libs/system/cellGame.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -31,9 +32,11 @@ bool started;
 uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3]; }
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
-struct Request { uint32_t id=0,payload=0,size=0; bool set=false; };
+struct Request { uint32_t id=0,payload=0,size=0; bool set=false,game=false; };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
-    if(bytes.size()<64 || std::memcmp(bytes.data(),"PARA",4) || read32(bytes.data()+4)!=0x110) return false;
+    if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
+    result.game=!std::memcmp(bytes.data(),"GAME",4);
+    if(!result.game && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -47,6 +50,13 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
+    if(result.game) {
+        if(tree_size!=28 || word(tree+4) || word(0x34)) return false;
+        if(text(word(tree),"close")) result.id=1;
+        else if(!text(word(tree),"bootCheck")) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        return true;
+    }
     if(tree_size<44 || word(tree+4)!=1) return false;
     result.set=text(word(tree),"set");
     if(!result.set && !text(word(tree),"get")) return false;
@@ -126,6 +136,47 @@ std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request
     }
     return para_reply(request.id,payload,status);
 }
+std::vector<uint8_t> game_reply(bool close) {
+    uint32_t type=0,attributes=0;CellGameContentSize size{};char directory[CELL_GAME_DIRNAME_SIZE]{};
+    char info[CELL_GAME_PATH_MAX]{},user[CELL_GAME_PATH_MAX]{};
+    const int32_t status=close ? cellGameContentPermitHost(info,user) : cellGameBootCheckHost(&type,&attributes,&size,directory);
+    // VSH 4.93 0x12C150 / 0x12CF04: open/close with five/three attribute slots.
+    const char open_names[]="open\0elmResult\0elmType\0elmAttribute\0elmSizeInfo\0elmDirName\0";
+    const char close_names[]="close\0elmResult\0elmContentInfoPath\0elmGameDataPath\0";
+    const char* names=close ? close_names : open_names;
+    const auto names_size=close ? sizeof(close_names)-1 : sizeof(open_names)-1;
+    std::vector<uint8_t> strings(names,names+names_size);
+    const uint32_t directory_offset=uint32_t(strings.size()),directory_size=uint32_t(std::strlen(directory));
+    uint32_t info_offset=0,user_offset=0;
+    if(!status) {
+        if(close) {
+            info_offset=uint32_t(strings.size());strings.insert(strings.end(),info,info+std::strlen(info)+1);
+            user_offset=uint32_t(strings.size());strings.insert(strings.end(),user,user+std::strlen(user)+1);
+        } else strings.insert(strings.end(),directory,directory+directory_size+1);
+    }
+    const uint32_t count=close ? 3 : 5,tree_size=28+count*16,file_size=status || close ? 0 : 16;
+    const uint32_t strings_offset=(64+tree_size+15)&~15u,files=(strings_offset+uint32_t(strings.size())+15)&~15u;
+    std::vector<uint8_t> reply(files+file_size);
+    auto put=[&](uint32_t address,uint32_t value) { write32(reply.data()+address,value); };
+    std::memcpy(reply.data(),"GAME",4);put(4,0x110);put(8,64);put(12,tree_size);
+    put(16,strings_offset);put(24,strings_offset);put(28,uint32_t(strings.size()));
+    put(32,files);put(40,files);put(48,files);put(52,file_size);
+    std::memcpy(reply.data()+strings_offset,strings.data(),strings.size());
+    put(68,count);for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+    uint32_t attrs[5][4]={{5,1,uint32_t(status),0},{15,1,type,0},{23,1,attributes,0},
+                              {36,6,0,12},{48,3,directory_offset,directory_size}};
+    if(close) {
+        attrs[0][0]=6;
+        attrs[1][0]=16;attrs[1][1]=3;attrs[1][2]=info_offset;attrs[1][3]=uint32_t(std::strlen(info));
+        attrs[2][0]=35;attrs[2][1]=3;attrs[2][2]=user_offset;attrs[2][3]=uint32_t(std::strlen(user));
+    }
+    if(status) for(unsigned i=1;i<count;++i) { attrs[i][0]=UINT32_MAX;attrs[i][1]=attrs[i][2]=attrs[i][3]=0; }
+    for(unsigned i=0;i<count;++i) for(unsigned j=0;j<4;++j) put(92+i*16+j*4,attrs[i][j]);
+    if(file_size) {
+        put(files,uint32_t(size.hddFreeSizeKB));put(files+4,uint32_t(size.sizeKB));put(files+8,uint32_t(size.sysSizeKB));
+    }
+    return reply;
+}
 void notify(uint64_t key) {
     if((key&~UINT64_C(1))!=UINT64_C(0x8006010000000030)) return;
     pending_banks.fetch_or(1u<<unsigned(key&1),std::memory_order_release);wake_cv.notify_one();
@@ -152,15 +203,15 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && ((!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
-                    const int ready=ppu_host_video_state();
+                    const int ready=call.game ? 1 : ppu_host_video_state();
                     if(ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    const auto reply=video_reply(packet,call,ready);
+                    const auto reply=call.game ? game_reply(call.id==1) : video_reply(packet,call,ready);
                     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
                     write32(bank.bytes+12,write);write32(bank.bytes+8,(write+uint32_t(reply.size()))%capacity);
                     write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
@@ -172,7 +223,8 @@ void receive(std::stop_token stop) {
                             std::fputs("[native-blocked] Sysutil reply lost its condition\n",stderr);ps3_native_stop();
                         }
                     }
-                    std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    if(call.game) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
+                    else std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }

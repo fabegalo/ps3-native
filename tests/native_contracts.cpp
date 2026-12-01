@@ -391,7 +391,14 @@ int main(int argc, char** argv) {
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
             const bool configure=!strncmp(argv[2],"configure",9),wrong_verb=!strcmp(argv[2],"wrong_verb");
             const bool unsupported=configure && strcmp(argv[2],"configure");
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && strcmp(argv[2],"video")) return 15;
+            const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
+            const bool game_busy=!strcmp(argv[2],"game_busy"),game_malformed=!strcmp(argv[2],"game_malformed");
+            const bool game_close=!strncmp(argv[2],"game_close",10),game_unopened=!strcmp(argv[2],"game_close_unopened");
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && strcmp(argv[2],"video")) return 15;
+            if(game) {
+                cellGame_set_title_id(game_error ? "" : "TEST00001");
+                if((game_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
+            }
             vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
             vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020));
             vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
@@ -426,7 +433,15 @@ int main(int argc, char** argv) {
             }
             if(bad_payload) put(148,UINT32_MAX);
             if(state_error) put(196,1);
-            const u32 packet_size=unknown ? 4 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            if(game) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,28);
+                put(16,96);put(24,96);put(28,10);put(32,112);put(40,112);put(48,112);
+                for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                memcpy(packet+96,"bootCheck",10);
+                if(game_close) { memset(packet+96,0,16);memcpy(packet+96,"close",6);put(28,6); }
+                if(game_malformed) put(84,0);
+            }
+            const u32 packet_size=unknown ? 4 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -434,7 +449,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             for(unsigned attempt=0;attempt<100;++attempt) {
                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
@@ -449,6 +464,35 @@ int main(int argc, char** argv) {
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     const auto strings=word(24),file=word(48),tree=word(8);
+                    if(game) {
+                        if(memcmp(response,"GAME",4) || strings>size-6 || memcmp(response+strings,game_close ? "close" : "open",game_close ? 6 : 5)) return 36;
+                        const u32 status=game_error ? 0x8002CB05u : game_busy ? 0x8002CB23u : game_unopened ? 0x8002CB22u : 0;
+                        if(word(tree+36)!=status || word(tree+4)!=(game_close ? 3u : 5u)) return 37;
+                        if(status) {
+                            if(word(52)) return 41;
+                            for(u32 a=1;a<word(tree+4);++a) {
+                                const u32 address=tree+28+a*16;
+                                if(word(address)!=UINT32_MAX || word(address+4) || word(address+8) || word(address+12)) return 42;
+                            }
+                        } else if(game_close) {
+                            if(word(52) || word(tree+48)!=3 || word(tree+64)!=3 ||
+                               strcmp((char*)response+strings+word(tree+52),"/dev_bdvd/PS3_GAME") ||
+                               strcmp((char*)response+strings+word(tree+68),"/dev_bdvd/PS3_GAME/USRDIR")) return 43;
+                            vm_write32(0x33000,0xA5A5A5A5);
+                            if((u32)cellGameContentPermit((char*)(uintptr_t)0x33000,nullptr)!=0x8002CB22u ||
+                               vm_read32(0x33000)!=0xA5A5A5A5 || cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 44;
+                        } else {
+                            if(word(tree+52)!=1 || word(tree+68) || file>size-12 || !word(file) ||
+                               word(file+4) || word(file+8) || word(tree+84)!=0 || word(tree+88)!=12 ||
+                               word(tree+96)!=3 || word(tree+104)!=8 ||
+                               memcmp(response+strings+word(tree+100),"PS3_GAME",9)) return 38;
+                            if(cellGameContentPermit((char*)(uintptr_t)0x33000,(char*)(uintptr_t)0x33100) ||
+                               strcmp((char*)vm_base+0x33000,"/dev_bdvd/PS3_GAME") ||
+                               strcmp((char*)vm_base+0x33100,"/dev_bdvd/PS3_GAME/USRDIR")) return 39;
+                        }
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 40;
+                        puts("Sysutil GAME bootCheck: original GAME layout, measured storage and shared content session");return 0;
+                    }
                     if(strings>size-7 || tree>size-44 || memcmp(response+strings,"result",7) || vm_read32(mapped+20)!=2) return 25;
                     if(state_error) {
                         if(word(tree+36)!=0x8002B223u || word(12)!=44 || word(52)) return 29;
@@ -2917,12 +2961,13 @@ int main(int argc, char** argv) {
         }
         if (!strcmp(argv[1], "fs_boot") || !strcmp(argv[1], "fs_boot_broken")) {
             ps3_load_prx_modules();
+            vm_write32(0x30040,0xA5A5A5A5);
             ctx.gpr[4] = 0x30010; ctx.gpr[5] = 0x30020; ctx.gpr[6] = 0x30040;
             call(ctx, "cellGameBootCheck", 0x30000);
             if (!strcmp(argv[1], "fs_boot_broken")) { vm_shutdown(); return (int64_t)ctx.gpr[3] < 0 ? 0 : 94; }
             if (ctx.gpr[3] || vm_read32(0x30000) != 1 || vm_read32(0x30010) != 0 ||
-                std::strcmp((char*)vm_base + 0x30040, "TEST00001") ||
-                vm_read32(0x30024) != UINT32_MAX) return 52;
+                vm_read32(0x30040)!=0xA5A5A5A5 ||
+                vm_read32(0x30024) || vm_read32(0x30028)) return 52;
             std::printf("[boot-space-kb] %u\n", vm_read32(0x30020));
             call(ctx, "cellSysmoduleLoadModule", 0x3E);
             call(ctx, "cellSysmoduleUnloadModule", 0x3E);

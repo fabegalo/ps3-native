@@ -543,7 +543,11 @@ sem auditoria param. O jogo consumiu essa resposta e continuou a inicialização
 RSX. As referências de função com flag `0x2000` agora usam OPDs locais preparados
 pelo mesmo despachante de namespace, versão e ciclo de vida, separados dos exports
 originais. O jogo real passou pelo callback e chegou ao pedido original
-`GAME/bootCheck`, a lacuna atual do servidor. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+`GAME/bootCheck`, seguido de `GAME/close`, consumindo ambas as respostas pela mesma
+transação HLE de conteúdo. O boot de disco usa espaço livre medido e os campos de
+tamanho deixados em zero por basic_plugins/VSH originais; o cliente preserva o
+argumento dirName de disco. O jogo abriu stream.dat e iniciou mais workers. A
+lacuna atual do servidor é `NPMG/managerRegisterCallbackExt`. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

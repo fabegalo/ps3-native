@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
-for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap','configure'):
+for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap','configure','game','game_error','game_busy','game_close','game_close_unopened'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode:
         raise AssertionError(('offline Sysutil video reply',mode,result.returncode,result.stderr[-2000:]))
 
-for mode in ('configure_mode','configure_option','configure_wait','wrong_verb'):
+for mode in ('configure_mode','configure_option','configure_wait','wrong_verb','game_malformed'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=86 or b'[native-blocked]' not in result.stderr or b'video query completed' in result.stderr:
         raise AssertionError(('offline Sysutil unsupported configuration',mode,result.returncode,result.stderr[-2000:]))

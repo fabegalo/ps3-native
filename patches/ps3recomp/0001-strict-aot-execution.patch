@@ -5421,7 +5421,33 @@
              int copy = (int)data_len;
              if (copy > (int)((u32)sz - src)) copy = (int)((u32)sz - src);
              if (copy >= out_size) copy = out_size - 1;
-@@ -375,6 +438,10 @@
+@@ -371,10 +434,35 @@
+     return CELL_GAME_ERROR_NOTPATCH;
+ }
+ 
+-s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
++s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size, char* dirName)
++{
++    u32 host_type = 0, host_attributes = 0;
++    CellGameContentSize host_size;
++    char host_directory[CELL_GAME_DIRNAME_SIZE];
++    s32 result = cellGameBootCheckHost(&host_type, &host_attributes, &host_size, host_directory);
++    if (result) return result;
++    if (type) vm_write32((u32)(uintptr_t)type, host_type);
++    if (attributes) vm_write32((u32)(uintptr_t)attributes, host_attributes);
++    if (size) {
++        const u32 address = (u32)(uintptr_t)size;
++        vm_write32(address, (u32)host_size.hddFreeSizeKB);
++        vm_write32(address + 4, (u32)host_size.sizeKB);
++        vm_write32(address + 8, (u32)host_size.sysSizeKB);
++    }
++    /* Original client 4.93 0x35B8 only publishes dirName for HDD content. */
++    if (dirName && host_type == CELL_GAME_GAMETYPE_HDD)
++        memcpy(vm_base + (u32)(uintptr_t)dirName, host_directory, strlen(host_directory) + 1);
++    return result;
++}
++
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size,
                         char* dirName)
  {
      printf("[cellGame] BootCheck()\n");
@@ -5432,7 +5458,49 @@
  
      /* Build paths based on title ID */
      snprintf(s_content_info_path, sizeof(s_content_info_path),
-@@ -422,11 +489,35 @@
+@@ -390,29 +478,18 @@
+     for (char* p = s_tmp_path; *p; p++) if (*p == '/') *p = '\\';
+ #endif
+ 
+-    /* The HLE bridge passes the GUEST addresses of these out-params (the PPC
+-     * r3-r6 values), not host pointers. Translate through vm_base and write
+-     * big-endian via vm_write32 -- dereferencing them directly would fault on
+-     * the guest stack address (e.g. 0x0FEFFB60). */
+-    uint32_t type_ea = (uint32_t)(uintptr_t)type;
+-    uint32_t attr_ea = (uint32_t)(uintptr_t)attributes;
+-    uint32_t size_ea = (uint32_t)(uintptr_t)size;
+-    uint32_t dir_ea  = (uint32_t)(uintptr_t)dirName;
+-
+-    if (type_ea) vm_write32(type_ea, (uint32_t)s_game_type);
+-    if (attr_ea) vm_write32(attr_ea, 0);
+-
+-    if (size_ea) {
+-        vm_write32(size_ea + 0, (u32)content_free_kb_reported());
+-        vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
+-        vm_write32(size_ea + 8, 0);                           /* sysSizeKB */
+-    }
+-
+-    if (dir_ea) {
+-        size_t len = strlen(s_title_id);
+-        if (len > CELL_GAME_DIRNAME_SIZE - 1) len = CELL_GAME_DIRNAME_SIZE - 1;
+-        memcpy(vm_base + dir_ea, s_title_id, len);
+-        vm_base[dir_ea + len] = '\0';
++    if (type) *type = s_game_type;
++    if (attributes) *attributes = 0;
++    if (size) {
++        size->hddFreeSizeKB = content_free_kb_reported();
++        /* basic_plugins 4.93 0x2D86C skips both size writes for DISC;
++         * VSH 0x12C0E0 initialized them to zero before the call. */
++        size->sizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : CELL_GAME_SIZEKB_NOTCALC;
++        size->sysSizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : 4;
++    }
++    if (dirName) {
++        strncpy(dirName, s_game_type == CELL_GAME_GAMETYPE_DISC ? "PS3_GAME" : s_title_id, CELL_GAME_DIRNAME_SIZE - 1);
++        dirName[CELL_GAME_DIRNAME_SIZE - 1] = 0;
+     }
+ 
+     s_boot_checked = 1;
+@@ -422,11 +499,48 @@
      strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
      s_check_dir[sizeof(s_check_dir) - 1] = '\0';
      printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
@@ -5442,9 +5510,9 @@
      return CELL_OK;
  }
  
- s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
- {
 +#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath)
++{
 +    int pending = 1;
 +    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 +        return CELL_GAME_ERROR_FAILURE;
@@ -5458,17 +5526,30 @@
 +        snprintf(user, sizeof user, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
 +    }
 +    if (!result) {
-+        if (contentInfoPath) ppu_write_coherent((u32)(uintptr_t)contentInfoPath, info, (u32)strlen(info) + 1);
-+        if (usrdirPath) ppu_write_coherent((u32)(uintptr_t)usrdirPath, user, (u32)strlen(user) + 1);
++        if (contentInfoPath) memcpy(contentInfoPath, info, strlen(info) + 1);
++        if (usrdirPath) memcpy(usrdirPath, user, strlen(user) + 1);
 +    }
 +    s_check_created = 0;
 +    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++    return result;
++}
++#endif
++
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
+ {
++#ifdef PS3_NATIVE_STRICT
++    char info[128], user[128];
++    s32 result = cellGameContentPermitHost(info, user);
++    if (!result) {
++        if (contentInfoPath) ppu_write_coherent((u32)(uintptr_t)contentInfoPath, info, (u32)strlen(info) + 1);
++        if (usrdirPath) ppu_write_coherent((u32)(uintptr_t)usrdirPath, user, (u32)strlen(user) + 1);
++    }
 +    return result;
 +#endif
      printf("[cellGame] ContentPermit() -> %s\n",
             s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
  
-@@ -467,11 +558,64 @@
+@@ -467,11 +581,64 @@
          memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
      }
  
@@ -5533,7 +5614,7 @@
      /* dirName is a GUEST address -- translate BEFORE any use. The old code
       * printf'd the raw EA as a host char* and crashed (LBP: read fault at
       * 0x94AEA0 = the guest EA of its dir string). */
-@@ -654,6 +798,15 @@
+@@ -654,6 +821,15 @@
   * and expects to read it back on the next run. */
  s32 cellGameSetParamString(s32 id, const char* buf)
  {
@@ -5549,7 +5630,7 @@
      /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
       * dereference here faults. See [[guest-pointer-abi]]. */
      uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
-@@ -744,6 +897,25 @@
+@@ -744,6 +920,25 @@
  s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
                              char* tmp_usrdirPath)
  {
@@ -14323,7 +14404,20 @@
  }
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
-@@ -167,6 +167,7 @@
+@@ -151,8 +151,12 @@
+ s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved);
+ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+                        char* dirName);
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size, char* dirName);
+ 
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath);
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath);
++#endif
+ 
+ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size);
+ 
+@@ -167,6 +171,7 @@
  s32 cellGameGetParamInt(s32 id, s32* value);
  
  s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);

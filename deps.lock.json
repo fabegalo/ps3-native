@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "2764da34f9badc1fa9b022f7f78774c8731ac41396ade0973b35b392827f3e73",
+        "sha256": "0a07b45108ef78df723e7e4fa820ac3a6b69d09a5a41401eef3bbb584e4356ee",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -65,7 +65,7 @@
           },
           "libs/system/cellGame.c": {
             "before": "9335bec993e67bf8ec52c1686d044a6a7945bc935e45f069c39bbf7379f5b39d",
-            "after": "00b9743484e1df7c034e6f6634efe606948588ab88067eb4bea885940fe8dac2"
+            "after": "b2057c2d52c40a64d8e883836bb44899d4c3aabb4e522e698105e887af26cf53"
           },
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
@@ -205,7 +205,7 @@
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",
-            "after": "2d7d650db6fd2861007885a03a5ea28b256b184bae50b9606b1bd39f84622aa2"
+            "after": "021426fcec2ad2bb759cac97c38b88df250130927a419b40d3756666f382f857"
           },
           "runtime/syscalls/sys_rwlock.c": {
             "before": "5493438592832dd7b4d9d5fc06e1950bda6027231b4204497e04bad7b9ee50b0",

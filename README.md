@@ -514,7 +514,11 @@ mode changes and unaudited options stop. The game consumed this reply and
 continued RSX initialization. Function-address imports (flag `0x2000`) now use
 prepared local OPDs through the same namespace/version and lifecycle dispatcher;
 they remain separate from original exports. The real game passed the callback
-and reached the original `GAME/bootCheck` request, the current server gap. The original VSH secure startup
+and consumed original `GAME/bootCheck` and `GAME/close` replies through one HLE
+content transaction. Disc boot reports measured free space and the size fields
+left zero by original basic_plugins/VSH; the client preserves disc dirName output.
+The game opened stream.dat and started more workers. The current server gap is
+`NPMG/managerRegisterCallbackExt`. The original VSH secure startup
 remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
