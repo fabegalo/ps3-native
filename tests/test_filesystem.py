@@ -11,6 +11,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 
 class FilesystemTests(unittest.TestCase):
+    def test_lv2_mkdir_preserves_private_permissions_across_processes(self):
+        default=Path(__file__).resolve().parents[1]/'build/tests/generated'
+        fixture=Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR',default))
+        exe=fixture.parent/('ps3-native-contracts.exe' if os.name=='nt' else 'ps3-native-contracts')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);state=root/'estado ação';state.mkdir();(state/'own.txt').write_bytes(b'keep')
+            env={**os.environ,'PS3_HDD0_ROOT':str(state),'PS3_VFS_ROOT':str(root),'PS3_VFS_DISC':'present'}
+            for mode in ('fs_mkdir','fs_mkdir_stat'):
+                result=subprocess.run([str(exe),mode,str(root)],env=env,capture_output=True,timeout=15)
+                self.assertEqual(result.returncode,0,(mode,result.stdout,result.stderr))
+            self.assertTrue((state/'ação').is_dir())
+            self.assertEqual((state/'own.txt').read_bytes(),b'keep')
+            for mode,message in [('fs_mkdir_mode',b'permission mapping'),('fs_mkdir_rights',b'write rights'),
+                                 ('fs_mkdir_existing_write',b'verified creation/descriptor binding')]:
+                result=subprocess.run([str(exe),mode,str(root)],env=env,capture_output=True,timeout=15)
+                self.assertEqual(result.returncode,86,(mode,result.stderr));self.assertIn(message,result.stderr)
+            self.assertFalse((state/'unsupported').exists());self.assertFalse((state/'denied').exists())
+            try: (state/'escape').symlink_to(root,target_is_directory=True)
+            except OSError: return
+            result=subprocess.run([str(exe),'fs_mkdir_escape',str(root)],env=env,capture_output=True,timeout=15)
+            self.assertEqual(result.returncode,86,result.stderr)
+            self.assertFalse((root/'outside').exists())
+
     def test_lv2_directory_stream_preserves_unicode_and_handles(self):
         default=Path(__file__).resolve().parents[1]/'build/tests/generated'
         fixture=Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR',default))

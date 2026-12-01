@@ -367,9 +367,39 @@ sector count at `+0x28`, sector size at `+0x30` and flags at `+0x38`; this VSH c
 reads flag `+0x3A`. Directory-backed volumes do not provide verified raw-device
 geometry or flags. The root check and absent-controller EINVAL mapping are tested;
 known devices without metadata still stop with their output untouched.
+The separately authorized `--experimental-pause-threads` diagnostic requires
+`--experimental-sm-boot`, a bound original VSH and a duration of at most 20 seconds.
+It uses `.local/state-thread-pause-diagnostic`. Unimplemented service-entry gates
+and the storage-info metadata boundary suspend the calling thread without executing
+the operation, writing output or returning a result. Other threads retain both PPE
+execution permits; ordinary wakeups cannot resume suspended threads. GPU reports,
+invalid-argument/ownership guards and missing AOT code remain strict stops. The
+supervisor terminates the diagnostic and records `paused_threads`; `reported_cia`
+can be stale because AOT does not update CIA at each instruction. This suspension
+changes timing and does not establish PS3 behavior.
+The original VSH now completes detach/exit, creates `/dev_flash2/etc` and its
+`backup` directory, and receives real lookup errors from write opens without
+creation. The shared mkdir adapter supports mode `0700` for audited root callers,
+preserves existing files and read-only mounts, and validates Unicode/containment.
+Windows creation uses a protected owner-only ACL; POSIX verifies the actual mode.
+Directory permissions survive a new host process. Other modes and successful
+write opens remain gated; no registry contents have been fabricated.
+The real run with all four options initializes D3D12 on the RTX 4070 and reaches
+the supervisor's duration limit with three threads suspended: storage info (609,
+LR `0x0050F124`), storage configuration (610, LR `0x00512BCC`) and the main thread's
+stat of `/dev_flash2/etc/backup` (808, LR `0x00627F40`). The 4.93 FAT stat path
+`0x1D2248 -> 0x1DE074 -> 0x16EB84 -> 0x16E554` obtains `st_blksize` through the
+volume device's size query (`0x16E928..0x16E964`), rather than a verified constant.
+Directory backing does not supply this original metadata. FAT permissions and
+directory-size semantics also need validation; host mode `0700` does not certify
+the original FAT stat result. [RPCS3's flash2/3 parameters](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_fs.cpp)
+are marked for confirmation and are not used as substitutes. No XMB frame or game
+menu is verified.
 `make -f tests/product_mode_probe.mk` and `make -f tests/storage_info_probe.mk`
 build read-only hardware probes with an existing PSL1GHT toolchain. The storage
-probe accepts an optional hexadecimal device ID and captures all 64 raw bytes.
+probe accepts an optional hexadecimal device ID and captures all 64 raw bytes;
+`storage_info_probe.elf --stat /dev_flash2/etc/backup` captures all 52 stat bytes
+with canaries, including `st_blksize` at `+0x2C`, without modifying the volume.
 Record firmware/hash, model, caller authority and boot conditions with each JSON;
 permission denial does not establish a value. Neither probe has been built with
 PSL1GHT or run on a PS3; local PowerPC frontend syntax checks pass.

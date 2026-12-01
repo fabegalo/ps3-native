@@ -35,6 +35,12 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(main(['run','--fixture','ppu','--experimental-product-mode']),2)
             self.assertIn('bound original VSH',error.getvalue())
 
+    def test_thread_pause_diagnostic_rejects_fixture(self):
+        from ps3native.cli import main
+        with patch('sys.stderr',new_callable=io.StringIO) as error:
+            self.assertEqual(main(['run','--fixture','ppu','--experimental-pause-threads']),2)
+            self.assertIn('bound original VSH',error.getvalue())
+
     def test_original_self_control_ranges_and_pairing(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, elf = Path(tmp) / 'own.self', Path(tmp) / 'own.elf'
@@ -75,7 +81,7 @@ class SessionTests(unittest.TestCase):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0
                 launch.return_value.wait.return_value = 0
-                with patch.dict('os.environ', {'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
+                with patch.dict('os.environ', {'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
                     for button in (None, 'cross', 'circle'):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
@@ -92,6 +98,7 @@ class SessionTests(unittest.TestCase):
                         self.assertNotIn('PS3_SM_BOOT_DIAGNOSTIC', env)
                         self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', env)
                         self.assertNotIn('PS3_PRODUCT_MODE_DIAGNOSTIC',env)
+                        self.assertNotIn('PS3_THREAD_PAUSE_DIAGNOSTIC',env)
                 with self.assertRaisesRegex(ValueError, 'restricted'):
                     run(root, original, build, experimental_sm_boot=True)
                 with self.assertRaisesRegex(ValueError,'USB forwarding'):
@@ -130,6 +137,23 @@ class SessionTests(unittest.TestCase):
                 self.assertTrue(result['experimental_product_mode'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_PRODUCT_MODE_DIAGNOSTIC'],'reference-ff')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-product-mode-diagnostic')
+                for options in ({}, {'experimental_sm_boot':True,'seconds':21},
+                                {'experimental_sm_boot':True,'seconds':0}):
+                    with self.assertRaisesRegex(ValueError,'Experimental thread pause'):
+                        run(root,original,build,experimental_pause_threads=True,**options)
+                for invalid in (1,'unimplemented-calls',None):
+                    with self.assertRaisesRegex(ValueError,'Experimental thread pause'):
+                        run(root,original,build,experimental_sm_boot=True,experimental_pause_threads=invalid)
+                def paused_process(*args,**kwargs):
+                    kwargs['stderr'].write(b'[native-paused] tid=25 operation=storage-info value=100000000000001 cia=006E72F0 lr=0050F124 args=1,2,3,4,5,6\n')
+                    return launch.return_value
+                launch.side_effect=paused_process
+                result=run(root,original,build,experimental_sm_boot=True,experimental_product_mode=True,experimental_pause_threads=True)
+                launch.side_effect=None
+                self.assertTrue(result['experimental_pause_threads'])
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_THREAD_PAUSE_DIAGNOSTIC'],'unimplemented-calls')
+                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-thread-pause-diagnostic')
+                self.assertEqual(result['paused_threads'],[dict(thread=25,operation='storage-info',value='100000000000001',reported_cia='006E72F0',lr='0050F124',arguments=['1','2','3','4','5','6'])])
                 for invalid in (1, 'reference', None):
                     with self.assertRaisesRegex(ValueError, 'explicit boolean'):
                         run(root, original, build, experimental_sm_boot=invalid)
@@ -137,6 +161,9 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(result['experimental_sm_boot'])
                 self.assertFalse(result['experimental_memory_boot'])
                 self.assertFalse(result['experimental_product_mode'])
+                self.assertFalse(result['experimental_pause_threads'])
+                self.assertEqual(result['paused_threads'],[])
+                self.assertNotIn('PS3_THREAD_PAUSE_DIAGNOSTIC',launch.call_args.kwargs['env'])
                 self.assertNotIn('PS3_PRODUCT_MODE_DIAGNOSTIC',launch.call_args.kwargs['env'])
                 self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', launch.call_args.kwargs['env'])
                 self.assertNotIn('PS3_SM_BOOT_DIAGNOSTIC', launch.call_args.kwargs['env'])

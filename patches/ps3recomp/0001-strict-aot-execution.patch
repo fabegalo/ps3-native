@@ -3073,16 +3073,50 @@
          pthread_cond_wait(&t->finish_cond, &t->finish_mutex);
      }
      pthread_mutex_unlock(&t->finish_mutex);
-@@ -811,6 +955,8 @@
+@@ -802,7 +946,7 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_ppu_thread_detach(ppu_context* ctx)
+ {
+-    uint64_t tid = LV2_ARG_U64(ctx, 0);
++    uint64_t tid = LV2_ARG_U32(ctx, 0); /* 4.93 0x1F844 truncates the object ID. */
+ 
+     table_lock();
+     ppu_thread_info* t = find_thread(tid);
+@@ -810,6 +954,18 @@
+         table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
      }
- 
-+    if (t->state == PPU_THREAD_STATE_CREATED) { t->joinable=0; table_unlock(); return CELL_OK; }
 +
++    /* 0x1F88C / 0x237A4: only joinable threads without a joiner may detach. */
++    if (!t->joinable || t->state == PPU_THREAD_STATE_DETACHED) {
++        table_unlock();
++        return (int64_t)(int32_t)CELL_EINVAL;
++    }
++    if (t->joining) {
++        table_unlock();
++        return (int64_t)(int32_t)CELL_EBUSY;
++    }
++
++    if (t->state == PPU_THREAD_STATE_CREATED) { t->joinable=0; table_unlock(); return CELL_OK; }
+ 
      if (t->state == PPU_THREAD_STATE_FINISHED) {
          /* Already finished, free it */
- #ifdef _WIN32
-@@ -872,6 +1018,9 @@
+@@ -820,7 +976,13 @@
+         HANDLE h = t->host_thread;
+         t->joining = 1;                 /* nobody joins it meanwhile */
+         table_unlock();
+-        if (h) WaitForSingleObject(h, 5000);
++        if (h && WaitForSingleObject(h, 5000) != WAIT_OBJECT_0) {
++#ifdef PS3_NATIVE_STRICT
++            fprintf(stderr,"[native-blocked] PPU detach cannot release a live host thread\n");fflush(stderr);ps3_native_stop();
++#endif
++            table_lock();t->joining=0;table_unlock();
++            return (int64_t)(int32_t)CELL_EBUSY;
++        }
+         table_lock();
+         if (t->state != PPU_THREAD_STATE_FINISHED || t->host_thread != h) {
+             table_unlock();             /* freed or reused in the meantime */
+@@ -872,6 +1034,9 @@
  
  int64_t sys_ppu_thread_yield(ppu_context* ctx)
  {
@@ -3092,7 +3126,7 @@
      /* PS1_SPINWAIT=1: who is yielding, and what is it waiting for?
       *
       * The chain, established from lr + ctr on a caught stall: the interpreter
-@@ -1277,54 +1426,40 @@
+@@ -1277,54 +1442,40 @@
   * r3 = thread_id
   * r4 = pointer to receive priority (s32*)
   * -----------------------------------------------------------------------*/
@@ -3179,7 +3213,7 @@
      return CELL_OK;
  }
  
-@@ -1338,6 +1473,15 @@
+@@ -1338,6 +1489,15 @@
  {
      uint64_t tid      = LV2_ARG_U64(ctx, 0);
      int32_t  priority = LV2_ARG_S32(ctx, 1);
@@ -3195,7 +3229,7 @@
  
      table_lock();
      ppu_thread_info* t = find_thread(tid);
-@@ -1346,7 +1490,20 @@
+@@ -1346,7 +1506,20 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      }
  
@@ -3216,7 +3250,7 @@
      table_unlock();
      return CELL_OK;
  }
-@@ -1421,6 +1578,19 @@
+@@ -1421,6 +1594,19 @@
   * these before it; a size of 0 keeps the default below. */
  uint32_t g_ppu_main_stack_addr = 0;
  uint32_t g_ppu_main_stack_size = 0;
@@ -3236,7 +3270,7 @@
  
  /* What the main thread is told. The default names the first allocation in the
   * thread stack region (VM_STACK_BASE), which is where a host that gives main an
-@@ -1439,6 +1609,7 @@
+@@ -1439,6 +1625,7 @@
  int64_t sys_ppu_thread_get_stack_information(ppu_context* ctx)
  {
      uint32_t out_addr = LV2_ARG_PTR(ctx, 0);
@@ -3244,7 +3278,7 @@
      uint64_t tid = ctx->thread_id;
      uint32_t sa, ss;
  
-@@ -1492,6 +1663,20 @@
+@@ -1492,6 +1679,20 @@
      return (int64_t)(int32_t)CELL_ENOSYS;
  }
  
@@ -3265,7 +3299,7 @@
  void sys_ppu_thread_init(lv2_syscall_table* tbl)
  {
      /* Initialize stack allocator */
-@@ -1507,6 +1692,10 @@
+@@ -1507,6 +1708,10 @@
      }
  #endif
  
@@ -3330,7 +3364,7 @@
  }
  #else
  #  define FS_SEEK64(f, o, w) fseeko((f), (off_t)(o), (w))
-@@ -84,6 +95,16 @@
+@@ -84,6 +95,20 @@
  #endif
  
  extern "C" uint8_t* vm_base;
@@ -3341,13 +3375,17 @@
 +extern "C" int32_t ps3_native_install_open(const char*, uint32_t, FILE**);
 +extern "C" void ps3_native_install_charge(uint64_t);
 +extern "C" int32_t ps3_native_fs_existing_mount(const char*,const char*,const char*,const char*);
++extern "C" int32_t ps3_native_storage_mkdir(const char*,uint32_t);
++extern "C" int ps3_native_storage_directory_mode(const char*,uint32_t*);
++extern "C" int32_t ps3_native_storage_open(const char*,uint32_t,uint32_t,FILE**);
++extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 +extern "C" int ps3_native_storage_translate(const char*,char*,size_t,const char*);
 +extern "C" int ppu_process_control_at_least(uint64_t);
 +#endif
  extern "C" void ppu_guest_caller(char* out, size_t n);
  extern "C" uint32_t ppu_vm_size;
  extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
-@@ -106,6 +127,7 @@
+@@ -106,6 +131,7 @@
  #define CELL_FS_EBADF        (-2147418070)   /* 0x8001002A: not an open fd */
  #define CELL_FS_EMFILE       (-2147418068)   /* 0x8001002C: fd table full */
  #define CELL_FS_EINVAL       (-2147418110)   /* 0x80010002 */
@@ -3355,7 +3393,7 @@
  #define CELL_FS_ENOSYS       (-2147418109)   /* 0x80010003 */
  #define CELL_FS_S_IFDIR      0x4000u
  #define CELL_FS_S_IFREG      0x8000u
-@@ -150,6 +172,23 @@
+@@ -150,6 +176,23 @@
   * prefixes are stripped; the rest is appended to the root. */
  static void host_path(char* out, size_t cap, const char* guest)
  {
@@ -3379,7 +3417,7 @@
      if (guest && (strcmp(guest, "/dev/null") == 0 || strcmp(guest, "dev/null") == 0)) {
  #ifdef _WIN32
          snprintf(out, cap, "NUL");
-@@ -159,6 +198,21 @@
+@@ -159,6 +202,21 @@
          return;
      }
  
@@ -3401,7 +3439,7 @@
      const char* rel = guest;
      /* /dev_hdd0 overlays the installed game-update dir (a disc title patched to
       * e.g. v1.30 runs the update's EBOOT and reads its patchN.farc from
-@@ -249,12 +303,38 @@
+@@ -249,12 +307,38 @@
   * validated and FIOS rebuilt it for good -- ICO stayed on a black screen.
   * fs_set_dir() repositions in place (SEEK_CUR 0) when the direction changes. */
  static uint8_t g_fd_dir[FS_MAX];
@@ -3443,7 +3481,7 @@
  
  /* Guest threads open, read and close concurrently (FIOS media threads, audio
   * streamers). Allocation and release take this lock, so two opens can no longer
-@@ -277,22 +357,30 @@
+@@ -277,22 +361,30 @@
  extern "C" __attribute__((weak)) int sys_fs_fd_active(int fd) { (void)fd; return 0; }
  #endif
  static bool sys_fs_owns_fd(int fd) { return sys_fs_fd_active(fd) != 0; }
@@ -3476,7 +3514,7 @@
              __atomic_store_n(&g_dirs[i], d, __ATOMIC_RELEASE);
              return i;
          }
-@@ -314,13 +402,46 @@
+@@ -314,13 +406,46 @@
      return fd_file(fd);
  }
  
@@ -3523,7 +3561,7 @@
      host_path(hpath, sizeof hpath, gpath);
  
      /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
-@@ -348,13 +469,17 @@
+@@ -348,13 +473,17 @@
       * instead read as "no disc" and it drew nothing but a clear colour.
       * S_IFMT/S_IFDIR rather than S_ISDIR: MSVC's CRT does not define the macro. */
      {
@@ -3543,7 +3581,7 @@
      if (hfd < 0) {
          fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
-@@ -369,15 +494,13 @@
+@@ -369,15 +498,13 @@
          close(hfd);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
      }
@@ -3560,7 +3598,7 @@
      { char who[64] = "?";
        if (ps3_env_once("FS_CALLER")) { ppu_guest_caller(who, sizeof who);
            fprintf(stderr, "[fs] open '%s' -> fd %d  (opened by %s)\n", gpath, fd, who);
-@@ -397,6 +520,23 @@
+@@ -397,6 +524,27 @@
      }
      ctx->gpr[3] = CELL_OK;
  }
@@ -3571,8 +3609,12 @@
 +extern "C" int64_t ps3_native_fs_open_syscall(ppu_context* ctx) {
 +    const uint64_t mode = ctx->gpr[6], arg = ctx->gpr[7];
 +    if (ctx->gpr[4] || mode) {
-+        fprintf(stderr, "[native-blocked] LV2 filesystem mutation requires audit\n");
-+        fflush(stderr); ps3_native_stop();
++        ps3_native_fs_path_gate(ctx);
++        if(ctx->gpr[8]) { fprintf(stderr,"[native-blocked] write open options require audit\n");fflush(stderr);ps3_native_stop(); }
++        if(!ctx->gpr[5] || ctx->gpr[5]>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)ctx->gpr[5],4)) return (int32_t)CELL_FS_EFAULT;
++        char path[1024];guest_strcpy(path,(uint32_t)ctx->gpr[3],sizeof path);
++        FILE* stream=nullptr;
++        return ps3_native_storage_open(path,(uint32_t)ctx->gpr[4],(uint32_t)mode,&stream);
 +    }
 +    ctx->gpr[6] = arg; ctx->gpr[7] = ctx->gpr[8];
 +    ps3_native_fs_path_gate(ctx);
@@ -3584,7 +3626,7 @@
  
  /* cellFsSdataOpen(path, flags, fd*, arg*, size): opens a PS3 SDATA/EDAT
   * encrypted-data file and returns an fd whose reads yield the DECRYPTED
-@@ -498,10 +638,11 @@
+@@ -498,10 +646,11 @@
              if (g_fd_usm[fd] && ps3_env_once("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\n", fd);
              __atomic_store_n(&g_files[fd], (FILE*)nullptr, __ATOMIC_RELEASE);
              g_fd_usm[fd] = 0; g_fd_dir[fd] = 0;
@@ -3598,7 +3640,7 @@
  }
  
  /* Pre-fault a guest range so the kernel can write into it.
-@@ -528,6 +669,40 @@
+@@ -528,6 +677,40 @@
  
  static void cellFsRead(ppu_context* ctx)
  {
@@ -3639,7 +3681,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -602,6 +777,32 @@
+@@ -602,6 +785,32 @@
  
  static void cellFsWrite(ppu_context* ctx)
  {
@@ -3672,7 +3714,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -688,6 +889,12 @@
+@@ -688,6 +897,12 @@
  
  static void cellFsLseek(ppu_context* ctx)
  {
@@ -3685,7 +3727,7 @@
      int fd        = (int)(uint32_t)ctx->gpr[3];
      int64_t off   = (int64_t)ctx->gpr[4];
      uint32_t wh   = (uint32_t)ctx->gpr[5];
-@@ -722,8 +929,29 @@
+@@ -722,8 +937,29 @@
   * field right after the stat (the fd at obj+0x10c), which later fails lseek.
   * Layout: mode@0 uid@4 gid@8 atime@0x0C mtime@0x14 ctime@0x1C size@0x24 blksize@0x2C. */
  static void write_stat(uint32_t sb, uint32_t mode, uint64_t size,
@@ -3717,7 +3759,7 @@
      vm_write32(sb + 0x00, mode);
      vm_write32(sb + 0x04, 0);            /* uid */
      vm_write32(sb + 0x08, 0);            /* gid */
-@@ -736,8 +964,16 @@
+@@ -736,8 +972,16 @@
  
  static void cellFsStat(ppu_context* ctx)
  {
@@ -3734,9 +3776,26 @@
      uint32_t sb = (uint32_t)ctx->gpr[4];
      host_path(hpath, sizeof hpath, gpath);
      fs_stat64_t st;
-@@ -752,13 +988,32 @@
+@@ -748,17 +992,49 @@
+     if (ps3_env_once("PS3_FSLOG")) fprintf(stderr, "[fs] stat '%s' -> OK (size=%lld)\n", gpath, (long long)st.st_size);
+     uint32_t mode = (st.st_mode & S_IFDIR) ? (CELL_FS_S_IFDIR | 0x1FF)
+                                            : (CELL_FS_S_IFREG | 0x1B6);
++#ifdef PS3_NATIVE_STRICT
++    if(st.st_mode&S_IFDIR) {
++        uint32_t permissions=0;
++        if(ps3_native_storage_directory_mode(gpath,&permissions)) mode=CELL_FS_S_IFDIR|permissions;
++    }
++#endif
+     /* The file's own times; they used to be written as 0 (1970), and a title
       * that lists a directory and shows or compares file dates saw all of them
       * equal. */
++#ifdef PS3_NATIVE_STRICT
++    if((!strncmp(gpath,"/dev_flash2",11) || !strncmp(gpath,"/dev_flash3",11)) &&
++       (!gpath[11] || gpath[11]=='/')) {
++        fprintf(stderr,"[fs] FAT stat '%s' requires verified volume metadata\n",gpath);fflush(stderr);
++        ps3_native_diagnostic_pause(ctx,"filesystem-stat",808);
++    }
++#endif
      if (sb) write_stat(sb, mode, (uint64_t)st.st_size,
 -                       (int64_t)st.st_atime, (int64_t)st.st_mtime, (int64_t)st.st_ctime);
 +                       (int64_t)st.st_atime, (int64_t)st.st_mtime, (int64_t)st.st_ctime, gpath);
@@ -3768,7 +3827,7 @@
      int fd      = (int)(uint32_t)ctx->gpr[3];
      uint32_t sb = (uint32_t)ctx->gpr[4];
      FILE* f = fd_file(fd);
-@@ -799,29 +1054,83 @@
+@@ -799,29 +1075,83 @@
  
  static void cellFsOpendir(ppu_context* ctx)
  {
@@ -3855,7 +3914,7 @@
      if (!e) { if (nread_ptr) vm_write64(nread_ptr, 0); ctx->gpr[3] = CELL_OK; return; }
      char full[1300]; struct stat st;
      snprintf(full, sizeof full, "%s/%s", g_dir_path[fd], e->d_name);
-@@ -901,8 +1210,14 @@
+@@ -901,8 +1231,14 @@
      if (fd >= 0 && fd < FS_MAX) {
          std::lock_guard<std::mutex> hold(g_fd_lock);
          d = g_dirs[fd];
@@ -3870,7 +3929,7 @@
      if (d) closedir(d);
      ctx->gpr[3] = CELL_OK;
  }
-@@ -974,6 +1289,22 @@
+@@ -974,6 +1310,22 @@
  }
  static void cellFsFsync(ppu_context* ctx)
  {
@@ -3893,7 +3952,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1548,106 @@
+@@ -1217,6 +1569,118 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -3952,6 +4011,18 @@
 +
 +#ifdef PS3_NATIVE_STRICT
 +extern "C" int64_t ps3_native_fs_dispatch(uint32_t number, ppu_context* ctx) {
++    if(number==811) {
++        const uint64_t address=ctx->gpr[3];std::string path;
++        // 4.93 0x2A0F58 copies the path before dispatching mkdir and its mode.
++        for(uint32_t n=0;;++n) {
++            if(!address || address+n>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)(address+n),1)) return (int32_t)CELL_FS_EFAULT;
++            if(n>1056) return (int32_t)CELL_ENAMETOOLONG;
++            const char value=(char)vm_base[(uint32_t)(address+n)];
++            if(!value) break;
++            path+=value;
++        }
++        return ps3_native_storage_mkdir(path.c_str(),(uint32_t)ctx->gpr[4]);
++    }
 +    if (number == 801) return ps3_native_fs_open_syscall(ctx);
 +    if (number == 817) return fs_fcntl(ctx);
 +    if (number == 837) {
@@ -14028,6 +14099,17 @@
      int32_t dir_fd = LV2_ARG_S32(ctx, 0);
  
      if (dir_fd <= 0 || dir_fd > SYS_FS_DIR_MAX)
+@@ -1050,6 +1090,10 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_fs_mkdir(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int64_t ps3_native_fs_dispatch(uint32_t, ppu_context*);
++    return ps3_native_fs_dispatch(SYS_FS_MKDIR,ctx);
++#endif
+     uint32_t path_addr = LV2_ARG_PTR(ctx, 0);
+     /* uint32_t mode   = LV2_ARG_U32(ctx, 1); */
+ 
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
 @@ -32,6 +32,16 @@

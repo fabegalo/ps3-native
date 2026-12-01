@@ -9,6 +9,7 @@
 #include "native_scheduler.h"
 #include "native_rsxaudio.h"
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
+extern "C" void ps3_native_syscall_gate(ppu_context*);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
 #include "spu_interp.h"
@@ -212,6 +213,7 @@ static void synchronous_guest(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a
     uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     ppu_guest_call(opd, a0,a1,a2,a3,a4,a5,a6,a7);
 }
+static bool native_exit_syscall=false;
 static void native_guest_thread(ppu_context* ctx) {
     struct ExitScope { ~ExitScope() { ++thread_frame_destructors; } } scope;
     const uint32_t points[] = {0}; uint64_t stacks[] = {0};
@@ -219,7 +221,8 @@ static void native_guest_thread(ppu_context* ctx) {
     vm_write32((u32)ctx->gpr[3], 0xC0FFEE);
     vm_write64(ctx->gpr[1] - 32, 0xCAFEBABE);
     ctx->gpr[3] = 0x1122334455667788ull;
-    ps3_hle_call(ps3_compute_nid("sys_ppu_thread_exit"), ctx);
+    if(native_exit_syscall) { ctx->gpr[11]=41;lv2_syscall(ctx); }
+    else ps3_hle_call(ps3_compute_nid("sys_ppu_thread_exit"), ctx);
     continued_after_exit.store(true);
 }
 static void native_guest_callback(ppu_context* ctx) {
@@ -277,6 +280,47 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
+    if(argc>=2 && !strcmp(argv[1],"diagnostic_pause")) {
+        ppu_context suspended{};suspended.thread_id=2;suspended.gpr[11]=999;
+        suspended.gpr[3]=0x123456789ABCDEF0ull;suspended.lr=0x45678;suspended.cia=0x12340;
+        if(argc==3) {
+            if(!strcmp(argv[2],"conditional")) { suspended.gpr[11]=22;suspended.gpr[5]=1; }
+            ps3_native_syscall_gate(&suspended);return 10;
+        }
+        int32_t priorities[4]{1000,500,1,1};
+        ppu_scheduler_begin();
+        ppu_scheduler_register(1,&priorities[0]);ppu_scheduler_start(1);
+        ppu_scheduler_attach(1);ppu_scheduler_checkpoint(1);
+        ppu_scheduler_register(2,&priorities[1]);ppu_scheduler_start(2);
+        std::atomic<bool> returned{false};std::atomic<unsigned> admitted{0};
+        std::thread paused([&] {
+            ppu_scheduler_attach(2);ppu_scheduler_checkpoint(2);
+            ps3_native_syscall_gate(&suspended);returned=true;
+        });
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(ppu_scheduler_diagnostic_count()!=1) {
+            ppu_scheduler_checkpoint(1);std::this_thread::yield();
+            if(std::chrono::steady_clock::now()>deadline) std::abort();
+        }
+        ppu_scheduler_wake(2);
+        for(unsigned id:{3,4}) { ppu_scheduler_register(id,&priorities[id-1]);ppu_scheduler_start(id); }
+        ppu_scheduler_block_current();
+        auto work=[&](unsigned id) {
+            ppu_scheduler_attach(id);ppu_scheduler_checkpoint(id);++admitted;
+            while(admitted.load()!=2) {
+                if(std::chrono::steady_clock::now()>deadline) std::abort();
+                std::this_thread::yield();
+            }
+            ppu_scheduler_finish(id);
+        };
+        std::thread first(work,3),second(work,4);first.join();second.join();
+        if(returned || ppu_scheduler_diagnostic_count()!=1 || suspended.gpr[3]!=0x123456789ABCDEF0ull) std::abort();
+        ppu_scheduler_wake(1);ppu_scheduler_checkpoint(1);ppu_scheduler_finish(1);
+        puts("Diagnostic suspension: no result, wake ignored, both PPE permits available to other threads");
+        std::fflush(stdout);
+        // The supervisor terminates this diagnostic; the suspended worker must never return.
+        std::_Exit(0);
+    }
     if(argc==2 && !strncmp(argv[1],"product_mode_",13)) {
         lv2_init_syscalls();uint8_t control[32]{};
         if(!strcmp(argv[1],"product_mode_masked")) control[27]=8;
@@ -561,6 +605,42 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, recursion restore, ownership and busy destruction");return 0;
     }
 
+    if(argc==2 && !strcmp(argv[1],"thread_detach")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_install_thread_trampoline();
+        ppu_context c{};c.thread_id=ppu_thread_register_main();
+        vm_write32(0x31000,0x31100);vm_write32(0x31004,0x37030);
+        vm_write32(0x31100,0x12400);vm_write32(0x31104,0x76540000);
+        ppu_register_function(0x12400,staged_worker);
+        auto detach=[&](u64 id) { c.gpr[11]=45;c.gpr[3]=id;lv2_syscall(&c);return (u32)c.gpr[3]; };
+        if(detach(9999)!=(u32)CELL_ESRCH || detach(c.thread_id)!=(u32)CELL_EINVAL) return 2;
+        for(bool before_start:{true,false}) {
+            staged_calls=0;staged_release=false;
+            c.gpr[11]=52;c.gpr[3]=0x31080;c.gpr[4]=0x31000;c.gpr[5]=0;c.gpr[6]=0;
+            c.gpr[7]=1001;c.gpr[8]=0x10000;c.gpr[9]=1;c.gpr[10]=0;lv2_syscall(&c);
+            if(c.gpr[3]) return 3;
+            const auto id=vm_read64(0x31080);
+            if(before_start) {
+                g_ppu_threads[id-1].joining=1;
+                if(detach(id)!=(u32)CELL_EBUSY) return 4;
+                g_ppu_threads[id-1].joining=0;
+                if(detach(UINT64_C(0x100000000)|id) || detach(id)!=(u32)CELL_EINVAL) return 5;
+            }
+            c.gpr[11]=53;c.gpr[3]=id;lv2_syscall(&c);if(c.gpr[3]) return 6;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!staged_calls) { if(std::chrono::steady_clock::now()>deadline) std::abort();std::this_thread::yield(); }
+            if(!before_start && (detach(id) || detach(id)!=(u32)CELL_EINVAL)) return 7;
+            c.gpr[11]=44;c.gpr[3]=id;c.gpr[4]=0;lv2_syscall(&c);
+            if((u32)c.gpr[3]!=(u32)CELL_EINVAL) return 8;
+            staged_release=true;int32_t priority;
+            while(ppu_thread_priority(id,&priority)) {
+                if(std::chrono::steady_clock::now()>deadline) std::abort();std::this_thread::yield();
+            }
+            if(detach(id)!=(u32)CELL_ESRCH) return 9;
+        }
+        vm_shutdown();puts("PPU detach: created/running lifecycle, repeated detach, joiner busy, ID truncation and exit reaping");return 0;
+    }
     if (argc>=2 && !strcmp(argv[1],"thread_staged")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
@@ -2307,6 +2387,44 @@ int main(int argc, char** argv) {
         ctx.gpr[1] = 0xD00FFFF0;
         ppu_vfs_root = argv[2];
         ppu_fs_register();
+        if(!strncmp(argv[1],"fs_mkdir",8)) {
+            uint8_t control[32]{};control[0]=0x40;ppu_process_set_control(control,sizeof control);
+            auto make=[&](const char* path,u32 mode=0700) {
+                strcpy((char*)vm_base+0x30000,path);ctx.gpr[11]=811;ctx.gpr[3]=0x30000;ctx.gpr[4]=mode;
+                lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+            };
+            if(!strcmp(argv[1],"fs_mkdir_mode")) { make("/dev_hdd0/unsupported",0755);return 20; }
+            if(!strcmp(argv[1],"fs_mkdir_rights")) {
+                control[0]=0;ppu_process_set_control(control,sizeof control);make("/dev_hdd0/denied");return 21;
+            }
+            if(!strcmp(argv[1],"fs_mkdir_escape")) { make("/dev_hdd0/escape/outside");return 22; }
+            auto write_open=[&](const char* path) {
+                strcpy((char*)vm_base+0x30000,path);ctx.gpr[11]=801;ctx.gpr[3]=0x30000;
+                ctx.gpr[4]=2;ctx.gpr[5]=0x31000;ctx.gpr[6]=ctx.gpr[7]=ctx.gpr[8]=0;
+                lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+            };
+            if(!strcmp(argv[1],"fs_mkdir_existing_write")) { write_open("/dev_hdd0/own.txt");return 23; }
+            if(strcmp(argv[1],"fs_mkdir_stat")) {
+                ctx.gpr[11]=811;ctx.gpr[3]=UINT64_C(0x100030000);ctx.gpr[4]=0700;lv2_syscall(&ctx);
+                if((u32)ctx.gpr[3]!=(u32)CELL_EFAULT) return 1;
+                if(make("relative")!=(u32)CELL_ENOENT || make("/dev_bdvd/new")!=(u32)CELL_EROFS ||
+                   make("/dev_hdd0/absent/child")!=(u32)CELL_ENOENT ||
+                   make("/dev_hdd0/own.txt/child")!=(u32)CELL_ENOTDIR ||
+                   make("/dev_hdd0/own.txt")!=(u32)CELL_EEXIST) return 2;
+                if(make("/dev_hdd0/ação") || make("/dev_hdd0/ação")!=(u32)CELL_EEXIST) return 3;
+                vm_write32(0x31000,0xA5A5A5A5);
+                if(write_open("/dev_hdd0/absent")!=(u32)CELL_ENOENT ||
+                   write_open("/dev_hdd0/own.txt/child")!=(u32)CELL_ENOTDIR ||
+                   write_open("/dev_bdvd/own.txt")!=(u32)CELL_EROFS ||
+                   write_open("/dev_hdd0/ação")!=(u32)CELL_EISDIR || vm_read32(0x31000)!=0xA5A5A5A5) return 6;
+            }
+            strcpy((char*)vm_base+0x30000,"/dev_hdd0/ação");
+            ctx.gpr[11]=808;ctx.gpr[3]=0x30000;ctx.gpr[4]=0x32000;lv2_syscall(&ctx);
+            if(ctx.gpr[3] || vm_read32(0x32000)!=(0x4000|0700)) return 4;
+            uint32_t mode=0;
+            if(!ps3_native_storage_directory_mode("/dev_hdd0/ação",&mode) || mode!=0700) return 5;
+            vm_shutdown();puts("Real mkdir: Unicode, private permissions, persistent stat, existing/missing/file-parent/readonly errors");return 0;
+        }
         if (!strncmp(argv[1],"fs_dir",6)) {
             const char* volume=!strcmp(argv[1],"fs_dir_flash3") ? "/dev_flash3" : "/dev_flash2";
             auto raw=[&](u32 sc,u64 a,u64 b=0,u64 d=0) {
@@ -2605,6 +2723,9 @@ int main(int argc, char** argv) {
             if (vm_init()) return 1;
             ppu_sysprx_register();
             ctx.gpr[1] = 0xD00FFFF0; call(ctx, "sys_ppu_thread_exit", 0);
+        }
+        if (!strcmp(argv[1], "thread_exit_syscall_unowned")) {
+            lv2_init_syscalls();ctx.gpr[11]=41;lv2_syscall(&ctx);
         }
         if (!strcmp(argv[1], "audited_not_registered")) {
             if (vm_init()) return 1;
@@ -3249,6 +3370,15 @@ int main(int argc, char** argv) {
     if (ctx.gpr[3]) return 275;
     call(ctx, "sys_ppu_thread_unregister_atexit", 0xD0101120);
     if ((u32)ctx.gpr[3] != (u32)CELL_ESRCH) return 276;
+    native_exit_syscall=true;
+    ctx.gpr[4]=0x39100;ctx.gpr[5]=0x39200;ctx.gpr[6]=1001;
+    ctx.gpr[7]=0x10000;ctx.gpr[8]=1;ctx.gpr[9]=0x39300;
+    call(ctx,"sys_ppu_thread_create",0x39000);
+    if(ctx.gpr[3]) return 277;
+    ctx.gpr[11]=44;ctx.gpr[3]=vm_read64(0x39000);ctx.gpr[4]=0x39010;lv2_syscall(&ctx);
+    if(ctx.gpr[3] || vm_read64(0x39010)!=0x1122334455667788ull || continued_after_exit ||
+       thread_frame_destructors!=2 || thread_atexit_calls!=1) return 278;
+    native_exit_syscall=false;
     for (unsigned i = 0; i < 8; ++i) {
         vm_write32(0xD0101140 + i * 8, 0x12420);
         vm_write32(0xD0101144 + i * 8, 0xABCD0000);

@@ -4,6 +4,21 @@ import os
 from pathlib import Path
 import tempfile
 
+pause_env={**os.environ,'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls',
+           'PS3_SM_BOOT_DIAGNOSTIC':'reference','PS3_BOOT_PATH':'/dev_flash/vsh/module/vsh.self'}
+result=subprocess.run([sys.argv[1],'thread_exit_syscall_unowned'],capture_output=True,timeout=5)
+if result.returncode!=86 or b'thread exit has no owned host-thread continuation' not in result.stderr:
+    raise AssertionError(('unowned LV2 thread exit',result.returncode,result.stderr[-1000:]))
+for mode,overrides,message in [
+        ('entry',{'PS3_THREAD_PAUSE_DIAGNOSTIC':'invalid'},b'requires explicit profile'),
+        ('entry',{'PS3_BOOT_PATH':'/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN'},b'requires explicit profile'),
+        ('entry',{'PS3_SM_BOOT_DIAGNOSTIC':''},b'requires explicit profile'),
+        ('entry',{},b'requires the active root scheduler'),
+        ('conditional',{},b'LV2 requires audit syscall=22')]:
+    result=subprocess.run([sys.argv[1],'diagnostic_pause',mode],env={**pause_env,**overrides},capture_output=True,timeout=5)
+    if result.returncode!=86 or message not in result.stderr or b'[native-paused]' in result.stderr:
+        raise AssertionError(('diagnostic pause boundary',mode,result.returncode,result.stderr[-1000:]))
+
 result=subprocess.run([sys.argv[1],'product_mode_unbound'],capture_output=True,timeout=5)
 if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
     raise AssertionError(('unbound product mode',result.returncode,result.stderr[-1000:]))

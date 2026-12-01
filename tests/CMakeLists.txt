@@ -110,6 +110,11 @@ add_test(NAME runtime.fail_closed COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRE
     $<TARGET_FILE:ps3-native-contracts> $<TARGET_FILE:ps3-native-spu> $<TARGET_FILE:ps3-native-lle> "${gen}/ppu.elf" $<TARGET_FILE:ps3-native-audio>)
 add_test(NAME runtime.boot_services COMMAND ps3-native-contracts)
 add_test(NAME runtime.scheduler COMMAND ps3-native-contracts scheduler)
+add_test(NAME runtime.thread.detach COMMAND ps3-native-contracts thread_detach)
+set_tests_properties(runtime.thread.detach PROPERTIES TIMEOUT 10)
+add_test(NAME runtime.scheduler.diagnostic_pause COMMAND ps3-native-contracts diagnostic_pause)
+set_tests_properties(runtime.scheduler.diagnostic_pause PROPERTIES TIMEOUT 5 ENVIRONMENT
+    "PS3_THREAD_PAUSE_DIAGNOSTIC=unimplemented-calls;PS3_SM_BOOT_DIAGNOSTIC=reference;PS3_BOOT_PATH=/dev_flash/vsh/module/vsh.self")
 add_test(NAME runtime.scheduler.inheritance COMMAND ps3-native-contracts scheduler_pi)
 add_test(NAME runtime.scheduler.privileged COMMAND ps3-native-contracts scheduler_privileged)
 set_tests_properties(runtime.scheduler runtime.scheduler.inheritance PROPERTIES TIMEOUT 15)

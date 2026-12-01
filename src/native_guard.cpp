@@ -15,6 +15,7 @@ extern "C" int ps3_native_context_ready(uint32_t);
 extern "C" int ps3_hle_has(uint32_t);
 extern "C" const char* ps3_hle_symbol_name(uint32_t);
 extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int sys_memory_range_backed(uint32_t, uint32_t);
 extern "C" int ps3_sysprx_heap_range_backed(uint32_t, uint32_t);
 extern "C" int ppu_thread_stack_range_backed(uint32_t, uint32_t);
@@ -390,6 +391,8 @@ extern "C" void ps3_native_hle_gate(uint32_t nid, ppu_context* ctx) {
             return;
         }
     }
+    if(nid!=ps3_compute_nid("_sys_strlen") && nid!=ps3_compute_nid("sys_spu_image_import") &&
+       nid!=ps3_compute_nid("cellGcmGetTimeStamp")) ps3_native_diagnostic_pause(ctx,"hle",nid);
     std::fprintf(stderr, "[native-blocked] HLE requires audit nid=0x%08X cia=0x%08X lr=0x%08X r3=0x%llX\n",
                  nid, (uint32_t)ctx->cia, (uint32_t)ctx->lr, (unsigned long long)ctx->gpr[3]);
     std::fflush(stderr);
@@ -405,7 +408,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
     if (number == 22 && !ctx->gpr[5]) return;
-    if (number == 25 || number == 47 || number == 52 || number == 53) return;
+    if (number == 25 || number == 45 || number == 47 || number == 52 || number == 53) return;
     if (number == 30) return;
     if (number == 465 || (number >= 480 && number <= 484) || number == 486 || number == 497) return;
     if (number == 988) return;
@@ -436,7 +439,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 111 || number == 112 || number == 116) return;
     if ((number >= 120 && number <= 125) || number == 127 || number == 148) return;
     if (number == 403) return;
-    if (number == 801 || number == 802 || (number >= 804 && number <= 809) || number == 818) return;
+    if (number == 801 || number == 802 || (number >= 804 && number <= 809) || number == 811 || number == 818) return;
     if (number == 130 || number == 133) return;
     if (number == 138) return;
     if (number == 251) return;
@@ -469,10 +472,13 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             if (page == 0 || page == 0x200 || page == 0x400) return;
     }
     // Host clocks and allocator operations have state/result regressions.
-    if (number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 352) return;
+    if (number == 41 || number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 352) return;
     if (number == 170 && guest_backed((u32)ctx->gpr[6], 12))
         std::fprintf(stderr, "[native-blocked] SPU group type=0x%X name_bytes=%u\n",
                      vm_read32((u32)ctx->gpr[6] + 8), vm_read32((u32)ctx->gpr[6]));
+    bool conditional=false;
+    for(const auto n:{22,90,107,128,134,170,172,178,186,330,332}) conditional|=number==(uint64_t)n;
+    if(!conditional) ps3_native_diagnostic_pause(ctx,"syscall",number);
     std::fprintf(stderr, "[native-blocked] LV2 requires audit syscall=%llu lr=0x%08X args=%llX,%llX,%llX,%llX\n",
                  (unsigned long long)number, (uint32_t)ctx->lr, (unsigned long long)ctx->gpr[3],
                  (unsigned long long)ctx->gpr[4], (unsigned long long)ctx->gpr[5], (unsigned long long)ctx->gpr[6]);

@@ -13,6 +13,7 @@
 #include "ps3emu/error_codes.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <aclapi.h>
 #include <io.h>
 #include <fcntl.h>
 #else
@@ -25,6 +26,7 @@
 #endif
 
 extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int ppu_process_control_at_least(uint64_t);
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -171,15 +173,168 @@ extern "C" int32_t ps3_native_storage_info(uint64_t device,uint64_t output) {
     if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
     storage::refresh(nullptr);
     const uint64_t parent=device&UINT64_C(0xFFFFFF00FFFFFFFF);
-    std::lock_guard lock(storage::catalog_mutex);
     bool found=false;
-    for(const auto& mount:storage::mounts) if(mount.device && mount.device==parent) found=true;
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        for(const auto& mount:storage::mounts) if(mount.device && mount.device==parent) found=true;
+    }
     // 0x279B00 returns -5 for an absent controller; 0x27CFE8 maps it to EINVAL.
     if(!found) return int32_t(CELL_EINVAL);
+    ps3_native_diagnostic_pause(nullptr,"storage-info",device);
     std::fprintf(stderr,"[native-blocked] storage info device=0x%016llX output=0x%llX: directory backing has no verified 64-byte block-device metadata; output remains untouched\n",
         (unsigned long long)device,(unsigned long long)output);
     std::fflush(stderr);ps3_native_stop();
 }
+namespace storage {
+#ifdef _WIN32
+bool private_directory(const fs::path& path) {
+    PSECURITY_DESCRIPTOR descriptor=nullptr;PSID owner=nullptr;PACL acl=nullptr;
+    if(GetNamedSecurityInfoW(path.c_str(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
+            &owner,nullptr,&acl,nullptr,&descriptor)!=ERROR_SUCCESS) return false;
+    SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;void* entry=nullptr;
+    bool result=GetSecurityDescriptorControl(descriptor,&control,&revision) && (control&SE_DACL_PROTECTED) &&
+        owner && acl && acl->AceCount==1 && GetAce(acl,0,&entry);
+    if(result) {
+        const auto* ace=static_cast<const ACCESS_ALLOWED_ACE*>(entry);
+        result=ace->Header.AceType==ACCESS_ALLOWED_ACE_TYPE && !(ace->Header.AceFlags&INHERIT_ONLY_ACE) &&
+            (ace->Mask&FILE_ALL_ACCESS)==FILE_ALL_ACCESS && EqualSid(owner,(PSID)&ace->SidStart);
+    }
+    LocalFree(descriptor);return result;
+}
+#endif
+}
+extern "C" int ps3_native_storage_directory_mode(const char* guest,uint32_t* mode) try {
+    char translated[1100];
+    if(!mode || !ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return 0;
+    const auto path=std::filesystem::u8path(translated);
+#ifdef _WIN32
+    if(!storage::private_directory(path)) return 0;
+    *mode=0700;
+#else
+    struct stat info{};
+    if(stat(path.c_str(),&info) || !S_ISDIR(info.st_mode)) return 0;
+    *mode=info.st_mode&0777;
+#endif
+    return 1;
+} catch(const std::exception&) { storage::blocked("directory permission query failed"); }
+extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try {
+    if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
+    if(strpbrk(guest,"\\:") || strlen(guest)>=1024) storage::blocked("mkdir path syntax/length requires audit");
+    for(const auto& part:std::filesystem::u8path(guest)) if(part=="..") storage::blocked("mkdir parent traversal");
+    char translated[1100];
+    if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOTMOUNTED);
+    const auto path=std::filesystem::u8path(translated);
+    std::filesystem::path root;
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
+                (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
+            if(mount.readonly) return int32_t(CELL_EROFS);
+            root=mount.root;break;
+        }
+    }
+    if(root.empty()) storage::blocked("mkdir has no writable mount authority");
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
+    // The existing adapter ignored mode; only the verified owner-private contract is enabled.
+    if(mode!=0700) storage::blocked("mkdir mode requires a verified permission mapping");
+    auto current=root;const auto relative=path.lexically_relative(root);
+    if(relative.empty() || relative==".") return int32_t(CELL_EEXIST);
+    for(const auto& component:relative) {
+        if(component==".." || component=="." || component.empty()) storage::blocked("mkdir invalid path component");
+        current/=component;std::error_code error;
+        const auto status=std::filesystem::symlink_status(current,error);
+        if(error && error!=std::errc::no_such_file_or_directory) storage::blocked("mkdir path inspection failed");
+        if(std::filesystem::is_symlink(status)) storage::blocked("mkdir path contains a link");
+#ifdef _WIN32
+        const auto attributes=GetFileAttributesW(current.c_str());
+        if(attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_REPARSE_POINT)) storage::blocked("mkdir path contains a reparse point");
+#endif
+        if(current==path) {
+            if(std::filesystem::exists(status)) return int32_t(CELL_EEXIST);
+        } else if(!std::filesystem::exists(status)) return int32_t(CELL_ENOENT);
+        else if(!std::filesystem::is_directory(status)) return int32_t(CELL_ENOTDIR);
+    }
+#ifdef _WIN32
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) storage::blocked("mkdir cannot read host owner");
+    DWORD length=0;GetTokenInformation(token,TokenUser,nullptr,0,&length);
+    std::vector<uint8_t> user(length);
+    const bool read=length && GetTokenInformation(token,TokenUser,user.data(),length,&length);
+    CloseHandle(token);
+    if(!read) storage::blocked("mkdir cannot read host owner SID");
+    const auto sid=reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+    std::vector<uint8_t> bytes(sizeof(ACL)+sizeof(ACCESS_ALLOWED_ACE)-sizeof(DWORD)+GetLengthSid(sid));
+    const auto acl=reinterpret_cast<PACL>(bytes.data());SECURITY_DESCRIPTOR descriptor{};
+    if(!InitializeAcl(acl,(DWORD)bytes.size(),ACL_REVISION) ||
+       !AddAccessAllowedAceEx(acl,ACL_REVISION,CONTAINER_INHERIT_ACE|OBJECT_INHERIT_ACE,FILE_ALL_ACCESS,sid) ||
+       !InitializeSecurityDescriptor(&descriptor,SECURITY_DESCRIPTOR_REVISION) ||
+       !SetSecurityDescriptorOwner(&descriptor,sid,FALSE) || !SetSecurityDescriptorDacl(&descriptor,TRUE,acl,FALSE) ||
+       !SetSecurityDescriptorControl(&descriptor,SE_DACL_PROTECTED,SE_DACL_PROTECTED)) storage::blocked("mkdir cannot represent mode 0700");
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES),&descriptor,FALSE};
+    if(!CreateDirectoryW(path.c_str(),&attributes)) {
+        switch(GetLastError()) {
+        case ERROR_ALREADY_EXISTS:case ERROR_FILE_EXISTS:return int32_t(CELL_EEXIST);
+        case ERROR_PATH_NOT_FOUND:return int32_t(CELL_ENOENT);
+        case ERROR_ACCESS_DENIED:return int32_t(CELL_EACCES);
+        case ERROR_DISK_FULL:return int32_t(CELL_ENOSPC);
+        default:storage::blocked("host mkdir error requires audit");
+        }
+    }
+    if(!storage::private_directory(path)) storage::blocked("host filesystem did not preserve mkdir permissions");
+#else
+    if(mkdir(path.c_str(),0700)) {
+        switch(errno) {
+        case EEXIST:return int32_t(CELL_EEXIST);
+        case ENOENT:return int32_t(CELL_ENOENT);
+        case ENOTDIR:return int32_t(CELL_ENOTDIR);
+        case EACCES:return int32_t(CELL_EACCES);
+        case ENOSPC:return int32_t(CELL_ENOSPC);
+        case EROFS:return int32_t(CELL_EROFS);
+        default:storage::blocked("host mkdir error requires audit");
+        }
+    }
+    struct stat info{};
+    if(stat(path.c_str(),&info) || (info.st_mode&0777)!=0700) storage::blocked("host umask changed mkdir permissions");
+#endif
+    std::fprintf(stderr,"[storage] mkdir '%s' mode=0700\n",guest);return CELL_OK;
+} catch(const std::exception&) { storage::blocked("host error while creating directory"); }
+extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint32_t mode,FILE** result) try {
+    *result=nullptr;
+    if((flags!=1 && flags!=2) || mode) {
+        std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest?guest:"",flags,mode);
+        ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
+        storage::blocked("write open needs verified creation/descriptor binding");
+    }
+    if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
+    if(strpbrk(guest,"\\:") || strlen(guest)>=1024) storage::blocked("write open path syntax/length requires audit");
+    for(const auto& part:std::filesystem::u8path(guest)) if(part=="..") storage::blocked("write open parent traversal");
+    char translated[1100];
+    if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOTMOUNTED);
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
+                (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
+            if(mount.readonly) return int32_t(CELL_EROFS);
+            break;
+        }
+    }
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("write open caller rights require audit");
+    if((flags==1 || flags==2) && !mode) {
+        for(auto parent=std::filesystem::u8path(translated).parent_path();!parent.empty();) {
+            std::error_code error;const auto status=std::filesystem::status(parent,error);
+            if(!error && std::filesystem::exists(status) && !std::filesystem::is_directory(status)) return int32_t(CELL_ENOTDIR);
+            const auto next=parent.parent_path();if(next==parent) break;parent=next;
+        }
+        std::error_code error;const auto status=std::filesystem::status(std::filesystem::u8path(translated),error);
+        if(error==std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) return int32_t(CELL_ENOENT);
+        if(error==std::errc::not_a_directory) return int32_t(CELL_ENOTDIR);
+        if(error==std::errc::permission_denied) return int32_t(CELL_EACCES);
+        if(!error && std::filesystem::is_directory(status)) return int32_t(CELL_EISDIR);
+    }
+    std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest,flags,mode);
+    ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
+    storage::blocked("write open needs verified creation/descriptor binding");
+} catch(const std::exception&) { storage::blocked("host error while validating write open"); }
 namespace {
 namespace fs = std::filesystem;
 constexpr int32_t param = (int32_t)0x8002CB07u, failure = (int32_t)0x8002CB22u;

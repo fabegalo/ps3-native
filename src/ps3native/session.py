@@ -125,11 +125,14 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, usb_devices='none', bluetooth_devices='none'):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, usb_devices='none', bluetooth_devices='none'):
     if usb_devices != 'none':
         raise ValueError('USB forwarding is not implemented; supported device routing is none')
     if bluetooth_devices != 'none':
         raise ValueError('Bluetooth forwarding is not implemented; supported device routing is none')
+    if type(experimental_pause_threads) is not bool or (experimental_pause_threads and
+            (not experimental_sm_boot or not 0 < seconds <= 20)):
+        raise ValueError('Experimental thread pause requires explicit System Manager diagnostics and at most 20 seconds')
     if type(experimental_product_mode) is not bool or (experimental_product_mode and
             (not experimental_sm_boot or not 0 < seconds <= 20)):
         raise ValueError('Experimental product mode requires explicit System Manager diagnostics and at most 20 seconds')
@@ -161,7 +164,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     boot_path = _boot_path(receipt.get('boot_path'))
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
-    state = root / ('.local/state-product-mode-diagnostic' if experimental_product_mode else
+    state = root / ('.local/state-thread-pause-diagnostic' if experimental_pause_threads else
+                    '.local/state-product-mode-diagnostic' if experimental_product_mode else
                     '.local/state-memory-diagnostic' if experimental_memory_boot else
                     '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
     state.mkdir(parents=True, exist_ok=True)
@@ -174,6 +178,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_product_mode: env['PS3_PRODUCT_MODE_DIAGNOSTIC'] = 'reference-ff'
+    if experimental_pause_threads: env['PS3_THREAD_PAUSE_DIAGNOSTIC'] = 'unimplemented-calls'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
     if self_input is not None:
         env['PS3_BOOT_CONTROL'] = self_input['control']
@@ -216,11 +221,21 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                 break
             time.sleep(0.05)
         code = process.wait()
+    paused = []
+    if experimental_pause_threads:
+        # CIA is the context's reported value; AOT does not update it at every instruction.
+        with (logs / 'stderr.log').open('rb') as diagnostic:
+            for match in re.finditer(rb'\[native-paused\] tid=(\d+) operation=([\w-]+) value=([0-9A-F]+) cia=([0-9A-F]+) lr=([0-9A-F]+) args=([0-9A-F,]+)\r?\n', diagnostic.read(1024 * 1024)):
+                tid, operation, value, cia, lr, args = (item.decode('ascii') for item in match.groups())
+                paused.append(dict(thread=int(tid), operation=operation, value=value,
+                                   reported_cia=cia, lr=lr, arguments=args.split(',')))
     return {'exit': code, 'stop': reason, 'seconds': round(time.monotonic() - start, 3),
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
+            'experimental_pause_threads': experimental_pause_threads,
+            'paused_threads': paused,
             'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices,
             'bluetooth_devices': bluetooth_devices}
 

@@ -8,8 +8,9 @@
 #include <thread>
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" uint64_t guest_process_current(void);
+extern "C" void ppu_thread_note_block(uint64_t);
 namespace {
-enum State { vacant, dormant, ready, running, blocked, exited };
+enum State { vacant, dormant, ready, running, blocked, diagnostic_paused, exited };
 struct Thread {
     State state=vacant;
     int32_t* base=nullptr;
@@ -129,6 +130,26 @@ extern "C" void ppu_scheduler_wake(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
     std::lock_guard lock(mutex);auto& t=get(id);
     if (t.state==blocked) { t.state=ready;t.sequence=++sequence;update(); }
+}
+extern "C" void ppu_scheduler_diagnostic_pause(uint64_t id,const char* operation,uint64_t value,
+                                               uint64_t cia,uint64_t lr,const uint64_t* args) {
+    if(!ppu_scheduler_enabled() || guest_process_current()) stop("diagnostic pause requires the active root scheduler");
+    std::unique_lock lock(mutex);auto& t=get(id);owner(t,id);
+    if(t.state!=running && t.state!=ready && t.state!=blocked) stop("invalid diagnostic pause state");
+    ppu_thread_note_block(id);
+    t.state=diagnostic_paused;permit=false;update();
+    std::fprintf(stderr,"[native-paused] tid=%llu operation=%s value=%llX cia=%08X lr=%08X args=%llX,%llX,%llX,%llX,%llX,%llX\n",
+        (unsigned long long)id,operation,(unsigned long long)value,(unsigned)cia,(unsigned)lr,
+        (unsigned long long)args[0],(unsigned long long)args[1],(unsigned long long)args[2],
+        (unsigned long long)args[3],(unsigned long long)args[4],(unsigned long long)args[5]);
+    std::fflush(stderr);
+    // Debugger-style suspension: no result, guest return or wakeup transition.
+    for(;;) changed.wait(lock);
+}
+extern "C" unsigned ppu_scheduler_diagnostic_count(void) {
+    std::lock_guard lock(mutex);unsigned count=0;
+    for(const auto& thread:threads) count+=thread.state==diagnostic_paused;
+    return count;
 }
 extern "C" void ppu_scheduler_yield_current(void) {
     if (!ppu_scheduler_enabled() || !current) return;

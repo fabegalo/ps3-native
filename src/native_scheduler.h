@@ -12,6 +12,8 @@ void ppu_scheduler_cancel_start(uint64_t, int);
 void ppu_scheduler_checkpoint(uint64_t);
 void ppu_scheduler_finish(uint64_t);
 void ppu_scheduler_block_current(void);
+void ppu_scheduler_diagnostic_pause(uint64_t,const char*,uint64_t,uint64_t,uint64_t,const uint64_t*);
+unsigned ppu_scheduler_diagnostic_count(void);
 void ppu_scheduler_wake(uint64_t);
 void ppu_scheduler_yield_current(void);
 void ppu_scheduler_set_priority(uint64_t, int32_t*, int32_t);

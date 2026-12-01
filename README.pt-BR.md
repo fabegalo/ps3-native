@@ -386,9 +386,43 @@ este chamador do VSH lê a flag `+0x3A`. Volumes em diretórios não fornecem ge
 ou flags verificadas de dispositivo de blocos. A permissão root e o EINVAL de
 controlador ausente foram testados; dispositivos conhecidos sem metadados continuam
 parando sem alterar a saída.
+A opção separadamente autorizada `--experimental-pause-threads` exige
+`--experimental-sm-boot`, um VSH original vinculado e duração de até 20 segundos.
+Ela usa `.local/state-thread-pause-diagnostic`. As barreiras de entrada de serviços
+não implementados e a falta de metadados em storage-info suspendem somente a thread
+chamadora, sem executar a operação, escrever saídas ou devolver resultados. Outras
+threads mantêm os dois contextos PPE disponíveis; wakes comuns não retomam as
+threads suspensas. Relatórios GPU, argumentos inválidos, violações de ownership e
+código AOT ausente continuam parando explicitamente. O supervisor encerra o
+diagnóstico e registra `paused_threads`; `reported_cia` pode estar desatualizado
+porque o AOT não atualiza CIA a cada instrução. A suspensão altera a temporização
+e não comprova comportamento do PS3.
+O VSH original agora conclui detach/exit, cria `/dev_flash2/etc` e seu diretório
+`backup`, e recebe erros reais de busca nas aberturas para escrita sem criação.
+O adaptador compartilhado de mkdir suporta `0700` para chamadores root auditados,
+preserva arquivos existentes e volumes somente de leitura, e valida Unicode e
+contenção dos caminhos. No Windows, a criação usa uma ACL protegida somente para
+o dono; em POSIX, verifica o modo real. As permissões sobrevivem a outro processo
+host. Outros modos e aberturas para escrita bem-sucedidas seguem bloqueados;
+nenhum conteúdo de registro foi fabricado.
+A execução real com as quatro opções inicializa D3D12 na RTX 4070 e chega ao
+limite de duração do supervisor com três threads suspensas: storage info (609,
+LR `0x0050F124`), configuração de armazenamento (610, LR `0x00512BCC`) e stat de
+`/dev_flash2/etc/backup` na thread principal (808, LR `0x00627F40`). No kernel 4.93,
+o caminho FAT `0x1D2248 -> 0x1DE074 -> 0x16EB84 -> 0x16E554` obtém `st_blksize`
+pela consulta de tamanho do dispositivo do volume (`0x16E928..0x16E964`), não por
+uma constante verificada. O backing em diretórios não fornece esses metadados
+originais. Permissões e tamanho de diretório no FAT também exigem validação;
+o modo host `0700` não certifica o stat original do FAT. Os
+[parâmetros de flash2/3 do RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_fs.cpp)
+estão marcados para confirmação e não são usados como substitutos. Nenhum quadro
+da XMB ou menu de jogo foi comprovado.
 `make -f tests/product_mode_probe.mk` e `make -f tests/storage_info_probe.mk`
 compilam sondas somente de leitura com PSL1GHT existente. A sonda de armazenamento
-aceita um ID hexadecimal opcional e captura os 64 bytes. Registre firmware/hash,
+aceita um ID hexadecimal opcional e captura os 64 bytes;
+`storage_info_probe.elf --stat /dev_flash2/etc/backup` captura os 52 bytes de stat
+com canários, incluindo `st_blksize` em `+0x2C`, sem modificar o volume.
+Registre firmware/hash,
 modelo, autoridade e condições de boot com cada JSON; permissão negada não comprova
 um valor. Nenhuma sonda foi compilada com PSL1GHT ou executada em PS3; as verificações
 locais de sintaxe para PowerPC passaram.
