@@ -574,11 +574,15 @@ O reinício verificado do loader agora usa o despachante de reset da pilha SPU
 existente, inclusive nas chamadas indiretas estritas. O servidor Sysutil compartilha
 a propriedade e a fila de waiters do mutex guest, evitando perder a notificação
 de resposta. Consultas de idioma preservam as codificações de compatibilidade do SDK.
-O boot real do Angry Birds passou por esses pontos e parou na criação de contexto
-de troféus (`NPTR/f`), com assinatura de comunicação que ainda exige validação
-pelo serviço original. Menu e gameplay ainda não foram verificados. O boot seguro do VSH original continua
+O servidor offline Sysutil agora autentica assinaturas de comunicação de troféus
+com HMAC-SHA1 e RSA/PKCS#1 no Windows, usando parâmetros do `np_trophy_util.prx`
+local verificado por hash (`PS3_NATIVE_TROPHY_SERVICE_PRX` na configuração).
+Esses parâmetros derivados do firmware permanecem locais e não podem ser distribuídos.
+O cliente original AOT consumiu alocações reais de contexto e handle e chegou à
+consulta de espaço necessário (`NPTR/o`). A operação de armazenamento/catálogo ainda
+está bloqueada; instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 87 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 88 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo

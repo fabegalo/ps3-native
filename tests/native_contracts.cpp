@@ -321,7 +321,14 @@ static void own_reset_inner(spu_context* c) {
 static void own_reset_outer(spu_context* c) {
     c->host_depth=1;own_reset_inner(c);++reset_stale;
 }
+#ifdef _WIN32
+extern int own_trophy_test();
+extern void own_trophy_signature(uint8_t*);
+#endif
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    if(argc==2 && !strcmp(argv[1],"trophy_authentication")) return own_trophy_test();
+#endif
     if(argc==2 && !strcmp(argv[1],"spu_stack_reset")) {
         spu_register_stack_reset_entry(0x808,720);
         for(int image=720;image<=721;++image) {
@@ -474,24 +481,28 @@ int main(int argc, char** argv) {
             const u32 language_id=language ? u32(std::strtoul(argv[2]+5,nullptr,16)) : 0;
             const bool username_bad=username && strcmp(argv[2],"username") && strcmp(argv[2],"username_missing");
             const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
-            if(user_list) mapped+=0x8000;
+            const bool trophy=!strncmp(argv[2],"trophy",6);
+            const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
+            const bool trophy_handle=!strcmp(argv[2],"trophy_handle");
+            const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
+            if(user_list || trophy) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
             const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
             }
             vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
-            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020)|unsigned(user_list));
+            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020)|unsigned(user_list || trophy));
             vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
             if(sys_mutex_create(&c)) return 16;
             const u32 mutex=vm_read32(0x31100);
             vm_write32(0x31240,0x100);vm_write32(0x31244,2);
-            vm_write64(0x31248,UINT64_C(0x8006010000000030)|unsigned(user_list));
+            vm_write64(0x31248,UINT64_C(0x8006010000000030)|unsigned(user_list || trophy));
             c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
             if(sys_cond_create(&c)) return 17;
             const u32 condition=vm_read32(0x31104);
@@ -579,7 +590,32 @@ int main(int argc, char** argv) {
                 put(92,8);put(96,1);put(100,user_list_bad ? 0 : 2);
                 memcpy(packet+112,"getList\0elmGetInfoType",23);
             }
-            u32 packet_size=unknown ? 4 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            if(trophy) {
+#ifdef _WIN32
+                memset(packet,0,sizeof packet);memcpy(packet,"NPTR",4);put(4,0x110);put(8,64);put(12,136);
+                put(16,208);put(24,208);put(28,63);put(32,272);put(40,272);put(48,272);put(52,208);
+                put(68,3);for(u32 offset:{72u,76u,80u,124u,152u,156u,160u,164u}) put(offset,UINT32_MAX);
+                put(84,76);put(88,76);put(92,42);put(96,6);put(100,32);put(104,160);
+                put(108,55);put(112,6);put(116,192);put(120,8);
+                put(140,2);put(144,2);put(168,11);put(172,6);put(180,9);
+                put(184,27);put(188,6);put(192,16);put(196,1);
+                memcpy(packet+208,"f\0npCommId\0np_comm_id_data\0np_comm_id_num\0np_comm_sign\0options",63);
+                memcpy(packet+272,"NPWR00001",9);
+                if(!trophy_missing && !trophy_handle) own_trophy_signature(packet+304);
+                if(trophy_bad) packet[344]^=1;
+                if(!strcmp(argv[2],"trophy_overlap")) put(100,0);
+                if(!strcmp(argv[2],"trophy_options")) put(468,1);
+                if(trophy_handle) {
+                    memset(packet,0,sizeof packet);memcpy(packet,"NPTR",4);put(4,0x110);put(8,64);put(12,60);
+                    put(16,128);put(24,128);put(28,2);put(32,144);put(40,144);put(48,144);put(68,2);
+                    for(u32 offset:{72u,76u,80u,84u,88u,92u,108u}) put(offset,UINT32_MAX);
+                    memcpy(packet+128,"8",2);
+                }
+#else
+                return 15;
+#endif
+            }
+            u32 packet_size=unknown ? 4 : trophy ? (trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -587,7 +623,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || basic_bad || username_bad || user_list_bad) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
             for(unsigned attempt=0;attempt<100;++attempt) {
@@ -603,6 +639,14 @@ int main(int argc, char** argv) {
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     const auto strings=word(24),file=word(48),tree=word(8);
+                    if(trophy) {
+                        if(memcmp(response,"NPTR",4) || word(52) || strcmp((char*)response+strings,"result")) return 70;
+                        if(trophy_bad ? size!=128 || word(tree+4)!=1 || word(tree+36)!=0x80022918u :
+                            size!=(trophy_handle?160u:144u) || word(tree+4)!=2 || word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36)!=1 ||
+                            word(tree+44) || word(tree+48)!=1 || word(tree+52) || strcmp((char*)response+strings+7,trophy_handle?"mem_context":"context")) return 71;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 72;
+                        puts("NPTR context: authenticated original wire layout and rejected corrupt RSA signature");return 0;
+                    }
                     if(game_data) {
                         const u32 status=game_data_busy ? 0x8002CB23u : game_data_escape ? 0x8002CB07u : 2;
                         if(memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(tree+4)!=2 ||

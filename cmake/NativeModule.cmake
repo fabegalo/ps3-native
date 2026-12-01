@@ -24,6 +24,18 @@ target_include_directories(ps3-native-module PRIVATE "${PS3_NATIVE_RECOMP_DIR}"
     "${PS3RECOMP_DIR}/runtime/platform" "${PS3RECOMP_DIR}/runtime/memory" "${PS3RECOMP_DIR}/libs/spurs"
     "${PS3RECOMP_DIR}/runtime/syscalls" "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/libs/system")
 target_compile_definitions(ps3-native-module PRIVATE PS3_NATIVE_STRICT)
+set(PS3_NATIVE_TROPHY_SERVICE_PRX "" CACHE FILEPATH "Audited original local trophy service reference")
+if(PS3_NATIVE_TROPHY_SERVICE_PRX)
+    set(trophy_reference "${CMAKE_CURRENT_BINARY_DIR}/module/trophy_reference.cpp")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/src/ps3native/trophy_reference.py"
+        "${PS3_NATIVE_TROPHY_SERVICE_PRX}" "${trophy_reference}" RESULT_VARIABLE trophy_rc)
+    if(NOT trophy_rc EQUAL 0)
+        message(FATAL_ERROR "Original trophy reference verification failed")
+    endif()
+    target_sources(ps3-native-module PRIVATE "${trophy_reference}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PS3_NATIVE_TROPHY_SERVICE_PRX}"
+        "${PROJECT_SOURCE_DIR}/src/ps3native/trophy_reference.py")
+endif()
 
 set(PS3_NATIVE_FIRMWARE_DIR "" CACHE PATH "Verified original PRX AOT generation")
 if(PS3_NATIVE_FIRMWARE_DIR)

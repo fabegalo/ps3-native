@@ -545,11 +545,15 @@ with no unsupported instructions. The verified loader restart now uses the exist
 SPU stack-reset dispatcher, including strict indirect calls. Host Sysutil service
 access shares the guest mutex ownership and waiter queue, preventing a lost reply
 wakeup. Language queries preserve the original SDK compatibility encodings.
-The real Angry Birds boot passed these points and stopped at original trophy
-context creation (`NPTR/f`), including a communication signature that still needs
-the original service validation. No menu or gameplay is verified. The original VSH secure
+The offline Sysutil server now authenticates trophy communication signatures with
+HMAC-SHA1 and RSA/PKCS#1 on Windows, using parameters from an exact hash-verified
+local `np_trophy_util.prx` (`PS3_NATIVE_TROPHY_SERVICE_PRX` at configuration).
+Those firmware-derived parameters remain local build inputs; never distribute them.
+The original AOT client consumed real context and handle allocations and reached
+the required-space query (`NPTR/o`). Its storage/catalog operation remains blocked;
+no trophy installation, menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 87 CTests, including
+still stop explicitly. Windows x64 Release validation passes 88 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has

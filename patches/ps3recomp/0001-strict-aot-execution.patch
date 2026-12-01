@@ -15948,7 +15948,18 @@
      return 0;
 --- a/libs/network/sceNpTrophy.c
 +++ b/libs/network/sceNpTrophy.c
-@@ -74,6 +74,20 @@
+@@ -65,15 +65,31 @@
+     u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u32                      total_trophies;
++    u8                       communication_signature[160];
+ } TrophyContext;
+ 
+ typedef struct {
+     int in_use;
++    int aborted;
+ } TrophyHandle;
+ 
  /* ID zero is the firmware invalid sentinel; retain all four usable slots. */
  static TrophyContext s_contexts[SCE_NP_TROPHY_MAX_CONTEXTS + 1];
  static TrophyHandle  s_handles[SCE_NP_TROPHY_MAX_HANDLES + 1];
@@ -15969,7 +15980,7 @@
  
  /* ---------------------------------------------------------------------------
   * Persistent storage helpers
-@@ -212,6 +226,15 @@
+@@ -212,6 +228,23 @@
  
  s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
  {
@@ -15977,6 +15988,14 @@
 +    manager_lock();
 +    if (s_trophy_initialized) { manager_unlock(); return (s32)SCE_NP_TROPHY_ERROR_ALREADY_INITIALIZED; }
 +    if (options) { manager_unlock(); return (s32)SCE_NP_TROPHY_ERROR_NOT_SUPPORTED; }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_CONTEXTS;++i) if(s_contexts[i].in_use) {
++        fprintf(stderr,"[native-blocked] HLE trophy client initialization conflicts with live service contexts\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] HLE trophy client initialization conflicts with live service handles\n");
++        fflush(stderr);ps3_native_stop();
++    }
 +    memset(s_contexts, 0, sizeof s_contexts); memset(s_handles, 0, sizeof s_handles);
 +    s_trophy_initialized = 1;
 +    manager_unlock();
@@ -15985,7 +16004,7 @@
      (void)poolPtr; (void)poolSize; (void)containerId; (void)options;
  
      printf("[sceNpTrophy] Init()\n");
-@@ -227,6 +250,18 @@
+@@ -227,6 +260,22 @@
  
  s32 sceNpTrophyTerm(void)
  {
@@ -15996,6 +16015,10 @@
 +        fprintf(stderr, "[native-blocked] trophy context teardown and persistence require audit\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy handle teardown requires lifecycle audit\n");
++        fflush(stderr);ps3_native_stop();
++    }
 +    memset(s_contexts, 0, sizeof s_contexts); memset(s_handles, 0, sizeof s_handles);
 +    s_trophy_initialized = 0;
 +    manager_unlock();
@@ -16004,6 +16027,72 @@
      printf("[sceNpTrophy] Term()\n");
  
      if (!s_trophy_initialized)
+@@ -244,11 +293,42 @@
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++extern int ps3_native_trophy_signature(const uint8_t*,const uint8_t*);
++s32 sceNpTrophyCreateContextHost(SceNpTrophyContext* context,const SceNpCommunicationId* id,const u8* signature)
++{
++    manager_lock();
++    unsigned slot=1;while(slot<=SCE_NP_TROPHY_MAX_CONTEXTS && s_contexts[slot].in_use) ++slot;
++    if(slot>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022907; }
++    char canonical[13];
++    if(memcmp(id->data,"NPWR",4) || id->term || id->num>99) {
++        fprintf(stderr,"[native-blocked] unsupported trophy communication identity encoding\n");fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=4;i<9;++i) if(id->data[i]<'0' || id->data[i]>'9') {
++        fprintf(stderr,"[native-blocked] unsupported trophy communication identity encoding\n");fflush(stderr);ps3_native_stop();
++    }
++    snprintf(canonical,sizeof canonical,"%.9s_%02u",id->data,(unsigned)id->num);
++    const int authenticated=ps3_native_trophy_signature((const uint8_t*)canonical,signature);
++    if(authenticated<0) {
++        fprintf(stderr,"[native-blocked] trophy signature validation has no verified provider/reference\n");fflush(stderr);ps3_native_stop();
++    }
++    if(!authenticated) { manager_unlock();return (s32)0x80022918; }
++    TrophyContext* created=&s_contexts[slot];memset(created,0,sizeof *created);
++    created->in_use=1;created->commId=*id;
++    memcpy(created->communication_signature,signature,160);
++    *context=(s32)slot;manager_unlock();return CELL_OK;
++}
++#endif
++
+ s32 sceNpTrophyCreateContext(SceNpTrophyContext* context,
+                              const SceNpCommunicationId* commId,
+                              const SceNpCommunicationSignature* commSign,
+                              u64 options)
+ {
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr,"[native-blocked] trophy context creation requires the original AOT client\n");
++    fflush(stderr);ps3_native_stop();
++#endif
+     (void)commSign; (void)options;
+ 
+     if (!s_trophy_initialized)
+@@ -291,8 +371,22 @@
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle* handle)
++{
++    manager_lock();
++    unsigned slot=1;while(slot<=SCE_NP_TROPHY_MAX_HANDLES && s_handles[slot].in_use) ++slot;
++    if(slot>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022907; }
++    memset(&s_handles[slot],0,sizeof s_handles[slot]);s_handles[slot].in_use=1;
++    *handle=(s32)slot;manager_unlock();return CELL_OK;
++}
++#endif
+ s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)
+ {
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr,"[native-blocked] trophy handle creation requires the original AOT client\n");
++    fflush(stderr);ps3_native_stop();
++#endif
+     if (!s_trophy_initialized)
+         return SCE_NP_TROPHY_ERROR_NOT_INITIALIZED;
+ 
 --- a/libs/network/sceNpTrophy.h
 +++ b/libs/network/sceNpTrophy.h
 @@ -18,8 +18,9 @@
@@ -16018,6 +16107,17 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
  #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
+@@ -64,6 +65,10 @@
+ typedef s32 SceNpTrophyContext;
+ typedef s32 SceNpTrophyHandle;
+ typedef s32 SceNpTrophyId;
++#ifdef PS3_NATIVE_STRICT
++s32 sceNpTrophyCreateContextHost(SceNpTrophyContext*,const SceNpCommunicationId*,const u8*);
++s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle*);
++#endif
+ 
+ typedef struct SceNpTrophyDetails {
+     u32  trophyId;
 --- a/runtime/memory/vm.h
 +++ b/runtime/memory/vm.h
 @@ -68,6 +68,11 @@

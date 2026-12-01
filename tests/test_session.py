@@ -94,12 +94,21 @@ class SessionTests(unittest.TestCase):
             source.write_bytes(duplicate)
             with self.assertRaisesRegex(ValueError, 'process control flags'): _self_control(source, elf)
 
+    def test_unaudited_trophy_reference_does_not_generate_material(self):
+        from ps3native.trophy_reference import generate
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'np_trophy_util.prx';output=Path(tmp)/'reference.cpp'
+            source.write_bytes(b'own invalid reference')
+            with self.assertRaisesRegex(ValueError,'revision has not been audited'):
+                generate(source,output)
+            self.assertFalse(output.exists())
+
     def test_changed_binary_or_input_is_rejected_before_process_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             generation, build = root / 'aot', root / 'build'
             generation.mkdir(); build.mkdir()
-            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
+            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('own contract input')
@@ -255,6 +264,16 @@ class SessionTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'artifact changed'):
                         run(root, original, build)
                     source.write_bytes(before)
+                cache_path=build/'CMakeCache.txt'
+                reference=root/'own-trophy.prx';reference.write_bytes(b'own reference material')
+                cache_path.write_text(cache_path.read_text()+f'PS3_NATIVE_TROPHY_SERVICE_PRX:FILEPATH={reference}\n')
+                with patch('ps3native.trophy_reference.reference'):
+                    receipt=bind(root,original,elf,generation,build)
+                self.assertIn(str(reference.resolve()),receipt['generation'])
+                reference.write_bytes(b'changed reference material')
+                with self.assertRaisesRegex(ValueError,'artifact changed'):
+                    run(root,original,build)
+                reference.write_bytes(b'own reference material')
                 exe.write_bytes(b'changed binary')
                 with self.assertRaisesRegex(ValueError, 'artifact changed'):
                     run(root, original, build)

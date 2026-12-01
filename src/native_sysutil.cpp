@@ -7,6 +7,7 @@
 #include "../external/ps3recomp/libs/video/cellVideoOut.h"
 #include "../external/ps3recomp/libs/system/cellGame.h"
 #include "../external/ps3recomp/libs/system/cellSysutil.h"
+#include "../external/ps3recomp/libs/network/sceNpTrophy.h"
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -44,7 +45,7 @@ uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
 struct Request {
-    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false;
+    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false;
     BasicContext context{};
     std::string directory;
 };
@@ -54,7 +55,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
     result.np=!std::memcmp(bytes.data(),"NPMG",4);
     result.basic=!std::memcmp(bytes.data(),"NPBA",4);
     result.user=!std::memcmp(bytes.data(),"USRI",4);
-    if(!result.game && !result.np && !result.basic && !result.user && std::memcmp(bytes.data(),"PARA",4)) return false;
+    result.trophy=!std::memcmp(bytes.data(),"NPTR",4);
+    if(!result.game && !result.np && !result.basic && !result.user && !result.trophy && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -68,6 +70,32 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
+    if(result.trophy) {
+        if(tree_size==60 && text(word(tree),"8") && word(tree+4)==2 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u,28u,44u}) if(word(tree+field)!=UINT32_MAX) return false;
+            for(unsigned field:{32u,36u,40u,48u,52u,56u}) if(word(tree+field)) return false;
+            result.id=8;return true;
+        }
+        if(tree_size!=136 || !text(word(tree),"f") || word(tree+4)!=3 || word(tree+20)!=76 || word(tree+24)!=76 ||
+           !text(word(tree+76),"npCommId") || word(tree+80)!=2 || !text(word(tree+28),"np_comm_sign") ||
+           word(tree+32)!=6 || word(tree+40)!=160 || !text(word(tree+44),"options") || word(tree+48)!=6 || word(tree+56)!=8 ||
+           !text(word(tree+104),"np_comm_id_data") || word(tree+108)!=6 || word(tree+116)!=9 ||
+           !text(word(tree+120),"np_comm_id_num") || word(tree+124)!=6 || word(tree+132)!=1 ||
+           word(tree+60)!=UINT32_MAX || word(tree+64) || word(tree+68) || word(tree+72) || word(tree+84)) return false;
+        for(unsigned field:{8u,12u,16u,88u,92u,96u,100u}) if(word(tree+field)!=UINT32_MAX) return false;
+        for(unsigned attr:{28u,44u,104u,120u}) {
+            const auto offset=word(tree+attr+8),size=word(tree+attr+12);
+            if(offset>word(0x34) || size>word(0x34)-offset) return false;
+            for(unsigned other:{28u,44u,104u,120u}) if(other<attr) {
+                const auto earlier=word(tree+other+8),length=word(tree+other+12);
+                if(offset<earlier+length && earlier<offset+size) return false;
+            }
+        }
+        const auto files=word(0x30),options=files+word(tree+52);
+        if(word(options) || word(options+4)) return false;
+        const auto identity=files+word(tree+112);std::memcpy(result.context.id.data(),bytes.data()+identity,9);
+        result.context.number=bytes[files+word(tree+128)];result.payload=files+word(tree+36);return true;
+    }
     if(result.basic) {
         if(tree_size==28 && text(word(tree),"basicGetInitialPresence") && !word(tree+4) && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -220,6 +248,20 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
     const bool previous=np_manager_subscribed;np_manager_subscribed=operation!=1;
     std::fprintf(stderr,"[sysutil-server] NP manager subscription %u -> %u\n",unsigned(previous),unsigned(np_manager_subscribed));
     return np_result("NPMG",0);
+}
+std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    SceNpCommunicationId identity{};std::memcpy(identity.data,call.context.id.data(),9);identity.num=call.context.number;
+    SceNpTrophyContext context=0;
+    const auto status=call.id==8 ? sceNpTrophyCreateHandleHost(&context) :
+        sceNpTrophyCreateContextHost(&context,&identity,packet.data()+call.payload);
+    if(status) return np_result("NPTR",uint32_t(status));
+    auto reply=np_result("NPTR",0,false,true);
+    const unsigned length=call.id==8?19:15,files=call.id==8?160:144;
+    reply.resize(files);for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,files);
+    write32(reply.data()+28,length);std::memcpy(reply.data()+128,call.id==8?"result\0mem_context":"result\0context",length);
+    write32(reply.data()+92,7);write32(reply.data()+96,1);write32(reply.data()+100,uint32_t(context));
+    write32(reply.data()+108,0);write32(reply.data()+112,1);write32(reply.data()+116,0);
+    std::fprintf(stderr,"[sysutil-server] trophy %s=%d\n",call.id==8?"handle":"authenticated context",context);return reply;
 }
 std::vector<uint8_t> basic_reply(const BasicContext& context) {
     // VSH 4.93 0xE1BAC / 0x1C1D1C: clear the active event context first;
@@ -533,15 +575,15 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || (call.trophy && i==1) || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
-                    if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && ready<0) {
+                    if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    const auto reply=call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                    const auto reply=call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
@@ -556,7 +598,7 @@ void receive(std::stop_token stop) {
                         }
                     }
                     if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
-                    else if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    else if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }
