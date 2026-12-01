@@ -409,7 +409,11 @@ compiled with the existing Windows x64 Release toolchain; neither has been linke
 into the VSH boot or executed. The same SPU registry now separates isolated images
 from GameOS dispatch, and compiled STOP continuations validate NPC and resume
 targets. Unknown isolated channels and DMA still stop explicitly; isoldr uses
-privileged channels 64/73 whose session producer remains unverified. The full
+privileged channels 64/73 whose session producer remains unverified. Before starting
+AIM, the original LV1 also requests encrypted EID data through service `0x17000`
+(packages `0x17001/0x17002` at `0x800036B4/0x800035CC` in the nested service).
+The corresponding device data and secure session inputs are not established by
+the prepared firmware images. No missing-data error is forced to select the VSH fallback. The full
 81-test suite passed, followed by focused isolation regressions after channel
 guards were added. Preparation and compilation do not establish secure-service execution. No XMB frame or game
 menu is verified.

@@ -430,7 +430,12 @@ compilados com o toolchain Windows x64 Release existente; nenhum foi vinculado a
 boot do VSH nem executado. A mesma tabela SPU agora separa as imagens isoladas do
 despacho GameOS; continuações STOP compiladas validam NPC e destinos de retomada.
 Canais isolados e DMA desconhecidos continuam parando explicitamente; o isoldr usa
-os canais privilegiados 64/73, cujo produtor da sessão ainda não foi comprovado.
+os canais privilegiados 64/73, cujo produtor da sessão ainda não foi comprovado. Antes
+de iniciar o AIM, o LV1 original também solicita dados EID criptografados pelo
+serviço `0x17000` (pacotes `0x17001/0x17002` em `0x800036B4/0x800035CC` no serviço
+interno). Os dados do aparelho e as entradas da sessão segura correspondentes
+não estão estabelecidos pelas imagens de firmware preparadas. Não é forçado um
+erro de dados ausentes para selecionar o fallback do VSH.
 Os 81 testes passaram, seguidos das regressões focadas de isolamento após a inclusão
 das proteções de canais. Preparação e compilação não comprovam execução do serviço seguro. Nenhum quadro da XMB ou menu de jogo foi
 comprovado.

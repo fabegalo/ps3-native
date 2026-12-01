@@ -63,6 +63,11 @@ class PreparationTests(unittest.TestCase):
         import struct
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            legacy = subprocess.run([sys.executable, str(tools / 'build_spu_workloads.py'), '--images', str(base),
+                                     '--lifted', str(base / 'legacy'), '--out', str(base / 'legacy.c'),
+                                     '--execution-domain', 'isolated'], capture_output=True, timeout=15)
+            self.assertNotEqual(legacy.returncode, 0)
+            self.assertIn(b'isolated execution requires --input', legacy.stderr)
             source = base / 'own-isolated.elf'
             source.write_bytes(wrap(struct.pack('>3I', 0x101, 0x40800483, 0), base=0x200, entry=0x200))
             output = base / 'generated'
