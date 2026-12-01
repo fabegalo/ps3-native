@@ -522,8 +522,17 @@ NP manager subscription/status and NP Basic context/presence replies. The server
 keeps real offline context registrations, rejects duplicate nine-byte IDs and
 delivers the empty presence completion once through the original LV2 event queue;
 queue failure cannot publish success. NP status remains offline without an
-authenticated session. The next request is `get_sysparam` current username
-(`0x131`); no local user profile is configured yet. The original VSH secure startup
+authenticated session. Original current-name and `USRI/getList` requests now read persisted local
+profiles and the selected user. Selection is an eight-digit ID in
+`.local/state/current-user`; names come from `dev_hdd0/home/<id>/localusername`
+(up to 63 UTF-8 bytes). This creates no NP account. A missing NP cache returns
+the original filesystem error; existing caches needing decoding remain blocked.
+The game consumed `GAME/open` for game data through the same HLE transaction,
+including measured free space and the original RET_NONE size fields. Original
+GEM normal initialization, promotion and ownership/Move enumeration queries now
+use the kernel-audited contract; disabled USB/Bluetooth routes expose no Move
+devices. The real boot progressed to SPU indirect target `0x808`, where resident
+code still needs identification and AOT preparation. The original VSH secure startup
 remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,

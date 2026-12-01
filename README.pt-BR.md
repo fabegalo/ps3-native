@@ -551,8 +551,17 @@ Também consumiu as respostas originais de inscrição/status do NP Manager e
 contexto/presença do NP Basic. O servidor mantém os registros offline, rejeita
 IDs repetidos de nove bytes e entrega uma única conclusão da presença vazia
 pela fila LV2 original; falhas da fila não publicam sucesso. O status NP permanece
-offline sem sessão autenticada. O pedido seguinte é o nome do usuário atual por
-`get_sysparam` (`0x131`); ainda não há perfil local configurado. O boot seguro do
+offline sem sessão autenticada. As consultas originais de nome atual e `USRI/getList` agora usam os perfis
+persistidos e a seleção local. `.local/state/current-user` contém o ID de oito
+dígitos; `dev_hdd0/home/<id>/localusername` guarda o nome em até 63 bytes UTF-8.
+Isso não cria uma conta NP. Cache NP ausente retorna o erro original de arquivo;
+caches existentes que exigem decodificação continuam bloqueados. O jogo consumiu
+`GAME/open` para dados pela mesma transação HLE, com espaço livre medido e os
+campos originais de RET_NONE. A inicialização normal/promoção e as consultas de
+propriedade/enumeração Move do GEM seguem o contrato auditado no kernel; as
+rotas USB/Bluetooth desativadas não expõem dispositivos Move. O boot real chegou
+ao destino indireto SPU `0x808`, cujo código residente ainda precisa ser
+identificado e preparado por AOT. O boot seguro do
 VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos

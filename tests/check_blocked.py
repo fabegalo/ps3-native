@@ -21,6 +21,42 @@ for mode in ('configure_mode','configure_option','configure_wait','wrong_verb','
     if result.returncode!=86 or b'[native-blocked]' not in result.stderr or b'video query completed' in result.stderr:
         raise AssertionError(('offline Sysutil unsupported configuration',mode,result.returncode,result.stderr[-2000:]))
 
+with tempfile.TemporaryDirectory(prefix='ps3native-user-') as directory:
+    root=Path(directory)/'sessão'
+    profile=root/'home/00000001/localusername';profile.parent.mkdir(parents=True)
+    for mode in ('username','username_missing','username_invalid','username_long','username_unknown'):
+        profile.write_bytes(b'x'*64 if mode=='username_long' else 'Jogador 🐦'.encode('utf-8'))
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root)}
+        env.pop('PS3_CURRENT_USER_ID',None)
+        if mode!='username_missing':env['PS3_CURRENT_USER_ID']='../home1' if mode=='username_invalid' else '00000001'
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        expected=0 if mode in ('username','username_missing') else 86
+        if result.returncode!=expected:
+            raise AssertionError(('persisted Sysutil user name',mode,result.returncode,result.stderr[-2000:]))
+    second=root/'home/00000002/localusername';second.parent.mkdir();second.write_bytes(b'Outro')
+    for mode in ('user_list','user_list_none','user_list_missing','user_list_unknown'):
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root)};env.pop('PS3_CURRENT_USER_ID',None)
+        if mode!='user_list_none':env['PS3_CURRENT_USER_ID']='00000003' if mode=='user_list_missing' else '00000001'
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=(86 if mode=='user_list_unknown' else 0):
+            raise AssertionError(('original Sysutil user list',mode,result.returncode,result.stderr[-2000:]))
+    if profile.read_bytes()!='Jogador 🐦'.encode('utf-8') or second.read_bytes()!=b'Outro' or (root/'home/00000003').exists():
+        raise AssertionError('Sysutil user queries changed persistent accounts')
+    cache=profile.parent/'np_cache.dat'
+    for mode in ('np_cached_missing','np_cached_invalid','np_cached_unknown_user','np_cached_valid'):
+        if mode!='np_cached_missing': cache.write_bytes(b'x'*(248 if mode=='np_cached_valid' else 3))
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=(86 if mode=='np_cached_valid' else 0):
+            raise AssertionError(('original NP cached info',mode,result.returncode,result.stderr[-2000:]))
+    if cache.read_bytes()!=b'x'*248:raise AssertionError('NP cache query changed its backing')
+    for mode in ('game_data','game_data_busy','game_data_escape','game_data_malformed'):
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root)}
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=(86 if mode=='game_data_malformed' else 0):
+            raise AssertionError(('original Sysutil game data',mode,result.returncode,result.stderr[-2000:]))
+    if (root/'game/TEST00001').exists():raise AssertionError('A missing game-data query installed content')
+
 result=subprocess.run([sys.argv[1],'sysutil_service','bad_payload'],capture_output=True,timeout=5,env=sysutil_env)
 if result.returncode!=86 or b'Sysutil request requires implementation' not in result.stderr or b'video query completed' in result.stderr:
     raise AssertionError(('offline Sysutil payload bounds',result.returncode,result.stderr[-2000:]))
@@ -144,6 +180,13 @@ result = subprocess.run([sys.argv[1], 'input_query_unverified'], capture_output=
 if result.returncode != 86 or b'input manager query requires audit' not in result.stderr:
     raise AssertionError(('unsupported input query', result.returncode, result.stderr[-2000:]))
 
+result = subprocess.run([sys.argv[1], 'input_wrapper_normal'], capture_output=True, timeout=15,
+                        env={**os.environ,'PS3_USB_DEVICES':'none','PS3_BLUETOOTH_DEVICES':'none'})
+if result.returncode:raise AssertionError(('normal input wrapper initialization',result.returncode,result.stderr[-2000:]))
+result = subprocess.run([sys.argv[1], 'input_wrapper_routes'], capture_output=True, timeout=15,
+                        env={**os.environ,'PS3_USB_DEVICES':'physical','PS3_BLUETOOTH_DEVICES':'none'})
+if result.returncode!=86 or b'Move enumeration needs explicit USB/Bluetooth routing' not in result.stderr:
+    raise AssertionError(('Move routing',result.returncode,result.stderr[-2000:]))
 result = subprocess.run([sys.argv[1], 'input_wrapper_unverified'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'gamepad wrapper command requires audit' not in result.stderr:
     raise AssertionError(('unsupported input wrapper command', result.returncode, result.stderr[-2000:]))

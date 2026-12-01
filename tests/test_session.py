@@ -7,7 +7,7 @@ import io
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ps3native.session import bind, run, _self_control
+from ps3native.session import bind, run, _self_control, _user_environment
 
 
 def own_self():
@@ -29,6 +29,25 @@ def own_self():
 
 
 class SessionTests(unittest.TestCase):
+    def test_persisted_local_user_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'sessão'; state.mkdir()
+            self.assertEqual(_user_environment(state), {})
+            selected = state / 'current-user'
+            name = state / 'dev_hdd0/home/00000001/localusername'
+            name.parent.mkdir(parents=True)
+            original = 'Jogador 🐦'.encode('utf-8'); name.write_bytes(original)
+            selected.write_bytes(b'00000001')
+            self.assertEqual(_user_environment(state), {'PS3_CURRENT_USER_ID': '00000001'})
+            self.assertEqual(name.read_bytes(), original)
+            for bad in (b'00000000', b'../home1', b'0000001', b'00000001\n'):
+                selected.write_bytes(bad)
+                with self.assertRaises(ValueError): _user_environment(state)
+            selected.write_bytes(b'00000001')
+            for bad in (b'', b'a'*64, b'name\0suffix', b'\xff'):
+                name.write_bytes(bad)
+                with self.assertRaises((ValueError, UnicodeError)): _user_environment(state)
+
     def test_product_mode_diagnostic_rejects_fixture(self):
         from ps3native.cli import main
         with patch('sys.stderr',new_callable=io.StringIO) as error:

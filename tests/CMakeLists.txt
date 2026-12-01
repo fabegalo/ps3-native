@@ -177,6 +177,7 @@ add_test(NAME spu.aot.isolation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT
 set_tests_properties(lv2.storage.fat PROPERTIES TIMEOUT 60)
 set_tests_properties(lv2.storage.devices PROPERTIES TIMEOUT 35)
 add_test(NAME input.wrapper COMMAND ps3-native-contracts input_wrapper)
+set_tests_properties(input.wrapper PROPERTIES ENVIRONMENT "PS3_USB_DEVICES=none;PS3_BLUETOOTH_DEVICES=none")
 add_test(NAME memory.gpu_guard COMMAND ps3-native-contracts gpu_protected_lifetime)
 add_test(NAME fs.udf.query COMMAND ps3-native-contracts fs_udf_query)
 set_tests_properties(memory.container fs.udf.query PROPERTIES TIMEOUT 15)

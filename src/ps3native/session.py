@@ -14,6 +14,30 @@ from ps3native.preparation import spu_artifacts
 from ps3native.firmware import firmware_artifacts
 
 
+def _user_environment(state):
+    selection = state / 'current-user'
+    if not selection.exists() and not selection.is_symlink():
+        return {}
+    if selection.is_symlink() or not selection.is_file() or selection.stat().st_size != 8:
+        raise ValueError('Current user selection must be an eight-digit local ID')
+    with selection.open('rb') as stream: user = stream.read(9)
+    if len(user) != 8 or not all(48 <= c <= 57 for c in user) or int(user) == 0:
+        raise ValueError('Current user selection must be a nonzero eight-digit local ID')
+    home = state / 'dev_hdd0' / 'home'
+    account = home / user.decode('ascii')
+    profile = account / 'localusername'
+    if (any(p.is_symlink() for p in (state / 'dev_hdd0', home, account, profile)) or
+            not profile.resolve().is_relative_to((state / 'dev_hdd0').resolve())):
+        raise ValueError('Local user profile cannot traverse links')
+    if not profile.is_file() or not 0 < profile.stat().st_size < 64:
+        raise ValueError('Selected local user needs a bounded persisted name')
+    with profile.open('rb') as stream: name = stream.read(64)
+    if not 0 < len(name) < 64 or b'\0' in name:
+        raise ValueError('Invalid local user name')
+    name.decode('utf-8')
+    return {'PS3_CURRENT_USER_ID': user.decode('ascii')}
+
+
 def _boot_path(value):
     if value is not None and (not isinstance(value, str) or not value.startswith('/') or
             len(value.encode('utf-8')) > 1023 or any(c in value for c in ('\0', '\\', ':')) or
@@ -197,6 +221,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                PS3_NATIVE_CONTENT_ID=original['id'],
                PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_FLASH2_ROOT=str(state / 'dev_flash2'),
                PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
+    env.update(_user_environment(state))
     if virtual_storage:
         env.update(PS3_STORAGE_PROFILE='virtual-fat16-v1', PS3_FLASH2_VOLUME=str(state / 'dev_flash2.fat'),
                    PS3_FLASH3_VOLUME=str(state / 'dev_flash3.fat'))

@@ -11,6 +11,7 @@
 #include "native_scheduler.h"
 #include "native_rsxaudio.h"
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
+extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
@@ -375,7 +376,7 @@ int main(int argc, char** argv) {
         if(invoke(332,UINT64_C(0x8006010000000010),0x10000,0x200,0x31004)) return 10;
         const u32 transport=vm_read32(0x31004);
         if(invoke(337,base,transport,0x40000,0x3100C)) return 11;
-        const u32 mapped=vm_read32(0x3100C);
+        u32 mapped=vm_read32(0x3100C);
         if(mapped==base) return 12;
         for(u32 bank=0;bank<2;++bank) {
             const u32 address=mapped+bank*0x8000;
@@ -392,28 +393,35 @@ int main(int argc, char** argv) {
             const bool configure=!strncmp(argv[2],"configure",9),wrong_verb=!strcmp(argv[2],"wrong_verb");
             const bool unsupported=configure && strcmp(argv[2],"configure");
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
+            const bool game_data=!strncmp(argv[2],"game_data",9),game_data_busy=!strcmp(argv[2],"game_data_busy");
+            const bool game_data_escape=!strcmp(argv[2],"game_data_escape"),game_data_bad=!strcmp(argv[2],"game_data_malformed");
             const bool game_busy=!strcmp(argv[2],"game_busy"),game_malformed=!strcmp(argv[2],"game_malformed");
             const bool game_close=!strncmp(argv[2],"game_close",10),game_unopened=!strcmp(argv[2],"game_close_unopened");
             const bool np=!strncmp(argv[2],"np_",3),np_cycle=!strcmp(argv[2],"np_cycle"),np_unknown=!strcmp(argv[2],"np_unknown");
             const bool np_status=!strcmp(argv[2],"np_status");
+            const bool np_cached=!strncmp(argv[2],"np_cached",9);
             const bool basic_full=!strcmp(argv[2],"basic_full");
+            const bool username=!strncmp(argv[2],"username",8);
+            const bool username_bad=username && strcmp(argv[2],"username") && strcmp(argv[2],"username_missing");
+            const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
+            if(user_list) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
             const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !user_list && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
-                if((game_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
+                if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
             }
             vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
-            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020));
+            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020)|unsigned(user_list));
             vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
             if(sys_mutex_create(&c)) return 16;
             const u32 mutex=vm_read32(0x31100);
             vm_write32(0x31240,0x100);vm_write32(0x31244,2);
-            vm_write64(0x31248,UINT64_C(0x8006010000000030));
+            vm_write64(0x31248,UINT64_C(0x8006010000000030)|unsigned(user_list));
             c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
             if(sys_cond_create(&c)) return 17;
             const u32 condition=vm_read32(0x31104);
@@ -449,12 +457,28 @@ int main(int argc, char** argv) {
                 if(game_close) { memset(packet+96,0,16);memcpy(packet+96,"close",6);put(28,6); }
                 if(game_malformed) put(84,0);
             }
+            if(game_data) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,76);
+                put(16,144);put(24,144);put(28,34);put(32,192);put(40,192);put(48,192);
+                put(68,3);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,5);put(96,1);put(100,3);put(108,13);put(112,3);put(116,24);put(120,9);put(124,UINT32_MAX);
+                memcpy(packet+144,"open\0elmType\0elmDirName\0TEST00001",34);
+                if(game_data_escape) { memcpy(packet+168,"../escape",10); }
+                if(game_data_bad) put(116,UINT32_MAX);
+            }
             if(np) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,28);
                 put(16,96);put(24,96);put(32,128);put(40,128);put(48,128);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 const char* command=np_unknown ? "managerUnknown" : np_status ? "managerGetStatus" : np_cycle ? "managerRegisterCallbackExt" : "managerUnregisterCallbackExt";
                 put(28,(u32)strlen(command)+1);memcpy(packet+96,command,strlen(command)+1);
+            }
+            if(np_cached) {
+                memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,44);
+                put(16,112);put(24,112);put(28,29);put(32,144);put(40,144);put(48,144);
+                put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,22);put(96,1);put(100,!strcmp(argv[2],"np_cached_unknown_user") ? 3 : 1);
+                memcpy(packet+112,"managerLoadCachedInfo\0userId",29);
             }
             if(basic) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPBA",4);put(4,0x110);put(8,64);put(12,120);
@@ -471,7 +495,21 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"basic_overlap")) put(176,8);
                 if(!strcmp(argv[2],"basic_legacy")) put(116,0x0023FFFF);
             }
-            u32 packet_size=unknown ? 4 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            if(username) {
+                memset(packet,0,sizeof packet);memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,44);
+                put(16,112);put(24,112);put(28,17);put(32,144);put(40,144);put(48,144);
+                put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,13);put(96,1);put(100,!strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
+                memcpy(packet+112,"get_sysparam\0id",16);
+            }
+            if(user_list) {
+                memset(packet,0,sizeof packet);memcpy(packet,"USRI",4);put(4,0x110);put(8,64);put(12,44);
+                put(16,112);put(24,112);put(28,23);put(32,144);put(40,144);put(48,144);
+                put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,8);put(96,1);put(100,user_list_bad ? 0 : 2);
+                memcpy(packet+112,"getList\0elmGetInfoType",23);
+            }
+            u32 packet_size=unknown ? 4 : game_data ? 192 : username || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -479,7 +517,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || np_unknown || basic_bad) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || basic_bad || username_bad || user_list_bad) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
             for(unsigned attempt=0;attempt<100;++attempt) {
@@ -495,6 +533,51 @@ int main(int argc, char** argv) {
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     const auto strings=word(24),file=word(48),tree=word(8);
+                    if(game_data) {
+                        const u32 status=game_data_busy ? 0x8002CB23u : game_data_escape ? 0x8002CB07u : 2;
+                        if(memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(tree+4)!=2 ||
+                           strcmp((char*)response+strings,"open") || word(tree+28)!=5 || word(tree+32)!=1 || word(tree+36)!=status) return 64;
+                        if(status==2) {
+                            if(word(52)!=16 || word(tree+44)!=15 || word(tree+48)!=6 || word(tree+52) || word(tree+56)!=12 ||
+                               !word(file) || word(file+4) || word(file+8)!=3) return 65;
+                            CellGameContentSize unchanged{};
+                            if((u32)cellGameDataCheckHost(3,"TEST00001",&unchanged)!=0x8002CB23u) return 66;
+                            char info[128]{},usr[128]{};
+                            if(cellGameContentPermitHost(info,usr) || info[0] || usr[0]) return 67;
+                        } else if(word(52) || word(tree+44)!=UINT32_MAX || word(tree+48) || word(tree+52) || word(tree+56)) return 68;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 69;
+                        puts("Original GAME data open: shared transaction, measured space, RET_NONE sizes and path rejection");return 0;
+                    }
+                    if(np_cached) {
+                        const u32 status=!strcmp(argv[2],"np_cached_invalid") ? 0x8002AA04u :
+                            !strcmp(argv[2],"np_cached_unknown_user") ? 0x80031601u : 0x80010006u;
+                        if(size!=144 || memcmp(response,"NPMG",4) || strings!=128 || word(12)!=60 || word(52) ||
+                           strcmp((char*)response+strings,"result") || word(tree+4)!=2 || word(tree+28) ||
+                           word(tree+32)!=1 || word(tree+36)!=status || word(tree+44)!=UINT32_MAX || word(tree+48) || word(tree+52) || word(tree+56)) return 62;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 63;
+                        puts("NP cached info: actual missing user/file and invalid size; no fabricated identity");return 0;
+                    }
+                    if(user_list) {
+                        const u32 status=!strcmp(argv[2],"user_list") ? 0 : 0x8002C36Bu;
+                        if(size!=208 || memcmp(response,"USRI",4) || strings!=144 || word(12)!=76 || word(52) ||
+                           strcmp((char*)response+strings,"resultGetList") || word(tree+4)!=3 ||
+                           word(tree+28)!=14 || word(tree+32)!=1 || word(tree+36)!=status) return 59;
+                        if(status ? word(tree+44)!=UINT32_MAX || word(tree+60)!=UINT32_MAX :
+                           word(tree+44)!=24 || word(tree+48)!=1 || word(tree+52)!=2 || word(tree+60)!=36 || word(tree+64)!=1 || word(tree+68)!=1) return 60;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 61;
+                        puts("Original USRI user list: actual persisted accounts and selected ID, on bank 1");return 0;
+                    }
+                    if(username) {
+                        const bool missing=!strcmp(argv[2],"username_missing");
+                        const char* expected=missing ? "" : "Jogador \xF0\x9F\x90\xA6";
+                        if(memcmp(response,"PARA",4) || strings!=160 || word(12)!=88 || word(tree+36)!=(missing ? 0x80031601u : 0u) ||
+                           word(tree+20)!=44 || word(tree+24)!=44 || word(tree+48)!=1 || word(tree+76)!=3 ||
+                           word(tree+80)!=30 || word(tree+84)!=strlen(expected) || word(52) ||
+                           strcmp((char*)response+strings,"result") || strcmp((char*)response+strings+13,"current_username") ||
+                           strcmp((char*)response+strings+30,expected)) return 57;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 58;
+                        puts("Current user name: persisted UTF-8 profile or original missing-user error");return 0;
+                    }
                     if(basic) {
                         const u32 status=!strcmp(argv[2],"basic_empty") ? 0x8002A6A3u : np_step==1 ? 0x8002A6A2u : 0;
                         if(size!=128 || memcmp(response,"NPBA",4) || strings!=112 || memcmp(response+strings,"result",7) ||
@@ -1162,10 +1245,12 @@ int main(int argc, char** argv) {
         c.gpr[11] = 514; c.gpr[3] = 13; c.gpr[4] = UINT64_MAX; c.gpr[5] = 1;
         lv2_syscall(&c); return 1;
     }
-    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_unverified"))) {
+    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_normal") || !strcmp(argv[1], "input_wrapper_routes") || !strcmp(argv[1], "input_wrapper_unverified"))) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 5;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
+        if((u32)ps3_native_input_wrapper(3,0,0)!=(u32)CELL_EINVAL) return 11;
+        if((u32)ps3_native_input_wrapper(2,0,0)!=(u32)CELL_EINVAL) return 16;
         for (unsigned type = 0; type < 5; ++type) {
             memset(vm_base + 0x31000, 0xA5, 3); vm_write8(0x31001, uint8_t(type));
             c.gpr[11] = 514; c.gpr[3] = 14; c.gpr[4] = 0x31001; c.gpr[5] = 1;
@@ -1178,12 +1263,32 @@ int main(int argc, char** argv) {
         c.gpr[11] = 510; c.gpr[3] = c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 3;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 4;
-        c.gpr[11] = 621; c.gpr[3] = !strcmp(argv[1], "input_wrapper") ? 10 : 1;
+        c.gpr[11] = 621; c.gpr[3] = !strcmp(argv[1], "input_wrapper_unverified") ? 1 : !strcmp(argv[1], "input_wrapper") ? 10 : 0;
         c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3]) return 1;
         c.gpr[3] = 10; lv2_syscall(&c);
         if ((u32)c.gpr[3] != (u32)CELL_EINVAL) return 2;
-        puts("Input wrapper initialization owns real synchronization resources, rejects repeated initialization and writes no guest pointer");
+        if(!strcmp(argv[1],"input_wrapper")) { c.gpr[3]=0;lv2_syscall(&c);if(c.gpr[3]) return 8; }
+        c.gpr[3]=0;lv2_syscall(&c);if((u32)c.gpr[3]!=(u32)CELL_EINVAL) return 9;
+        c.gpr[3]=10;lv2_syscall(&c);if((u32)c.gpr[3]!=(u32)CELL_EINVAL) return 10;
+        memset(vm_base+0x31000,0xA5,40);
+        if((u32)ps3_native_input_wrapper(3,UINT32_MAX,0x31004)!=(u32)CELL_EPERM) return 12;
+        if((u32)ps3_native_input_wrapper(2,UINT32_MAX,0x31004)!=(u32)CELL_EPERM) return 17;
+        for(u64 bad:{0ull,0x40000ull,0x100031004ull}) {
+            c.gpr[3]=2;c.gpr[4]=UINT64_MAX;c.gpr[5]=bad;lv2_syscall(&c);
+            if((u32)c.gpr[3]!=(u32)(bad ? CELL_EFAULT : CELL_EINVAL)) return 18;
+        }
+        c.gpr[3]=2;c.gpr[5]=0x31011;lv2_syscall(&c);
+        if(c.gpr[3] || vm_read8(0x31010)!=0xA5 || vm_read8(0x31011)!=1 || vm_read8(0x31012)!=0xA5) return 19;
+        memset(vm_base+0x31000,0xA5,40);
+        for(u64 bad:{0ull,0x40000ull,0x3FFF0ull,0xFFFFFFF0ull,0x100031004ull}) {
+            c.gpr[3]=3;c.gpr[4]=UINT64_MAX;c.gpr[5]=bad;lv2_syscall(&c);
+            if((u32)c.gpr[3]!=(u32)(bad ? CELL_EFAULT : CELL_EINVAL)) return 13;
+        }
+        c.gpr[3]=3;c.gpr[5]=0x31004;lv2_syscall(&c);
+        if(c.gpr[3] || vm_read32(0x31000)!=0xA5A5A5A5 || vm_read32(0x31024)!=0xA5A5A5A5) return 14;
+        for(unsigned offset=4;offset<36;++offset) if(vm_read8(0x31000+offset)) return 15;
+        puts("Input wrapper promotes initialization and enumerates the actual absence of Move devices on disabled routes, preserving owner, bounds and canaries");
         return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "config_", 7)) {

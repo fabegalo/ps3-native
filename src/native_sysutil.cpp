@@ -1,4 +1,5 @@
 #include "native_sysutil.h"
+#include "native_storage.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_memory.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_mutex.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_cond.h"
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <mutex>
 #include <new>
+#include <string>
 #include <thread>
 #include <vector>
 #include <cstdio>
@@ -41,15 +43,17 @@ uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
 struct Request {
-    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false;
+    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false;
     BasicContext context{};
+    std::string directory;
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
     result.game=!std::memcmp(bytes.data(),"GAME",4);
     result.np=!std::memcmp(bytes.data(),"NPMG",4);
     result.basic=!std::memcmp(bytes.data(),"NPBA",4);
-    if(!result.game && !result.np && !result.basic && std::memcmp(bytes.data(),"PARA",4)) return false;
+    result.user=!std::memcmp(bytes.data(),"USRI",4);
+    if(!result.game && !result.np && !result.basic && !result.user && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -93,6 +97,33 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         // Older SDKs enter additional presence-maintenance paths not audited here.
         return int32_t(result.context.sdk)>0x0023FFFF;
     }
+    if(result.game && tree_size==76) {
+        if(!text(word(tree),"open") || word(tree+4)!=3 || word(0x34)) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        unsigned seen=0;
+        for(unsigned i=0;i<3;++i) {
+            const auto attr=tree+28+i*16;
+            if(word(attr)==UINT32_MAX) {
+                if(word(attr+4) || word(attr+8) || word(attr+12)) return false;
+            } else if(text(word(attr),"elmType")) {
+                if((seen&1) || word(attr+4)!=1 || word(attr+8)!=3 || word(attr+12)) return false;
+                seen|=1;
+            } else if(text(word(attr),"elmDirName")) {
+                const auto offset=word(attr+8),length=word(attr+12);
+                if((seen&2) || word(attr+4)!=3 || !length || length>=CELL_GAME_DIRNAME_SIZE ||
+                   offset>=strings_size || length>=strings_size-offset || bytes[strings+offset+length] ||
+                   std::memchr(bytes.data()+strings+offset,0,length)) return false;
+                result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);seen|=2;
+            } else return false;
+        }
+        result.id=2;return seen==3;
+    }
+    if(result.np && tree_size==44) {
+        if(!text(word(tree),"managerLoadCachedInfo") || word(tree+4)!=1 || word(0x34) ||
+           !text(word(tree+28),"userId") || word(tree+32)!=1 || word(tree+40)) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        result.id=3;result.payload=word(tree+36);return true;
+    }
     if(result.game || result.np) {
         if(tree_size!=28 || word(tree+4) || word(0x34)) return false;
         if(result.np) {
@@ -105,6 +136,12 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         }
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
         return true;
+    }
+    if(result.user || (tree_size==44 && text(word(tree),"get_sysparam"))) {
+        if(tree_size!=44 || word(tree+4)!=1 || word(0x34) || (result.user && !text(word(tree),"getList"))) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        if(!text(word(tree+28),result.user ? "elmGetInfoType" : "id") || word(tree+32)!=1 || word(tree+40)) return false;
+        result.id=word(tree+36);result.sysparam=!result.user;return true;
     }
     if(tree_size<44 || word(tree+4)!=1) return false;
     result.set=text(word(tree),"set");
@@ -157,13 +194,14 @@ std::vector<uint8_t> para_reply(uint32_t id,const std::vector<uint8_t>& payload,
     }
     return reply;
 }
-std::vector<uint8_t> np_result(const char* kind,uint32_t status,bool session=false) {
-    const uint32_t strings=session ? 128 : 112,files=session ? 144 : 128;
+std::vector<uint8_t> np_result(const char* kind,uint32_t status,bool session=false,bool unused=false) {
+    const bool extended=session || unused;
+    const uint32_t strings=extended ? 128 : 112,files=extended ? 144 : 128;
     std::vector<uint8_t> reply(files);
     auto put=[&](uint32_t address,uint32_t value) { write32(reply.data()+address,value); };
-    std::memcpy(reply.data(),kind,4);put(4,0x110);put(8,64);put(12,session ? 60 : 44);
+    std::memcpy(reply.data(),kind,4);put(4,0x110);put(8,64);put(12,extended ? 60 : 44);
     put(16,strings);put(24,strings);put(28,session ? 14 : 7);put(32,files);put(40,files);put(48,files);
-    std::memcpy(reply.data()+strings,"result\0status",session ? 14 : 7);put(68,session ? 2 : 1);
+    std::memcpy(reply.data()+strings,"result\0status",session ? 14 : 7);put(68,extended ? 2 : 1);
     for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
     const auto result=92+(session ? 16 : 0);put(result+4,1);put(result+8,status);
     if(session) {
@@ -171,6 +209,7 @@ std::vector<uint8_t> np_result(const char* kind,uint32_t status,bool session=fal
         // This server has no authenticated NP session or online-state producer.
         put(92,7);put(96,1);put(100,uint32_t(-1));
     }
+    if(unused) put(108,UINT32_MAX);
     return reply;
 }
 std::vector<uint8_t> np_reply(uint32_t operation) {
@@ -225,6 +264,141 @@ std::vector<uint8_t> basic_presence_reply() {
         std::fputs("[sysutil-server] NP Basic empty presence completed through original event queue\n",stderr);
     }
     return np_result("NPBA",0);
+}
+uint32_t current_user() {
+    const char* user=std::getenv("PS3_CURRENT_USER_ID");
+    if(!user) return 0;
+    if(std::strlen(user)!=8 || std::strspn(user,"0123456789")!=8 || !std::strcmp(user,"00000000")) {
+        std::fputs("[native-blocked] invalid selected local user ID\n",stderr);ps3_native_stop();
+    }
+    return uint32_t(std::strtoul(user,nullptr,10));
+}
+std::vector<uint8_t> username_reply() {
+    // VSH 4.93 0x487450/0x487970: an unselected/missing local user is
+    // 0x80031601. 0x488538 writes localusername as string bytes without a NUL.
+    uint32_t status=0x80031601u;char name[64]{};
+    if(const auto user=current_user()) {
+        char path[80];std::snprintf(path,sizeof path,"/dev_hdd0/home/%08u/localusername",user);
+        char translated[1100];
+        if(!ps3_native_storage_translate(path,translated,sizeof translated,nullptr)) {
+            std::fputs("[native-blocked] selected local user has no storage mount\n",stderr);ps3_native_stop();
+        }
+        const auto backing=std::filesystem::u8path(translated);std::error_code error;
+        const auto attributes=std::filesystem::status(backing,error);
+        if(!error && std::filesystem::is_regular_file(attributes)) {
+            std::ifstream file(backing,std::ios::binary);file.read(name,sizeof name);
+            const auto size=size_t(file.gcount());
+            if(file.bad() || (!file.eof() && file.fail()) || !size || size>=sizeof name || std::memchr(name,0,size)) {
+                std::fputs("[native-blocked] local user name backing is invalid or unreadable\n",stderr);ps3_native_stop();
+            }
+            status=0;
+        } else if((error && error!=std::errc::no_such_file_or_directory) ||
+                  (!error && attributes.type()!=std::filesystem::file_type::not_found)) {
+            std::fputs("[native-blocked] selected local user backing requires filesystem error mapping\n",stderr);ps3_native_stop();
+        }
+    }
+    // 0x122EC4..0x123038 includes param/current_username even on lookup failure.
+    const uint32_t length=uint32_t(std::strlen(name)),strings_size=31+length,files=(160+strings_size+15)&~15u;
+    std::vector<uint8_t> reply(files);
+    auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+    std::memcpy(reply.data(),"PARA",4);put(4,0x110);put(8,64);put(12,88);
+    put(16,160);put(24,160);put(28,strings_size);put(32,files);put(40,files);put(48,files);
+    std::memcpy(reply.data()+160,"result\0param\0current_username",30);
+    std::memcpy(reply.data()+190,name,length+1);
+    put(68,1);for(unsigned offset:{72u,76u,80u,120u,124u,128u,132u}) put(offset,UINT32_MAX);
+    put(84,44);put(88,44);put(96,1);put(100,status);
+    put(108,7);put(112,1);put(136,13);put(140,3);put(144,30);put(148,length);
+    std::fprintf(stderr,"[sysutil-server] current local user name status=0x%08X bytes=%u\n",status,length);
+    return reply;
+}
+std::vector<uint8_t> user_list_reply() {
+    const auto selected=current_user();uint32_t count=0;bool found=false;
+    char translated[1100];
+    if(!ps3_native_storage_translate("/dev_hdd0/home",translated,sizeof translated,nullptr)) {
+        std::fputs("[native-blocked] user list has no storage mount\n",stderr);ps3_native_stop();
+    }
+    std::error_code error;const auto home=std::filesystem::u8path(translated);
+    if(std::filesystem::exists(home,error) && !error) {
+        std::filesystem::directory_iterator entries(home,error),end;
+        while(!error && entries!=end) {
+            const auto name=entries->path().filename().u8string();
+            if(name.size()==8 && name.find_first_not_of(u8"0123456789")==name.npos && name!=u8"00000000") {
+                const auto status=entries->symlink_status(error);
+                if(error || std::filesystem::is_symlink(status)) {
+                    std::fputs("[native-blocked] user directory contains an unsupported link or status\n",stderr);ps3_native_stop();
+                }
+                if(std::filesystem::is_directory(status)) {
+                    char path[80];std::snprintf(path,sizeof path,"/dev_hdd0/home/%s/localusername",reinterpret_cast<const char*>(name.c_str()));
+                    if(!ps3_native_storage_translate(path,translated,sizeof translated,nullptr)) ps3_native_stop();
+                    const auto profile=std::filesystem::symlink_status(std::filesystem::u8path(translated),error);
+                    if(error==std::errc::no_such_file_or_directory) error.clear();
+                    else if(error || std::filesystem::is_symlink(profile)) {
+                        std::fputs("[native-blocked] local user profile status requires audit\n",stderr);ps3_native_stop();
+                    }
+                    if(std::filesystem::is_regular_file(profile)) {
+                        const auto size=std::filesystem::file_size(std::filesystem::u8path(translated),error);
+                        if(error || !size || size>=64) {
+                            std::fputs("[native-blocked] enumerated local user name requires a bounded profile\n",stderr);ps3_native_stop();
+                        }
+                        ++count;found|=uint32_t(std::strtoul(reinterpret_cast<const char*>(name.c_str()),nullptr,10))==selected;
+                        if(count>128 && found) break;
+                    }
+                }
+            }
+            entries.increment(error);
+        }
+    }
+    if(error && error!=std::errc::no_such_file_or_directory) {
+        std::fputs("[native-blocked] local user enumeration failed\n",stderr);ps3_native_stop();
+    }
+    // VSH 4.93 0x13E98C..0x13EAD0: count/current ID, no raw ID array
+    // when elmGetInfoType bit 1 is set. Invalid current user precedes the limit.
+    const uint32_t status=!found ? 0x8002C36Bu : count>128 ? 0x8002C36Cu : 0;
+    constexpr char names[]="resultGetList\0elmResult\0elmListSize\0elmCurrentUsrId";
+    std::vector<uint8_t> reply(208);auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+    std::memcpy(reply.data(),"USRI",4);put(4,0x110);put(8,64);put(12,76);
+    put(16,144);put(24,144);put(28,sizeof names);put(32,208);put(40,208);put(48,208);
+    std::memcpy(reply.data()+144,names,sizeof names);put(68,3);
+    for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+    put(92,14);put(96,1);put(100,status);
+    if(status) { put(108,UINT32_MAX);put(124,UINT32_MAX); }
+    else { put(108,24);put(112,1);put(116,count);put(124,36);put(128,1);put(132,selected); }
+    std::fprintf(stderr,"[sysutil-server] original user list count=%u selected=%u status=0x%08X\n",count,selected,status);
+    return reply;
+}
+std::vector<uint8_t> cached_info_reply(uint32_t user) {
+    // VSH 4.93 0x1B52D4 / 0x1B53B8: local user lookup, then stat of
+    // its np_cache.dat. This request does not suppress a missing-file error.
+    if(!user) user=current_user();
+    uint32_t status=0x80031601u;
+    if(user && user<=99999999) {
+        char guest[80],translated[1100];
+        std::snprintf(guest,sizeof guest,"/dev_hdd0/home/%08u/localusername",user);
+        if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) ps3_native_stop();
+        std::error_code error;const auto profile=std::filesystem::status(std::filesystem::u8path(translated),error);
+        if(!error && std::filesystem::is_regular_file(profile)) {
+            std::snprintf(guest,sizeof guest,"/dev_hdd0/home/%08u/np_cache.dat",user);
+            if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) ps3_native_stop();
+            const auto path=std::filesystem::u8path(translated);
+            const auto attributes=std::filesystem::status(path,error);
+            if(error==std::errc::no_such_file_or_directory || (!error && attributes.type()==std::filesystem::file_type::not_found)) status=uint32_t(CELL_ENOENT);
+            else if(!error && std::filesystem::is_regular_file(attributes)) {
+                const auto size=std::filesystem::file_size(path,error);
+                if(!error && size!=248 && size!=215) status=0x8002AA04u;
+                else {
+                    std::fputs("[native-blocked] existing NP cache needs original verified decoding\n",stderr);ps3_native_stop();
+                }
+            } else {
+                std::fputs("[native-blocked] NP cache stat error needs verified mapping\n",stderr);ps3_native_stop();
+            }
+        } else if((error && error!=std::errc::no_such_file_or_directory) ||
+                  (!error && profile.type()!=std::filesystem::file_type::not_found)) {
+            std::fputs("[native-blocked] NP user lookup backing needs verified mapping\n",stderr);ps3_native_stop();
+        }
+    }
+    std::fprintf(stderr,"[sysutil-server] NP cached info user=%u status=0x%08X\n",user,status);
+    // 0xF6D14 allocates two slots; failed lookup leaves the second unused.
+    return np_result("NPMG",status,false,true);
 }
 std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request& request,int ready) {
     std::vector<uint8_t> payload(input.begin()+request.payload,input.begin()+request.payload+request.size);
@@ -295,6 +469,26 @@ std::vector<uint8_t> game_reply(bool close) {
     }
     return reply;
 }
+std::vector<uint8_t> game_data_reply(const char* directory) {
+    CellGameContentSize size{};
+    const int32_t status=cellGameDataCheckHost(CELL_GAME_GAMETYPE_GAMEDATA,directory,&size);
+    // VSH 4.93 0x12BFB0..0x12C068: two slots; every nonnegative status,
+    // including RET_NONE, includes the measured twelve-byte size structure.
+    const bool measured=status>=0;const uint32_t strings_size=measured ? 27 : 15,files=measured ? 160 : 144;
+    std::vector<uint8_t> reply(files+(measured ? 16 : 0));
+    auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+    std::memcpy(reply.data(),"GAME",4);put(4,0x110);put(8,64);put(12,60);
+    put(16,128);put(24,128);put(28,strings_size);put(32,files);put(40,files);put(48,files);put(52,measured ? 16 : 0);
+    std::memcpy(reply.data()+128,"open\0elmResult\0elmSizeInfo",strings_size);put(68,2);
+    for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+    put(92,5);put(96,1);put(100,uint32_t(status));
+    if(measured) {
+        put(108,15);put(112,6);put(120,12);
+        put(files,uint32_t(size.hddFreeSizeKB));put(files+4,uint32_t(size.sizeKB));put(files+8,uint32_t(size.sysSizeKB));
+    } else put(108,UINT32_MAX);
+    std::fprintf(stderr,"[sysutil-server] GAME data open status=0x%08X\n",uint32_t(status));
+    return reply;
+}
 void notify(uint64_t key) {
     if((key&~UINT64_C(1))!=UINT64_C(0x8006010000000030)) return;
     pending_banks.fetch_or(1u<<unsigned(key&1),std::memory_order_release);wake_cv.notify_one();
@@ -321,16 +515,17 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && call.id==0x131) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
-                    if(!call.game && !call.np && !call.basic && ready<0) {
+                    if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    const auto reply=call.game ? game_reply(call.id==1) : call.np ? np_reply(call.id) :
-                        call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) : video_reply(packet,call,ready);
+                    const auto reply=call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                        call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) :
+                        call.sysparam ? username_reply() : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
                     write32(bank.bytes+12,write);write32(bank.bytes+8,(write+uint32_t(reply.size()))%capacity);
                     write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
@@ -342,8 +537,8 @@ void receive(std::stop_token stop) {
                             std::fputs("[native-blocked] Sysutil reply lost its condition\n",stderr);ps3_native_stop();
                         }
                     }
-                    if(call.game) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
-                    else if(!call.np && !call.basic) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
+                    else if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }
