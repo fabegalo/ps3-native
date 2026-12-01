@@ -589,10 +589,12 @@ a instalação dos troféus (`NPTR/i`). God of War I abre `gow1.psarc`, carrega 
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
 liberam seus lugares na PPE; esperas lwcond originais usam as filas de mutex existentes,
 incluindo prioridade, transferência, timeout e destruição com referências retidas.
-O boot real chega à leitura da memória local SPU ainda não auditada (LV2 182).
+Leituras da memória local SPU e escritas do mailbox de quatro palavras usam o
+contexto AOT em execução; as SPUs originais imprimem `Renderer_SPU: Startup`.
+God of War I também chega à instalação de troféus (`NPTR/i`).
 Instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 90 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 91 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo

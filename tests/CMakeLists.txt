@@ -144,6 +144,8 @@ set_tests_properties(runtime.semaphore.post runtime.semaphore.waiter runtime.sem
 add_test(NAME memory.mapper.named COMMAND ps3-native-contracts mapper_named)
 add_test(NAME memory.mapper.search COMMAND ps3-native-contracts mapper_search)
 add_test(NAME spu.system.group COMMAND ps3-native-contracts spu_system_group)
+add_test(NAME spu.thread.mailbox COMMAND ps3-native-contracts spu_system_group mailbox)
+set_tests_properties(spu.thread.mailbox PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.event_flag.create COMMAND ps3-native-contracts event_flag_create)
 add_test(NAME audio.rsx.context COMMAND ps3-native-contracts rsxaudio)
 add_test(NAME audio.rsx.prefill COMMAND ps3-native-contracts rsxaudio active)

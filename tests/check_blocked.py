@@ -316,10 +316,11 @@ for mode in ('hle', 'ppu', 'indirect', 'indirect_null', 'ppu_null_read', 'storag
         raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
     if mode == 'strncmp_invalid' and b'invalid or unbounded string comparison' not in result.stderr:
         raise AssertionError((mode, 'comparison guard was not reached', result.stderr[-2000:]))
-result = subprocess.run([sys.argv[1], 'tty'], capture_output=True, timeout=15)
 payload = bytes(i % 251 for i in range(0x4011))
-if result.returncode or result.stdout.count(payload) != 1:
-    raise AssertionError(('TTY actual bytes/count, binary data, invalid pointers', result.returncode, len(result.stdout)))
+for mode in ('tty', 'tty_spu'):
+    result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
+    if result.returncode or result.stdout.count(payload) != 1:
+        raise AssertionError((mode, 'TTY actual bytes/count, binary data, invalid pointers', result.returncode, len(result.stdout)))
 for code, expected in (('pt-br', 17), ('en-gb', 18), ('zh-t', 10), ('ja', 0), ('19', 19)):
     result = subprocess.run([sys.argv[1], 'language'], capture_output=True, timeout=15,
                             env=dict(os.environ, PS3_LANG=code))

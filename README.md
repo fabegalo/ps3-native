@@ -559,11 +559,13 @@ It consumed the verified absent-database status (`NPTR/h`) and now requests
 trophy installation (`NPTR/i`). God of War I now opens `gow1.psarc`, loads the original
 NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
-queues, including priority, transfer, timeout and retained destruction. Its real
-boot reaches an unaudited SPU local-store read (LV2 182). No trophy installation,
+queues, including priority, transfer, timeout and retained destruction. Live SPU
+local-store reads and four-word mailbox writes now use the executing AOT context;
+the original renderer SPUs print `Renderer_SPU: Startup`. God of War I also reaches
+trophy installation (`NPTR/i`). No trophy installation,
 menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 90 CTests, including
+still stop explicitly. Windows x64 Release validation passes 91 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
@@ -579,8 +581,8 @@ storage backend through direct LV2 dispatch, avoiding recursive import binding.
 Memory containers and the read-only filesystem controls have shared regressions.
 After rebuilding the child and original clients for the current dependency pin,
 the original CRT now enters `libsysmodule` with the child's verified SELF control
-attributes. Its original `cellSysutil` initializer waits for the VSH IPC producer;
-the 30-second diagnostic expires before game entry. No game menu or gameplay has been shown.
+attributes. The offline Sysutil server now answers its initialization queries;
+the real boot reaches trophy installation. No game menu or gameplay has been shown.
 
 The added **God of War Collection (BCUS98229, 02.00)** has a read-only catalog and
 four locally decrypted, structurally validated PPU ELFs. Its initial EBOOT has

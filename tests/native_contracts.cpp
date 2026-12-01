@@ -132,6 +132,13 @@ extern "C" int ps3_native_audio_stereo_probe(void) { return own_audio_output; }
 static unsigned gcm_callbacks;
 static uint64_t callback_tls, callback_tid, callback_toc;
 static std::atomic<bool> continued_after_exit{false};
+static std::atomic<spu_context*> mailbox_fixture_context{nullptr};
+static std::atomic<bool> mailbox_fixture_release{false};
+static void mailbox_fixture(spu_context* c) {
+    mailbox_fixture_context.store(c);
+    while(!mailbox_fixture_release.load()) std::this_thread::yield();
+    thread_spu_func_00000100(c);
+}
 static std::atomic<unsigned> thread_atexit_calls{0};
 static std::atomic<unsigned> thread_frame_destructors{0};
 static void native_thread_atexit(ppu_context* ctx) {
@@ -2764,7 +2771,11 @@ int main(int argc, char** argv) {
         for (u32 i=0;i<4;++i) vm_write32(0x31500+i*4,words[i]);
         vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
         vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
-        spu_begin_image(901);thread_spu_recomp_register();spu_begin_image(0);
+        const bool mailbox_test=argc==3 && !strcmp(argv[2],"mailbox");
+        spu_begin_image(901);
+        if(mailbox_test) spu_register_function(0x100,mailbox_fixture);
+        else thread_spu_recomp_register();
+        spu_begin_image(0);
         const spu_overlay_code_segment code{0x100,16,vm_base+0x31500};
         if (!spu_overlay_register_initial_image(901,&code,1)) return 7;
         if (argc==3 && !strcmp(argv[2],"ambiguous")) {
@@ -2787,7 +2798,45 @@ int main(int argc, char** argv) {
         }
         if (argc==3 && !strcmp(argv[2],"mutation")) vm_write32(0x31500,words[0]^1);
         c.gpr[11]=173;c.gpr[3]=id;lv2_syscall(&c);if(c.gpr[3]) return 10;
-        c.gpr[11]=190;c.gpr[3]=tid;c.gpr[4]=42;if(!lv2_try_syscall(&c)||c.gpr[3]) return 11;
+        auto read_ls=[&](u64 thread,u64 offset,u64 output,u64 size) {
+            c.gpr[11]=182;c.gpr[3]=thread;c.gpr[4]=offset;c.gpr[5]=output;c.gpr[6]=size;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        memset(vm_base+0x31A00,0xA5,24);
+        if(read_ls(UINT32_MAX,0x40000,0,4)!=(u32)CELL_EINVAL ||
+           read_ls(UINT32_MAX,0x100,0,4)!=(u32)CELL_ESRCH ||
+           read_ls(tid,0x101,0x31A08,2)!=(u32)CELL_EINVAL ||
+           read_ls(tid,0x100,0x31A08,3)!=(u32)CELL_EINVAL ||
+           read_ls(tid,0x100,0x31A08,UINT64_C(0x100000004))!=(u32)CELL_EINVAL ||
+           read_ls(tid,0xFFFFFFFF,0x31A08,8)!=(u32)CELL_EINVAL ||
+           vm_read64(0x31A08)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 15;
+        for(u32 size:{1u,2u,4u,8u}) {
+            u64 expected=0;for(u32 i=0;i<size;++i) expected=(expected<<8)|vm_base[0x31500+i];
+            if(read_ls(tid,UINT64_C(0x100000100),0x31A08,size) || vm_read64(0x31A08)!=expected ||
+               vm_read64(0x31A00)!=UINT64_C(0xA5A5A5A5A5A5A5A5) ||
+               vm_read64(0x31A10)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 16;
+        }
+        if(read_ls(tid,0x3FFF8,0x31A08,8) || vm_read64(0x31A08) ||
+           read_ls(tid,0x100,UINT64_C(0x100031A08),4)!=(u32)CELL_EFAULT ||
+           read_ls(tid,0x100,0x3FFFC,4)!=(u32)CELL_EFAULT ||
+           read_ls(tid,0x100,0,4)!=(u32)CELL_EFAULT) return 17;
+        auto send_mailbox=[&](u64 thread,u64 value) {
+            c.gpr[11]=190;c.gpr[3]=thread;c.gpr[4]=value;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(send_mailbox(UINT32_MAX,1)!=(u32)CELL_ESRCH) return 18;
+        if(mailbox_test) {
+            while(!mailbox_fixture_context.load()) std::this_thread::yield();
+            auto* spu=mailbox_fixture_context.load();
+            // Exercise a wrapped queue head, then overflow without a consumer.
+            for(unsigned cycle=0;cycle<65;++cycle) {
+                for(u32 word=1;word<=5;++word) if(send_mailbox(tid,UINT64_C(0x100000000)+word)) return 19;
+                if(spu->ch_in_mbox.count!=4 || !(spu->event_status & 0x10)) return 20;
+                for(u32 expected:{1u,2u,3u,5u}) if(spu_channel_read(&spu->ch_in_mbox)!=expected) return 21;
+                if(spu->ch_in_mbox.count) return 22;
+            }
+        }
+        if(send_mailbox(tid,42)) return 11;
+        mailbox_fixture_release=true;
         c.gpr[11]=178;c.gpr[3]=id;c.gpr[4]=0x31028;c.gpr[5]=0x3102C;lv2_syscall(&c);
         if(c.gpr[3]||vm_read32(0x31028)!=2||vm_read32(0x3102C)) return 12;
         vm_shutdown();puts("Original system SPU: privilege, class reservation and descriptor without HLE parser executed through verified AOT and joined");return 0;
@@ -3299,14 +3348,14 @@ int main(int argc, char** argv) {
         }
         vm_shutdown(); return 0;
     }
-    if (argc == 2 && (!strcmp(argv[1], "tty") || !strcmp(argv[1], "tty_channel"))) {
+    if (argc == 2 && (!strcmp(argv[1], "tty") || !strcmp(argv[1], "tty_spu") || !strcmp(argv[1], "tty_channel"))) {
         if (vm_init()) return 1;
         lv2_init_syscalls();
         g_ppu_main_stack_addr = 0xD0100000; g_ppu_main_stack_size = 0x20000;
         const u32 data = 0xD0102000, count = 0xD0101000, size = 0x4011;
         for (u32 i = 0; i < size; ++i) vm_base[data + i] = (uint8_t)(i % 251);
         vm_write32(count - 4, 0xA5A5A5A5); vm_write32(count + 4, 0xA5A5A5A5);
-        ctx.gpr[11] = 403; ctx.gpr[3] = !strcmp(argv[1], "tty_channel") ? 2 : 0;
+        ctx.gpr[11] = 403; ctx.gpr[3] = !strcmp(argv[1], "tty_channel") ? 3 : !strcmp(argv[1], "tty_spu") ? 2 : 0;
         ctx.gpr[4] = data; ctx.gpr[5] = size; ctx.gpr[6] = count;
         lv2_syscall(&ctx);
         if (ctx.gpr[3] || vm_read32(count) != size || vm_read32(count - 4) != 0xA5A5A5A5 ||
