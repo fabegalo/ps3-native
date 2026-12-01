@@ -5,6 +5,16 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for language,expected in (('en',(1,1,1,1)),('ja',(0,0,0,0)),('pl',(16,1,16,16)),
+                          ('pt-br',(17,7,7,17)),('en-gb',(18,1,1,18)),('tr',(19,1,1,18))):
+    for parameter,value in zip(('111','2101','2102','2103'),expected):
+        env={**sysutil_env,'PS3_LANG':language,'OWN_EXPECT_LANGUAGE':str(value)}
+        result=subprocess.run([sys.argv[1],'sysutil_service','lang_'+parameter],capture_output=True,timeout=5,env=env)
+        if result.returncode:
+            raise AssertionError(('original language SDK mapping',language,parameter,value,result.returncode,result.stderr[-2000:]))
+result=subprocess.run([sys.argv[1],'sysutil_service','lang_2104'],capture_output=True,timeout=5,env=sysutil_env)
+if result.returncode!=86:raise AssertionError(('unknown language parameter',result.returncode,result.stderr[-2000:]))
+
 for mode,variable in (('rumble','PS3_PAD_RUMBLE'),('magnetometer','PS3_MAGNETOMETER')):
     for preference in ('on','off',None,'invalid'):
         env={key:value for key,value in sysutil_env.items() if key!=variable}

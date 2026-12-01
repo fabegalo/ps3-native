@@ -1,7 +1,8 @@
 import subprocess
 import sys
 
-for mode, reason in (('zcull_alias_use', b'overlapping ZCULL use needs verified invalidation'),
+for mode, reason in (('zcull_alias_pending', b'overlapping ZCULL use needs verified invalidation'),
+                     ('zcull_alias_live', b'overlapping ZCULL use needs verified invalidation'),
                      ('zcull_alias_dirty', b'backend cannot apply ZCULL region'),
                      ('compressed_cpu_read', b'compressed RSX memory access'),
                      ('compressed_cpu_write', b'compressed RSX memory access'),

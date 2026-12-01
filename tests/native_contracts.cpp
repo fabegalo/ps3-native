@@ -108,6 +108,7 @@ int sys_event_queue_push_by_id(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t)
 uint32_t spu_thread_get_group_id(uint32_t);
 void spu_begin_image(int);
 void spu_register_function(uint32_t,void (*)(spu_context*));
+void spu_register_stack_reset_entry(uint32_t,int);
 int spu_run_with_halt(void (*)(spu_context*),spu_context*);
 void own_iso_spu_recomp_register(void);
 void own_iso_spu_func_00000200(spu_context*);
@@ -304,7 +305,41 @@ static int own_isolated_service(spu_context* ctx,uint32_t stop_pc,void* state) {
     }
     return -1;
 }
+static unsigned reset_entries, reset_stale, reset_expected_depth;
+static void own_reset_target(spu_context* c) {
+    if(c->host_depth!=reset_expected_depth || c->gpr[7]._u32[0]!=0x12345678 || c->ls[0x900]!=0x5A) {
+        std::fprintf(stderr,"reset mismatch: image=%d pc=%X depth=%u expected=%u reg=%X byte=%X\n",
+            c->image_id,c->pc,c->host_depth,reset_expected_depth,c->gpr[7]._u32[0],c->ls[0x900]);
+        std::abort();
+    }
+    ++reset_entries;spu_halt(c);
+}
+static void own_other_reset_target(spu_context* c) { own_reset_target(c); }
+static void own_reset_inner(spu_context* c) {
+    c->host_depth=3;spu_indirect_branch(c);++reset_stale;
+}
+static void own_reset_outer(spu_context* c) {
+    c->host_depth=1;own_reset_inner(c);++reset_stale;
+}
 int main(int argc, char** argv) {
+    if(argc==2 && !strcmp(argv[1],"spu_stack_reset")) {
+        spu_register_stack_reset_entry(0x808,720);
+        for(int image=720;image<=721;++image) {
+            spu_begin_image(image);
+            spu_register_function(0x808,image==720?own_reset_target:own_other_reset_target);
+            spu_register_function(0x80C,own_reset_target);
+        }
+        spu_begin_image(0);
+        for(unsigned test=0;test<3;++test) {
+            auto* c=new spu_context{};spu_context_init(c,0);
+            c->image_id=test==1?721:720;c->pc=test==2?0x80C:0x808;
+            c->gpr[7]._u32[0]=0x12345678;c->ls[0x900]=0x5A;
+            reset_expected_depth=test?3:0;reset_entries=reset_stale=0;
+            if(!spu_run_with_halt(own_reset_outer,c) || reset_entries!=1 || reset_stale) return 1;
+            delete c;
+        }
+        puts("SPU stack reset: exact resolved entry, unchanged guest state, abandoned host frames");return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"cond_ipc")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
@@ -312,7 +347,7 @@ int main(int argc, char** argv) {
         auto call=[&](u32 n,u64 a,u64 b=0,u64 d=0) {
             c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;lv2_syscall(&c);return (u32)c.gpr[3];
         };
-        vm_write32(0x31000,2);vm_write32(0x31004,0x20);vm_write32(0x31008,0x100);vm_write32(0x3100C,0x2000);
+        vm_write32(0x31000,1);vm_write32(0x31004,0x20);vm_write32(0x31008,0x100);vm_write32(0x3100C,0x2000);
         vm_write64(0x31010,0xABC001);vm_write32(0x31018,1);
         if(call(100,0x31100,0x31000)) return 2;
         const u32 mutex=vm_read32(0x31100);
@@ -331,6 +366,35 @@ int main(int argc, char** argv) {
         if(call(105,0x3110C,imported_mutex,0x31200)) return 8;
         const u32 imported=vm_read32(0x3110C);
         if(imported==root || g_sys_mutexes[mutex-1].cond_count!=1) return 9;
+        void* service=sys_mutex_service_try_lock(imported_mutex);
+        if(!service || call(103,mutex)!=(u32)CELL_EBUSY || call(104,imported_mutex)!=(u32)CELL_EPERM ||
+           sys_mutex_service_try_lock(mutex)) return 17;
+        std::atomic<bool> attempting{false},acquired{false},release{false};
+        std::atomic<u32> service_status{0xFFFFFFFF};
+        std::thread contender([&] {
+            ppu_context w{};w.thread_id=42;w.gpr[1]=0x3FD00;w.gpr[3]=imported_mutex;w.gpr[4]=200000;
+            attempting=true;service_status=(u32)sys_mutex_lock(&w);
+            if(service_status==0) {
+                acquired=true;
+                while(!release) std::this_thread::yield();
+                w.gpr[3]=imported_mutex;if(sys_mutex_unlock(&w)) std::abort();
+            }
+        });
+        while(!attempting) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const bool entered_during_service=acquired.load();
+        sys_mutex_service_unlock(service);
+        for(unsigned i=0;i<1000 && (service_status==0xFFFFFFFF || (!service_status && !acquired));++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // A service cannot bypass a guest owner, and releasing a service wakes
+        // the existing guest wait queue rather than a separate host-only lock.
+        void* stolen=acquired ? sys_mutex_service_try_lock(mutex) : nullptr;
+        if(stolen) sys_mutex_service_unlock(stolen);
+        release=true;contender.join();
+        if(entered_during_service || !acquired || service_status!=0 || stolen) return 18;
+        service=sys_mutex_service_try_lock(mutex);
+        if(!service) return 19;
+        sys_mutex_service_unlock(service);
         if(call(106,root) || call(108,root)!=(u32)CELL_ESRCH || call(108,imported)) return 10;
         std::atomic<bool> ready{false};std::atomic<u32> status{0xFFFFFFFF};
         std::thread waiter([&] {
@@ -352,13 +416,13 @@ int main(int argc, char** argv) {
         if(call(105,0x31114,imported_mutex,0x31200)) return 15;
         const u32 opened=vm_read32(0x31114);
         if(call(106,created) || call(106,opened) || call(101,imported_mutex) || call(101,mutex)) return 16;
-        puts("Named LV2 conditions: create/open, retained parent, distinct references, shared wakeup, stale rejection");return 0;
+        puts("Named LV2 conditions: shared host/guest mutex handoff, retained parent, distinct references, shared wakeup, stale rejection");return 0;
     }
     if((argc==2 || argc==3) && !strcmp(argv[1],"sysutil_service")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();ps3_native_sysutil_start();
-        ppu_context c{};c.gpr[1]=0x3FF00;
+        ppu_context c{};c.thread_id=ppu_thread_register_main_priority(1000);c.gpr[1]=0x3FF00;
         auto invoke=[&](u32 n,u64 a,u64 b,u64 d,u64 e) {
             c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;lv2_syscall(&c);return (u32)c.gpr[3];
         };
@@ -406,6 +470,8 @@ int main(int argc, char** argv) {
             const bool username=!strncmp(argv[2],"username",8);
             const bool magnetometer=!strcmp(argv[2],"magnetometer");
             const bool rumble=!strcmp(argv[2],"rumble") || magnetometer;
+            const bool language=!strncmp(argv[2],"lang_",5);
+            const u32 language_id=language ? u32(std::strtoul(argv[2]+5,nullptr,16)) : 0;
             const bool username_bad=username && strcmp(argv[2],"username") && strcmp(argv[2],"username_missing");
             const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
             if(user_list) mapped+=0x8000;
@@ -414,7 +480,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !user_list && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
@@ -499,11 +565,11 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"basic_overlap")) put(176,8);
                 if(!strcmp(argv[2],"basic_legacy")) put(116,0x0023FFFF);
             }
-            if(username || rumble) {
+            if(username || rumble || language) {
                 memset(packet,0,sizeof packet);memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,44);
                 put(16,112);put(24,112);put(28,17);put(32,144);put(40,144);put(48,144);
                 put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
-                put(92,13);put(96,1);put(100,rumble ? (magnetometer ? 0x157 : 0x152) : !strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
+                put(92,13);put(96,1);put(100,language ? language_id : rumble ? (magnetometer ? 0x157 : 0x152) : !strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
                 memcpy(packet+112,"get_sysparam\0id",16);
             }
             if(user_list) {
@@ -513,7 +579,7 @@ int main(int argc, char** argv) {
                 put(92,8);put(96,1);put(100,user_list_bad ? 0 : 2);
                 memcpy(packet+112,"getList\0elmGetInfoType",23);
             }
-            u32 packet_size=unknown ? 4 : game_data ? 192 : username || rumble || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -571,8 +637,10 @@ int main(int argc, char** argv) {
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 61;
                         puts("Original USRI user list: actual persisted accounts and selected ID, on bank 1");return 0;
                     }
-                    if(rumble) {
-                        const auto expected=!strcmp(getenv(magnetometer ? "PS3_MAGNETOMETER" : "PS3_PAD_RUMBLE"),"on") ? 1u : 0u;
+                    if(rumble || language) {
+                        const char* oracle=std::getenv("OWN_EXPECT_LANGUAGE");
+                        if(language && !oracle) return 67;
+                        const auto expected=language ? u32(std::strtoul(oracle,nullptr,10)) : !strcmp(getenv(magnetometer ? "PS3_MAGNETOMETER" : "PS3_PAD_RUMBLE"),"on") ? 1u : 0u;
                         if(size!=192 || memcmp(response,"PARA",4) || strings!=160 || word(12)!=88 || word(tree+36) ||
                            word(tree+20)!=44 || word(tree+24)!=44 || word(tree+48)!=1 || word(tree+76)!=1 ||
                            word(tree+80)!=expected || word(tree+84) || word(52) ||
@@ -580,7 +648,7 @@ int main(int argc, char** argv) {
                            strcmp((char*)response+strings+13,"value")) return 64;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 65;
                         vm_write32(0x31800,0xA5A5A5A5);vm_write32(0x31808,0xA5A5A5A5);
-                        const auto id=magnetometer ? 0x157 : 0x152;
+                        const auto id=language ? language_id : magnetometer ? 0x157 : 0x152;
                         if(cellSysutilGetSystemParamInt(id,0x31804) || vm_read32(0x31804)!=expected ||
                            vm_read32(0x31800)!=0xA5A5A5A5 || vm_read32(0x31808)!=0xA5A5A5A5 ||
                            uint32_t(cellSysutilGetSystemParamInt(id,0))!=0x8002B102u) return 66;

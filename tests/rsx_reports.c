@@ -183,18 +183,28 @@ int main(int argc, char** argv)
         CellGcmZcullInfo second_region = first_region; second_region.offset = 0x110000;
         if (rsx_zcull_set(0, &first_region, 0x200000) || rsx_zcull_set(1, &second_region, 0x200000) ||
             !rsx_zcull_get(0)->bound || !rsx_zcull_get(1)->bound) return 98;
-        if (strcmp(argv[1], "zcull_alias_use")) {
+        if (!strcmp(argv[1], "zcull_alias_unused") || !strcmp(argv[1], "zcull_alias_dirty")) {
             second_region.bound = 0;
             if (rsx_zcull_set(1, &second_region, 0x200000)) return 99;
         }
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00); method(NV4097_CLEAR_SURFACE, 3);
+        if (!strcmp(argv[1], "zcull_alias_pending")) {
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
+            method(NV4097_CLEAR_SURFACE, 3); return 103;
+        }
         u64 stamp; u32 samples;
         if (!d3d12_report(NULL, 0x17CC, 1, NULL, NULL)) return 100;
         draw(); if (!report(&stamp, &samples) || samples != 4096) return 101;
+        if (!strcmp(argv[1], "zcull_alias_live")) {
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
+            method(NV4097_CLEAR_SURFACE, 3); return 104;
+        }
         if (!strcmp(argv[1], "zcull_alias_dirty")) {
             second_region.bound = 1; rsx_zcull_set(1, &second_region, 0x200000); return 102;
         }
-        puts("Verified unused ZCULL alias registration and removal before first use, without changing depth contents");
+        if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 105;
+        draw(); if (!report(&stamp, &samples) || samples) return 106;
+        puts("Verified real GPU ZPASS 4096 then 0: unused ZCULL aliases preserve depth across submissions");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "compressed_", 11)) {

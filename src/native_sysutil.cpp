@@ -312,11 +312,12 @@ std::vector<uint8_t> username_reply() {
     std::fprintf(stderr,"[sysutil-server] current local user name status=0x%08X bytes=%u\n",status,length);
     return reply;
 }
-std::vector<uint8_t> input_preference_reply(uint32_t id) {
+std::vector<uint8_t> system_parameter_reply(uint32_t id) {
     // VSH 4.93 0x122BC4 / 0x123F3C maps settings 120 values 0/1
     // identically (0x122C34 does the same for magnetometer setting 122);
     // 0x122FE4 serializes the scalar as param/value.
-    const auto value=uint32_t(cellSysutilGetInputPreferenceHost(int32_t(id)));
+    const bool language=id==0x111 || (id>=0x2101 && id<=0x2103);
+    const auto value=uint32_t(language ? cellSysutilGetSystemLanguageHost(int32_t(id)) : cellSysutilGetInputPreferenceHost(int32_t(id)));
     std::vector<uint8_t> reply(192);
     auto put=[&](uint32_t offset,uint32_t v) { write32(reply.data()+offset,v); };
     std::memcpy(reply.data(),"PARA",4);put(4,0x110);put(8,64);put(12,88);
@@ -325,7 +326,7 @@ std::vector<uint8_t> input_preference_reply(uint32_t id) {
     put(68,1);for(unsigned offset:{72u,76u,80u,120u,124u,128u,132u}) put(offset,UINT32_MAX);
     put(84,44);put(88,44);put(96,1);put(108,7);put(112,1);
     put(136,13);put(140,1);put(144,value);
-    std::fprintf(stderr,"[sysutil-server] configured input preference id=0x%03X value=%u\n",id,value);
+    std::fprintf(stderr,"[sysutil-server] system parameter id=0x%03X value=%u\n",id,value);
     return reply;
 }
 std::vector<uint8_t> user_list_reply() {
@@ -532,7 +533,7 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x131 || call.id==0x152 || call.id==0x157)) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
@@ -542,7 +543,7 @@ void receive(std::stop_token stop) {
                     }
                     const auto reply=call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) :
-                        call.sysparam ? (call.id==0x131 ? username_reply() : input_preference_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
+                        call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
                     write32(bank.bytes+12,write);write32(bank.bytes+8,(write+uint32_t(reply.size()))%capacity);
                     write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);

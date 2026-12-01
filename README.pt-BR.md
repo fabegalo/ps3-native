@@ -502,8 +502,11 @@ preserva agora a superfície D3D12 real de profundidade/stencil do tile modo 9
 (VRAM `0x740000`, tamanho `0x3A0000`, pitch `0x1400`). Acessos CPU/SPU que exigem
 conversão física de compressão ainda não verificada param explicitamente, assim
 como mudanças de propriedade com dados e uso de ZCULL sobreposto sem invalidação
-verificada. Aliases ZCULL sem uso podem ser configurados; mudanças de contexto
-consomem primeiro os comandos FIFO pendentes. O pacote RSX `0x108` agora ativa/
+verificada. Aliases ZCULL sem uso podem ser configurados e uma região pode ser
+usada enquanto as demais não têm histórico de draws; o uso pendente ou concluído
+de ambas ainda exige invalidação verificada. Consultas reais da GPU verificam
+4096 amostras visíveis e depois zero ao limpar somente o contador de relatório.
+Mudanças de contexto consomem primeiro os comandos FIFO pendentes. O pacote RSX `0x108` agora ativa/
 desativa o VBlank do scanout primário sem zerar contadores. Esperas/posts de
 semáforo LV2 reservam tokens para waiters em FIFO ou prioridade guest, com
 cancelamento por timeout e verificação de overflow. Com o bootstrap host anterior,
@@ -567,11 +570,15 @@ de erros comuns de Sysutil. Desconectar uma porta de todas as threads SPU remove
 os vínculos sem descartar eventos já enfileirados. O reinício original em
 `0x808`, duas imagens SPU do jogo e o kernel de jobs/overlay inicial do GEM
 agora têm preparação offline verificada: onze imagens sem instruções sem suporte.
-Um boot real de 20 segundos permanece ativo sem uma operação não implementada;
-a espera pendente ainda precisa ser diagnosticada. Eventos VBlank, por si só,
-não comprovam um quadro renderizado. O boot seguro do VSH original continua
+O reinício verificado do loader agora usa o despachante de reset da pilha SPU
+existente, inclusive nas chamadas indiretas estritas. O servidor Sysutil compartilha
+a propriedade e a fila de waiters do mutex guest, evitando perder a notificação
+de resposta. Consultas de idioma preservam as codificações de compatibilidade do SDK.
+O boot real do Angry Birds passou por esses pontos e parou na criação de contexto
+de troféus (`NPTR/f`), com assinatura de comunicação que ainda exige validação
+pelo serviço original. Menu e gameplay ainda não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 87 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo

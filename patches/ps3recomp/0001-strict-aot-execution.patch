@@ -4978,7 +4978,7 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2694,6 +3074,28 @@
+@@ -2694,6 +3074,29 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -4998,6 +4998,7 @@
 +            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
 +        fflush(stderr); ps3_native_stop();
 +    }
++    spu_check_stack_reset(ctx, prepared);
 +#if defined(__clang__)
 +    __attribute__((musttail)) return prepared(ctx);
 +#else
@@ -5007,7 +5008,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3132,10 @@
+@@ -2730,6 +3133,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -5018,7 +5019,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3272,18 @@
+@@ -2866,6 +3273,18 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -5037,7 +5038,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3832,4 @@
+@@ -3414,4 +3833,4 @@
  
  #ifdef __cplusplus
  }
@@ -12070,7 +12071,7 @@
      }
  }
  
-@@ -3671,13 +3739,80 @@
+@@ -3671,13 +3739,88 @@
  
  /* The draw's depth surface (none when the surface format has no depth), and
   * whether it is a depth-only pass: colour target NONE with a depth surface. */
@@ -12139,8 +12140,16 @@
 +            const CellGcmZcullInfo* other = rsx_zcull_get(i);
 +            if (i != (u32)dr->zcull_region && other->bound &&
 +                (u64)region->cullStart < (u64)other->cullStart + (u64)other->width * other->height &&
-+                (u64)other->cullStart < (u64)region->cullStart + (u64)region->width * region->height)
-+                report_failure("overlapping ZCULL use needs verified invalidation");
++                (u64)other->cullStart < (u64)region->cullStart + (u64)region->width * region->height) {
++                // An unused region has no depth history to invalidate. Account
++                // for recorded work too: its generation advances only at submit.
++                int used = 0;
++                for (u32 z = 0; z < MAX_OFF_DS; ++z)
++                    if (s_d3d.off_ds[z].res && s_d3d.off_ds[z].off == other->offset && s_d3d.off_ds[z].gen) used = 1;
++                for (u32 d = 0; !used && d < s_d3d.draw_count; ++d)
++                    if (s_d3d.draws[d].zeta_off == other->offset) used = 1;
++                if (used) report_failure("overlapping ZCULL use needs verified invalidation");
++            }
 +        }
 +        if (((st->surface_format >> 5) & 7u) != region->zFormat ||
 +            ((st->surface_format >> 12) & 15u) != region->aaFormat ||
@@ -12151,7 +12160,7 @@
      dr->no_color = st->color_target == 0 && dr->zeta_off != 0;
  }
  
-@@ -3719,6 +3854,19 @@
+@@ -3719,6 +3862,19 @@
                  st->surface_format, st->color_target, st->surface_color_offset[0], st->surface_color_offset[1],
                  st->surface_zeta_offset, st->surface_clip_w, st->surface_clip_h,
                  cellGcmOffsetIsDisplay(raw), cellGcmOffsetIsDisplay(raw) ? 0 : raw); } } }
@@ -12171,7 +12180,7 @@
      if (cellGcmOffsetIsDisplay(raw)) return 0;
      /* RT_DISPLAY_BY_SIZE=1: also treat a single-target surface whose clip
       * exactly matches the display resolution as the backbuffer.
-@@ -3757,6 +3905,10 @@
+@@ -3757,6 +3913,10 @@
  
  static int off_rt_find(u32 off)
  {
@@ -12182,7 +12191,7 @@
      if (!off) return -1;
      for (int i = 0; i < MAX_OFF_RTS; i++)
          if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) return i;
-@@ -3795,6 +3947,10 @@
+@@ -3795,6 +3955,10 @@
          for (int i = 0; i < MAX_OFF_RTS; i++)
              if (!s_d3d.off_rt[i].res) { slot = i; break; }
          if (slot < 0) {   /* evict an entry not used this frame */
@@ -12193,7 +12202,7 @@
              for (int i = 0; i < MAX_OFF_RTS; i++)
                  if (!s_d3d.off_rt[i].used) { slot = i; break; }
              if (slot < 0) return -1;
-@@ -3839,7 +3995,18 @@
+@@ -3839,7 +4003,18 @@
                    (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
                    (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
          u32 pitch = (w * bpp + 255) & ~255u;
@@ -12213,7 +12222,7 @@
          if (vm_base && src != 0xFFFFFFFFu) {
              D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
              D3D12_RESOURCE_DESC bd = {0};
-@@ -4024,13 +4191,20 @@
+@@ -4024,13 +4199,20 @@
          OffDS* z = &s_d3d.off_ds[i];
          z->last_frame = s_d3d.frame_count;
          if (w <= z->w && h <= z->h) return i;
@@ -12234,7 +12243,7 @@
          }
      }
      if (s_d3d.off_ds[i].res) {
-@@ -4064,6 +4238,7 @@
+@@ -4064,6 +4246,7 @@
      z->off = off; z->w = w; z->h = h;
      z->st = D3D12_RESOURCE_STATE_DEPTH_WRITE;
      z->cleared = 0; z->gen = 0; z->conv_gen = 0xFFFFFFFFu;
@@ -12242,7 +12251,7 @@
      z->last_frame = s_d3d.frame_count;
      D3D12_DEPTH_STENCIL_VIEW_DESC dv = {0};
      dv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-@@ -4186,6 +4361,7 @@
+@@ -4186,6 +4369,7 @@
   * render-to-texture pass) must still run -- it is what fills the texture a
   * later batch samples -- but presenting it would show a half-built frame. */
  static int s_present_this_frame = 1;
@@ -12250,7 +12259,7 @@
  
  /* Resolve a DRAW_*_TEX value: a hex raw offset, or the literal "duck" for the
   * content-identified duck texture. */
-@@ -4593,6 +4769,12 @@
+@@ -4593,6 +4777,12 @@
  {
      double _rf0 = perf_on() ? perf_now() : 0.0;
      u32 fi = s_d3d.frame_index;
@@ -12263,7 +12272,7 @@
  
      /* Drain the GPU before touching shared upload resources (vp_vb vertices,
       * vp_cb constants, per-frame texture staging): the previous frame's draws
-@@ -4873,8 +5055,12 @@
+@@ -4873,8 +5063,12 @@
          for (int _m = 0; _m < 3; _m++)
              if (dr->is_vp && dr->rt_mrt[_m])
                  off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
@@ -12278,7 +12287,7 @@
          for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
      }
      for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
-@@ -5116,6 +5302,8 @@
+@@ -5116,6 +5310,8 @@
      /* Set render target + depth */
      s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
  
@@ -12287,7 +12296,7 @@
      /* Clear color and depth */
      s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(
          s_d3d.cmd_list, rtv_handle, s_d3d.clear_color, 0, NULL);
-@@ -5123,6 +5311,7 @@
+@@ -5123,6 +5319,7 @@
          s_d3d.cmd_list, dsv_handle,
          D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
          1.0f, 0, 0, NULL);
@@ -12295,7 +12304,7 @@
  
      /* Set viewport and scissor */
      D3D12_VIEWPORT viewport = {0, 0, (float)s_d3d.width, (float)s_d3d.height, 0.0f, 1.0f};
-@@ -5233,14 +5422,18 @@
+@@ -5233,14 +5430,18 @@
                  last_topo = dr->topology;
              }
              u32 start_vert = dr->vb_byte_offset / VERTEX_STRIDE;
@@ -12315,7 +12324,7 @@
          int any = 0;
          for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++)
              if (s_d3d.draws[d].is_vp) { any = 1; break; }
-@@ -5250,6 +5443,10 @@
+@@ -5250,6 +5451,10 @@
              (s_d3d.tex_ready && s_d3d.pipeline_state_vp) ? s_d3d.pipeline_state_vp
                                                           : s_d3d.pipeline_state_vp_color;
          if (!vpso) vpso = s_d3d.pipeline_state_vp;
@@ -12326,7 +12335,7 @@
          { static int cap = -1, n = 0;
            if (cap < 0) { const char* e = getenv("VP_SUBMIT"); cap = e ? atoi(e) : 0; }
            if (cap && n < cap) { n++;
-@@ -5261,9 +5458,11 @@
+@@ -5261,9 +5466,11 @@
              fprintf(stderr, "[VPPASS] records=%u is_vp=%u clears=%u any=%d vpso=%p rootsig=%p\n",
                      s_d3d.draw_count, nvp, nclr, any,
                      (void*)vpso, (void*)s_d3d.vp_root_sig); } }
@@ -12340,7 +12349,7 @@
              s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
              s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
                  s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb));
-@@ -5335,7 +5534,7 @@
+@@ -5335,7 +5542,7 @@
                      wantm[_m] = (dr->rt_mrt[_m] && !dr->no_color) ? off_rt_find(dr->rt_mrt[_m]) : -1;
                  /* The draw's own depth surface, or the shared buffer for a pass
                   * without one (and for display targets, as before). */
@@ -12349,7 +12358,7 @@
                                  ? off_ds_find(dr->zeta_off) : -1;
                  if (want != cur_rt || wantm[0] != cur_m[0] ||
                      wantm[1] != cur_m[1] || wantm[2] != cur_m[2] ||
-@@ -5369,6 +5568,7 @@
+@@ -5369,6 +5576,7 @@
                                                                 dr->no_color ? NULL : rh, FALSE, &cur_dsv);
                      s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
                      s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &sc);
@@ -12357,7 +12366,7 @@
                      if (wantz >= 0) {
                          /* A depth surface keeps its contents across passes; the
                           * guest clears it when it wants it cleared. */
-@@ -5382,6 +5582,7 @@
+@@ -5382,6 +5590,7 @@
                          s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, dsv_handle,
                              D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
                      }
@@ -12365,7 +12374,7 @@
                      cur_z = wantz; cur_nc = dr->no_color; force_rebind = 0;
                      /* RT_CLEARDBG=2: magenta-clear the surface the DRAWS bind,
                       * at the moment they bind it. The guest's own clears may go
-@@ -5429,6 +5630,7 @@
+@@ -5429,6 +5638,7 @@
                      for (int _m = 0; _m < 3; _m++) cur_m[_m] = wantm[_m];
                  }
                  if (dr->is_clear) {
@@ -12373,7 +12382,7 @@
                      D3D12_CPU_DESCRIPTOR_HANDLE rh =
                          (cur_rt >= 0) ? off_rt_rtv(cur_rt) : rtv_handle;
                      /* RT_CLEARDBG=1: clear offscreen targets to magenta rather
-@@ -5446,22 +5648,33 @@
+@@ -5446,22 +5656,33 @@
                              (((dr->clear_mask & 0x1u) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
                               ((dr->clear_mask & 0x2u) ? D3D12_CLEAR_FLAG_STENCIL : 0));
                          s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, cur_dsv,
@@ -12411,7 +12420,7 @@
                          }
                      continue;
                  }
-@@ -5479,9 +5692,22 @@
+@@ -5479,9 +5700,22 @@
                                                  unnorm_mask, unnorm_dim, dr->zs_key) : NULL;
                  if (dpso) s_d3d12_stats.vp_guest_fp++;
                  else s_d3d12_stats.vp_fallback_ps++;   /* no guest FP, or its PSO failed */
@@ -12434,7 +12443,7 @@
                  if (cur_z >= 0 && (dr->zs_key & (2u | (1u << 5)))) s_d3d.off_ds[cur_z].gen++;
                  /* Per-draw viewport: the guest rect when sane, else the
                   * full target. Scissor tracks the same rect. */
-@@ -5576,6 +5802,8 @@
+@@ -5576,6 +5810,8 @@
                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
                            s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
                    } }
@@ -12443,7 +12452,7 @@
                  if (dr->indexed) {
                      if (!ib_bound) {
                          D3D12_INDEX_BUFFER_VIEW ibv;
-@@ -5591,6 +5819,9 @@
+@@ -5591,6 +5827,9 @@
                  } else
                  s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list,
                      dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
@@ -12453,7 +12462,7 @@
                  /* VP_SUBMIT=<N>: prove the VP pass actually reaches the GPU.
                   * "records exist" and "draws were submitted" are different
                   * claims, and every blank-output investigation conflates them. */
-@@ -5798,6 +6029,7 @@
+@@ -5798,6 +6037,7 @@
          }
        } }
  
@@ -12461,7 +12470,7 @@
      /* CELLMARK_DUMP_MINDRAWS=<N>: only consider frames carrying at least N draw
       * records. Most render_frame calls come from the guest flip with a batch the
       * clear boundary already drained, so they present an empty backbuffer -- and
-@@ -5809,13 +6041,29 @@
+@@ -5809,13 +6049,29 @@
        /* draw_count is already reset by here; s_dbg_last_draws holds the
         * count this frame actually rendered. */
        if (mind > 0 && s_dbg_last_draws < (u32)mind) goto skip_dump_consider; }
@@ -12497,7 +12506,7 @@
      { static int mind2 = -1;
        if (mind2 < 0) { const char* e = getenv("CELLMARK_DUMP_MINDRAWS");
                         mind2 = e ? atoi(e) : 0; }
-@@ -5864,9 +6112,41 @@
+@@ -5864,9 +6120,41 @@
      }
  
      /* Close and execute */
@@ -12540,7 +12549,7 @@
  
      /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
       * frame. The legacy (is_vp=0) DrawInstanced path silently produced ZERO
-@@ -6021,11 +6301,17 @@
+@@ -6021,11 +6309,17 @@
      /* Present, on the vblank unless D3D12_VSYNC=0: that one is for measuring a
       * title past the display's rate. Skipped for an offscreen-only batch. */
      if (s_present_this_frame) {
@@ -12560,7 +12569,7 @@
      }
      rdoc_frame_end();
  
-@@ -6038,7 +6324,7 @@
+@@ -6038,7 +6332,7 @@
      {
          static ULONGLONG s_tt0 = 0;
          static u64 s_tframes = 0;
@@ -12569,7 +12578,7 @@
          ULONGLONG tnow = GetTickCount64();
          if (s_tt0 == 0) s_tt0 = tnow;
          if (tnow - s_tt0 >= 1000 && s_d3d.hwnd) {
-@@ -6048,7 +6334,10 @@
+@@ -6048,7 +6342,10 @@
                       g_rsx_title_base,
                       s_tframes * 1000.0 / (double)(tnow - s_tt0),
                       s_dbg_last_draws, s_d3d.width, s_d3d.height);
@@ -12581,7 +12590,7 @@
              s_tframes = 0;
              s_tt0 = tnow;
          }
-@@ -6114,7 +6403,7 @@
+@@ -6114,7 +6411,7 @@
       * it would strobe the bare backbuffer clear. Keep accumulating -- the
       * composite draw that targets the display presents the whole chain, in
       * order, in one command list. Empty batches still present (boot/idle). */
@@ -12590,7 +12599,7 @@
      for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
          if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
              flip_has_display = 1;
-@@ -6153,6 +6442,7 @@
+@@ -6153,6 +6450,7 @@
  static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
  {
      (void)ud;
@@ -12598,7 +12607,7 @@
  
      /* Convert RSX ARGB u32 to float[4] RGBA */
      float cc[4];
-@@ -6170,6 +6460,28 @@
+@@ -6170,6 +6468,28 @@
  
      u32 rt_w = 0, rt_h = 0, mrt[3] = {0, 0, 0};
      u32 rt = current_rt_off(&rt_w, &rt_h, mrt);
@@ -12627,7 +12636,7 @@
  
      /* An OFFSCREEN clear is just an ordered op in the current frame's pass
       * chain (demosaic clears each effect pass's surface) -- record it, don't
-@@ -7274,6 +7586,9 @@
+@@ -7274,6 +7594,9 @@
  
  static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -12637,7 +12646,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7541,6 +7856,9 @@
+@@ -7541,6 +7864,9 @@
  
  static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -12647,7 +12656,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7936,6 +8254,114 @@
+@@ -7936,6 +8262,114 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend s_d3d12_backend = {0};
@@ -12762,7 +12771,7 @@
  
  /* ---------------------------------------------------------------------------
   * Public API
-@@ -7947,6 +8373,7 @@
+@@ -7947,6 +8381,7 @@
       * as always. */
      if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
      memset(&s_d3d, 0, sizeof(s_d3d));
@@ -12770,7 +12779,7 @@
      s_d3d.width = width;
      s_d3d.height = height;
      s_d3d.clear_color[0] = 0.0f;
-@@ -7992,6 +8419,10 @@
+@@ -7992,6 +8427,10 @@
      s_d3d12_backend.begin_frame       = d3d12_begin_frame;
      s_d3d12_backend.end_frame         = d3d12_end_frame;
      s_d3d12_backend.present           = d3d12_present;
@@ -12781,7 +12790,7 @@
      s_d3d12_backend.clear             = d3d12_clear;
      s_d3d12_backend.set_render_target = d3d12_set_render_target;
      s_d3d12_backend.set_viewport      = d3d12_set_viewport;
-@@ -8002,6 +8433,7 @@
+@@ -8002,6 +8441,7 @@
      s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
      s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
      s_d3d12_backend.bind_texture      = d3d12_bind_texture;
@@ -12789,7 +12798,7 @@
  
      rsx_set_backend(&s_d3d12_backend);
  
-@@ -8019,6 +8451,9 @@
+@@ -8019,6 +8459,9 @@
      wait_for_gpu();
  
      /* Release D3D12 resources */
@@ -12799,7 +12808,7 @@
      if (s_d3d.vertex_buffer) {
          s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
          s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
-@@ -8052,6 +8487,14 @@
+@@ -8052,6 +8495,14 @@
  
  int rsx_d3d12_backend_pump_messages(void)
  {
@@ -12814,7 +12823,7 @@
      MSG msg;
      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
          if (msg.message == WM_QUIT) return -1;
-@@ -8086,7 +8529,7 @@
+@@ -8086,7 +8537,7 @@
       * empty present is a flip/drain race and wipes the screen for a frame
       * (wave: black flashes and layout flicker between frames). */
      static int s_seen_content = 0;
@@ -13761,7 +13770,7 @@
  #else
      pthread_mutex_unlock(&s_mtx_table_lock);
  #endif
-@@ -55,6 +78,73 @@
+@@ -55,6 +78,44 @@
      }
      return -1;
  }
@@ -13802,40 +13811,11 @@
 +    mtx_table_unlock();return result;
 +}
 +
-+void* sys_mutex_service_try_lock(uint32_t handle) {
-+    mtx_table_lock();
-+    uint32_t id=mutex_object(handle);
-+    sys_mutex_info* m=id ? &g_sys_mutexes[id-1] : NULL;
-+    if(!m || !m->active || m->kernel_lw || !m->cond_count) { mtx_table_unlock();return NULL; }
-+#ifdef _WIN32
-+    int locked=TryEnterCriticalSection(&m->cs)!=0;
-+#else
-+    int locked=pthread_mutex_trylock(&m->mtx)==0;
-+#endif
-+    if(locked && (m->lock_count || m->pending)) {
-+#ifdef _WIN32
-+        LeaveCriticalSection(&m->cs);
-+#else
-+        pthread_mutex_unlock(&m->mtx);
-+#endif
-+        locked=0;
-+    }
-+    mtx_table_unlock();return locked ? m : NULL;
-+}
-+void sys_mutex_service_unlock(void* object) {
-+    sys_mutex_info* m=(sys_mutex_info*)object;
-+#ifdef _WIN32
-+    LeaveCriticalSection(&m->cs);
-+#else
-+    pthread_mutex_unlock(&m->mtx);
-+#endif
-+}
-+
 +#endif
  
  /* Byteswap helper for writing u32 to guest memory */
  static void write_be32(uint32_t addr, uint32_t val)
-@@ -64,7 +154,11 @@
+@@ -64,7 +125,11 @@
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
  #endif
@@ -13847,7 +13827,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -77,8 +171,64 @@
+@@ -77,8 +142,64 @@
  {
      uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
@@ -13914,7 +13894,7 @@
  
      int slot = mtx_find_free();
      if (slot < 0) {
-@@ -88,7 +238,10 @@
+@@ -88,7 +209,10 @@
  
      sys_mutex_info* m = &g_sys_mutexes[slot];
      memset(m, 0, sizeof(*m));
@@ -13926,7 +13906,7 @@
  
      /* Read attributes from guest memory */
      if (attr_addr != 0) {
-@@ -121,6 +274,11 @@
+@@ -121,6 +245,11 @@
  #ifdef _WIN32
      InitializeCriticalSection(&m->cs);
      m->wait_handle = CreateEventA(NULL, FALSE, TRUE, NULL);
@@ -13938,7 +13918,7 @@
  #else
      {
          pthread_mutexattr_t mattr;
-@@ -130,13 +288,18 @@
+@@ -130,13 +259,18 @@
          } else {
              pthread_mutexattr_settype(&mattr, PTHREAD_MUTEX_ERRORCHECK);
          }
@@ -13958,7 +13938,7 @@
      if (id_out_addr != 0) {
          write_be32(id_out_addr, mutex_id);
      }
-@@ -154,16 +317,24 @@
+@@ -154,16 +288,24 @@
  {
      uint32_t mutex_id = LV2_ARG_U32(ctx, 0);
  
@@ -13985,7 +13965,7 @@
  
      /* lv2 refuses to destroy a mutex that is held or has waiters (EBUSY).
       * Destroying it anyway freed the host mutex under a thread blocked on it,
-@@ -181,6 +352,24 @@
+@@ -181,6 +323,24 @@
          return (int64_t)(int32_t)CELL_EBUSY;
      }
  
@@ -14010,7 +13990,7 @@
  #ifdef _WIN32
      DeleteCriticalSection(&m->cs);
      if (m->wait_handle) CloseHandle(m->wait_handle);
-@@ -189,6 +378,12 @@
+@@ -189,6 +349,12 @@
  #endif
  
      m->active = 0;
@@ -14023,7 +14003,7 @@
      mtx_table_unlock();
      return CELL_OK;
  }
-@@ -252,8 +447,151 @@
+@@ -252,8 +418,189 @@
  }
  #endif
  
@@ -14055,6 +14035,44 @@
 +        if (priority < best_priority) { best = w; best_priority = priority; }
 +    }
 +    return best;
++}
++
++void* sys_mutex_service_try_lock(uint32_t handle) {
++    mtx_table_lock();
++    uint32_t id=mutex_object(handle);
++    sys_mutex_info* m=id ? &g_sys_mutexes[id-1] : NULL;
++    if(!m || !m->active || m->kernel_lw || !m->cond_count || m->lock_count || m->pending) {
++        mtx_table_unlock();return NULL;
++    }
++#ifdef _WIN32
++    int locked=TryEnterCriticalSection(&m->cs)!=0;
++#else
++    int locked=pthread_mutex_trylock(&m->mtx)==0;
++#endif
++    if(locked) {
++        // Guest locking uses this state, not the host CS. Owner zero is
++        // reserved for a host service; it is never a guest thread identity.
++        m->owner_tid=0;m->lock_count=1;
++    }
++    mtx_table_unlock();return locked ? m : NULL;
++}
++void sys_mutex_service_unlock(void* object) {
++    sys_mutex_info* m=(sys_mutex_info*)object;
++    mtx_table_lock();
++    if(!m || !m->active || m->kernel_lw || m->owner_tid || m->lock_count!=1) {
++        mtx_table_unlock();
++        fprintf(stderr,"[native-blocked] invalid service mutex release\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    m->lock_count=0;
++#ifdef _WIN32
++    LeaveCriticalSection(&m->cs);
++#else
++    pthread_mutex_unlock(&m->mtx);
++#endif
++    if(m->pending) ppu_scheduler_wake(strict_mutex_first(m)->tid);
++    strict_mutex_wake();
++    mtx_table_unlock();
 +}
 +
 +int32_t sys_mutex_condition_release(ppu_context* ctx, uint32_t id, int* depth)
@@ -14175,7 +14193,7 @@
      uint32_t mutex_id    = LV2_ARG_U32(ctx, 0);
      uint64_t timeout_us  = LV2_ARG_U64(ctx, 1);
      /* lv2_usec_deadline multiplies by the QPC frequency in 64 bits, which wraps
-@@ -266,7 +604,7 @@
+@@ -266,7 +613,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_mutex_info* m = &g_sys_mutexes[mutex_id - 1];
@@ -14184,7 +14202,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -357,13 +695,16 @@
+@@ -357,13 +704,16 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mutex_trylock(ppu_context* ctx)
  {
@@ -14202,7 +14220,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -426,13 +767,34 @@
+@@ -426,13 +776,34 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mutex_unlock(ppu_context* ctx)
  {
@@ -14238,7 +14256,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -463,20 +825,136 @@
+@@ -463,20 +834,136 @@
  /* ---------------------------------------------------------------------------
   * Registration
   * -----------------------------------------------------------------------*/
@@ -14425,7 +14443,7 @@
 +#endif
      static const struct { const char* code; s32 id; } k[] = {
          {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-@@ -417,10 +444,41 @@
+@@ -417,10 +444,61 @@
              if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
      }
 +#ifdef PS3_NATIVE_STRICT
@@ -14439,6 +14457,25 @@
      return lang;
  }
  
++s32 cellSysutilGetSystemLanguageHost(s32 parameter)
++{
++    const s32 language = sysutil_language();
++    /* VSH 4.93 0x123510..0x1236C4; libsysutil 0x14898..0x14920
++     * selects the wire parameter from the caller's SDK version. */
++    switch (parameter) {
++    case 0x111: return language;
++    case 0x2101:
++        if (language == CELL_SYSUTIL_LANG_POLISH) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        /* fall through */
++    case 0x2102:
++        if (language == CELL_SYSUTIL_LANG_PORTUGUESE_BR) return CELL_SYSUTIL_LANG_PORTUGUESE_PT;
++        if (language >= CELL_SYSUTIL_LANG_ENGLISH_GB) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        return language;
++    case 0x2103: return language == CELL_SYSUTIL_LANG_TURKISH ? 18 : language;
++    default: return CELL_SYSUTIL_ERROR_VALUE;
++    }
++}
++
 +s32 cellSysutilGetInputPreferenceHost(s32 id)
 +{
 +    const char* configured = id == CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE ? getenv("PS3_PAD_RUMBLE") :
@@ -14458,7 +14495,8 @@
 +#ifdef PS3_NATIVE_STRICT
 +    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
 +    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN &&
-+        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER) {
++        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER &&
++        (id < 0x2101 || id > 0x2103)) {
 +        extern void ps3_native_stop(void);
 +        fprintf(stderr, "[native-blocked] system preference requires audit id=0x%X\n", id);
 +        fflush(stderr); ps3_native_stop();
@@ -14467,7 +14505,12 @@
 +#endif
      if (!value_ea)
          return CELL_SYSUTIL_ERROR_VALUE;
-@@ -432,6 +490,20 @@
+@@ -429,9 +507,24 @@
+     switch (id) {
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
+-        v = sysutil_language();
++    case 0x2101: case 0x2102: case 0x2103:
++        v = cellSysutilGetSystemLanguageHost(id);
          break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
 +#ifdef PS3_NATIVE_STRICT
@@ -14488,7 +14531,7 @@
 +#endif
      case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -449,5 +521,6 @@
+@@ -449,5 +542,6 @@
      case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
 -    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
@@ -14496,7 +14539,7 @@
 +    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
-@@ -458,5 +531,12 @@
+@@ -458,5 +552,12 @@
      }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -17235,11 +17278,12 @@
  
  /* System parameter string IDs (cellSysutilGetSystemParamString) */
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
-@@ -189,6 +190,7 @@
+@@ -189,6 +190,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilGetLicenseArea(void);
 +s32 cellSysutilGetInputPreferenceHost(s32 id);
++s32 cellSysutilGetSystemLanguageHost(s32 parameter);
  s32 cellSysutilIsMeetingApp(void);
  
  #ifdef __cplusplus

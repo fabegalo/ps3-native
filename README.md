@@ -476,7 +476,10 @@ The mode-9 depth tile (local offset `0x740000`, size `0x3A0000`, pitch `0x1400`)
 now retains its real D3D12 depth/stencil surface. CPU/SPU accesses that require
 unverified physical compression conversion stop explicitly, as do dirty ownership
 changes and overlapping ZCULL use without verified invalidation. Unused ZCULL
-aliases may be configured; pending FIFO commands are drained before context changes.
+aliases may be configured and one may be used while the others have no draw history;
+pending or completed use of both aliases still requires verified invalidation.
+Real GPU depth queries verify 4096 visible samples, then zero after clearing only
+the report counter. Pending FIFO commands are drained before context changes.
 RSX packet `0x108` now controls primary scanout VBlank enable/disable without
 resetting counters. LV2 semaphore waits/posts reserve tokens for FIFO or guest-priority
 waiters, with timed cancellation and overflow checks. With the earlier host bootstrap,
@@ -538,11 +541,15 @@ values and the corrected common Sysutil error range. SPU group-wide event-port
 disconnection removes bindings without discarding queued events. The original
 loader restart at `0x808`, two game SPU images and the original GEM job kernel
 and initialization overlay now have verified offline preparation: eleven images
-with no unsupported instructions. A real 20-second boot remains active without
-an unimplemented-operation trap; its outstanding wait still needs diagnosis.
-VBlank events alone do not verify a rendered frame. The original VSH secure
+with no unsupported instructions. The verified loader restart now uses the existing
+SPU stack-reset dispatcher, including strict indirect calls. Host Sysutil service
+access shares the guest mutex ownership and waiter queue, preventing a lost reply
+wakeup. Language queries preserve the original SDK compatibility encodings.
+The real Angry Birds boot passed these points and stopped at original trophy
+context creation (`NPTR/f`), including a communication signature that still needs
+the original service validation. No menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 85 CTests, including
+still stop explicitly. Windows x64 Release validation passes 87 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
