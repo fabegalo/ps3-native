@@ -1,3 +1,4 @@
+#include "native_sysutil.h"
 #include <cstdio>
 #include <cstring>
 #include "ppu_recomp.h"
@@ -642,6 +643,8 @@ struct RegisterAdapters {
 } registration;
 }
 extern "C" void ps3_load_prx_modules(void) {
+    const char* boot=getenv("PS3_BOOT_PATH");
+    if(boot && strcmp(boot,"/dev_flash/vsh/module/vsh.self")) ps3_native_sysutil_start();
     extern const char* ppu_vfs_root;
     std::filesystem::path root = std::filesystem::u8path(ppu_vfs_root);
 #ifdef _WIN32

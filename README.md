@@ -491,19 +491,23 @@ semantics; syscall 462 returns the original retail 4.93 `ENOSYS` without touchin
 arguments. LV2 now owns prepared PRX load IDs, batch loading and the two-phase
 original start protocol; exports link before original initialization, and the
 shared AOT import bridge preserves the caller's TOC save slot. Original SELF
-authority metadata supplies the audited process-identity query. The latest real
-20-second run executes original `libsysmodule` (215 functions, 18 exports), loads
-its seven core PRXs and enters original Sysutil initialization. Sysutil repeatedly
-receives `ESRCH` from shared-memory open (332, LR `0x0A01A054`) while waiting for
-the VSH IPC producer. Rebuilt game/client AOT with current scheduler checkpoints
-reproduces this wait. Normal VSH boot still needs the System Manager startup data;
-the authorized experimental profile reaches the separate product-mode boundary
-described above. Repeated loads, unload/rollback and unsupported start
-options still stop explicitly. Synthetic regressions verify isolated PRX IDs and
-memory, batch publication, linkage order, TOC preservation, invalid-entry
-rejection, TLS replacement, EBOOT handoff and real process exit; real CRT-to-EBOOT
-handoff remains unverified. No
-network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
+authority metadata supplies the audited process-identity query. The offline Sysutil
+producer now creates the original two-bank shared-memory transport and named LV2
+mutexes/conditions. Original clients retain their AOT initialization and IPC;
+unknown requests stop with a bounded packet capture, without a fabricated response.
+Named condition imports retain their parent mutex and share real waits/signals.
+The loader registers `_sysProcessElf` from validated `PT_PRX_PARAM` metadata;
+multiple resident ELFs retain separate imports/error handlers in the same process.
+The real Angry Birds boot now completes original Sysutil and all seven core PRX
+initializers, links 23 EBOOT import libraries and hands off from the original CRT
+to game code. It starts SPU and original RTC, HTTP/SSL, ATRAC and music clients;
+the latest stop is the next original client load, `libsysutil_game.sprx`, prepared
+locally for the following run. The original VSH secure startup remains a separate
+unresolved path. Repeated loads, unload/rollback and unsupported start options
+still stop explicitly. Windows x64 Release validation passes 85 CTests, including
+real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
+at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
+No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
 been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the

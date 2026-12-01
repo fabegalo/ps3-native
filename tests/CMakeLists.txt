@@ -1,6 +1,7 @@
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(GLOB tools "${PS3RECOMP_DIR}/tools/*.py")
 add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
+    "${gen}/process.elf"
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/thread/spu_recomp.c" "${gen}/thread/spu_recomp.h"
@@ -155,6 +156,8 @@ set_tests_properties(runtime.system_manager.experimental PROPERTIES TIMEOUT 15
     ENVIRONMENT "PS3_SM_BOOT_DIAGNOSTIC=reference;PS3_BOOT_PATH=/dev_flash/vsh/module/vsh.self")
 set_tests_properties(runtime.process_debug PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.prx.registration COMMAND ps3-native-contracts prx_registration)
+add_test(NAME runtime.prx.process COMMAND ps3-native-contracts prx_process "${gen}/process.elf")
+add_test(NAME runtime.prx.process.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_prx_process.py" $<TARGET_FILE:ps3-native-contracts> "${gen}/process.elf")
 add_test(NAME runtime.prx.unlink COMMAND ps3-native-contracts prx_registration_unlink)
 set_tests_properties(runtime.prx.unlink PROPERTIES TIMEOUT 15)
 add_test(NAME memory.container COMMAND ps3-native-contracts memory_container)
@@ -168,6 +171,8 @@ add_test(NAME lv2.config.session COMMAND ps3-native-contracts config_session)
 add_test(NAME lv2.config.notifications COMMAND ps3-native-contracts config_events)
 add_test(NAME lv2.storage.devices COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_storage.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME lv2.storage.fat COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_fat.py" $<TARGET_FILE:ps3-native-contracts>)
+add_test(NAME runtime.condition.ipc COMMAND ps3-native-contracts cond_ipc)
+add_test(NAME sysutil.offline.storage COMMAND ps3-native-contracts sysutil_service)
 add_test(NAME spu.aot.isolation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_isolation.py" $<TARGET_FILE:ps3-native-contracts>)
 set_tests_properties(lv2.storage.fat PROPERTIES TIMEOUT 60)
 set_tests_properties(lv2.storage.devices PROPERTIES TIMEOUT 35)

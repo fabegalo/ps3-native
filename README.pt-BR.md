@@ -519,18 +519,22 @@ tocar nos argumentos. O LV2 agora controla IDs, carga em lote e o protocolo de
 início original em duas fases dos PRXs preparados; exports são vinculados antes
 da inicialização original, e a ponte AOT de imports preserva o slot de TOC do
 chamador. A consulta auditada de identidade usa os metadados de autoridade do
-SELF original. O teste real mais recente, limitado a 20 segundos, executa a
-`libsysmodule` original (215 funções, 18 exports), carrega seus sete PRXs básicos
-e entra na inicialização do Sysutil original. O Sysutil recebe repetidamente
-`ESRCH` ao abrir memória compartilhada (332, LR `0x0A01A054`), aguardando o
-produtor de IPC do VSH. O AOT do jogo/clientes regenerado com os checkpoints
-atuais reproduz essa espera. O boot normal do VSH ainda precisa dos dados de
-partida do System Manager; o perfil experimental autorizado chega à lacuna
-separada do modo de produto, descrita acima. Cargas repetidas,
-unload/rollback e opções de início sem suporte continuam parando explicitamente.
-Regressões sintéticas verificam isolamento de IDs e memória, publicação em lote,
-ordem de vínculo, preservação de TOC, entradas inválidas, troca de TLS, entrega
-ao EBOOT e saída real; a entrega real do CRT ao EBOOT continua sem validação.
+SELF original. O produtor offline do Sysutil agora cria o transporte original
+com dois bancos de memória compartilhada e mutexes/condições nomeados no LV2.
+Os clientes mantêm sua inicialização e IPC originais por AOT; pedidos desconhecidos
+param com captura limitada do pacote, sem resposta fabricada. Imports de condições
+retêm seu mutex pai e compartilham esperas/sinais reais. O loader registra
+`_sysProcessElf` a partir dos metadados `PT_PRX_PARAM` validados; cada ELF residente
+mantém seus imports e tratador de erro dentro do mesmo processo.
+O boot real do Angry Birds agora conclui o Sysutil original e os sete PRXs básicos,
+vincula 23 bibliotecas de imports do EBOOT e recebe o controle do CRT original.
+Inicializa SPU e os clientes originais RTC, HTTP/SSL, ATRAC e música; a última
+parada é a carga seguinte, `libsysutil_game.sprx`, preparada localmente para a
+próxima execução. O boot seguro do VSH original continua como caminho separado
+não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
+incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
+dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo
 e gameplay ainda não foram verificados.
 

@@ -23,6 +23,20 @@ for i, (addr, off, size, flags) in enumerate([(0x10000, 0x100, len(code), 6), (0
     elf[0x200+i*64:0x240+i*64] = struct.pack('>IIQQQQIIQQ', 0, 1, flags, addr, off, size, 0, 0, 4, 0)
 (out / 'ppu.elf').write_bytes(elf)
 
+# A process resident is registered by LV2 from PT_PRX_PARAM before its CRT runs.
+process = bytearray(elf) + bytearray(0x180)
+struct.pack_into('>Q', process, 32, 0x300)
+struct.pack_into('>H', process, 56, 4)
+process[0x300:0x3A8] = elf[64:232]
+struct.pack_into('>IIQQQQQQ', process, 0x338, 1, 6, 0x180, 0x20000, 0x20000, 0x80, 0x80, 16)
+struct.pack_into('>IIQQQQQQ', process, 0x3A8, 0x60000002, 0, 0x400, 0, 0, 0x40, 0x40, 4)
+struct.pack_into('>8I', process, 0x400, 0x40, 0x1B434CEC, 4, 0x12345678, 0, 0, 0x20040, 0x2006C)
+process[0x1C0] = 0x2C
+struct.pack_into('>HH', process, 0x1C2, 1, 9)
+struct.pack_into('>I', process, 0x1D0, 0x20070)
+process[0x1F0:0x1F7] = b'ownLib\0'
+(out / 'process.elf').write_bytes(process)
+
 def run(tool, *args):
     subprocess.run([sys.executable, str(tools / tool), *map(str, args)], check=True, timeout=60)
 
