@@ -31,7 +31,7 @@ bool started;
 uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3]; }
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
-struct Request { uint32_t id=0,payload=0,size=0; };
+struct Request { uint32_t id=0,payload=0,size=0; bool set=false; };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || std::memcmp(bytes.data(),"PARA",4) || read32(bytes.data()+4)!=0x110) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
@@ -47,7 +47,9 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
-    if(tree_size<44 || !text(word(tree),"get") || word(tree+4)!=1) return false;
+    if(tree_size<44 || word(tree+4)!=1) return false;
+    result.set=text(word(tree),"set");
+    if(!result.set && !text(word(tree),"get")) return false;
     for(unsigned field:{8u,12u,16u}) if(word(tree+field)!=UINT32_MAX) return false;
     const auto child=word(tree+20);
     if(child!=44 || word(tree+24)!=child || child>tree_size || tree_size-child<28 ||
@@ -110,6 +112,12 @@ std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request
         status=ready ? cellVideoOutGetStateHost(output,read32(payload.data()+4),
             &state) : CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND;
         if(!status) std::memcpy(payload.data()+8,&state,sizeof state);
+    } else if(request.id==0x4B07) {
+        static_assert(sizeof(CellVideoOutConfiguration)==16);
+        CellVideoOutConfiguration config{};
+        std::memcpy(&config,payload.data()+4,sizeof config);
+        status=ready ? cellVideoOutConfigureHost(output,&config,read32(payload.data()+20),read32(payload.data()+24)) :
+            CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND;
     } else {
         static_assert(sizeof(CellVideoOutDeviceInfo)==456);
         CellVideoOutDeviceInfo info{};
@@ -144,8 +152,9 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && ((call.id==0x4B04 && call.size==8) ||
-                   (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) {
+                if(end==2 && request(packet,call) && ((!call.set && ((call.id==0x4B04 && call.size==8) ||
+                   (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
+                   (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
                     if(ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);

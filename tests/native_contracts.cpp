@@ -389,7 +389,9 @@ int main(int argc, char** argv) {
             const bool request_wrap=!strcmp(argv[2],"device_request_wrap"),reply_wrap=!strcmp(argv[2],"device_reply_wrap");
             const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && strcmp(argv[2],"video")) return 15;
+            const bool configure=!strncmp(argv[2],"configure",9),wrong_verb=!strcmp(argv[2],"wrong_verb");
+            const bool unsupported=configure && strcmp(argv[2],"configure");
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && strcmp(argv[2],"video")) return 15;
             vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
             vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020));
             vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
@@ -414,9 +416,17 @@ int main(int argc, char** argv) {
             put(136,13);put(140,6);put(148,8);memcpy(packet+160,"get\0id\0param\0payload\0",21);
             if(state || state_error) { put(52,32);put(100,0x4B06);put(148,24); }
             if(device) { put(52,464);put(100,0x4B05);put(148,464); }
+            if(configure || wrong_verb) {
+                put(52,32);put(100,0x4B07);put(148,28);
+                if(!wrong_verb) memcpy(packet+160,"set",3);
+                put(196,0x02000200);put(200,0xDEADBEEF);put(208,5120);
+                if(!strcmp(argv[2],"configure_mode")) packet[196]=1;
+                if(!strcmp(argv[2],"configure_option")) put(212,1);
+                if(!strcmp(argv[2],"configure_wait")) put(216,1);
+            }
             if(bad_payload) put(148,UINT32_MAX);
             if(state_error) put(196,1);
-            const u32 packet_size=unknown ? 4 : device ? 656 : state || state_error ? 224 : 208;
+            const u32 packet_size=unknown ? 4 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -424,7 +434,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             for(unsigned attempt=0;attempt<100;++attempt) {
                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
@@ -443,7 +453,8 @@ int main(int argc, char** argv) {
                     if(state_error) {
                         if(word(tree+36)!=0x8002B223u || word(12)!=44 || word(52)) return 29;
                     } else {
-                        if(file>size-8 || word(tree+36) || word(file) || word(file+4)!=(failed || state || device ? 0u : 1u)) return 25;
+                        if(file>size-8 || word(tree+36) || word(file) || word(file+4)!=(configure ? 0x02000200u : failed || state || device ? 0u : 1u)) return 25;
+                        if(configure && (file>size-28 || memcmp(response+file,packet+192,28))) return 34;
                         if(state) {
                             const u8 expected[16]={0,1,0,0,0,0,0,0,2,1,0,2,0,0,0,1};
                             if(file>size-24 || memcmp(response+file+8,expected,16)) return 30;
@@ -3571,6 +3582,8 @@ int main(int argc, char** argv) {
     call(ctx, "cellGcmGetLabelAddress", 3);
     vm_write32(ctx.gpr[3], 0x12345678);
     if (vm_read32(VM_HLE_INJECT_BASE + 0x30u) != 0x12345678) return 65;
+    call(ctx, "cellVideoOutGetNumberOfDevice", 0); if (ctx.gpr[3]) return 66;
+    synthetic_video_ready = 1; // ABI fixture only; real GPU validation is separate.
     call(ctx, "cellVideoOutGetNumberOfDevice", 0); if (ctx.gpr[3] != 1) return 66;
     call(ctx, "cellVideoOutGetNumberOfDevice", 1); if (ctx.gpr[3] != 0) return 67;
     ctx.gpr[4] = 0; ctx.gpr[5] = 0x36200; call(ctx, "cellVideoOutGetState", 0);
@@ -3580,6 +3593,7 @@ int main(int argc, char** argv) {
     ctx.gpr[4] = 1; ctx.gpr[5] = 0x36200; call(ctx, "cellVideoOutGetState", 0);
     if ((int64_t)ctx.gpr[3] >= 0) return 70;
     ctx.gpr[4] = 0; ctx.gpr[5] = 0x36400;
+    synthetic_video_ready = 0;
     call(ctx, "cellVideoOutGetDeviceInfo", 0);
     if ((int64_t)ctx.gpr[3] >= 0) return 71;
     synthetic_video_ready = 1; // ABI fixture only; real GPU validation is a separate test.

@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "13e08336a8ee7f0f666ac730a71607ce6e1ab465e56742a236c52ffbb346cc84",
+        "sha256": "eb6974f71230e5d52263f770b479f49576a87f547c99735636fe3b0d162658b3",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -81,11 +81,11 @@
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
-            "after": "374204263e58ea6b9a2c43dfe14aab0d939814ed471690266621c3542567f474"
+            "after": "11a48354d8566a9639d2f72461e1acd1f0a88294930fc919c56279f7b81eb276"
           },
           "libs/video/cellVideoOut.h": {
             "before": "ce3110ca421c73ff4322574d523f7f722dd6ee1caef12ad166f9c61ee30a2860",
-            "after": "32a4bbc8096cdf318754f02f57613700c0cb3ee2f781204268822c95eeba8db2"
+            "after": "87a84a9e3c6a93fc602136426bac65706c9473d6a2b8bbb3e075e872f5a5849f"
           },
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",

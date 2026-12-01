@@ -486,19 +486,30 @@ void gcm_display(ppu_context* ctx) {
     ctx->gpr[3] = (uint64_t)(int64_t)cellGcmSetDisplayBuffer((u32)ctx->gpr[3], (u32)ctx->gpr[4], (u32)ctx->gpr[5],
         (u32)ctx->gpr[6], (u32)ctx->gpr[7]);
 }
-void video_count(ppu_context* ctx) { ctx->gpr[3] = (uint64_t)(int64_t)cellVideoOutGetNumberOfDevice((u32)ctx->gpr[3]); }
+bool video_ready() {
+    for(unsigned i=0;i<100 && ppu_host_video_state()<0;++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const int state=ppu_host_video_state();
+    if(state<0) {
+        std::fputs("[native-blocked] video backend initialization is still pending\n",stderr);
+        std::fflush(stderr);ps3_native_stop();
+    }
+    return state==1;
+}
+void video_count(ppu_context* ctx) {
+    const auto output=(u32)ctx->gpr[3];const bool ready=video_ready();
+    ctx->gpr[3]=(uint64_t)(int64_t)(ready || output>1 ? cellVideoOutGetNumberOfDevice(output) : 0);
+}
 void video_state(ppu_context* ctx) {
-    ctx->gpr[3] = (uint64_t)(int64_t)cellVideoOutGetState((u32)ctx->gpr[3], (u32)ctx->gpr[4],
-        (CellVideoOutState*)(uintptr_t)(u32)ctx->gpr[5]);
+    ctx->gpr[3] = (uint64_t)(int64_t)(video_ready() ? cellVideoOutGetState((u32)ctx->gpr[3], (u32)ctx->gpr[4],
+        (CellVideoOutState*)(uintptr_t)(u32)ctx->gpr[5]) : CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND);
 }
 void video_resolution(ppu_context* ctx) {
     ctx->gpr[3] = (uint64_t)(int64_t)cellVideoOutGetResolution((u32)ctx->gpr[3],
         (CellVideoOutResolution*)(uintptr_t)(u32)ctx->gpr[4]);
 }
 void video_device(ppu_context* ctx) {
-    for (unsigned i = 0; i < 100 && ppu_host_video_state() < 0; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    auto rc = ppu_host_video_state() == 1
+    auto rc = video_ready()
         ? cellVideoOutGetDeviceInfo((u32)ctx->gpr[3], (u32)ctx->gpr[4], (CellVideoOutDeviceInfo*)(uintptr_t)(u32)ctx->gpr[5])
         : CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND;
     ctx->gpr[3] = (uint64_t)(int64_t)rc;
@@ -508,12 +519,8 @@ void video_available(ppu_context* ctx) {
         (u32)ctx->gpr[5], (u32)ctx->gpr[6]);
 }
 void video_configure(ppu_context* ctx) {
-    if (ctx->gpr[4] && (vm_read8(ctx->gpr[4]) != 2 || vm_read8(ctx->gpr[4] + 1) != 0)) {
-        std::fprintf(stderr, "[native-blocked] video mode differs from the native 720p RGB output\n");
-        std::fflush(stderr); ps3_native_stop();
-    }
-    ctx->gpr[3] = (uint64_t)(int64_t)cellVideoOutConfigure((u32)ctx->gpr[3], (CellVideoOutConfiguration*)(uintptr_t)(u32)ctx->gpr[4],
-        (void*)(uintptr_t)(u32)ctx->gpr[5], (u32)ctx->gpr[6]);
+    ctx->gpr[3] = (uint64_t)(int64_t)(video_ready() ? cellVideoOutConfigure((u32)ctx->gpr[3], (CellVideoOutConfiguration*)(uintptr_t)(u32)ctx->gpr[4],
+        (void*)(uintptr_t)(u32)ctx->gpr[5], (u32)ctx->gpr[6]) : CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND);
 }
 void video_configuration(ppu_context* ctx) {
     ctx->gpr[3] = (uint64_t)(int64_t)cellVideoOutGetConfiguration((u32)ctx->gpr[3], (CellVideoOutConfiguration*)(uintptr_t)(u32)ctx->gpr[4],

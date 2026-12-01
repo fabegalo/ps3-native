@@ -537,8 +537,11 @@ existente, sem conector AV de PS3 ou sessão KSV protegida. A cor indisponível 
 a representação auditada no VSH original; a latência é seu padrão de software,
 sem alegar medição do monitor host. O pedido permanece pendente durante a
 inicialização do backend. Os controles de wrap do ring, payload inválido e
-dispositivo ausente passam; a última parada real é a configuração de vídeo
-`0x4B07`. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+dispositivo ausente passam. A configuração `SET 0x4B07` confirma somente o modo
+nativo já ativo após a disponibilidade do backend; mudanças de modo e opções
+sem auditoria param. O jogo consumiu essa resposta e continuou a inicialização
+RSX; a última parada é um fixup de referência de função ainda não resolvido no
+cliente original de gestão de jogo. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

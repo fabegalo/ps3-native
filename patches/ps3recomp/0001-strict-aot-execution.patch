@@ -8024,7 +8024,45 @@
      } else {
          state->state = 0; /* disabled */
      }
-@@ -182,24 +191,46 @@
+@@ -130,6 +139,17 @@
+ s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
+                             void* option, u32 waitForEvent)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if(option) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] video configuration option pointer requires audit\n");fflush(stderr);ps3_native_stop();
++    }
++#endif
++    return cellVideoOutConfigureHost(videoOut,GUEST_PTR(config,CellVideoOutConfiguration*),0,waitForEvent);
++}
++
++s32 cellVideoOutConfigureHost(u32 videoOut, const CellVideoOutConfiguration* config, u32 option, u32 waitForEvent)
++{
+     printf("[cellVideoOut] Configure(videoOut=%u)\n", videoOut);
+ 
+     if (!config)
+@@ -138,7 +158,18 @@
+     if (videoOut != CELL_VIDEO_OUT_PRIMARY)
+         return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
+ 
+-    config = GUEST_PTR(config, CellVideoOutConfiguration*);
++#ifdef PS3_NATIVE_STRICT
++    const u32 pitch=ps3_bswap32(config->pitch);
++    // This fixed native output can confirm its already active configuration.
++    // Changing mode needs backend reconfiguration and completion, never a stored flag.
++    if(option || waitForEvent || config->resolutionId!=s_resolution_id || config->format!=s_color_format ||
++        (config->aspect!=CELL_VIDEO_OUT_ASPECT_AUTO && config->aspect!=s_aspect) || (pitch && pitch!=s_pitch)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] video configuration differs from the active native output or has unaudited options\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    return CELL_OK;
++#endif
+     s_resolution_id = config->resolutionId;
+     s_color_format  = config->format;
+     s_aspect        = config->aspect;
+@@ -182,24 +213,46 @@
  s32 cellVideoOutGetDeviceInfo(u32 videoOut, u32 deviceIndex,
                                 CellVideoOutDeviceInfo* info)
  {
@@ -8040,11 +8078,10 @@
          return CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER;
  
 -    if (videoOut != CELL_VIDEO_OUT_PRIMARY)
--        return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
++    if (videoOut != CELL_VIDEO_OUT_PRIMARY && videoOut != CELL_VIDEO_OUT_SECONDARY)
+         return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
 -
 -    info = GUEST_PTR(info, CellVideoOutDeviceInfo*);
-+    if (videoOut != CELL_VIDEO_OUT_PRIMARY && videoOut != CELL_VIDEO_OUT_SECONDARY)
-+        return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
 +    if (deviceIndex || videoOut == CELL_VIDEO_OUT_SECONDARY)
 +        return CELL_VIDEO_OUT_ERROR_PARAMETER_OUT_OF_RANGE; /* 0x48149C */
 +
@@ -8076,7 +8113,7 @@
      /* Report supported modes */
      int idx = 0;
  
-@@ -238,8 +269,7 @@
+@@ -238,8 +291,7 @@
  
      if (videoOut == CELL_VIDEO_OUT_PRIMARY)
          return 1;
@@ -8086,7 +8123,7 @@
  }
  
  /* Is (resolutionId, aspect) available on this output? Return 1 (available) for
-@@ -248,6 +278,12 @@
+@@ -248,6 +300,12 @@
  s32 cellVideoOutGetResolutionAvailability(u32 videoOut, u32 resolutionId,
                                            u32 aspect, u32 option)
  {
@@ -8164,7 +8201,7 @@
  } CellVideoOutDeviceInfo;
  
  /* ---------------------------------------------------------------------------
-@@ -140,6 +142,7 @@
+@@ -140,19 +142,23 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellVideoOutGetState(u32 videoOut, u32 deviceIndex, CellVideoOutState* state);
@@ -8172,7 +8209,12 @@
  
  s32 cellVideoOutGetResolution(u32 resolutionId, CellVideoOutResolution* resolution);
  
-@@ -151,8 +154,10 @@
+ s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
+                             void* option, u32 waitForEvent);
++s32 cellVideoOutConfigureHost(u32 videoOut, const CellVideoOutConfiguration* config, u32 option, u32 waitForEvent);
+ 
+ s32 cellVideoOutGetConfiguration(u32 videoOut, CellVideoOutConfiguration* config,
+                                    void* option);
  
  s32 cellVideoOutGetDeviceInfo(u32 videoOut, u32 deviceIndex,
                                 CellVideoOutDeviceInfo* info);

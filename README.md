@@ -508,8 +508,11 @@ information. The approved native virtual output exposes the existing 720p RGB
 mode, no PS3 AV connector and no protected KSV session. Unavailable colorimetry
 uses the representation audited in original VSH; latency is its software default,
 not a host-monitor measurement. Pending backend initialization retains the request.
-Ring-wrap, malformed-payload and missing-device controls pass; the latest real
-stop is video configuration request `0x4B07`. The original VSH secure startup
+Ring-wrap, malformed-payload and missing-device controls pass. Configuration
+`SET 0x4B07` confirms only the already active native mode after backend readiness;
+mode changes and unaudited options stop. The game consumed this reply and
+continued RSX initialization; the latest stop is an unresolved function-reference
+fixup in the original game-management client. The original VSH secure startup
 remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
