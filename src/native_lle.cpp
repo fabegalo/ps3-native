@@ -499,6 +499,23 @@ static bool read_prx_path(uint64_t address, std::string& path) {
     }
     prx_blocked("load path length requires audit"); return false;
 }
+extern "C" int ppu_prx_resident_registered(const char*);
+extern "C" int64_t ps3_native_prx_get_module_id_by_name(ppu_context* ctx) {
+    // Retail 4.93 0x80938/0x82840: name only; trailing arguments are ignored.
+    if (!ctx->gpr[3]) return (int32_t)CELL_EINVAL;
+    std::string name;
+    if (!read_prx_path(ctx->gpr[3],name)) return (int32_t)CELL_EPERM;
+    auto& state=lle_state();std::lock_guard lock(state.mutex);
+    for (size_t i=0;i<loaded_count.load();++i) {
+        const auto& module=loaded[i];
+        if (!module.mapped.load() || name!=module.module->name) continue;
+        if (!module.id) prx_blocked("named host-started module has no LV2 identity");
+        return module.id;
+    }
+    if (ppu_prx_resident_registered(name.c_str()))
+        prx_blocked("named resident ELF has no LV2 identity");
+    return (int32_t)0x8001112Eu; // 0x82864: named module is absent.
+}
 static Resident& prepared_prx(const std::string& path) {
     if (!path.starts_with("/dev_flash/sys/external/") && !path.starts_with("/dev_flash/sys/internal/")) prx_blocked("unprepared load location");
     for (size_t i = 0; i < loaded_count.load(); ++i) {

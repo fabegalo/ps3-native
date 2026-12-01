@@ -4,6 +4,24 @@ import os
 from pathlib import Path
 import tempfile
 
+sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap'):
+    result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+    if result.returncode:
+        raise AssertionError(('offline Sysutil video reply',mode,result.returncode,result.stderr[-2000:]))
+
+result=subprocess.run([sys.argv[1],'sysutil_service','bad_payload'],capture_output=True,timeout=5,env=sysutil_env)
+if result.returncode!=86 or b'Sysutil request requires implementation' not in result.stderr or b'video query completed' in result.stderr:
+    raise AssertionError(('offline Sysutil payload bounds',result.returncode,result.stderr[-2000:]))
+
+with tempfile.TemporaryDirectory(prefix='ps3native-sysutil-') as directory:
+    capture=Path(directory)/'request.bin'
+    result=subprocess.run([sys.argv[1],'sysutil_service','request'],capture_output=True,timeout=5,
+                          env={**sysutil_env,'PS3_SYSUTIL_CAPTURE_PATH':str(capture)})
+    if (result.returncode!=86 or b'Sysutil request requires implementation bank=0 bytes=4 end=2' not in result.stderr
+            or capture.read_bytes()!=bytes.fromhex('DEADBEEF')):
+        raise AssertionError(('offline Sysutil unknown request',result.returncode,result.stderr[-2000:]))
+
 pause_env={**os.environ,'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls',
            'PS3_SM_BOOT_DIAGNOSTIC':'reference','PS3_BOOT_PATH':'/dev_flash/vsh/module/vsh.self'}
 result=subprocess.run([sys.argv[1],'thread_exit_syscall_unowned'],capture_output=True,timeout=5)

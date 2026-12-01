@@ -351,7 +351,7 @@ int main(int argc, char** argv) {
         if(call(106,created) || call(106,opened) || call(101,imported_mutex) || call(101,mutex)) return 16;
         puts("Named LV2 conditions: create/open, retained parent, distinct references, shared wakeup, stale rejection");return 0;
     }
-    if(argc==2 && !strcmp(argv[1],"sysutil_service")) {
+    if((argc==2 || argc==3) && !strcmp(argv[1],"sysutil_service")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();ps3_native_sysutil_start();
@@ -381,6 +381,92 @@ int main(int argc, char** argv) {
             const u32 address=mapped+bank*0x8000;
             if(vm_read32(address)!=0x400 || vm_read32(address+4)!=0x7C00) return 13;
             for(u32 i=8;i<0x8000;++i) if(vm_read8(address+i)) return 14;
+        }
+        if(argc==3) {
+            const bool unknown=!strcmp(argv[2],"request"),pending=!strcmp(argv[2],"pending");
+            const bool failed=!strcmp(argv[2],"failed");
+            const bool state=!strcmp(argv[2],"state"),state_error=!strcmp(argv[2],"state_error");
+            const bool request_wrap=!strcmp(argv[2],"device_request_wrap"),reply_wrap=!strcmp(argv[2],"device_reply_wrap");
+            const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
+            const bool bad_payload=!strcmp(argv[2],"bad_payload");
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && strcmp(argv[2],"video")) return 15;
+            vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
+            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020));
+            vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
+            if(sys_mutex_create(&c)) return 16;
+            const u32 mutex=vm_read32(0x31100);
+            vm_write32(0x31240,0x100);vm_write32(0x31244,2);
+            vm_write64(0x31248,UINT64_C(0x8006010000000030));
+            c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
+            if(sys_cond_create(&c)) return 17;
+            const u32 condition=vm_read32(0x31104);
+            synthetic_video_ready=pending ? -1 : failed ? 0 : 1;
+            c.thread_id=1;c.gpr[3]=mutex;c.gpr[4]=0;
+            if(sys_mutex_lock(&c)) return 18;
+            u8 packet[656]{};auto put=[&](u32 offset,u32 value) {
+                for(u32 i=0;i<4;++i) packet[offset+i]=(u8)(value>>(24-i*8));
+            };
+            memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,88);
+            put(16,160);put(24,160);put(28,21);put(32,192);put(40,192);put(48,192);put(52,16);
+            put(68,1);for(u32 offset:{72u,76u,80u}) put(offset,UINT32_MAX);
+            put(84,44);put(88,44);put(92,4);put(96,1);put(100,0x4B04);
+            put(108,7);put(112,1);for(u32 offset:{120u,124u,128u,132u}) put(offset,UINT32_MAX);
+            put(136,13);put(140,6);put(148,8);memcpy(packet+160,"get\0id\0param\0payload\0",21);
+            if(state || state_error) { put(52,32);put(100,0x4B06);put(148,24); }
+            if(device) { put(52,464);put(100,0x4B05);put(148,464); }
+            if(bad_payload) put(148,UINT32_MAX);
+            if(state_error) put(196,1);
+            const u32 packet_size=unknown ? 4 : device ? 656 : state || state_error ? 224 : 208;
+            const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
+            if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
+            else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
+            vm_write32(mapped+12,position);vm_write32(mapped+8,(position+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+            vm_write32(mapped+20,2);vm_write32(mapped+24,1);
+            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
+            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
+            if(unknown || bad_payload) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            for(unsigned attempt=0;attempt<100;++attempt) {
+                c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
+                const auto owner=vm_read32(mapped+24);
+                if(pending && !attempt) {
+                    if(owner!=1 || vm_read32(mapped+16)!=packet_size) return 23;
+                    synthetic_video_ready=1;
+                }
+                if(owner==2) {
+                    const auto read=vm_read32(mapped+12),size=vm_read32(mapped+16);
+                    u8 response[768]{};if(size>sizeof response || size<64) return 24;
+                    for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
+                    auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
+                    const auto strings=word(24),file=word(48),tree=word(8);
+                    if(strings>size-7 || tree>size-44 || memcmp(response+strings,"result",7) || vm_read32(mapped+20)!=2) return 25;
+                    if(state_error) {
+                        if(word(tree+36)!=0x8002B223u || word(12)!=44 || word(52)) return 29;
+                    } else {
+                        if(file>size-8 || word(tree+36) || word(file) || word(file+4)!=(failed || state || device ? 0u : 1u)) return 25;
+                        if(state) {
+                            const u8 expected[16]={0,1,0,0,0,0,0,0,2,1,0,2,0,0,0,1};
+                            if(file>size-24 || memcmp(response+file+8,expected,16)) return 30;
+                        }
+                        if(device) {
+                            if(file>size-464 || response[file+8] || response[file+9]!=1 ||
+                               response[file+10] || response[file+11] ||
+                               response[file+12]!=1 || response[file+13]!=1 || response[file+14]!=1 ||
+                               response[file+40]!=2 || response[file+41]!=1 || response[file+43]!=2 ||
+                               response[file+46] || response[file+47]!=1 || word(file+36)!=0xFFFFu || word(file+460)) return 31;
+                            for(u32 i=20;i<36;++i) if(response[file+i]!=255) return 32;
+                            for(u32 i=48;i<464;++i) if(response[file+i]) return 33;
+                        }
+                    }
+                    vm_write32(mapped+12,vm_read32(mapped+8));vm_write32(mapped+16,0);
+                    vm_write32(mapped+20,0);vm_write32(mapped+24,0);
+                    c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 26;
+                    puts("Sysutil video reply: real IPC wakeup, backend availability, pending retention and original PARA layout");return 0;
+                }
+                c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 27;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            return 28;
         }
         puts("Offline Sysutil producer: bounded AVC backing, persistent writes, two IPC rings and real kernel synchronization");return 0;
     }

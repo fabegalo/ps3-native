@@ -64,6 +64,7 @@ struct NativePrxIdentity {
 extern "C" const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*);
 extern "C" int ps3_native_prx_prepare(const NativePrxIdentity*);
 extern "C" int64_t ps3_native_prx_load(ppu_context*);
+extern "C" int64_t ps3_native_prx_get_module_id_by_name(ppu_context*);
 extern "C" int64_t ps3_native_prx_load_on_container(ppu_context*);
 extern "C" void ps3_native_prx_import(const char*, uint16_t, uint32_t, ppu_context*);
 extern "C" int64_t ps3_native_prx_start(ppu_context*);

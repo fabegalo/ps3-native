@@ -500,10 +500,17 @@ The loader registers `_sysProcessElf` from validated `PT_PRX_PARAM` metadata;
 multiple resident ELFs retain separate imports/error handlers in the same process.
 The real Angry Birds boot now completes original Sysutil and all seven core PRX
 initializers, links 23 EBOOT import libraries and hands off from the original CRT
-to game code. It starts SPU and original RTC, HTTP/SSL, ATRAC and music clients;
-the latest stop is the next original client load, `libsysutil_game.sprx`, prepared
-locally for the following run. The original VSH secure startup remains a separate
-unresolved path. Repeated loads, unload/rollback and unsupported start options
+to game code. Five original SPURS kernels now execute. Original RTC, HTTP/SSL,
+ATRAC, music, game and AV configuration clients start. LV2 name lookup returns
+the actual loaded module ID or the original missing-module error, per process.
+The game consumes original PARA replies for video device count, state and device
+information. The approved native virtual output exposes the existing 720p RGB
+mode, no PS3 AV connector and no protected KSV session. Unavailable colorimetry
+uses the representation audited in original VSH; latency is its software default,
+not a host-monitor measurement. Pending backend initialization retains the request.
+Ring-wrap, malformed-payload and missing-device controls pass; the latest real
+stop is video configuration request `0x4B07`. The original VSH secure startup
+remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

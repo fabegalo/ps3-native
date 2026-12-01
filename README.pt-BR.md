@@ -528,10 +528,17 @@ retêm seu mutex pai e compartilham esperas/sinais reais. O loader registra
 mantém seus imports e tratador de erro dentro do mesmo processo.
 O boot real do Angry Birds agora conclui o Sysutil original e os sete PRXs básicos,
 vincula 23 bibliotecas de imports do EBOOT e recebe o controle do CRT original.
-Inicializa SPU e os clientes originais RTC, HTTP/SSL, ATRAC e música; a última
-parada é a carga seguinte, `libsysutil_game.sprx`, preparada localmente para a
-próxima execução. O boot seguro do VSH original continua como caminho separado
-não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+Cinco kernels SPURS originais agora executam. Os clientes originais RTC, HTTP/SSL,
+ATRAC, música, gestão de jogo e configuração AV iniciam. A consulta de nome no LV2
+retorna o ID realmente carregado ou o erro original de módulo ausente, por processo.
+O jogo consome respostas PARA originais de quantidade, estado e informação dos
+dispositivos de vídeo. A saída virtual nativa aprovada expõe o modo 720p RGB
+existente, sem conector AV de PS3 ou sessão KSV protegida. A cor indisponível usa
+a representação auditada no VSH original; a latência é seu padrão de software,
+sem alegar medição do monitor host. O pedido permanece pendente durante a
+inicialização do backend. Os controles de wrap do ring, payload inválido e
+dispositivo ausente passam; a última parada real é a configuração de vídeo
+`0x4B07`. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

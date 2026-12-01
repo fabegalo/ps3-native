@@ -121,21 +121,7 @@ void heap_allocate(ppu_context* ctx) {
 }
 void module_by_name(ppu_context* ctx) {
     if (ctx->gpr[4] || ctx->gpr[5]) { ctx->gpr[3] = (u64)(s64)(s32)0x80010002; return; }
-    char name[29]{};
-    for (u32 i = 0; i < 28; ++i) {
-        const u64 address = (u32)ctx->gpr[3] + (u64)i;
-        if (address > UINT32_MAX || !ps3_native_guest_range_backed((u32)address, 1)) {
-            ctx->gpr[3] = (u64)(s64)(s32)0x80010002; return;
-        }
-        name[i] = (char)vm_read8((u32)address);
-        if (!name[i]) break;
-    }
-    if (ps3_native_lle_named(name)) {
-        std::fprintf(stderr, "[native-blocked] resident PRX handle query requires audit\n");
-        std::fflush(stderr); ps3_native_stop();
-    }
-    // HLE libraries are not resident original PRX modules and have no PRX handle.
-    ctx->gpr[3] = (u64)(s64)(s32)0x8001112E;
+    ctx->gpr[3]=ps3_native_prx_get_module_id_by_name(ctx);
 }
 void memory_set(ppu_context* ctx) {
     ctx->gpr[3] = (u32)(uintptr_t)_sys_memset((void*)(uintptr_t)(u32)ctx->gpr[3], (s32)ctx->gpr[4], (u32)ctx->gpr[5]);

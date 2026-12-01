@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "6eabea5a79b0954ee21cb0cba65d2e87683292e59da80d8eb90ba203b368e990",
+        "sha256": "13e08336a8ee7f0f666ac730a71607ce6e1ab465e56742a236c52ffbb346cc84",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "28bbe3adf5317a2e428d3dadf145c4fb2bc03299057ecfd7c6a43f0f6ef3e1cd"
+            "after": "ec2da086f71e471f2ef96a99ce1898c526e21d927c18bdd1251834746d5385fd"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -81,11 +81,11 @@
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
-            "after": "af5c029dabccbb3453628eba7375489d60b321e714e34a78b3b9ac94e98aedbb"
+            "after": "374204263e58ea6b9a2c43dfe14aab0d939814ed471690266621c3542567f474"
           },
           "libs/video/cellVideoOut.h": {
             "before": "ce3110ca421c73ff4322574d523f7f722dd6ee1caef12ad166f9c61ee30a2860",
-            "after": "b32e8042877ce6b3dec081c2523e1f0a1d6b0b6077d17588960698a91071e0ef"
+            "after": "32a4bbc8096cdf318754f02f57613700c0cb3ee2f781204268822c95eeba8db2"
           },
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
@@ -105,7 +105,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "97b5366293fa2ae70ef9783f6ace6fb7a428c94a66a05378fcc92b84aab467fc"
+            "after": "9143587744118acf90fe56521c26d07145f199fe2a3221f7e802480c3d7cbae2"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
