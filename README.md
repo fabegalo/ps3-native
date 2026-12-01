@@ -553,7 +553,9 @@ The original AOT client consumed real context and handle allocations and the
 required-space query (`NPTR/o`). Preparation authenticates the signed TRP catalog
 (`PS3_NATIVE_TROPHY_PACKAGE`); execution checks its digest and measures the actual
 backing filesystem allocation unit. Existing trophy databases remain blocked until
-their installation state is verified. Angry Birds now reaches `SAVE/getOwnerShip`;
+their installation state is verified. Angry Birds consumed the offline SAVE lease,
+backend initialization, absent-save metadata and original callback cancellation.
+It now reaches the trophy installation-status query (`NPTR/h`);
 no trophy installation, menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 88 CTests, including

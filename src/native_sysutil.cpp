@@ -12,9 +12,11 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <memory>
 #include <new>
 #include <string>
 #include <thread>
@@ -30,12 +32,14 @@ namespace {
 struct Region { uint64_t key; uint32_t size, alignment, address=0; uint8_t* bytes=nullptr; };
 Region regions[]={{UINT64_C(0x8006040000000401),0x10000,0x10000},
                   {UINT64_C(0x8006010000000010),0x10000,0x10000}};
-struct Bank { uint8_t* bytes=nullptr; uint32_t mutex=0, conditions[4]{}; } banks[2];
+struct Bank { uint8_t* bytes=nullptr; uint32_t mutex=0, conditions[4]{};std::deque<std::vector<uint8_t>> outgoing; } banks[2];
 std::mutex wake_mutex;
 std::condition_variable wake_cv;
 std::atomic<unsigned> pending_banks{0};
 bool started;
 bool np_manager_subscribed;
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories; };
+struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
 bool basic_active;
@@ -45,9 +49,10 @@ uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
 struct Request {
-    uint32_t id=0,payload=0,size=0,handle=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false;
+    uint32_t id=0,payload=0,size=0,handle=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false,save=false;
     BasicContext context{};
     std::string directory;
+    std::array<uint8_t,64> cancellation{};
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
@@ -56,7 +61,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
     result.basic=!std::memcmp(bytes.data(),"NPBA",4);
     result.user=!std::memcmp(bytes.data(),"USRI",4);
     result.trophy=!std::memcmp(bytes.data(),"NPTR",4);
-    if(!result.game && !result.np && !result.basic && !result.user && !result.trophy && std::memcmp(bytes.data(),"PARA",4)) return false;
+    result.save=!std::memcmp(bytes.data(),"SAVE",4);
+    if(!result.game && !result.np && !result.basic && !result.user && !result.trophy && !result.save && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -70,6 +76,69 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
+    if(result.save) {
+        if(tree_size==60 && text(word(tree),"abort") && word(tree+4)==2 && text(word(tree+28),"elmAbortParam") &&
+           word(tree+32)==6 && word(tree+40)==64 && word(tree+44)==UINT32_MAX && !word(tree+48) && !word(tree+52) && !word(tree+56)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            const auto offset=word(tree+36);
+            if(offset>word(0x34) || word(0x34)-offset<64) return false;
+            std::memcpy(result.cancellation.data(),bytes.data()+word(0x30)+offset,64);
+            const auto* parameter=result.cancellation.data();
+            if(read32(parameter)!=0x102 || read32(parameter+4) || read32(parameter+8)!=0x8002B401u ||
+               read32(parameter+12)!=UINT32_MAX || read32(parameter+16)>INT32_MAX) return false;
+            for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
+            const auto* name=reinterpret_cast<const char*>(parameter+32);
+            const auto* end=static_cast<const char*>(std::memchr(name,0,32));
+            if(!end || end==name) return false;
+            result.directory.assign(name,end);result.id=3;return true;
+        }
+        if(tree_size==108 && text(word(tree),"getSaveDataStat") && word(tree+4)==5 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto attr=tree+field;
+                const unsigned bit=text(word(attr),"elmUtilOption")?1:text(word(attr),"elmUtilType")?2:
+                    text(word(attr),"elmUserId")?4:text(word(attr),"elmDirName")?8:text(word(attr),"elmFileListNumMax")?16:0;
+                if(!bit || (seen&bit)) return false;seen|=bit;
+                if(bit==8) {
+                    const auto offset=word(attr+8),length=word(attr+12);
+                    if(word(attr+4)!=3 || !length || length>=32 || offset>=strings_size || length>=strings_size-offset ||
+                       bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
+                    result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
+                    if(result.directory=="." || result.directory==".." || result.directory.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=std::string::npos) return false;
+                } else {
+                    if(word(attr+4)!=1 || word(attr+12)) return false;
+                    const auto value=word(attr+8);
+                    if((bit==1 && value!=0x102) || ((bit==2 || bit==4) && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if(bit==16) result.handle=value;
+                }
+            }
+            result.id=2;result.size=0x102;return seen==31;
+        }
+        if(tree_size!=60 && tree_size!=76) return false;
+        const bool load=text(word(tree),"loadModules");
+        if(tree_size!=(load?76u:60u) || (!load && !text(word(tree),"getOwnerShip")) || word(tree+4)!=(load?3u:2u) ||
+           (!load && word(0x34))) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        unsigned seen=0;
+        for(unsigned field=28;field<tree_size;field+=16) {
+            const auto bit=text(word(tree+field),"elmUtilType")?1u:text(word(tree+field),"elmUtilOption")?2u:
+                load && text(word(tree+field),"elmContainer")?4u:0u;
+            if(!bit || (seen&bit)) return false;
+            seen|=bit;
+            if(bit==4) {
+                const auto offset=word(tree+field+8);
+                if(word(tree+field+4)!=6 || word(tree+field+12)!=4 || offset>word(0x34) || word(0x34)-offset<4) return false;
+                result.handle=word(word(0x30)+offset);
+            } else {
+                if(word(tree+field+4)!=1 || word(tree+field+12)) return false;
+                (bit==1?result.payload:result.size)=word(tree+field+8);
+            }
+        }
+        // Original 0x135124 maps type 0 to class 4 with zero utility side-effect flags.
+        result.id=load?1:0;
+        return seen==(load?7u:3u) && result.payload==0 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
+    }
     if(result.trophy) {
         if(tree_size==60 && text(word(tree),"o") && word(tree+4)==2 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -259,6 +328,96 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
     std::fprintf(stderr,"[sysutil-server] NP manager subscription %u -> %u\n",unsigned(previous),unsigned(np_manager_subscribed));
     return np_result("NPMG",0);
 }
+uint32_t current_user();
+std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& next) {
+    if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user()) {
+        std::fputs("[native-blocked] SAVE stat requires an initialized matching user session\n",stderr);ps3_native_stop();
+    }
+    char host[32768];const auto guest=save_lease.store->guest+'/'+call.directory;
+    if(!ps3_native_storage_translate(guest.c_str(),host,sizeof host,nullptr)) ps3_native_stop();
+    std::error_code error;const auto state=std::filesystem::symlink_status(std::filesystem::u8path(host),error);
+    if((error && error!=std::errc::no_such_file_or_directory) || std::filesystem::exists(state)) {
+        std::fputs("[native-blocked] existing or unreadable save requires verified metadata handling\n",stderr);ps3_native_stop();
+    }
+    uint32_t unit;uint64_t blocks;
+    if(ps3_native_storage_free_size("/dev_hdd0",&unit,&blocks) || blocks>UINT64_MAX/unit) ps3_native_stop();
+    // Original game plugin 4.93 0x17C7C/0x18544: absent directory, zero timestamps,
+    // empty metadata/list and 35 KiB software overhead. VSH 0x13794C sets sizeKB
+    // to that overhead before subtracting it, yielding zero for a new save.
+    std::array<uint8_t,1704> stat{};write32(stat.data(),uint32_t((blocks*unit)>>10));write32(stat.data()+4,1);
+    std::memcpy(stat.data()+32,call.directory.c_str(),call.directory.size()+1);
+    write32(stat.data()+0x658,35);
+    auto reply=np_result("SAVE",0,false,true);reply.resize(176);
+    write32(reply.data()+28,42);std::memcpy(reply.data()+128,"resGetSaveDataStat\0elmResult\0elmIsNewData",42);
+    for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,176);
+    write32(reply.data()+92,19);write32(reply.data()+108,29);write32(reply.data()+112,1);write32(reply.data()+116,1);
+    next=np_result("SAVE",0);next.resize(144+1712);
+    write32(next.data()+28,31);std::memcpy(next.data()+112,"resGetSaveDataStat\0elmDataStat",31);
+    for(unsigned field:{32u,40u,48u}) write32(next.data()+field,144);
+    write32(next.data()+52,1712);write32(next.data()+92,19);write32(next.data()+96,6);write32(next.data()+104,1704);
+    std::memcpy(next.data()+144,stat.data(),stat.size());
+    save_lease.store->directory=call.directory;
+    std::fprintf(stderr,"[sysutil-server] SAVE absent directory verified, stat callback queued freeKB=%u\n",read32(stat.data()));return reply;
+}
+std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) try {
+    if(call.id==2) return save_new_data(call,next);
+    if(call.id==3) {
+        if(!save_lease.active || !save_lease.store || save_lease.store->directory!=call.directory) {
+            std::fputs("[native-blocked] SAVE abort has no matching active operation\n",stderr);ps3_native_stop();
+        }
+        // VSH 4.93 0x1380BC/0x138328..0x138444: type 0 has no error dialog;
+        // discard the backend session, release class 4, preserve the client error.
+        save_lease.last_abort=call.cancellation;save_lease.store.reset();save_lease.active=false;
+        save_lease.type=save_lease.option=0;
+        auto reply=np_result("SAVE",0);reply.resize(144);
+        write32(reply.data()+28,19);std::memcpy(reply.data()+112,"resAbort\0elmResult",19);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
+        write32(reply.data()+92,9);
+        std::fputs("[sysutil-server] SAVE canceled, backend and utility lease released; client callback error retained\n",stderr);return reply;
+    }
+    // VSH 4.93 0x13BFC8/0x135124: a live lease rejects a second acquisition.
+    uint32_t status=0;
+    if(!call.id) {
+        status=save_lease.active?0x8002923Bu:0;
+        if(!status) save_lease={true,call.payload,call.size,{}};
+    } else {
+        if(!save_lease.active || save_lease.store || save_lease.type!=call.payload || save_lease.option!=call.size) {
+            std::fputs("[native-blocked] SAVE backend initialization requires a matching fresh lease\n",stderr);ps3_native_stop();
+        }
+        const auto user=current_user();
+        if(!user) { std::fputs("[native-blocked] SAVE backend needs a selected user\n",stderr);ps3_native_stop(); }
+        auto store=std::make_unique<SaveStore>();store->user=user;
+        char guest[96],host[32768];std::snprintf(guest,sizeof guest,"/dev_hdd0/home/%08u",user);
+        if(!ps3_native_storage_translate(guest,host,sizeof host,nullptr) || !std::filesystem::is_directory(std::filesystem::u8path(host))) {
+            std::fputs("[native-blocked] SAVE selected user storage is unavailable\n",stderr);ps3_native_stop();
+        }
+        store->guest=std::string(guest)+"/savedata";
+        if(!ps3_native_storage_translate(store->guest.c_str(),host,sizeof host,nullptr)) ps3_native_stop();
+        const auto path=std::filesystem::u8path(host);std::error_code error;
+        const auto attributes=std::filesystem::status(path,error);
+        if(error && error!=std::errc::no_such_file_or_directory) {
+            std::fputs("[native-blocked] SAVE directory catalog is unreadable\n",stderr);ps3_native_stop();
+        }
+        if(std::filesystem::exists(attributes)) {
+            if(!std::filesystem::is_directory(attributes)) ps3_native_stop();
+            for(const auto& entry:std::filesystem::directory_iterator(path)) {
+                if(entry.is_directory()) {
+                    if(store->directories.size()>=65536) { std::fputs("[native-blocked] SAVE catalog exceeds supported bounds\n",stderr);ps3_native_stop(); }
+                    const auto name=entry.path().filename().u8string();store->directories.emplace_back(name.begin(),name.end());
+                }
+            }
+        }
+        std::fprintf(stderr,"[sysutil-server] SAVE native backend initialized user=%08u existing directories=%zu\n",user,store->directories.size());
+        save_lease.store=std::move(store);
+    }
+    auto reply=np_result("SAVE",status);reply.resize(144);
+    const auto length=call.id?25u:26u,attribute=call.id?15u:16u;
+    write32(reply.data()+28,length);std::memcpy(reply.data()+112,call.id?"resLoadModules\0elmResult":"resGetOwnerShip\0elmResult",length);
+    for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
+    write32(reply.data()+92,attribute);
+    std::fprintf(stderr,"[sysutil-server] SAVE utility lease active=%u type=%u option=%X result=%08X\n",
+        unsigned(save_lease.active),save_lease.type,save_lease.option,status);return reply;
+} catch(...) { std::fputs("[native-blocked] SAVE backend initialization failed\n",stderr);ps3_native_stop(); }
 uint32_t current_user();
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
     if(call.id=='o') {
@@ -574,12 +733,25 @@ void notify(uint64_t key) {
     if((key&~UINT64_C(1))!=UINT64_C(0x8006010000000030)) return;
     pending_banks.fetch_or(1u<<unsigned(key&1),std::memory_order_release);wake_cv.notify_one();
 }
+void publish(Bank& bank,const std::vector<uint8_t>& reply,uint32_t offset,uint32_t cursor,uint32_t capacity,void* token) {
+    if(reply.size()>capacity) { std::fputs("[native-blocked] Sysutil response exceeds ring capacity\n",stderr);ps3_native_stop(); }
+    for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(cursor+j)%capacity]=reply[j];
+    write32(bank.bytes+12,cursor);write32(bank.bytes+8,(cursor+uint32_t(reply.size()))%capacity);
+    write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
+    sys_mutex_service_unlock(token);
+    ppu_context ctx{};
+    for(unsigned condition:{1u,0u}) {
+        ctx.gpr[3]=bank.conditions[condition];
+        if(sys_cond_signal_all(&ctx)) { std::fputs("[native-blocked] Sysutil reply lost its condition\n",stderr);ps3_native_stop(); }
+    }
+}
 void receive(std::stop_token stop) {
     while(!stop.stop_requested()) {
         { std::unique_lock lock(wake_mutex);wake_cv.wait_for(lock,std::chrono::milliseconds(4),[&] {
             return stop.stop_requested() || pending_banks.load(std::memory_order_acquire);
         }); }
-        const auto pending=pending_banks.exchange(0,std::memory_order_acquire);
+        auto pending=pending_banks.exchange(0,std::memory_order_acquire);
+        for(unsigned i=0;i<2;++i) if(!banks[i].outgoing.empty()) pending|=1u<<i;
         for(unsigned i=0;i<2;++i) if(pending&(1u<<i)) {
             auto& bank=banks[i];
             void* token=sys_mutex_service_try_lock(bank.mutex);
@@ -592,34 +764,33 @@ void receive(std::stop_token stop) {
                 sys_mutex_service_unlock(token);
                 std::fputs("[native-blocked] invalid Sysutil ring state\n",stderr);ps3_native_stop();
             }
+            if(!owner && !bank.outgoing.empty()) {
+                auto reply=std::move(bank.outgoing.front());bank.outgoing.pop_front();
+                publish(bank,reply,offset,write,capacity,token);continue;
+            }
             if(owner==1 && (end==2 || size==capacity)) {
+                if(!bank.outgoing.empty()) {
+                    std::fputs("[native-blocked] Sysutil request interrupted pending callback delivery\n",stderr);ps3_native_stop();
+                }
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.game || (call.trophy && i==1) || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || ((call.trophy || call.save) && i==1) || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
-                    if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && ready<0) {
+                    if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && !call.save && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    const auto reply=call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                    std::vector<uint8_t> following;
+                    const auto reply=call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
-                    for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
-                    write32(bank.bytes+12,write);write32(bank.bytes+8,(write+uint32_t(reply.size()))%capacity);
-                    write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
-                    sys_mutex_service_unlock(token);
-                    ppu_context ctx{};
-                    for(unsigned condition:{1u,0u}) {
-                        ctx.gpr[3]=bank.conditions[condition];
-                        if(sys_cond_signal_all(&ctx)) {
-                            std::fputs("[native-blocked] Sysutil reply lost its condition\n",stderr);ps3_native_stop();
-                        }
-                    }
+                    if(!following.empty()) bank.outgoing.push_back(std::move(following));
+                    publish(bank,reply,offset,write,capacity,token);
                     if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
-                    else if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    else if(!call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && !call.save) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }

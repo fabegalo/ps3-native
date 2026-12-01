@@ -5,6 +5,18 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode,expected in (('save_owner',0),('save_owner_option',86),('save_owner_duplicate',86)):
+    result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+    if result.returncode!=expected:raise AssertionError(('SAVE utility lease',mode,result.returncode,result.stderr[-2000:]))
+with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
+    root=Path(tmp);user=root/'home/00000001';user.mkdir(parents=True)
+    saved=user/'savedata/OWN00001';saved.mkdir(parents=True);original=b'own preserved save';(saved/'DATA').write_bytes(original)
+    env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+    for mode,expected in (('save_owner_load',0),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_existing',86),
+                          ('save_owner_stat_abort',0),('save_owner_stat_abort_bad',86)):
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=expected:raise AssertionError(('SAVE backend initialization',mode,result.returncode,result.stderr[-2000:]))
+        if (saved/'DATA').read_bytes()!=original:raise AssertionError('SAVE preparation changed existing data')
 if os.name=='nt':
     for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
