@@ -1385,6 +1385,102 @@ int main(int argc, char** argv) {
         if (invoke(531,second)) return 10;
         vm_shutdown(); puts("Empty USB bus: real global driver registry, duplicates/capacity, client isolation, pending receive, close event and copy faults"); return 0;
     }
+    if(argc==2 && !std::strcmp(argv[1],"lwcond_queue")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_thread_register_main();
+        for(unsigned id:{2u,3u}) {
+            g_ppu_threads[id-1].state=PPU_THREAD_STATE_RUNNING;
+            g_ppu_threads[id-1].ctx.thread_id=id;g_ppu_threads[id-1].priority=id==2?200:100;
+        }
+        auto invoke=[](u64 tid,u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            ppu_context c{};c.thread_id=tid;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        auto until=[](auto predicate) {
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while(!predicate()) { if(std::chrono::steady_clock::now()>end) std::abort();std::this_thread::yield(); }
+        };
+        for(unsigned protocol:{1u,2u}) {
+            if(invoke(1,95,0x31000,protocol,0x31200)) return 2;
+            const u32 mid=vm_read32(0x31000);
+            auto create=[&] {
+                if(invoke(1,111,0x31004,mid,0x31220)) std::abort();return vm_read32(0x31004);
+            };
+            u32 cid=create();
+            auto pending=[&] {
+                auto& c=g_sys_conds[cid-1];
+#ifdef _WIN32
+                EnterCriticalSection(&c.signal_lock);
+#else
+                pthread_mutex_lock(&c.signal_lock);
+#endif
+                const unsigned count=g_sys_mutexes[mid-1].cond_count;
+#ifdef _WIN32
+                LeaveCriticalSection(&c.signal_lock);
+#else
+                pthread_mutex_unlock(&c.signal_lock);
+#endif
+                return count;
+            };
+            if(invoke(1,113,UINT32_MAX,mid,1)!=(u32)CELL_ESRCH ||
+               invoke(1,113,cid,UINT32_MAX,1)!=(u32)CELL_ESRCH ||
+               invoke(1,115,cid,mid,UINT32_MAX,1)!=(u32)CELL_EPERM ||
+               invoke(1,115,cid,mid,UINT32_MAX,3)!=(u32)CELL_ENOENT ||
+               invoke(1,115,cid,UINT32_MAX,UINT32_MAX,2)) return 3;
+            if(invoke(1,113,cid,mid,1000)!=(u32)CELL_ETIMEDOUT || pending() ||
+               invoke(1,97,mid,1000)) return 4;
+            for(unsigned mode:{1u,2u,3u}) {
+                std::atomic<bool> done{false};u32 result=UINT32_MAX;
+                std::thread waiter([&] { result=invoke(2,113,cid,mid);done=true; });
+                until([&]{return pending()==1;});
+                if(done || invoke(1,112,cid)!=(u32)CELL_EBUSY ||
+                   invoke(1,96,mid)!=(u32)CELL_EBUSY || invoke(1,97,mid,1000)) std::abort();
+                if(invoke(1,115,cid,mode==2?UINT32_MAX:mid,UINT32_MAX,mode)) std::abort();
+                if(mode==1) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    if(done || invoke(1,98,mid)) std::abort();
+                }
+                waiter.join();
+                if(result!=(mode==2?(u32)CELL_EBUSY:0u) || pending()) return 5;
+            }
+            std::atomic<bool> completed[2]{};u32 results[2]={UINT32_MAX,UINT32_MAX};
+            std::thread first([&] { results[0]=invoke(2,113,cid,mid);completed[0]=true; });
+            until([&]{return pending()==1;});
+            std::thread second([&] { results[1]=invoke(3,113,cid,mid);completed[1]=true; });
+            until([&]{return pending()==2;});
+            if(invoke(1,97,mid,1000) || invoke(1,116,cid,mid,1)!=2 ||
+               completed[0] || completed[1] || invoke(1,98,mid)) std::abort();
+            const unsigned selected=protocol==1?0:1;
+            until([&]{return completed[selected].load();});
+            if(completed[1-selected] || invoke(1,98,mid)) std::abort();
+            first.join();second.join();if(results[0] || results[1] || pending()) return 6;
+            std::atomic<bool> expired{false};u32 timed_result=0;
+            std::thread timed([&] { timed_result=invoke(2,113,cid,mid,100000);expired=true; });
+            until([&]{return pending()==1;});
+            if(invoke(1,97,mid,1000) || invoke(1,115,cid,mid,UINT32_MAX,1)) std::abort();
+            timed.join();if(!expired || timed_result!=(u32)CELL_ETIMEDOUT || pending() || g_sys_mutexes[mid-1].waiters) return 7;
+            std::atomic<bool> ended{false},destroyed{false};u32 end_result=UINT32_MAX,destroy_result=UINT32_MAX;
+            std::thread ending([&] { end_result=invoke(2,113,cid,mid);ended=true; });
+            until([&]{return pending()==1;});
+            if(invoke(1,97,mid,1000) || invoke(1,115,cid,mid,UINT32_MAX,1)) std::abort();
+            std::thread destroy([&] { destroy_result=invoke(3,112,cid);destroyed=true; });
+            until([&] {
+                auto& c=g_sys_conds[cid-1];
+#ifdef _WIN32
+                EnterCriticalSection(&c.signal_lock);const bool closing=c.closing;LeaveCriticalSection(&c.signal_lock);
+#else
+                pthread_mutex_lock(&c.signal_lock);const bool closing=c.closing;pthread_mutex_unlock(&c.signal_lock);
+#endif
+                return closing;
+            });
+            const u32 replacement=create();
+            if(replacement==cid || ended || destroyed || invoke(1,113,cid,mid,1)!=(u32)CELL_ESRCH || invoke(1,98,mid)) std::abort();
+            ending.join();destroy.join();
+            if(end_result || destroy_result || pending() || invoke(1,112,replacement) || invoke(1,96,mid)) return 8;
+        }
+        vm_shutdown();puts("Original lwcond queues: release token, signal modes, FIFO/priority transfer, timeout across queues and retained destruction");return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"kernel_condition")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;

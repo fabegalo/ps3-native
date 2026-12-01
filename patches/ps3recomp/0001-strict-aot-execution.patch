@@ -14006,16 +14006,11 @@
      mtx_table_unlock();
      return CELL_OK;
  }
-@@ -252,8 +418,189 @@
+@@ -252,8 +418,184 @@
  }
  #endif
  
 +#ifdef PS3_NATIVE_STRICT
-+struct sys_mutex_waiter {
-+    struct sys_mutex_waiter* next;
-+    uint64_t tid;
-+    uint32_t lw_signal;
-+};
 +#ifdef _WIN32
 +static CONDITION_VARIABLE s_mtx_changed = CONDITION_VARIABLE_INIT;
 +static void strict_mutex_wake(void) { WakeAllConditionVariable(&s_mtx_changed); }
@@ -14196,7 +14191,7 @@
      uint32_t mutex_id    = LV2_ARG_U32(ctx, 0);
      uint64_t timeout_us  = LV2_ARG_U64(ctx, 1);
      /* lv2_usec_deadline multiplies by the QPC frequency in 64 bits, which wraps
-@@ -266,7 +613,7 @@
+@@ -266,7 +608,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_mutex_info* m = &g_sys_mutexes[mutex_id - 1];
@@ -14205,7 +14200,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -357,13 +704,16 @@
+@@ -357,13 +699,16 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mutex_trylock(ppu_context* ctx)
  {
@@ -14223,7 +14218,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -426,13 +776,34 @@
+@@ -426,13 +771,34 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mutex_unlock(ppu_context* ctx)
  {
@@ -14259,7 +14254,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      uint64_t caller_tid = ctx->thread_id;
-@@ -463,20 +834,136 @@
+@@ -463,20 +829,184 @@
  /* ---------------------------------------------------------------------------
   * Registration
   * -----------------------------------------------------------------------*/
@@ -14360,20 +14355,68 @@
 +    else m->lw_signal = 0;
 +    mtx_table_unlock(); return result;
 +}
++static void kernel_lw_release(sys_mutex_info* m,uint32_t signal)
++{
++    if(m->pending) {
++        struct sys_mutex_waiter* selected=strict_mutex_first(m);
++        struct sys_mutex_waiter** link=&m->pending;
++        while(*link!=selected) link=&(*link)->next;
++        *link=selected->next;selected->lw_signal=signal;
++        ppu_scheduler_wake(selected->tid);strict_mutex_wake();
++    } else m->lw_signal|=signal;
++}
++int32_t sys_mutex_lwcond_release(uint32_t id)
++{
++    mtx_table_lock();sys_mutex_info* m=kernel_lw_find(id);
++    if(!m) { mtx_table_unlock();return (int32_t)CELL_ESRCH; }
++    ++m->cond_count;
++    // Retail 4.93 0x31CD4 -> 0x2F37C grants a normal wake; the client writes ownership.
++    kernel_lw_release(m,1);mtx_table_unlock();return CELL_OK;
++}
++int32_t sys_mutex_lwcond_enqueue(uint32_t id,struct sys_mutex_waiter* waiter,int force)
++{
++    mtx_table_lock();sys_mutex_info* m=kernel_lw_find(id);
++    if(!m) { mtx_table_unlock();return (int32_t)CELL_ESRCH; }
++    struct sys_mutex_waiter** tail=&m->pending;
++    while(*tail) tail=&(*tail)->next;
++    waiter->next=NULL;waiter->lw_signal=0;*tail=waiter;
++    __atomic_add_fetch(&m->waiters,1,__ATOMIC_SEQ_CST);
++    // Mode 1 only queues; mode 3 immediately hands off in the mutex's order.
++    if(force) kernel_lw_release(m,1);
++    mtx_table_unlock();return CELL_OK;
++}
++int32_t sys_mutex_lwcond_await(uint32_t id,struct sys_mutex_waiter* waiter,
++                              uint64_t timeout,uint64_t start,uint64_t ticks)
++{
++    mtx_table_lock();sys_mutex_info* m=kernel_lw_find(id);
++    if(!m || !m->cond_count) ps3_native_stop();
++    while(!waiter->lw_signal) {
++        const uint64_t elapsed=ppu_timebase_now()-start;
++        if(timeout && elapsed>=ticks) {
++            struct sys_mutex_waiter** link=&m->pending;
++            while(*link!=waiter) link=&(*link)->next;
++            *link=waiter->next;__atomic_sub_fetch(&m->waiters,1,__ATOMIC_SEQ_CST);
++            mtx_table_unlock();return (int32_t)CELL_ETIMEDOUT;
++        }
++        strict_mutex_pause(timeout!=0,ticks-elapsed);
++    }
++    const uint32_t signal=waiter->lw_signal;
++    __atomic_sub_fetch(&m->waiters,1,__ATOMIC_SEQ_CST);
++    mtx_table_unlock();return signal&1 ? CELL_OK : (int32_t)CELL_EBUSY;
++}
++void sys_mutex_lwcond_finish(uint32_t id)
++{
++    mtx_table_lock();sys_mutex_info* m=kernel_lw_find(id);
++    if(!m || !m->cond_count) ps3_native_stop();
++    --m->cond_count;mtx_table_unlock();
++}
 +static int64_t kernel_lw_unlock(ppu_context* ctx)
 +{
 +    const uint32_t signal = ctx->gpr[11] == SYS_LWMUTEX_UNLOCK2 ? 0x80000000u : 1u;
 +    mtx_table_lock();
 +    sys_mutex_info* m = kernel_lw_find((uint32_t)ctx->gpr[3]);
 +    if (!m) { mtx_table_unlock(); return (int32_t)CELL_ESRCH; }
-+    if (m->pending) {
-+        struct sys_mutex_waiter* selected = strict_mutex_first(m);
-+        struct sys_mutex_waiter** link = &m->pending;
-+        while (*link != selected) link = &(*link)->next;
-+        *link = selected->next;
-+        selected->lw_signal = signal;
-+        strict_mutex_wake();
-+    } else m->lw_signal |= signal;
++    kernel_lw_release(m,signal);
 +    mtx_table_unlock(); return CELL_OK;
 +}
 +#endif
@@ -14776,7 +14819,7 @@
  /* ps3recomp - Kernel condition variables.
   *
   * The kernel commits a waiter before releasing its guest mutex. A host CV
-@@ -9,17 +14,40 @@
+@@ -9,17 +14,45 @@
  #include "sys_ppu_thread.h"   /* ppu_thread_note_block */
  #include "sys_timer.h"        /* lv2_usec_deadline: QPC deadline for timed waits */
  #include "../memory/vm.h"
@@ -14784,6 +14827,7 @@
  #include <string.h>
  #include <stdlib.h>
  #include <stdio.h>
++#include <errno.h>
 +#ifdef PS3_NATIVE_STRICT
 +extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
 +extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
@@ -14794,6 +14838,10 @@
      struct sys_cond_waiter* next;
      int signalled;
 +    uint64_t tid;
++#ifdef PS3_NATIVE_STRICT
++    uint32_t mutex_id;
++    struct sys_mutex_waiter mutex_waiter;
++#endif
  };
  
  sys_cond_info g_sys_conds[SYS_COND_MAX];
@@ -14817,7 +14865,7 @@
  
  #ifdef _WIN32
  static SRWLOCK s_table_lock = SRWLOCK_INIT;
-@@ -56,25 +84,82 @@
+@@ -56,56 +89,131 @@
  
  /* Lock ordering is table -> condition. No caller holds the condition lock
   * while acquiring a guest mutex. Native locks survive slot recycling. */
@@ -14907,8 +14955,11 @@
 +#endif
      for (unsigned i = 0; i < SYS_COND_MAX; ++i) {
          sys_cond_info* c = &g_sys_conds[i];
-         if (c->active) continue;
-@@ -84,28 +169,46 @@
+-        if (c->active) continue;
++        if (c->active || c->closing) continue;
+         if (!c->initialized) {
+ #ifdef _WIN32
+             InitializeCriticalSection(&c->signal_lock);
              InitializeConditionVariable(&c->cv);
  #else
              int rc = pthread_mutex_init(&c->signal_lock, NULL);
@@ -14961,7 +15012,7 @@
          }
          if (getenv("PS3_SYNCLOG") || getenv("YDKJ_SYNCLOG")) {
              char name[9]; memcpy(name, c->name, 8); name[8] = 0;
-@@ -113,27 +216,78 @@
+@@ -113,27 +221,177 @@
                      i + 1, name, mid, out, (uint32_t)ctx->lr);
          }
          table_unlock();
@@ -15022,33 +15073,132 @@
 +int64_t sys_cond_destroy(ppu_context* ctx) { return destroy_cond(ctx, 0); }
 +#ifdef PS3_NATIVE_STRICT
 +static int64_t kernel_lwcond_create(ppu_context* ctx) { return create_cond(ctx, 1); }
-+static int64_t kernel_lwcond_destroy(ppu_context* ctx) { return destroy_cond(ctx, 1); }
-+static int64_t kernel_lwcond_signal_all(ppu_context* ctx)
++// All transitions hold the condition lock before entering the existing mutex queue.
++static void kernel_cond_pause(sys_cond_info* c,int timed,uint64_t remaining)
 +{
-+    sys_cond_info* c = acquire_cond((uint32_t)ctx->gpr[3], 1);
-+    if (!c) return (int32_t)CELL_ESRCH;
-+    if ((uint32_t)ctx->gpr[5] != 1) {
-+        cond_unlock(c);
-+        fprintf(stderr,"[native-blocked] lwcond broadcast mode requires audit\n");
-+        fflush(stderr); ps3_native_stop();
++    ppu_scheduler_block_current();
++#ifdef _WIN32
++    if(timed && remaining<PS3_TIMEBASE_FREQ/1000) {
++        cond_unlock(c);SwitchToThread();cond_lock(c);return;
 +    }
-+    uint32_t protocol;
-+    int32_t result=sys_mutex_lwcond_protocol((uint32_t)ctx->gpr[4], &protocol);
-+    if (!result && c->waiters) {
-+        cond_unlock(c);
-+        fprintf(stderr,"[native-blocked] lwcond broadcast requires transfer to the mutex queue\n");
-+        fflush(stderr); ps3_native_stop();
++    uint64_t ms=timed ? remaining/PS3_TIMEBASE_FREQ*1000+
++        (remaining%PS3_TIMEBASE_FREQ*1000+PS3_TIMEBASE_FREQ-1)/PS3_TIMEBASE_FREQ : INFINITE;
++    if(timed && ms>=INFINITE) ms=INFINITE-1;
++    if(!SleepConditionVariableCS(&c->cv,&c->signal_lock,(DWORD)ms) && GetLastError()!=ERROR_TIMEOUT)
++        ps3_native_stop();
++#else
++    int rc;
++    if(timed) {
++        struct timespec until;clock_gettime(CLOCK_REALTIME,&until);
++        until.tv_sec+=(time_t)(remaining/PS3_TIMEBASE_FREQ);
++        until.tv_nsec+=(long)((remaining%PS3_TIMEBASE_FREQ)*1000000000/PS3_TIMEBASE_FREQ);
++        if(until.tv_nsec>=1000000000) { ++until.tv_sec;until.tv_nsec-=1000000000; }
++        rc=pthread_cond_timedwait(&c->cv,&c->signal_lock,&until);
++    } else rc=pthread_cond_wait(&c->cv,&c->signal_lock);
++    if(rc && rc!=ETIMEDOUT) ps3_native_stop();
++#endif
++}
++static int64_t kernel_lwcond_destroy(ppu_context* ctx)
++{
++    table_lock();const uint32_t id=cond_object((uint32_t)ctx->gpr[3]);
++    if(!id || !g_sys_conds[id-1].active || !g_sys_conds[id-1].kernel_lw) {
++        table_unlock();return (int32_t)CELL_ESRCH;
 +    }
-+    // 4.93 0x32394 -> 0x31944 counts the actual transferred waiters. An
-+    // empty condition returns zero and retains no credit for a later waiter.
++    sys_cond_info* c=&g_sys_conds[id-1];cond_lock(c);
++    for(struct sys_cond_waiter* w=c->waiters;w;w=w->next) if(!w->signalled) {
++        cond_unlock(c);table_unlock();return (int32_t)CELL_EBUSY;
++    }
++    c->active=0;c->closing=1;g_cond_id_addr[id]=0;table_unlock();
++    // Selected waiters retain the object until their syscall has left the mutex queue.
++    while(c->waiters) { ppu_thread_note_block(ctx->thread_id);kernel_cond_pause(c,0,0); }
++    cond_unlock(c);table_lock();cond_lock(c);c->closing=0;cond_unlock(c);table_unlock();
++    return CELL_OK;
++}
++static int64_t kernel_lwcond_wait(ppu_context* ctx)
++{
++    sys_cond_info* c=acquire_cond((uint32_t)ctx->gpr[3],1);
++    if(!c) return (int32_t)CELL_ESRCH;
++    if(!ctx->thread_id) { cond_unlock(c);ps3_native_stop(); }
++    uint64_t timeout=ctx->gpr[5];
++    if(timeout>((1ull<<48)-1)) timeout=(1ull<<48)-1;
++    const uint64_t start=ppu_timebase_now();
++    const uint64_t ticks=timeout/1000000*PS3_TIMEBASE_FREQ+
++        (timeout%1000000*PS3_TIMEBASE_FREQ+999999)/1000000;
++    struct sys_cond_waiter waiter={NULL,0,ctx->thread_id,(uint32_t)ctx->gpr[4],{NULL,ctx->thread_id,0}};
++    struct sys_cond_waiter** tail=&c->waiters;
++    while(*tail) tail=&(*tail)->next;
++    *tail=&waiter;
++    int32_t result=sys_mutex_lwcond_release(waiter.mutex_id);
++    if(result) { *tail=NULL;cond_unlock(c);return result; }
++    ppu_thread_note_block(ctx->thread_id);
++    while(!waiter.signalled) {
++        const uint64_t elapsed=ppu_timebase_now()-start;
++        if(timeout && elapsed>=ticks) { result=(int32_t)CELL_ETIMEDOUT;break; }
++        kernel_cond_pause(c,timeout!=0,ticks-elapsed);
++    }
++    if(waiter.signalled==1) {
++        cond_unlock(c);
++        result=sys_mutex_lwcond_await(waiter.mutex_id,&waiter.mutex_waiter,timeout,start,ticks);
++        cond_lock(c);
++    } else if(waiter.signalled==2) result=(int32_t)CELL_EBUSY;
++    struct sys_cond_waiter** link=&c->waiters;
++    while(*link!=&waiter) link=&(*link)->next;
++    *link=waiter.next;cond_wake(c);cond_unlock(c);
++    sys_mutex_lwcond_finish(waiter.mutex_id);return result;
++}
++static int64_t kernel_cond_signal(uint32_t id,uint32_t mid,uint64_t target,uint32_t mode,int all)
++{
++    sys_cond_info* c=acquire_cond(id,1);
++    if(!c) return (int32_t)CELL_ESRCH;
++    if(mode<1 || mode>(all?2u:3u)) {
++        cond_unlock(c);fprintf(stderr,"[native-blocked] unverified lwcond signal mode\n");fflush(stderr);ps3_native_stop();
++    }
++    if(target!=UINT32_MAX) {
++        int32_t priority;
++        if(!ppu_thread_priority((uint32_t)target,&priority)) { cond_unlock(c);return (int32_t)CELL_ESRCH; }
++    }
++    if(mode!=2) {
++        uint32_t protocol;const int32_t result=sys_mutex_lwcond_protocol(mid,&protocol);
++        if(result) { cond_unlock(c);return result; }
++    }
++    unsigned count=0;
++    for(;;) {
++        struct sys_cond_waiter* selected=NULL;int32_t best=INT32_MAX;
++        for(struct sys_cond_waiter* w=c->waiters;w;w=w->next) {
++            if(w->signalled || (target!=UINT32_MAX && w->tid!=(uint32_t)target)) continue;
++            if(target!=UINT32_MAX || c->protocol==1) { selected=w;break; }
++            int32_t priority;
++            if(!ppu_thread_priority(w->tid,&priority)) { cond_unlock(c);ps3_native_stop(); }
++            if(priority<best) { selected=w;best=priority; }
++        }
++        if(!selected) break;
++        if(mode!=2) {
++            if(selected->mutex_id!=mid) {
++                cond_unlock(c);fprintf(stderr,"[native-blocked] lwcond transfer across different mutexes requires audit\n");fflush(stderr);ps3_native_stop();
++            }
++            const int32_t result=sys_mutex_lwcond_enqueue(mid,&selected->mutex_waiter,mode==3);
++            if(result) { cond_unlock(c);return result; }
++            selected->signalled=1;
++        } else { selected->signalled=2;ppu_scheduler_wake(selected->tid); }
++        ++count;if(!all) break;
++    }
++    if(count) cond_wake(c);
 +    cond_unlock(c);
-+    return result;
++    if(all) return mode==1 ? (int64_t)count : CELL_OK;
++    if(count || (target==UINT32_MAX && mode==2)) return CELL_OK;
++    return target==UINT32_MAX && mode==3 ? (int32_t)CELL_ENOENT : (int32_t)CELL_EPERM;
++}
++static int64_t kernel_lwcond_signal(ppu_context* c) {
++    return kernel_cond_signal((uint32_t)c->gpr[3],(uint32_t)c->gpr[4],c->gpr[5],(uint32_t)c->gpr[6],0);
++}
++static int64_t kernel_lwcond_signal_all(ppu_context* c) {
++    return kernel_cond_signal((uint32_t)c->gpr[3],(uint32_t)c->gpr[4],UINT32_MAX,(uint32_t)c->gpr[5],1);
 +}
 +#endif
  
  int64_t sys_cond_wait(ppu_context* ctx)
  {
-@@ -163,21 +317,29 @@
+@@ -163,21 +421,29 @@
       * returns: treat it as infinite. */
      if (timeout > (1ull << 40)) timeout = 0;
  #endif
@@ -15080,7 +15230,7 @@
  
      int32_t result = CELL_OK;
  #ifdef _WIN32
-@@ -187,6 +349,7 @@
+@@ -187,6 +453,7 @@
       * to whole milliseconds, so a wait never ends before the guest's timeout. */
      const int64_t deadline = timeout ? lv2_usec_deadline(timeout) : 0;
      while (!waiter.signalled) {
@@ -15088,7 +15238,7 @@
          DWORD ms = INFINITE;
          if (timeout) {
              ms = cond_ms_until(deadline);
-@@ -208,6 +371,7 @@
+@@ -208,6 +475,7 @@
          }
      }
      while (!waiter.signalled) {
@@ -15096,7 +15246,7 @@
          int rc = timeout ? pthread_cond_timedwait(&c->cv, &c->signal_lock, &deadline)
                           : pthread_cond_wait(&c->cv, &c->signal_lock);
          if (rc && !waiter.signalled) {
-@@ -219,31 +383,65 @@
+@@ -219,31 +487,65 @@
      struct sys_cond_waiter** link = &c->waiters;
      while (*link != &waiter) link = &(*link)->next;
      *link = waiter.next;
@@ -15163,7 +15313,7 @@
      return CELL_OK;
  }
  
-@@ -262,4 +460,9 @@
+@@ -262,4 +564,11 @@
      lv2_syscall_register(tbl, SYS_COND_SIGNAL, sys_cond_signal);
      lv2_syscall_register(tbl, SYS_COND_SIGNAL_ALL, sys_cond_signal_all);
      lv2_syscall_register(tbl, SYS_COND_SIGNAL_TO, sys_cond_signal_to);
@@ -15171,6 +15321,8 @@
 +#ifdef PS3_NATIVE_STRICT
 +    lv2_syscall_register(tbl, 111, kernel_lwcond_create);
 +    lv2_syscall_register(tbl, 112, kernel_lwcond_destroy);
++    lv2_syscall_register(tbl, 113, kernel_lwcond_wait);
++    lv2_syscall_register(tbl, 115, kernel_lwcond_signal);
 +    lv2_syscall_register(tbl, 116, kernel_lwcond_signal_all);
 +#endif
 +}
@@ -15194,7 +15346,7 @@
  
  #ifdef _WIN32
      CRITICAL_SECTION cs;
-@@ -74,6 +79,17 @@
+@@ -74,6 +79,28 @@
  } sys_mutex_info;
  
  extern sys_mutex_info g_sys_mutexes[SYS_MUTEX_MAX];
@@ -15208,6 +15360,17 @@
 +
 +int64_t sys_mutex_lock_retained(ppu_context* ctx);
 +int32_t sys_mutex_lwcond_protocol(uint32_t id, uint32_t* protocol);
++#ifdef PS3_NATIVE_STRICT
++struct sys_mutex_waiter {
++    struct sys_mutex_waiter* next;
++    uint64_t tid;
++    uint32_t lw_signal;
++};
++int32_t sys_mutex_lwcond_release(uint32_t);
++int32_t sys_mutex_lwcond_enqueue(uint32_t,struct sys_mutex_waiter*,int);
++int32_t sys_mutex_lwcond_await(uint32_t,struct sys_mutex_waiter*,uint64_t,uint64_t,uint64_t);
++void sys_mutex_lwcond_finish(uint32_t);
++#endif
 +int32_t sys_mutex_condition_release(ppu_context* ctx, uint32_t id, int* depth);
  
  /* Syscall handlers */
@@ -17358,7 +17521,7 @@
          """Exports/imports from the RELOCATED image (tables hold real EAs)."""
 --- a/runtime/syscalls/sys_cond.h
 +++ b/runtime/syscalls/sys_cond.h
-@@ -32,6 +32,8 @@
+@@ -32,9 +32,11 @@
  
  typedef struct sys_cond_info {
      int      active;
@@ -17366,7 +17529,11 @@
 +    uint32_t lw_control, protocol;
      uint32_t mutex_id;   /* associated mutex */
      char     name[8];
-     int      initialized;
+-    int      initialized;
++    int      initialized, closing;
+     struct sys_cond_waiter* waiters;
+ 
+ #ifdef _WIN32
 @@ -50,6 +52,7 @@
  extern sys_cond_info g_sys_conds[SYS_COND_MAX];
  
