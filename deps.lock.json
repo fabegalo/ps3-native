@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "dd5b4fbaf674df221ada0059cd1ecb541d6301f14d783fc2f46e092667ed679d",
+        "sha256": "4d9682875f2d172b77500a1d92ea60fb3b8494897681f76c902ecfca8a4a3fc1",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -237,11 +237,11 @@
           },
           "libs/network/sceNpTrophy.c": {
             "before": "fefdd352e21ff6d5e7a7e7a06717afb2fa9eceb854531edba04ac7f109fc9a12",
-            "after": "6ed6de11558bdbe63f4deb4ff27cfb68fc4cdc7648b7e74f9b02dcc15b87447d"
+            "after": "bdefbed100b4d0c93bec0931c06957e1155510b0dbc42656564a2d9195f6796b"
           },
           "libs/network/sceNpTrophy.h": {
             "before": "cdc179f4d520efa85e355038b2dd84288d3a6cbf9156a152838f1997be4b68ec",
-            "after": "60d4363b872bb57c1d1aff9de294a0c8a8fa76abbe4c9c1d749c681fe132aee0"
+            "after": "e2c139c8b585bf222bfc3a14b776df9e17f0aebd6a3bd2a4e803f1ecf17855e3"
           },
           "runtime/memory/vm.h": {
             "before": "b6b9bc0ad4b5211324ade84a94a51e668aef0b7ce0bb8aea185eef45f38976ae",

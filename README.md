@@ -555,7 +555,8 @@ required-space query (`NPTR/o`). Preparation authenticates the signed TRP catalo
 backing filesystem allocation unit. Existing trophy databases remain blocked until
 their installation state is verified. Angry Birds consumed the offline SAVE lease,
 backend initialization, absent-save metadata and original callback cancellation.
-It now reaches the trophy installation-status query (`NPTR/h`);
+It consumed the verified absent-database status (`NPTR/h`) and now requests
+trophy installation (`NPTR/i`);
 no trophy installation, menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 88 CTests, including

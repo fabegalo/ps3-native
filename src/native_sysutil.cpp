@@ -140,15 +140,24 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         return seen==(load?7u:3u) && result.payload==0 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
-        if(tree_size==60 && text(word(tree),"o") && word(tree+4)==2 && !word(0x34)) {
+        const bool status=tree_size==76 && text(word(tree),"h");
+        if((status || (tree_size==60 && text(word(tree),"o"))) && word(tree+4)==(status?3u:2u) && (status || !word(0x34))) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
-            for(unsigned field:{28u,44u}) {
-                const auto bit=text(word(tree+field),"context")?1u:text(word(tree+field),"mem_context")?2u:0u;
-                if(!bit || (seen&bit) || word(tree+field+4)!=1 || word(tree+field+12)) return false;
-                seen|=bit;(bit==1?result.payload:result.handle)=word(tree+field+8);
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto bit=text(word(tree+field),"context")?1u:text(word(tree+field),"mem_context")?2u:
+                    status && text(word(tree+field),"options")?4u:0u;
+                if(!bit || (seen&bit)) return false;seen|=bit;
+                if(bit==4) {
+                    const auto offset=word(tree+field+8);
+                    if(word(tree+field+4)!=6 || word(tree+field+12)!=8 || offset>word(0x34) || word(0x34)-offset<8) return false;
+                    if(word(word(0x30)+offset) || word(word(0x30)+offset+4)) return false;
+                } else {
+                    if(word(tree+field+4)!=1 || word(tree+field+12)) return false;
+                    (bit==1?result.payload:result.handle)=word(tree+field+8);
+                }
             }
-            result.id='o';return seen==3;
+            result.id=status?'h':'o';return seen==(status?7u:3u);
         }
         if(tree_size==60 && text(word(tree),"8") && word(tree+4)==2 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u,28u,44u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -420,6 +429,12 @@ std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) 
 } catch(...) { std::fputs("[native-blocked] SAVE backend initialization failed\n",stderr);ps3_native_stop(); }
 uint32_t current_user();
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    if(call.id=='h') {
+        u32 state=0;const auto status=ps3_native_trophy_status_host(int32_t(call.payload),int32_t(call.handle),current_user(),&state);
+        if(status) return np_result("NPTR",uint32_t(status));
+        auto reply=np_result("NPTR",0,true);write32(reply.data()+100,state);
+        std::fprintf(stderr,"[sysutil-server] trophy verified installation status=%u\n",state);return reply;
+    }
     if(call.id=='o') {
         u64 space=0;const auto status=sceNpTrophyRequiredSpaceHost(int32_t(call.payload),int32_t(call.handle),current_user(),&space);
         if(status) return np_result("NPTR",uint32_t(status));

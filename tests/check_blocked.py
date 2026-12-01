@@ -25,7 +25,7 @@ if os.name=='nt':
         root=Path(tmp);disc=root/'disco ação';hdd=root/'hdd';hdd.mkdir()
         source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True)
         env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
-        for mode,expected in (('trophy_space',0),('trophy_space_changed',86),('trophy_space_unprepared',86),('trophy_space_existing',86)):
+        for mode,expected in (('trophy_space',0),('trophy_status',0),('trophy_space_changed',86),('trophy_space_unprepared',86),('trophy_space_existing',86)):
             source.write_bytes(b'Q'*8193 if mode!='trophy_space_changed' else b'Q'*8192+b'R')
             if mode=='trophy_space_existing':(hdd/'home/00000001/trophy').mkdir(parents=True)
             result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)

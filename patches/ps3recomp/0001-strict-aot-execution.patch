@@ -16070,7 +16070,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +371,39 @@
+@@ -291,8 +371,48 @@
      return CELL_OK;
  }
  
@@ -16100,6 +16100,15 @@
 +    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
 +    *size=ps3_native_trophy_required_space(canonical,user);manager_unlock();return CELL_OK;
 +}
++s32 ps3_native_trophy_status_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u32* status)
++{
++    /* The shared resource validator currently admits only authenticated sets
++     * with an absent user database. Existing/installed databases stop there.
++     * np_trophy_util 0x19CE4 -> 0x6ED4 and VSH 0x1907AC map that state to 1. */
++    u64 size;const s32 result=sceNpTrophyRequiredSpaceHost(context,handle,user,&size);
++    if(!result) *status=1;
++    return result;
++}
 +#endif
  s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)
  {
@@ -16124,7 +16133,7 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
  #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
-@@ -64,6 +65,11 @@
+@@ -64,6 +65,12 @@
  typedef s32 SceNpTrophyContext;
  typedef s32 SceNpTrophyHandle;
  typedef s32 SceNpTrophyId;
@@ -16132,6 +16141,7 @@
 +s32 sceNpTrophyCreateContextHost(SceNpTrophyContext*,const SceNpCommunicationId*,const u8*);
 +s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle*);
 +s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext,SceNpTrophyHandle,u32,u64*);
++s32 ps3_native_trophy_status_host(SceNpTrophyContext,SceNpTrophyHandle,u32,u32*);
 +#endif
  
  typedef struct SceNpTrophyDetails {

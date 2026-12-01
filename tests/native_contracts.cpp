@@ -490,7 +490,8 @@ int main(int argc, char** argv) {
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle");
-            const bool trophy_space=!strncmp(argv[2],"trophy_space",12);
+            const bool trophy_status=!strcmp(argv[2],"trophy_status");
+            const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
             if(user_list || trophy || save_owner) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
@@ -629,6 +630,11 @@ int main(int argc, char** argv) {
                     for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                     put(92,2);put(96,1);put(100,context);put(108,10);put(112,1);put(116,handle);
                     memcpy(packet+128,"o\0context\0mem_context",22);
+                    if(trophy_status) {
+                        put(12,76);put(16,144);put(24,144);put(28,30);put(32,176);put(40,176);put(48,176);put(52,16);put(68,3);
+                        put(124,22);put(128,6);put(132,0);put(136,8);memset(packet+144,0,48);
+                        memcpy(packet+144,"h\0context\0mem_context\0options",30);
+                    }
                 }
 #else
                 return 15;
@@ -643,7 +649,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -747,6 +753,13 @@ int main(int argc, char** argv) {
                         puts("SAVE utility ownership: original response, exclusive lease and repeated-acquire rejection");return 0;
                     }
                     if(trophy) {
+                        if(trophy_status) {
+                            if(size!=144 || memcmp(response,"NPTR",4) || word(52) || word(tree+4)!=2 ||
+                               strcmp((char*)response+strings,"result") || strcmp((char*)response+strings+7,"status") ||
+                               word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36)!=1 || word(tree+44) || word(tree+48)!=1 || word(tree+52)) return 97;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 98;
+                            puts("NPTR installation status: authenticated resource and actual absent user database");return 0;
+                        }
                         if(trophy_space) {
                             uint32_t unit=0;uint64_t blocks=0;
                             if(ps3_native_storage_free_size("/dev_hdd0",&unit,&blocks) || !unit || !blocks) return 74;
