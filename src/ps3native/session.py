@@ -38,6 +38,21 @@ def _user_environment(state):
     return {'PS3_CURRENT_USER_ID': user.decode('ascii')}
 
 
+def _input_environment(state):
+    result = {}
+    for name, variable in (('pad-rumble', 'PS3_PAD_RUMBLE'), ('magnetometer', 'PS3_MAGNETOMETER')):
+        preference = state / name
+        if not preference.exists() and not preference.is_symlink():
+            continue
+        if preference.is_symlink() or not preference.is_file() or preference.stat().st_size not in (2, 3):
+            raise ValueError(f'{name} preference must be on or off')
+        with preference.open('rb') as stream: value = stream.read(4)
+        if value not in (b'on', b'off'):
+            raise ValueError(f'{name} preference must be on or off')
+        result[variable] = value.decode('ascii')
+    return result
+
+
 def _boot_path(value):
     if value is not None and (not isinstance(value, str) or not value.startswith('/') or
             len(value.encode('utf-8')) > 1023 or any(c in value for c in ('\0', '\\', ':')) or
@@ -222,6 +237,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_FLASH2_ROOT=str(state / 'dev_flash2'),
                PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
     env.update(_user_environment(state))
+    env.update(_input_environment(state))
     if virtual_storage:
         env.update(PS3_STORAGE_PROFILE='virtual-fat16-v1', PS3_FLASH2_VOLUME=str(state / 'dev_flash2.fat'),
                    PS3_FLASH3_VOLUME=str(state / 'dev_flash3.fat'))

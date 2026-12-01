@@ -5,6 +5,14 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode,variable in (('rumble','PS3_PAD_RUMBLE'),('magnetometer','PS3_MAGNETOMETER')):
+    for preference in ('on','off',None,'invalid'):
+        env={key:value for key,value in sysutil_env.items() if key!=variable}
+        if preference is not None: env[variable]=preference
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=(0 if preference in ('on','off') else 86):
+            raise AssertionError(('input preference',mode,preference,result.returncode,result.stderr[-2000:]))
+
 for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap','configure','game','game_error','game_busy','game_close','game_close_unopened','np_cycle','np_unregister','np_status','basic_cycle','basic_empty'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode:

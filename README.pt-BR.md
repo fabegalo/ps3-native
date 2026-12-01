@@ -559,10 +559,18 @@ caches existentes que exigem decodificação continuam bloqueados. O jogo consum
 `GAME/open` para dados pela mesma transação HLE, com espaço livre medido e os
 campos originais de RET_NONE. A inicialização normal/promoção e as consultas de
 propriedade/enumeração Move do GEM seguem o contrato auditado no kernel; as
-rotas USB/Bluetooth desativadas não expõem dispositivos Move. O boot real chegou
-ao destino indireto SPU `0x808`, cujo código residente ainda precisa ser
-identificado e preparado por AOT. O boot seguro do
-VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+rotas USB/Bluetooth desativadas não expõem dispositivos Move. As preferências
+de input usam `on`/`off` persistidos em `.local/state/pad-rumble` e
+`.local/state/magnetometer`; ausência ou valor inválido bloqueiam a consulta.
+O IPC original e as chamadas HLE compartilham esses valores e a faixa corrigida
+de erros comuns de Sysutil. Desconectar uma porta de todas as threads SPU remove
+os vínculos sem descartar eventos já enfileirados. O reinício original em
+`0x808`, duas imagens SPU do jogo e o kernel de jobs/overlay inicial do GEM
+agora têm preparação offline verificada: onze imagens sem instruções sem suporte.
+Um boot real de 20 segundos permanece ativo sem uma operação não implementada;
+a espera pendente ainda precisa ser diagnosticada. Eventos VBlank, por si só,
+não comprovam um quadro renderizado. O boot seguro do VSH original continua
+como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

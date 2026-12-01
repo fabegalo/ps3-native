@@ -29,6 +29,22 @@ def own_self():
 
 
 class SessionTests(unittest.TestCase):
+    def test_input_preference_requires_bounded_persisted_value(self):
+        from ps3native.session import _input_environment
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.assertEqual(_input_environment(state), {})
+            for name, variable in (('pad-rumble','PS3_PAD_RUMBLE'), ('magnetometer','PS3_MAGNETOMETER')):
+                preference = state / name
+                for value in (b'on', b'off'):
+                    preference.write_bytes(value)
+                    self.assertEqual(_input_environment(state), {variable: value.decode('ascii')})
+                    self.assertEqual(preference.read_bytes(), value)
+                for value in (b'', b'1', b'on\n', b'off\0', b'unknown'):
+                    preference.write_bytes(value)
+                    with self.assertRaises(ValueError): _input_environment(state)
+                preference.unlink()
+
     def test_persisted_local_user_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / 'sessão'; state.mkdir()

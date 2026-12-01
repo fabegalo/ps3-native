@@ -4978,7 +4978,7 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2694,6 +3074,24 @@
+@@ -2694,6 +3074,28 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -4992,6 +4992,10 @@
 +    if (!prepared) {
 +        fprintf(stderr, "[native-blocked] unprepared SPU target=0x%05X image=%d mfc_ea=0x%08X%08X lsa=0x%05X size=0x%X\n",
 +            ctx->pc, ctx->image_id, ctx->mfc_eah, ctx->mfc_eal, ctx->mfc_lsa, ctx->mfc_size);
++        if (ctx->ls) fprintf(stderr, "[spu-target] words=%08X,%08X,%08X,%08X link=%05X srr0=%05X interrupts=%u\n",
++            spu_ls_read32(ctx, ctx->pc), spu_ls_read32(ctx, (ctx->pc+4)&SPU_LS_MASK),
++            spu_ls_read32(ctx, (ctx->pc+8)&SPU_LS_MASK), spu_ls_read32(ctx, (ctx->pc+12)&SPU_LS_MASK),
++            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
 +        fflush(stderr); ps3_native_stop();
 +    }
 +#if defined(__clang__)
@@ -5003,7 +5007,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3128,10 @@
+@@ -2730,6 +3132,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -5014,7 +5018,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3268,14 @@
+@@ -2866,6 +3272,18 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -5022,6 +5026,10 @@
 +    if (!fn) {
 +        fprintf(stderr, "[native-blocked] unprepared SPU target=0x%05X image=%d mfc_ea=0x%08X%08X lsa=0x%05X size=0x%X\n",
 +            ctx->pc, ctx->image_id, ctx->mfc_eah, ctx->mfc_eal, ctx->mfc_lsa, ctx->mfc_size);
++        if (ctx->ls) fprintf(stderr, "[spu-target] words=%08X,%08X,%08X,%08X link=%05X srr0=%05X interrupts=%u\n",
++            spu_ls_read32(ctx, ctx->pc), spu_ls_read32(ctx, (ctx->pc+4)&SPU_LS_MASK),
++            spu_ls_read32(ctx, (ctx->pc+8)&SPU_LS_MASK), spu_ls_read32(ctx, (ctx->pc+12)&SPU_LS_MASK),
++            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
 +        fflush(stderr);
 +        ps3_native_stop();
 +    }
@@ -5029,7 +5037,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3824,4 @@
+@@ -3414,4 +3832,4 @@
  
  #ifdef __cplusplus
  }
@@ -9560,17 +9568,58 @@
                  vm_base[output] = (uint8_t)port;
                  result = CELL_OK;
                  WakeAllConditionVariable(&s_spu_port_bound);
-@@ -1691,6 +2293,9 @@
+@@ -1690,6 +2292,50 @@
+             }
          }
          ReleaseSRWLockExclusive(&s_spu_port_lock);
-     }
++    }
 +#ifdef PS3_NATIVE_STRICT
 +    group_unlock();
 +#endif
++    ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)result;
++    return (int64_t)(int32_t)result;
++}
++
++static int64_t sys_spu_thread_group_disconnect_event_all_threads_handler(ppu_context* ctx)
++{
++    const uint32_t port = (uint32_t)ctx->gpr[4];
++    uint32_t result = CELL_EINVAL;
++    /* Retail 4.93 0x49C5C validates the port before the group; 0x41974
++     * removes each existing thread binding and tolerates unbound threads. */
++    if (port < 64) {
++#ifdef PS3_NATIVE_STRICT
++        group_lock();
++#endif
++        spu_group_t* g = spu_find_group((uint32_t)ctx->gpr[3]);
++        result = g ? CELL_OK : CELL_ESRCH;
++        if (g) {
++            AcquireSRWLockExclusive(&s_spu_port_lock);
++            g->user_event_ports[port] = 0;
++            for (uint32_t i = 0; i < g->num_threads; ++i) {
++                const uint32_t index = g->thread_indices[i];
++                if (index >= MAX_SPU_THREADS) continue;
++                spu_thread_t* t = &s_spu_threads[index];
++                if (!t->in_use || t->group_id != g->id) continue;
++                for (int j = 0; j < t->evt_bind_n;) {
++                    if (t->evt_bind[j].spup != port) { ++j; continue; }
++                    memmove(&t->evt_bind[j], &t->evt_bind[j + 1],
++                            (size_t)(t->evt_bind_n - j - 1) * sizeof t->evt_bind[0]);
++                    --t->evt_bind_n;
++                }
++                if (t->connected_queue && t->connect_spup == port) {
++                    t->connected_queue = t->evt_bind_n ? t->evt_bind[0].queue : 0;
++                    t->connect_spup = t->evt_bind_n ? t->evt_bind[0].spup : 0;
++                }
++            }
++            ReleaseSRWLockExclusive(&s_spu_port_lock);
++        }
++#ifdef PS3_NATIVE_STRICT
++        group_unlock();
++#endif
+     }
      ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)result;
      return (int64_t)(int32_t)result;
- }
-@@ -1740,6 +2345,11 @@
+@@ -1740,6 +2386,11 @@
          if (!spu->spu_group_id) {
              queue = spurs_port_queue(port);
          } else {
@@ -9582,7 +9631,7 @@
              const ULONGLONG deadline = GetTickCount64() + SPU_PORT_BIND_WAIT_MS;
              AcquireSRWLockExclusive(&s_spu_port_lock);
              for (;;) {
-@@ -1750,6 +2360,7 @@
+@@ -1750,6 +2401,7 @@
                  SleepConditionVariableSRW(&s_spu_port_bound, &s_spu_port_lock, (DWORD)(deadline - now), 0);
              }
              ReleaseSRWLockExclusive(&s_spu_port_lock);
@@ -9590,7 +9639,7 @@
          }
          result = CELL_ENOTCONN;
          if (queue) {
-@@ -1764,6 +2375,15 @@
+@@ -1764,6 +2416,15 @@
  
  static int64_t sys_spu_thread_group_disconnect_event_handler(ppu_context* ctx)
  {
@@ -9606,7 +9655,7 @@
      uint32_t group_id = (uint32_t)ctx->gpr[3];
      spu_group_t* g = spu_find_group(group_id);
      if (g) g->event_queue_id = 0;
-@@ -1771,6 +2391,7 @@
+@@ -1771,6 +2432,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -9614,7 +9663,7 @@
  }
  
  /* sys_spu_thread_connect_event(thread_id, eq_id, et) — bind an SPU thread's
-@@ -2044,8 +2665,99 @@
+@@ -2044,8 +2706,99 @@
   * sys_spu_segment{ int type; u32 ls_start; int size; u64 src_pa; }  (0x18, src@0x10)
   * PT_LOAD -> COPY segment (src_pa = src + p_offset); a memsz>filesz tail -> a
   * FILL(0) segment, exactly as the SDK counts them. */
@@ -9714,7 +9763,7 @@
      extern uint8_t* vm_base;
      uint32_t img_ea = (uint32_t)ctx->gpr[3];
      uint32_t src_ea = (uint32_t)ctx->gpr[4];
-@@ -2180,6 +2892,7 @@
+@@ -2180,6 +2933,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -9722,7 +9771,7 @@
  }
  
  /* sys_spu_image_open(*img, *path) — load an SPU ELF from the VFS, parse its
-@@ -2318,6 +3031,19 @@
+@@ -2318,6 +3072,19 @@
   * -----------------------------------------------------------------------*/
  extern void sys_process_exit(int32_t exitcode);   /* libs/system/sysPrxForUser.c */
  extern int32_t sys_process_getpid(void);
@@ -9742,7 +9791,7 @@
  
  static int64_t sys_process_exit_handler(ppu_context* ctx)
  {
-@@ -2329,6 +3055,16 @@
+@@ -2329,6 +3096,16 @@
  {
      ctx->gpr[3] = (uint64_t)(uint32_t)sys_process_getpid();
      return (int64_t)(int32_t)ctx->gpr[3];
@@ -9759,7 +9808,7 @@
  }
  
  /* sys_process_get_sdk_version (25)
-@@ -2354,6 +3090,24 @@
+@@ -2354,6 +3131,24 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
      uint32_t version_ea = (uint32_t)ctx->gpr[4];
@@ -9784,7 +9833,7 @@
      if (!version_ea) {
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
          return (int64_t)(int32_t)CELL_EFAULT;
-@@ -2363,6 +3117,7 @@
+@@ -2363,6 +3158,7 @@
      vm_write_be32(version_ea, version);
      ctx->gpr[3] = 0;
      return 0;
@@ -9792,7 +9841,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2538,6 +3293,12 @@
+@@ -2538,6 +3334,12 @@
      return CELL_OK;
  }
  
@@ -9805,7 +9854,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +3306,34 @@
+@@ -2545,6 +3347,34 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -9840,7 +9889,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2596,11 +3385,16 @@
+@@ -2596,11 +3426,16 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -9857,7 +9906,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +3407,18 @@
+@@ -2613,7 +3448,18 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -9876,7 +9925,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +3429,19 @@
+@@ -2624,6 +3470,19 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -9896,7 +9945,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +3454,10 @@
+@@ -2636,7 +3495,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -9908,7 +9957,15 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2692,7 +3513,11 @@
+@@ -2651,6 +3513,7 @@
+     lv2_syscall_register(tbl, SYS_SPU_THREAD_BIND_QUEUE,      sys_spu_thread_stub);
+     lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
+     lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
++    lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DISCONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_disconnect_event_all_threads_handler);
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -2692,7 +3555,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -11049,6 +11106,14 @@
  
  #define SYS_LWCOND_CREATE               111
  #define SYS_LWCOND_DESTROY              112
+@@ -211,6 +214,7 @@
+ #define SYS_SPU_THREAD_BIND_QUEUE       193
+ #define SYS_SPU_THREAD_UNBIND_QUEUE     194
+ #define SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS 251
++#define SYS_SPU_THREAD_GROUP_DISCONNECT_EVENT_ALL_THREADS 252
+ 
+ /* PRX (module) management */
+ #define SYS_PRX_LOAD_MODULE             480
 --- a/tools/test_spu_program_pipeline.py
 +++ b/tools/test_spu_program_pipeline.py
 @@ -1,6 +1,7 @@
@@ -14360,7 +14425,7 @@
 +#endif
      static const struct { const char* code; s32 id; } k[] = {
          {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-@@ -417,4 +444,11 @@
+@@ -417,10 +444,41 @@
              if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
      }
 +#ifdef PS3_NATIVE_STRICT
@@ -14372,12 +14437,28 @@
 +#endif
      printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
      return lang;
-@@ -423,4 +457,13 @@
+ }
+ 
++s32 cellSysutilGetInputPreferenceHost(s32 id)
++{
++    const char* configured = id == CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE ? getenv("PS3_PAD_RUMBLE") :
++        id == CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER ? getenv("PS3_MAGNETOMETER") : NULL;
++    if (configured && !strcmp(configured, "on")) return 1;
++    if (configured && !strcmp(configured, "off")) return 0;
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    fprintf(stderr, "[native-blocked] input preference 0x%X requires a persisted on/off value\n", id);
++    fflush(stderr); ps3_native_stop();
++#endif
++    return 1;
++}
++
  s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
  {
 +#ifdef PS3_NATIVE_STRICT
 +    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
-+    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN) {
++    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN &&
++        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER) {
 +        extern void ps3_native_stop(void);
 +        fprintf(stderr, "[native-blocked] system preference requires audit id=0x%X\n", id);
 +        fflush(stderr); ps3_native_stop();
@@ -14386,7 +14467,7 @@
 +#endif
      if (!value_ea)
          return CELL_SYSUTIL_ERROR_VALUE;
-@@ -432,6 +475,20 @@
+@@ -432,6 +490,20 @@
          break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
 +#ifdef PS3_NATIVE_STRICT
@@ -14407,7 +14488,15 @@
 +#endif
      case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -458,5 +515,12 @@
+@@ -449,5 +521,6 @@
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
+-    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
+@@ -458,5 +531,12 @@
      }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -16383,6 +16472,23 @@
   * Used by cellSpursFinalize: after it, no job completion can ever arrive, and
 --- a/include/ps3emu/error_codes.h
 +++ b/include/ps3emu/error_codes.h
+@@ -132,11 +132,11 @@
+ #define CELL_SYSMODULE_ERROR_UNLOADED       (CELL_ERROR_BASE_SYSMODULE | 0x03)
+ #define CELL_SYSMODULE_ERROR_FATAL          (CELL_ERROR_BASE_SYSMODULE | 0xFF)
+ 
+-/* sysutil errors */
+-#define CELL_SYSUTIL_ERROR_TYPE             (CELL_ERROR_BASE_SYSUTIL | 0x01)
+-#define CELL_SYSUTIL_ERROR_VALUE            (CELL_ERROR_BASE_SYSUTIL | 0x02)
+-#define CELL_SYSUTIL_ERROR_SIZE             (CELL_ERROR_BASE_SYSUTIL | 0x03)
+-#define CELL_SYSUTIL_ERROR_NUM              (CELL_ERROR_BASE_SYSUTIL | 0x04)
++/* Common Sysutil errors use the 0x8002B100 range, distinct from internal errors. */
++#define CELL_SYSUTIL_ERROR_TYPE             (CELL_ERROR_BASE_SYSUTIL | 0x101)
++#define CELL_SYSUTIL_ERROR_VALUE            (CELL_ERROR_BASE_SYSUTIL | 0x102)
++#define CELL_SYSUTIL_ERROR_SIZE             (CELL_ERROR_BASE_SYSUTIL | 0x103)
++#define CELL_SYSUTIL_ERROR_NUM              (CELL_ERROR_BASE_SYSUTIL | 0x104)
+ 
+ /* pad errors. libio (FW 4.93) returns 0x80121107 for a port with no connected
+  * device; 0x80121105 is its RESOURCE_ALLOCATION_FAILED. */
 @@ -145,6 +145,7 @@
  #define CELL_PAD_ERROR_ALREADY_OPENED       (CELL_ERROR_BASE_PAD | 0x03)
  #define CELL_PAD_ERROR_NOT_OPENED           (CELL_ERROR_BASE_PAD | 0x04)
@@ -17119,3 +17225,21 @@
  
  /* Resolve this LSA using runtime ownership: bounded resident code (including
   * authoritative misses), then task, overlay, and primary image. This is the
+--- a/libs/system/cellSysutil.h
++++ b/libs/system/cellSysutil.h
+@@ -45,6 +45,7 @@
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_JAPANESE_KEYBOARD_ENTRY_METHOD  0x0154
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_CHINESE_KEYBOARD_ENTRY_METHOD  0x0155
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF          0x0156
++#define CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER         0x0157
+ 
+ /* System parameter string IDs (cellSysutilGetSystemParamString) */
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
+@@ -189,6 +190,7 @@
+  * -----------------------------------------------------------------------*/
+ 
+ s32 cellSysutilGetLicenseArea(void);
++s32 cellSysutilGetInputPreferenceHost(s32 id);
+ s32 cellSysutilIsMeetingApp(void);
+ 
+ #ifdef __cplusplus

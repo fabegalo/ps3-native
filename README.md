@@ -531,9 +531,17 @@ The game consumed `GAME/open` for game data through the same HLE transaction,
 including measured free space and the original RET_NONE size fields. Original
 GEM normal initialization, promotion and ownership/Move enumeration queries now
 use the kernel-audited contract; disabled USB/Bluetooth routes expose no Move
-devices. The real boot progressed to SPU indirect target `0x808`, where resident
-code still needs identification and AOT preparation. The original VSH secure startup
-remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
+devices. Input preferences use persisted `on`/`off` values in
+`.local/state/pad-rumble` and `.local/state/magnetometer`; missing or invalid
+values stop explicitly. Both original IPC and direct HLE calls share these
+values and the corrected common Sysutil error range. SPU group-wide event-port
+disconnection removes bindings without discarding queued events. The original
+loader restart at `0x808`, two game SPU images and the original GEM job kernel
+and initialization overlay now have verified offline preparation: eleven images
+with no unsupported instructions. A real 20-second boot remains active without
+an unimplemented-operation trap; its outstanding wait still needs diagnosis.
+VBlank events alone do not verify a rendered frame. The original VSH secure
+startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

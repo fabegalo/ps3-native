@@ -40,6 +40,8 @@ void ppu_process_set_authority(uint64_t);
 #include "cellPad.h"
 #include "rsx_tiling.h"
 #include "rsx_commands.h"
+static_assert(CELL_SYSUTIL_ERROR_TYPE==0x8002B101u && CELL_SYSUTIL_ERROR_VALUE==0x8002B102u &&
+              CELL_SYSUTIL_ERROR_SIZE==0x8002B103u && CELL_SYSUTIL_ERROR_NUM==0x8002B104u);
 #include "ps3emu/guest_call.h"
 #include <atomic>
 #include <cstdio>
@@ -402,6 +404,8 @@ int main(int argc, char** argv) {
             const bool np_cached=!strncmp(argv[2],"np_cached",9);
             const bool basic_full=!strcmp(argv[2],"basic_full");
             const bool username=!strncmp(argv[2],"username",8);
+            const bool magnetometer=!strcmp(argv[2],"magnetometer");
+            const bool rumble=!strcmp(argv[2],"rumble") || magnetometer;
             const bool username_bad=username && strcmp(argv[2],"username") && strcmp(argv[2],"username_missing");
             const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
             if(user_list) mapped+=0x8000;
@@ -410,7 +414,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !user_list && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !user_list && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
@@ -495,11 +499,11 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"basic_overlap")) put(176,8);
                 if(!strcmp(argv[2],"basic_legacy")) put(116,0x0023FFFF);
             }
-            if(username) {
+            if(username || rumble) {
                 memset(packet,0,sizeof packet);memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,44);
                 put(16,112);put(24,112);put(28,17);put(32,144);put(40,144);put(48,144);
                 put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
-                put(92,13);put(96,1);put(100,!strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
+                put(92,13);put(96,1);put(100,rumble ? (magnetometer ? 0x157 : 0x152) : !strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
                 memcpy(packet+112,"get_sysparam\0id",16);
             }
             if(user_list) {
@@ -509,7 +513,7 @@ int main(int argc, char** argv) {
                 put(92,8);put(96,1);put(100,user_list_bad ? 0 : 2);
                 memcpy(packet+112,"getList\0elmGetInfoType",23);
             }
-            u32 packet_size=unknown ? 4 : game_data ? 192 : username || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : game_data ? 192 : username || rumble || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -566,6 +570,21 @@ int main(int argc, char** argv) {
                            word(tree+44)!=24 || word(tree+48)!=1 || word(tree+52)!=2 || word(tree+60)!=36 || word(tree+64)!=1 || word(tree+68)!=1) return 60;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 61;
                         puts("Original USRI user list: actual persisted accounts and selected ID, on bank 1");return 0;
+                    }
+                    if(rumble) {
+                        const auto expected=!strcmp(getenv(magnetometer ? "PS3_MAGNETOMETER" : "PS3_PAD_RUMBLE"),"on") ? 1u : 0u;
+                        if(size!=192 || memcmp(response,"PARA",4) || strings!=160 || word(12)!=88 || word(tree+36) ||
+                           word(tree+20)!=44 || word(tree+24)!=44 || word(tree+48)!=1 || word(tree+76)!=1 ||
+                           word(tree+80)!=expected || word(tree+84) || word(52) ||
+                           strcmp((char*)response+strings,"result") || strcmp((char*)response+strings+7,"param") ||
+                           strcmp((char*)response+strings+13,"value")) return 64;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 65;
+                        vm_write32(0x31800,0xA5A5A5A5);vm_write32(0x31808,0xA5A5A5A5);
+                        const auto id=magnetometer ? 0x157 : 0x152;
+                        if(cellSysutilGetSystemParamInt(id,0x31804) || vm_read32(0x31804)!=expected ||
+                           vm_read32(0x31800)!=0xA5A5A5A5 || vm_read32(0x31808)!=0xA5A5A5A5 ||
+                           uint32_t(cellSysutilGetSystemParamInt(id,0))!=0x8002B102u) return 66;
+                        puts("Input preference: shared configured value, original scalar IPC and guest endian/pointer checks");return 0;
                     }
                     if(username) {
                         const bool missing=!strcmp(argv[2],"username_missing");
@@ -4253,6 +4272,12 @@ int main(int argc, char** argv) {
         ctx.gpr[5] = mask; ctx.gpr[6] = port_output; lv2_syscall(&ctx);
         return (uint32_t)ctx.gpr[3];
     };
+    auto disconnect_spu_group = [&](uint32_t group, uint64_t port) {
+        ctx.gpr[11] = 252; ctx.gpr[3] = group; ctx.gpr[4] = port; lv2_syscall(&ctx);
+        return (uint32_t)ctx.gpr[3];
+    };
+    if(disconnect_spu_group(9999,64)!=CELL_EINVAL || disconnect_spu_group(9999,63)!=CELL_ESRCH ||
+       disconnect_spu_group(first_spu_group,63) || disconnect_spu_group(first_spu_group,63)) return 301;
     vm_write32(port_output, 0xA5A5A5A5);
     if (connect_spu_group(first_spu_group, first_queue, 2) != CELL_ESTAT ||
         connect_spu_group(event_spu_group, 9999, 2) != CELL_ESRCH ||
@@ -4270,9 +4295,24 @@ int main(int argc, char** argv) {
     spu_channel_write(&event_spu.ch_out_mbox, 0xCAFEBABE);
     if (!g_spu_user_event_hook || !g_spu_user_event_hook(&event_spu, 0x3F001234) ||
         event_spu.ch_out_mbox.count || event_spu.ch_in_mbox.count != 1 || event_spu.ch_in_mbox.value) return 172;
+    if(disconnect_spu_group(event_spu_group,63) || disconnect_spu_group(event_spu_group,63)) return 302;
+    spu_channel_read(&event_spu.ch_in_mbox);spu_channel_write(&event_spu.ch_out_mbox,0xFEED);
+    if(!g_spu_user_event_hook(&event_spu,0x3F005678) || event_spu.ch_out_mbox.count ||
+       event_spu.ch_in_mbox.count!=1 || spu_channel_read(&event_spu.ch_in_mbox)!=CELL_ENOTCONN) return 303;
+    // Disconnect affects future sends; the first event must remain queued.
     ctx.gpr[11] = 130; ctx.gpr[3] = first_queue; ctx.gpr[4] = 0; ctx.gpr[5] = 2000; lv2_syscall(&ctx);
     if (ctx.gpr[3] || ctx.gpr[4] != 0xFFFFFFFF53505501ull || ctx.gpr[5] != event_spu_thread ||
         ctx.gpr[6] != 0x3F00001234ull || ctx.gpr[7] != 0xCAFEBABE) return 173;
+    if(connect_spu_group(event_spu_group,unmatched_queue,1ull<<63) || vm_read8(port_output)!=63) return 304;
+    spu_channel_write(&event_spu.ch_out_mbox,0x12345678);
+    if(!g_spu_user_event_hook(&event_spu,0x3F001111) || spu_channel_read(&event_spu.ch_in_mbox)) return 305;
+    ctx.gpr[11]=130;ctx.gpr[3]=unmatched_queue;ctx.gpr[4]=0;ctx.gpr[5]=2000;lv2_syscall(&ctx);
+    if(ctx.gpr[3] || ctx.gpr[5]!=event_spu_thread || ctx.gpr[6]!=0x3F00001111ull || ctx.gpr[7]!=0x12345678) return 306;
+    spu_channel_write(&event_spu.ch_out_mbox,0x87654321);
+    if(!g_spu_user_event_hook(&event_spu,0x01002222) || spu_channel_read(&event_spu.ch_in_mbox)) return 307;
+    ctx.gpr[11]=130;ctx.gpr[3]=first_queue;ctx.gpr[4]=0;ctx.gpr[5]=2000;lv2_syscall(&ctx);
+    if(ctx.gpr[3] || ctx.gpr[6]!=0x0100002222ull || ctx.gpr[7]!=0x87654321 ||
+       disconnect_spu_group(event_spu_group,63) || connect_spu_group(event_spu_group,first_queue,1ull<<63)) return 308;
     auto connect_lifecycle = [&](uint32_t group, uint32_t queue, uint32_t type) {
         ctx.gpr[11] = 185; ctx.gpr[3] = group; ctx.gpr[4] = queue; ctx.gpr[5] = type; lv2_syscall(&ctx);
         return (uint32_t)ctx.gpr[3];
