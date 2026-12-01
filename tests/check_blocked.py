@@ -5,12 +5,18 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
-for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap','configure','game','game_error','game_busy','game_close','game_close_unopened'):
+for mode in ('video','failed','pending','state','state_error','device','device_request_wrap','device_reply_wrap','configure','game','game_error','game_busy','game_close','game_close_unopened','np_cycle','np_unregister','np_status','basic_cycle','basic_empty'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode:
         raise AssertionError(('offline Sysutil video reply',mode,result.returncode,result.stderr[-2000:]))
+    if mode=='np_cycle' and any(message not in result.stderr for message in
+                               (b'NP manager subscription 0 -> 1',b'NP manager subscription 1 -> 1',b'NP manager subscription 1 -> 0')):
+        raise AssertionError(('NP manager subscription lifetime',result.stderr[-2000:]))
+    if mode=='basic_cycle' and any(message not in result.stderr for message in
+                                (b'registered=1 active=1 status=0x00000000',b'registered=1 active=0 status=0x8002A6A2',b'registered=2 active=1 status=0x00000000')):
+        raise AssertionError(('NP Basic context lifetime',result.stderr[-2000:]))
 
-for mode in ('configure_mode','configure_option','configure_wait','wrong_verb','game_malformed'):
+for mode in ('configure_mode','configure_option','configure_wait','wrong_verb','game_malformed','np_unknown','basic_malformed','basic_overlap','basic_legacy','basic_full'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=86 or b'[native-blocked]' not in result.stderr or b'video query completed' in result.stderr:
         raise AssertionError(('offline Sysutil unsupported configuration',mode,result.returncode,result.stderr[-2000:]))

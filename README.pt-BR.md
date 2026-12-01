@@ -546,8 +546,14 @@ originais. O jogo real passou pelo callback e chegou ao pedido original
 `GAME/bootCheck`, seguido de `GAME/close`, consumindo ambas as respostas pela mesma
 transação HLE de conteúdo. O boot de disco usa espaço livre medido e os campos de
 tamanho deixados em zero por basic_plugins/VSH originais; o cliente preserva o
-argumento dirName de disco. O jogo abriu stream.dat e iniciou mais workers. A
-lacuna atual do servidor é `NPMG/managerRegisterCallbackExt`. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+argumento dirName de disco. O jogo abriu stream.dat e iniciou mais workers.
+Também consumiu as respostas originais de inscrição/status do NP Manager e
+contexto/presença do NP Basic. O servidor mantém os registros offline, rejeita
+IDs repetidos de nove bytes e entrega uma única conclusão da presença vazia
+pela fila LV2 original; falhas da fila não publicam sucesso. O status NP permanece
+offline sem sessão autenticada. O pedido seguinte é o nome do usuário atual por
+`get_sysparam` (`0x131`); ainda não há perfil local configurado. O boot seguro do
+VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

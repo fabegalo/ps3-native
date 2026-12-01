@@ -2,14 +2,17 @@
 #include "../external/ps3recomp/runtime/syscalls/sys_memory.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_mutex.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_cond.h"
+#include "../external/ps3recomp/runtime/syscalls/sys_event.h"
 #include "../external/ps3recomp/libs/video/cellVideoOut.h"
 #include "../external/ps3recomp/libs/system/cellGame.h"
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 #include <cstdio>
@@ -27,16 +30,26 @@ struct Bank { uint8_t* bytes=nullptr; uint32_t mutex=0, conditions[4]{}; } banks
 std::mutex wake_mutex;
 std::condition_variable wake_cv;
 std::atomic<unsigned> pending_banks{0};
-std::jthread worker;
 bool started;
+bool np_manager_subscribed;
+struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
+std::vector<BasicContext> basic_contexts;
+bool basic_active;
+bool basic_presence_notified;
+std::jthread worker;
 uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3]; }
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
-struct Request { uint32_t id=0,payload=0,size=0; bool set=false,game=false; };
+struct Request {
+    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false;
+    BasicContext context{};
+};
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
     result.game=!std::memcmp(bytes.data(),"GAME",4);
-    if(!result.game && std::memcmp(bytes.data(),"PARA",4)) return false;
+    result.np=!std::memcmp(bytes.data(),"NPMG",4);
+    result.basic=!std::memcmp(bytes.data(),"NPBA",4);
+    if(!result.game && !result.np && !result.basic && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -50,10 +63,46 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
-    if(result.game) {
+    if(result.basic) {
+        if(tree_size==28 && text(word(tree),"basicGetInitialPresence") && !word(tree+4) && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            result.id=1;return true;
+        }
+        if(tree_size!=120 || !text(word(tree),"basicRegisterContext") || word(tree+4)!=2 ||
+           word(tree+20)!=60 || word(tree+24)!=60 || !text(word(tree+60),"titleId") ||
+           word(tree+64)!=2 || word(tree+68)) return false;
+        for(unsigned field:{8u,12u,16u,72u,76u,80u,84u}) if(word(tree+field)!=UINT32_MAX) return false;
+        unsigned root_seen=0,child_seen=0;uint32_t offsets[2]{};
+        for(unsigned i=0;i<2;++i) {
+            const auto attr=tree+28+i*16;
+            const unsigned bit=text(word(attr),"ooc_flag") ? 1 : text(word(attr),"sdk_ver") ? 2 : 0;
+            if(!bit || (root_seen&bit) || word(attr+4)!=1 || word(attr+12)) return false;
+            root_seen|=bit;
+            (bit==1 ? result.context.ooc : result.context.sdk)=word(attr+8);
+            const auto file_attr=tree+88+i*16;
+            const unsigned index=text(word(file_attr),"data") ? 0 : text(word(file_attr),"num") ? 1 : 2;
+            if(index==2 || (child_seen&(1u<<index)) || word(file_attr+4)!=6 ||
+               word(file_attr+12)!=(index ? 1u : 9u)) return false;
+            child_seen|=1u<<index;offsets[index]=word(file_attr+8);
+            const auto file_size=word(0x34),length=word(file_attr+12);
+            if(offsets[index]>file_size || length>file_size-offsets[index]) return false;
+        }
+        if(offsets[1]>=offsets[0] && offsets[1]-offsets[0]<9) return false;
+        std::memcpy(result.context.id.data(),bytes.data()+word(0x30)+offsets[0],9);
+        result.context.number=bytes[word(0x30)+offsets[1]];
+        // Older SDKs enter additional presence-maintenance paths not audited here.
+        return int32_t(result.context.sdk)>0x0023FFFF;
+    }
+    if(result.game || result.np) {
         if(tree_size!=28 || word(tree+4) || word(0x34)) return false;
-        if(text(word(tree),"close")) result.id=1;
-        else if(!text(word(tree),"bootCheck")) return false;
+        if(result.np) {
+            if(text(word(tree),"managerUnregisterCallbackExt")) result.id=1;
+            else if(text(word(tree),"managerGetStatus")) result.id=2;
+            else if(!text(word(tree),"managerRegisterCallbackExt")) return false;
+        } else {
+            if(text(word(tree),"close")) result.id=1;
+            else if(!text(word(tree),"bootCheck")) return false;
+        }
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
         return true;
     }
@@ -107,6 +156,75 @@ std::vector<uint8_t> para_reply(uint32_t id,const std::vector<uint8_t>& payload,
         std::memcpy(reply.data()+files,payload.data(),payload.size());
     }
     return reply;
+}
+std::vector<uint8_t> np_result(const char* kind,uint32_t status,bool session=false) {
+    const uint32_t strings=session ? 128 : 112,files=session ? 144 : 128;
+    std::vector<uint8_t> reply(files);
+    auto put=[&](uint32_t address,uint32_t value) { write32(reply.data()+address,value); };
+    std::memcpy(reply.data(),kind,4);put(4,0x110);put(8,64);put(12,session ? 60 : 44);
+    put(16,strings);put(24,strings);put(28,session ? 14 : 7);put(32,files);put(40,files);put(48,files);
+    std::memcpy(reply.data()+strings,"result\0status",session ? 14 : 7);put(68,session ? 2 : 1);
+    for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+    const auto result=92+(session ? 16 : 0);put(result+4,1);put(result+8,status);
+    if(session) {
+        // VSH 4.93 0xF5638..0xF56A4: status is inserted before result.
+        // This server has no authenticated NP session or online-state producer.
+        put(92,7);put(96,1);put(100,uint32_t(-1));
+    }
+    return reply;
+}
+std::vector<uint8_t> np_reply(uint32_t operation) {
+    if(operation==2) return np_result("NPMG",0,true);
+    // VSH 4.93 0x1B5BAC/0x1B5C04 replaces one callback slot without an
+    // immediate notification. State-changing NP services remain blocked.
+    const bool previous=np_manager_subscribed;np_manager_subscribed=operation!=1;
+    std::fprintf(stderr,"[sysutil-server] NP manager subscription %u -> %u\n",unsigned(previous),unsigned(np_manager_subscribed));
+    return np_result("NPMG",0);
+}
+std::vector<uint8_t> basic_reply(const BasicContext& context) {
+    // VSH 4.93 0xE1BAC / 0x1C1D1C: clear the active event context first;
+    // duplicates compare nine ID bytes, independently of the number byte.
+    basic_active=false;
+    uint32_t status=context.id[0] ? 0 : 0x8002A6A3u;
+    for(const auto& previous:basic_contexts) if(previous.id==context.id) status=0x8002A6A2u;
+    if(!status) {
+        try { basic_contexts.push_back(context);basic_active=true; }
+        catch(const std::bad_alloc&) { status=0x8002A664u; }
+    }
+    std::fprintf(stderr,"[sysutil-server] NP Basic context registered=%zu active=%u status=0x%08X\n",
+        basic_contexts.size(),unsigned(basic_active),status);
+    return np_result("NPBA",status);
+}
+std::vector<uint8_t> basic_presence_reply() {
+    // VSH 4.93 0x25B344 -> 0xDF87C -> 0xDDF4C: completion of the
+    // actually empty offline presence list, once, via the original event queue.
+    if(!basic_contexts.empty() && !basic_presence_notified) {
+        bool delivered=false;
+        for(unsigned index=0;index<4;++index) {
+            const auto key=UINT64_C(0x8006010000000100)|index;
+            if(!sys_event_find_queue_by_key(key)) continue;
+            const auto port=sys_event_port_create_direct(SYS_EVENT_PORT_IPC,0);
+            if(!port) { std::fputs("[native-blocked] NP Basic event port allocation failed\n",stderr);ps3_native_stop(); }
+            ppu_context ctx{};ctx.gpr[3]=port;ctx.gpr[4]=key;
+            const auto connected=sys_event_port_connect_ipc(&ctx);
+            int64_t sent=connected;
+            if(!connected) {
+                ctx.gpr[3]=port;ctx.gpr[4]=0x10C;ctx.gpr[5]=0;ctx.gpr[6]=7;
+                sent=sys_event_port_send(&ctx);
+                ctx.gpr[3]=port;
+                if(sys_event_port_disconnect(&ctx)) { std::fputs("[native-blocked] NP Basic event disconnect failed\n",stderr);ps3_native_stop(); }
+            }
+            ctx.gpr[3]=port;
+            if(sys_event_port_destroy(&ctx) || sent) {
+                std::fputs("[native-blocked] NP Basic completion could not reach its original queue\n",stderr);ps3_native_stop();
+            }
+            delivered=true;
+        }
+        if(!delivered) { std::fputs("[native-blocked] NP Basic completion has no original event queue\n",stderr);ps3_native_stop(); }
+        basic_presence_notified=true;
+        std::fputs("[sysutil-server] NP Basic empty presence completed through original event queue\n",stderr);
+    }
+    return np_result("NPBA",0);
 }
 std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request& request,int ready) {
     std::vector<uint8_t> payload(input.begin()+request.payload,input.begin()+request.payload+request.size);
@@ -203,15 +321,16 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.game || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.game || ((call.np || call.basic) && i==0) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
-                    const int ready=call.game ? 1 : ppu_host_video_state();
-                    if(ready<0) {
+                    const int ready=ppu_host_video_state();
+                    if(!call.game && !call.np && !call.basic && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    const auto reply=call.game ? game_reply(call.id==1) : video_reply(packet,call,ready);
+                    const auto reply=call.game ? game_reply(call.id==1) : call.np ? np_reply(call.id) :
+                        call.basic ? (call.id==1 ? basic_presence_reply() : basic_reply(call.context)) : video_reply(packet,call,ready);
                     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(write+j)%capacity]=reply[j];
                     write32(bank.bytes+12,write);write32(bank.bytes+8,(write+uint32_t(reply.size()))%capacity);
                     write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
@@ -224,7 +343,7 @@ void receive(std::stop_token stop) {
                         }
                     }
                     if(call.game) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
-                    else std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    else if(!call.np && !call.basic) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }

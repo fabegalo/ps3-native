@@ -394,7 +394,15 @@ int main(int argc, char** argv) {
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
             const bool game_busy=!strcmp(argv[2],"game_busy"),game_malformed=!strcmp(argv[2],"game_malformed");
             const bool game_close=!strncmp(argv[2],"game_close",10),game_unopened=!strcmp(argv[2],"game_close_unopened");
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && strcmp(argv[2],"video")) return 15;
+            const bool np=!strncmp(argv[2],"np_",3),np_cycle=!strcmp(argv[2],"np_cycle"),np_unknown=!strcmp(argv[2],"np_unknown");
+            const bool np_status=!strcmp(argv[2],"np_status");
+            const bool basic_full=!strcmp(argv[2],"basic_full");
+            const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
+            const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
+            const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
+            if(basic_cycle && !basic_queue) return 53;
+            if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
+            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
@@ -441,7 +449,29 @@ int main(int argc, char** argv) {
                 if(game_close) { memset(packet+96,0,16);memcpy(packet+96,"close",6);put(28,6); }
                 if(game_malformed) put(84,0);
             }
-            const u32 packet_size=unknown ? 4 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            if(np) {
+                memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,28);
+                put(16,96);put(24,96);put(32,128);put(40,128);put(48,128);
+                for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                const char* command=np_unknown ? "managerUnknown" : np_status ? "managerGetStatus" : np_cycle ? "managerRegisterCallbackExt" : "managerUnregisterCallbackExt";
+                put(28,(u32)strlen(command)+1);memcpy(packet+96,command,strlen(command)+1);
+            }
+            if(basic) {
+                memset(packet,0,sizeof packet);memcpy(packet,"NPBA",4);put(4,0x110);put(8,64);put(12,120);
+                put(16,192);put(24,192);put(28,55);put(32,256);put(40,256);put(48,256);put(52,32);
+                put(68,2);for(u32 offset:{72u,76u,80u,136u,140u,144u,148u}) put(offset,UINT32_MAX);
+                put(84,60);put(88,60);put(92,38);put(96,1);put(100,1);
+                put(108,47);put(112,1);put(116,0x00410001);
+                put(124,21);put(128,2);put(152,29);put(156,6);put(164,9);
+                put(168,34);put(172,6);put(176,16);put(180,1);
+                memcpy(packet+192,"basicRegisterContext\0titleId\0data\0num\0ooc_flag\0sdk_ver\0",55);
+                memcpy(packet+256,"TEST00001",9);
+                if(!strcmp(argv[2],"basic_empty")) packet[256]=0;
+                if(!strcmp(argv[2],"basic_malformed")) put(164,10);
+                if(!strcmp(argv[2],"basic_overlap")) put(176,8);
+                if(!strcmp(argv[2],"basic_legacy")) put(116,0x0023FFFF);
+            }
+            u32 packet_size=unknown ? 4 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -449,8 +479,9 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || np_unknown || basic_bad) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            unsigned np_step=0;
             for(unsigned attempt=0;attempt<100;++attempt) {
                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
                 const auto owner=vm_read32(mapped+24);
@@ -464,6 +495,57 @@ int main(int argc, char** argv) {
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     const auto strings=word(24),file=word(48),tree=word(8);
+                    if(basic) {
+                        const u32 status=!strcmp(argv[2],"basic_empty") ? 0x8002A6A3u : np_step==1 ? 0x8002A6A2u : 0;
+                        if(size!=128 || memcmp(response,"NPBA",4) || strings!=112 || memcmp(response+strings,"result",7) ||
+                           word(tree+4)!=1 || word(tree+28) || word(tree+32)!=1 || word(tree+36)!=status || word(52)) return 49;
+                        if(basic_cycle && np_step<4) {
+                            ++np_step;packet[272]=1; // Same ID with a different number is still a duplicate.
+                            if(np_step==2) packet[264]='2';
+                            if(np_step==3) {
+                                memset(packet,0,sizeof packet);memcpy(packet,"NPBA",4);put(4,0x110);put(8,64);put(12,28);
+                                put(16,96);put(24,96);put(28,24);put(32,128);put(40,128);put(48,128);
+                                for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                                memcpy(packet+96,"basicGetInitialPresence",24);
+                                packet_size=128;
+                            }
+                            const auto cursor=vm_read32(mapped+8);
+                            for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                            vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+                            vm_write32(mapped+20,2);vm_write32(mapped+24,1);
+                            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 50;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 51;
+                            continue;
+                        }
+                        if(basic_cycle) {
+                            c.gpr[3]=basic_queue;c.gpr[4]=0x33000;c.gpr[5]=2;c.gpr[6]=0x33100;
+                            if(sys_event_queue_tryreceive(&c) || vm_read32(0x33100)!=1 ||
+                               !vm_read64(0x33000) || vm_read64(0x33008)!=0x10C || vm_read64(0x33010) || vm_read64(0x33018)!=7) return 54;
+                        }
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 52;
+                        puts("NP Basic context: original result, nine-byte identity, duplicate rejection and bounded fields");return 0;
+                    }
+                    if(np) {
+                        const bool session=np_status || np_step==3;
+                        const u32 result=tree+28+(session ? 16 : 0);
+                        if(size!=(session ? 144u : 128u) || memcmp(response,"NPMG",4) || strings!=(session ? 128u : 112u) || memcmp(response+strings,"result",7) ||
+                           word(tree+4)!=(session ? 2u : 1u) || word(result) || word(result+4)!=1 || word(result+8) || word(52)) return 45;
+                        if(session && (word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36)!=UINT32_MAX || memcmp(response+strings+7,"status",7))) return 56;
+                        if(np_cycle && np_step<3) {
+                            ++np_step;
+                            const char* command=np_step==1 ? "managerRegisterCallbackExt" : np_step==2 ? "managerUnregisterCallbackExt" : "managerGetStatus";
+                            memset(packet+96,0,32);put(28,(u32)strlen(command)+1);memcpy(packet+96,command,strlen(command)+1);
+                            const auto cursor=vm_read32(mapped+8);
+                            for(u32 i=0;i<128;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                            vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+128)%0x7C00);vm_write32(mapped+16,128);
+                            vm_write32(mapped+20,2);vm_write32(mapped+24,1);
+                            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 46;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 47;
+                            continue;
+                        }
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 48;
+                        puts("NP callback subscription: original NPMG result, replacement and removal without synthetic notification");return 0;
+                    }
                     if(game) {
                         if(memcmp(response,"GAME",4) || strings>size-6 || memcmp(response+strings,game_close ? "close" : "open",game_close ? 6 : 5)) return 36;
                         const u32 status=game_error ? 0x8002CB05u : game_busy ? 0x8002CB23u : game_unopened ? 0x8002CB22u : 0;

@@ -517,8 +517,13 @@ they remain separate from original exports. The real game passed the callback
 and consumed original `GAME/bootCheck` and `GAME/close` replies through one HLE
 content transaction. Disc boot reports measured free space and the size fields
 left zero by original basic_plugins/VSH; the client preserves disc dirName output.
-The game opened stream.dat and started more workers. The current server gap is
-`NPMG/managerRegisterCallbackExt`. The original VSH secure startup
+The game opened stream.dat and started more workers. It also consumed original
+NP manager subscription/status and NP Basic context/presence replies. The server
+keeps real offline context registrations, rejects duplicate nine-byte IDs and
+delivers the empty presence completion once through the original LV2 event queue;
+queue failure cannot publish success. NP status remains offline without an
+authenticated session. The next request is `get_sysparam` current username
+(`0x131`); no local user profile is configured yet. The original VSH secure startup
 remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
