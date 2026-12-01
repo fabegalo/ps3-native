@@ -29,6 +29,8 @@ class PreparationTests(unittest.TestCase):
                             '--constructor', '--merge-chunks'], timeout=15, capture_output=True)
             self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-2000:])
             artifacts = spu_artifacts(ROOT, output, source)
+            with self.assertRaisesRegex(ValueError, 'execution domain'):
+                spu_artifacts(ROOT, output, source, execution_domain='isolated')
             report = json.loads((output / 'inventory.json').read_text())
             program = report['programs'][0]
             generated = output / program['name'] / 'spu_recomp.c'
@@ -53,6 +55,49 @@ class PreparationTests(unittest.TestCase):
             (output / 'inventory.json').write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, 'artifact changed|escaped'):
                 spu_artifacts(ROOT, output)
+
+    def test_isolated_spu_preparation_has_no_gameos_workload_binding(self):
+        tools = ROOT / 'external/ps3recomp/tools'
+        sys.path.insert(0, str(tools))
+        from wrap_spu_elf import wrap
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / 'own-isolated.elf'
+            source.write_bytes(wrap(struct.pack('>3I', 0x101, 0x40800483, 0), base=0x200, entry=0x200))
+            output = base / 'generated'
+            result = subprocess.run([sys.executable, str(tools / 'build_spu_workloads.py'), '--input', str(source),
+                                     '--lifted', str(output), '--out', str(output / 'spu_workloads.c'),
+                                     '--execution-domain', 'isolated'], capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-2000:])
+            spu_artifacts(ROOT, output, source, execution_domain='isolated')
+            with self.assertRaisesRegex(ValueError, 'execution domain'):
+                spu_artifacts(ROOT, output, source)
+            registration = (output / 'spu_workloads.c').read_text()
+            self.assertIn('spu_begin_isolated_image(', registration)
+            self.assertNotIn('    spu_workload_register_img(', registration)
+            report = json.loads((output / 'inventory.json').read_text())
+            report['programs'][0]['diagnostics']['execution_domain'] = 'gameos'
+            (output / 'inventory.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'execution domain'):
+                spu_artifacts(ROOT, output, execution_domain='isolated')
+            name = report['programs'][0]['name']
+            result = subprocess.run([sys.executable, str(tools / 'build_spu_workloads.py'), '--input', str(source),
+                                     '--lifted', str(output), '--out', str(output / 'spu_workloads.c'),
+                                     '--execution-domain', 'isolated', '--data-range', name + '=0x204:0x208'], capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-2000:])
+            spu_artifacts(ROOT, output, execution_domain='isolated')
+            program = json.loads((output / 'inventory.json').read_text())['programs'][0]
+            self.assertEqual(program['executable_ranges'], [[0x200,0x204],[0x208,0x20C]])
+            self.assertTrue(all(not start <= 0x204 < end for start, end in program['diagnostics']['functions']))
+            self.assertEqual((output / name / 'image.elf').read_bytes(), source.read_bytes())
+
+    def test_spu_data_ranges_reject_invalid_metadata(self):
+        sys.path.insert(0, str(ROOT / 'external/ps3recomp/tools'))
+        from spu_program_pipeline import exclude_data_ranges
+        for ranges in ([(4,8),(4,12)], [(1,8)], [(4,4)], [(0,4)], [(12,20)]):
+            with self.assertRaises(ValueError):
+                exclude_data_ranges([(0,16)], ranges, 0)
 
     def test_real_lifter_cache_reuse_invalidation_and_tampering(self):
         fixture_dir = Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR', ROOT / 'build/tests/generated'))

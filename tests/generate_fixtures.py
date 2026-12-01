@@ -75,6 +75,16 @@ for name in ('spu_recomp.h', 'spu_recomp.c'):
     path.write_text(path.read_text().replace('../../runtime/spu/', ''), encoding='utf-8')
 
 sys.path.insert(0, str(root / 'src'))
+sys.path.insert(0, str(tools))
+from wrap_spu_elf import wrap
+isolated = out / 'isolated'
+isolated.mkdir(exist_ok=True)
+(isolated / 'image.elf').write_bytes(wrap(struct.pack('>3I', 0x101, 0x40800483, 0), base=0x200, entry=0x200))
+run('spu_lifter.py', '--auto-functions', isolated / 'image.elf', '--execution-domain', 'isolated',
+    '--symbol-prefix', 'own_iso_', '--extra-funcs', '0x208', '--output', isolated)
+for name in ('spu_recomp.h', 'spu_recomp.c'):
+    path = isolated / name
+    path.write_text(path.read_text(encoding='utf-8').replace('../../runtime/spu/', ''), encoding='utf-8')
 from lle_fixture import own_prx
 from ps3native.firmware import prepare_prx
 prx = out / 'own.prx'

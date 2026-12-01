@@ -102,6 +102,10 @@ int ppu_callback_stack_range_backed(uint32_t, uint32_t);
 int sys_event_queue_push_by_id(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
 uint32_t spu_thread_get_group_id(uint32_t);
 void spu_begin_image(int);
+void spu_register_function(uint32_t,void (*)(spu_context*));
+int spu_run_with_halt(void (*)(spu_context*),spu_context*);
+void own_iso_spu_recomp_register(void);
+void own_iso_spu_func_00000200(spu_context*);
 extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
 void cellGcm_rsx_process_fifo(void);
 void rsx_raise_user_cmd(u32);
@@ -280,7 +284,66 @@ static void staged_worker(ppu_context* c) {
     while (!staged_release.load()) std::this_thread::yield();
     c->gpr[3]=0xBEEF;
 }
+static void own_gameos_spu(spu_context* ctx) { ctx->gpr[3]._u32[0]=17; }
+static void own_isolated_spu(spu_context* ctx) { ctx->gpr[3]._u32[0]=23; }
+struct OwnIsolatedService { unsigned requests=0,redirect=0; };
+static int own_isolated_service(spu_context* ctx,uint32_t stop_pc,void* state) {
+    auto& service=*static_cast<OwnIsolatedService*>(state);
+    if(!service.requests && ctx->stop_code==0x101 && stop_pc==0x200 && ctx->pc==0x204 && ctx->gpr[3]._u32[0]==5) {
+        ++service.requests;ctx->gpr[3]._u32[0]=17;
+        if(service.redirect) ctx->pc=service.redirect==1 ? 0x208 : 0x3EAA0;
+        return SPU_ISOLATED_TRAP_RESUME;
+    }
+    if(service.requests==1 && !ctx->stop_code && stop_pc==0x208 && ctx->pc==0x20C && ctx->gpr[3]._u32[0]==(service.redirect?17u:9u)) {
+        ++service.requests;return SPU_ISOLATED_TRAP_HALT;
+    }
+    return -1;
+}
 int main(int argc, char** argv) {
+    if(argc>=2 && !strcmp(argv[1],"spu_isolation")) {
+        constexpr u32 address=0x3EAA0;
+        spu_begin_image(710);spu_register_function(address,own_gameos_spu);
+        spu_begin_isolated_image(711);spu_register_function(address,own_isolated_spu);spu_begin_image(0);
+        auto* game=new spu_context{};auto* isolated=new spu_context{};
+        spu_context_init(game,0);spu_context_init(isolated,0);
+        const uint8_t code[]={0,0,1,1,0x40,0x80,4,0x83,0,0,0,0};
+        memcpy(isolated->ls+0x200,code,sizeof code);
+        game->image_id=710;isolated->image_id=711;isolated->execution_domain=SPU_EXECUTION_ISOLATED;
+        spu_begin_isolated_image(712);own_iso_spu_recomp_register();spu_begin_image(0);
+        if(argc==3) {
+            if(!strcmp(argv[2],"registration")) spu_begin_image(711);
+            if(!strcmp(argv[2],"lifecycle")) spu_lifted_thread_run(isolated,nullptr);
+            if(!strcmp(argv[2],"dma")) { u128 command{};command._u32[0]=0x40;spu_wrch(isolated,21,command); }
+            if(!strcmp(argv[2],"read")) spu_rdch(isolated,13);
+            if(!strcmp(argv[2],"count")) spu_rchcnt(isolated,29);
+            if(!strcmp(argv[2],"stop-domain")) { isolated->execution_domain=99;spu_stop(isolated); }
+            if(!strcmp(argv[2],"domain")) { isolated->execution_domain=99;spu_lifted_lookup(isolated,address); }
+            if(!strcmp(argv[2],"no-producer")) spu_run_with_halt(own_iso_spu_func_00000200,isolated);
+            if(!strcmp(argv[2],"service")) {
+                OwnIsolatedService service{99,0};isolated->isolated_owner=&service;isolated->isolated_stop=own_isolated_service;
+                spu_run_with_halt(own_iso_spu_func_00000200,isolated);
+            }
+            if(!strcmp(argv[2],"resume")) {
+                OwnIsolatedService service{0,2};isolated->image_id=712;isolated->isolated_owner=&service;isolated->isolated_stop=own_isolated_service;
+                isolated->gpr[3]._u32[0]=5;spu_run_with_halt(own_iso_spu_func_00000200,isolated);
+            }
+            return 1;
+        }
+        if(spu_lifted_lookup(game,address)!=own_gameos_spu || spu_lifted_lookup(isolated,address)!=own_isolated_spu ||
+            spu_lifted_lookup(nullptr,address)!=own_gameos_spu) return 2;
+        spu_lifted_lookup(game,address)(game);spu_lifted_lookup(isolated,address)(isolated);
+        if(game->gpr[3]._u32[0]!=17 || isolated->gpr[3]._u32[0]!=23) return 3;
+        game->image_id=711;isolated->image_id=710;
+        if(spu_lifted_lookup(game,address) || spu_lifted_lookup(isolated,address)) return 4;
+        isolated->image_id=0;if(spu_lifted_lookup(isolated,address)) return 5;
+        for(unsigned redirect=0;redirect<2;++redirect) {
+            OwnIsolatedService service{0,redirect};isolated->image_id=712;isolated->isolated_owner=&service;isolated->isolated_stop=own_isolated_service;
+            isolated->gpr[3]._u32[0]=5;isolated->status=SPU_STATUS_RUNNING;
+            if(!spu_run_with_halt(own_iso_spu_func_00000200,isolated) || service.requests!=2 ||
+               isolated->gpr[3]._u32[0]!=(redirect?17u:9u) || isolated->stop_code || isolated->pc!=0x20C || isolated->status!=SPU_STATUS_STOPPED_BY_STOP) return 6;
+        }
+        delete game;delete isolated;puts("SPU execution domains: shared registry, exact isolated image, no cross-domain or wildcard dispatch");return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"storage_volume_fallback")) {
         char output[1100];ps3_native_storage_translate("/dev_flash2/etc",output,sizeof output,nullptr);return 1;
     }

@@ -397,15 +397,21 @@ This bounded FAT16 profile does not certify general FAT or physical PS3 storage.
 The real original VSH completed registry initialization and persisted its own
 registry data in the image, then read its original 480p/720p/1080p/272p layout
 resources from read-only `/dev_flash`. The latest bounded diagnostic initialized
-D3D12 on the RTX 4070 and reached the supervisor's duration limit (20.119 seconds
+D3D12 on the RTX 4070 and reached the supervisor's duration limit (20.149 seconds
 including shutdown), with storage-info/configuration threads still suspended
 (609/610) and the main thread now at syscall 867 package `0x19004`, LR `0x0047FA90`.
 The original kernel path `0x2294DC -> 0x22A6A8 -> 0x22B49C` copies eight bytes
 from the secure-service response only after success. The original LV1 labels
 the eight-byte operation `aim_get_ps_code` (`0x80001610` in its nested service).
 Its producer and session inputs are not implemented; no console/model data or successful response has
-been substituted. The locally decrypted original `aim_spu_module` is available
-for offline study; it has not been integrated or executed. No XMB frame or game
+been substituted. The original AIM and isoldr were prepared offline with isolated-domain AOT and
+compiled with the existing Windows x64 Release toolchain; neither has been linked
+into the VSH boot or executed. The same SPU registry now separates isolated images
+from GameOS dispatch, and compiled STOP continuations validate NPC and resume
+targets. Unknown isolated channels and DMA still stop explicitly; isoldr uses
+privileged channels 64/73 whose session producer remains unverified. The full
+81-test suite passed, followed by focused isolation regressions after channel
+guards were added. Preparation and compilation do not establish secure-service execution. No XMB frame or game
 menu is verified.
 `make -f tests/product_mode_probe.mk` and `make -f tests/storage_info_probe.mk`
 build read-only hardware probes with an existing PSL1GHT toolchain. The storage

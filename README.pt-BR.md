@@ -417,7 +417,7 @@ FAT16 limitado não certifica FAT geral nem armazenamento físico do PS3.
 O VSH original concluiu a inicialização do registro e persistiu seus próprios
 dados na imagem, depois leu os layouts originais de 480p/720p/1080p/272p pela
 `/dev_flash` somente de leitura. O último diagnóstico limitado inicializou D3D12
-na RTX 4070 e atingiu o limite do supervisor (20,119 segundos incluindo encerramento),
+na RTX 4070 e atingiu o limite do supervisor (20,149 segundos incluindo encerramento),
 com as threads de storage info/configuração ainda suspensas (609/610) e a thread
 principal agora no syscall 867, pacote `0x19004`, LR `0x0047FA90`. O caminho original
 `0x2294DC -> 0x22A6A8 -> 0x22B49C` copia oito bytes da resposta do serviço seguro
@@ -425,8 +425,14 @@ somente após sucesso. O LV1 original identifica a operação de oito bytes como
 `aim_get_ps_code` (`0x80001610` no serviço interno). O produtor e os dados de
 sessão ainda não estão implementados;
 não foi substituído nenhum dado de console/modelo nem uma resposta de sucesso.
-O `aim_spu_module` original foi descriptografado localmente para estudo offline;
-ainda não foi integrado nem executado. Nenhum quadro da XMB ou menu de jogo foi
+AIM e isoldr originais foram preparados offline por AOT no domínio isolado e
+compilados com o toolchain Windows x64 Release existente; nenhum foi vinculado ao
+boot do VSH nem executado. A mesma tabela SPU agora separa as imagens isoladas do
+despacho GameOS; continuações STOP compiladas validam NPC e destinos de retomada.
+Canais isolados e DMA desconhecidos continuam parando explicitamente; o isoldr usa
+os canais privilegiados 64/73, cujo produtor da sessão ainda não foi comprovado.
+Os 81 testes passaram, seguidos das regressões focadas de isolamento após a inclusão
+das proteções de canais. Preparação e compilação não comprovam execução do serviço seguro. Nenhum quadro da XMB ou menu de jogo foi
 comprovado.
 `make -f tests/product_mode_probe.mk` e `make -f tests/storage_info_probe.mk`
 compilam sondas somente de leitura com PSL1GHT existente. A sonda de armazenamento

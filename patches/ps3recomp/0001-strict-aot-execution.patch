@@ -102,6 +102,58 @@
      return &d->ent;
  }
  
+--- a/tools/find_spu_functions.py
++++ b/tools/find_spu_functions.py
+@@ -568,8 +568,8 @@
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
+ 
+-def is_resuming_stop(ins):
+-    return ins.mnemonic == "stop" and (ins.raw & 0x3FFF) in LV2_RESUMING_STOPS
++def is_resuming_stop(ins, resuming_stops=LV2_RESUMING_STOPS):
++    return ins.mnemonic == "stop" and (resuming_stops is None or (ins.raw & 0x3FFF) in resuming_stops)
+ 
+ 
+ def is_return(ins):
+@@ -580,7 +580,7 @@
+     return ops == ["$r0"]
+ 
+ 
+-def find_end(start, insns_by_addr, sorted_starts, code_end):
++def find_end(start, insns_by_addr, sorted_starts, code_end, resuming_stops=LV2_RESUMING_STOPS):
+     """Walk forward from `start` until a terminator or the next function."""
+     # Index of next function start
+     i = 0
+@@ -595,7 +595,7 @@
+             break
+         if is_return(ins):
+             return pc + 4
+-        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins):
++        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins, resuming_stops):
+             # Unconditional control flow -- if the target is not within this
+             # range, the function ends here.
+             return pc + 4
+@@ -605,7 +605,9 @@
+     return min(next_start, code_end)
+ 
+ 
+-def detect_functions(buf, base_override=None, verbose=True, raw=False):
++def detect_functions(buf, base_override=None, verbose=True, raw=False, execution_domain="gameos"):
++    if execution_domain not in ("gameos", "isolated"):
++        raise ValueError("Unknown SPU execution domain")
+     if raw:
+         # A raw local-store image: a SPURS job binary, which the title loads
+         # from its own data files as a flat code+data blob rather than as an
+@@ -679,7 +681,8 @@
+         if start in sized_by_start:
+             end = sized_by_start[start]
+         else:
+-            end = find_end(start, insns_by_addr, sorted_starts, code_end)
++            end = find_end(start, insns_by_addr, sorted_starts, code_end,
++                           None if execution_domain == "isolated" else LV2_RESUMING_STOPS)
+         if end > start:
+             funcs.append((start, end))
+ 
 --- a/runtime/ppu/ppu_hle.cpp
 +++ b/runtime/ppu/ppu_hle.cpp
 @@ -1,3 +1,4 @@
@@ -4214,12 +4266,13 @@
      ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),     "cellFsOpen",     cellFsOpen);
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
 +_Noreturn void ps3_native_stop(void);
++static _Noreturn void spu_domain_fault(const char*);
  /*
   * ps3recomp - SPU channel + indirect-branch runtime glue
   *
-@@ -19,6 +20,7 @@
+@@ -19,6 +21,7 @@
  #include "spu_interp.h"    /* spu_lifted_fn / spu_lifted_lookup -- defined below */
  #include "ps3emu/ps3_ftrace.h"
  #include "spu_overlay_residency.h"
@@ -4227,7 +4280,7 @@
  #include <stdint.h>
  #include <stdatomic.h>
  #include <stdio.h>
-@@ -76,6 +78,14 @@
+@@ -76,6 +79,14 @@
      return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
  #endif
  }
@@ -4242,7 +4295,7 @@
  
  /* ---------------------------------------------------------------------------
   * Clean SPU job abort (longjmp). The `br .` halt idiom and other terminal
-@@ -195,6 +205,10 @@
+@@ -195,6 +206,10 @@
          fflush(stderr);
        } }
      if (s_spu_halt_armed) { s_spu_halt_armed = 0; SPU_LONGJMP(s_spu_halt_env, 1); }
@@ -4253,10 +4306,39 @@
  }
  
  /* Diagnostic: dump the taskset-policy scheduler's working tables (LS 0x2700..)
-@@ -223,6 +237,11 @@
+@@ -223,6 +238,40 @@
   * service. Env YDKJ_STOP_NOHALT restores the old (looping) behavior for A/B. */
  void spu_stop(spu_context* ctx)
  {
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS && ctx->execution_domain!=SPU_EXECUTION_ISOLATED)
++        spu_domain_fault("unknown SPU execution domain");
++    if(ctx->execution_domain==SPU_EXECUTION_ISOLATED) {
++        ctx->status=SPU_STATUS_STOPPED_BY_STOP;
++        if(!ctx->isolated_stop) spu_domain_fault("isolated SPU STOP has no service producer");
++        const uint32_t stop_pc=ctx->pc;
++        if(stop_pc>=SPU_LS_SIZE || (stop_pc&3)) spu_domain_fault("invalid isolated SPU STOP location");
++        // Report the trap address separately; NPC identifies the following instruction.
++        const uint32_t next_pc=(stop_pc+4)&SPU_LS_MASK;ctx->pc=next_pc;
++        const int result=ctx->isolated_stop(ctx,stop_pc,ctx->isolated_owner);
++        if(ctx->execution_domain!=SPU_EXECUTION_ISOLATED || (result!=SPU_ISOLATED_TRAP_HALT && result!=SPU_ISOLATED_TRAP_RESUME)) {
++            fprintf(stderr,"[native-blocked] isolated SPU STOP service rejected code=0x%X pc=0x%05X\n",ctx->stop_code,ctx->pc);fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++            ps3_native_stop();
++#else
++            abort();
++#endif
++        }
++        if(result==SPU_ISOLATED_TRAP_RESUME) {
++            if(ctx->pc>=SPU_LS_SIZE || (ctx->pc&3) || !spu_lifted_lookup(ctx,ctx->pc))
++                spu_domain_fault("unprepared isolated SPU resume target");
++            ctx->status=SPU_STATUS_RUNNING;
++            if(ctx->pc!=next_pc) {
++                spu_restart_dispatch(ctx);
++            }
++            return;
++        }
++        ctx->status=SPU_STATUS_STOPPED_BY_STOP;spu_halt(ctx);return;
++    }
 +#ifdef PS3_NATIVE_STRICT
 +    ctx->status = SPU_STATUS_STOPPED_BY_STOP;
 +    spu_halt(ctx);
@@ -4265,7 +4347,16 @@
      /* A lifted `stop` sets status and RETURNS to its caller -- for a SPURS
       * policy this is stop-and-signal: it returns up into the kernel/policy
       * service loop, which continues (i.e. the SPU "resumes" past the stop). That
-@@ -1128,14 +1147,23 @@
+@@ -989,6 +1038,8 @@
+  * ===========================================================================*/
+ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+ {
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
+     /* SPU_CHHIST=1: which channels a job actually touches, and how often. A
+      * worker that never issues an MFC command is either not being handed its
+      * work descriptor or is waiting on a channel we never satisfy; the channel
+@@ -1128,14 +1179,23 @@
  
  static int yz_ch_block(void)
  {
@@ -4294,7 +4385,7 @@
  /* MFC_LLR_LOST_EVENT (0x400) -- the only producer for it.
   *
   * The SPU "wait until another processor touches this variable" idiom is: GETLLAR
-@@ -1166,10 +1194,10 @@
+@@ -1166,10 +1226,10 @@
  {
      if (channel == SPU_RdEventStat) spu_resv_lost_poll(ctx);
      switch (channel) {
@@ -4309,7 +4400,16 @@
      default:                return 1;   /* non-blocking channels: always ready */
      }
  }
-@@ -1274,7 +1302,13 @@
+@@ -1260,6 +1320,8 @@
+  * ===========================================================================*/
+ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+ {
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
+     spu_honour_stop_request(ctx);
+     { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
+       if (s_c) { static unsigned long long r[128]; static unsigned long long n;
+@@ -1274,7 +1336,13 @@
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
@@ -4324,7 +4424,7 @@
          spu_ch_wait(ctx, channel, "rdch");
  
      uint32_t v = 0;
-@@ -1340,7 +1374,7 @@
+@@ -1340,7 +1408,7 @@
       * not unmasked (an Lr left by a lost reservation, an Sn) must not show up
       * in a read that is waiting on a different set; this is the condition
       * spu_ch_ready and rchcnt already use. */
@@ -4333,7 +4433,16 @@
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1507,7 +1541,7 @@
+@@ -1357,6 +1425,8 @@
+  * ===========================================================================*/
+ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
+ {
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
+     spu_honour_stop_request(ctx);
+     /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
+      * with the pc each SPU is sitting at.
+@@ -1507,7 +1577,7 @@
              extern void spu_halt(spu_context*);
              spu_halt(ctx);
          }
@@ -4342,7 +4451,7 @@
      /* Free slots, CLAMPED. The queue behind each channel is SPU_CHANNEL_CAP
       * deep -- deeper than the hardware depth reported here -- so `count` can
       * exceed the depth and a bare subtraction underflows, telling the SPU it
-@@ -1515,13 +1549,13 @@
+@@ -1515,13 +1585,13 @@
       * into an unbounded one for any title that polls before writing, which is
       * every SPU-heavy one. */
      case SPU_WrOutMbox:
@@ -4362,7 +4471,7 @@
      case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
      /* An enabled event pending, or 0 -- NOT the `default: 1` this used to fall
       * through to. The SPU idiom is `rchcnt SPU_RdEventStat; brnz -> rdch`: it
-@@ -1537,7 +1571,7 @@
+@@ -1537,7 +1607,7 @@
       * lost-reservation poll, so the two now agree by construction. */
      case SPU_RdEventStat:
          spu_resv_lost_poll(ctx);
@@ -4371,11 +4480,57 @@
      case MFC_RdTagStat:      return 1;  /* synchronous: status always ready */
      /* Stall-and-notify status is a single-value channel: count is 1 while a
       * newly-stalled tag is pending to be read, else 0. The wwsjob interrupt
-@@ -1696,7 +1730,11 @@
+@@ -1558,6 +1628,7 @@
+     uint32_t addr;
+     spu_fn   fn;
+     int      image_id;   /* which recompiled image this function belongs to */
++    uint32_t execution_domain;
+ } spu_reg_entry;
+ 
+ /* One entry per lifted SPU function across EVERY registered image, and a game
+@@ -1612,7 +1683,26 @@
+  * LS, so each registers under a distinct id via spu_begin_image() before calling
+  * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
+ static int s_reg_image = 0;
+-void spu_begin_image(int image_id) { s_reg_image = image_id; }
++static uint32_t s_reg_domain = SPU_EXECUTION_GAMEOS;
++static _Noreturn void spu_domain_fault(const char* reason)
++{
++    fprintf(stderr,"[native-blocked] %s\n",reason);fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++    ps3_native_stop();
++#else
++    abort();
++#endif
++}
++static void spu_begin_domain(int image_id,uint32_t domain)
++{
++    if(domain==SPU_EXECUTION_ISOLATED && image_id<=0) spu_domain_fault("invalid SPU execution-domain image identity");
++    for(uint32_t i=0;i<s_registry_count;++i) if(s_registry[i].image_id==image_id && s_registry[i].execution_domain!=domain) {
++        spu_domain_fault("SPU image execution domain cannot change");
++    }
++    s_reg_image=image_id;s_reg_domain=domain;
++}
++void spu_begin_image(int image_id) { spu_begin_domain(image_id,SPU_EXECUTION_GAMEOS); }
++void spu_begin_isolated_image(int image_id) { spu_begin_domain(image_id,SPU_EXECUTION_ISOLATED); }
+ 
+ void spu_register_function(uint32_t addr, spu_fn fn)
+ {
+@@ -1638,6 +1728,7 @@
+     s_registry[i].addr = addr;
+     s_registry[i].fn = fn;
+     s_registry[i].image_id = s_reg_image;
++    s_registry[i].execution_domain = s_reg_domain;
+     uint32_t h = spu_fn_hash(addr);
+     s_hash_next[i] = 0;
+     if (s_hash_head[h] == 0)
+@@ -1695,8 +1786,12 @@
+      * any, for back-compat with single-image contexts. */
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
-         if (e->addr == addr &&
+-        if (e->addr == addr &&
 -            (image_id == 0 || e->image_id == 0 || e->image_id == image_id)) {
++        if (e->execution_domain==SPU_EXECUTION_GAMEOS && e->addr == addr &&
 +            (image_id == 0 || e->image_id == image_id
 +#ifndef PS3_NATIVE_STRICT
 +             || e->image_id == 0
@@ -4384,7 +4539,16 @@
              /* One compare on the return path; the report itself is rare. */
              if (e->image_id != image_id)
                  spu_report_cross_image(addr, image_id, e->image_id);
-@@ -1757,6 +1795,8 @@
+@@ -1740,7 +1835,7 @@
+ {
+     for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
+         const spu_reg_entry* e = &s_registry[n - 1];
+-        if (e->addr == addr) return e->image_id;
++        if (e->execution_domain==SPU_EXECUTION_GAMEOS && e->addr == addr) return e->image_id;
+     }
+     return -1;
+ }
+@@ -1757,6 +1852,8 @@
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -4393,7 +4557,7 @@
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1771,7 +1811,13 @@
+@@ -1771,7 +1868,13 @@
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
@@ -4408,7 +4572,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1785,10 +1831,13 @@
+@@ -1785,10 +1888,13 @@
              }
              return (spu_lifted_fn)f;
          }
@@ -4424,7 +4588,26 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1903,7 +1952,8 @@
+@@ -1848,6 +1954,18 @@
+ }
+ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+ {
++    if(ctx && ctx->execution_domain==SPU_EXECUTION_ISOLATED) {
++        // Isolated images have no GameOS overlay/task or id-0 wildcard fallback.
++        if(ctx->image_id<=0) return NULL;
++        for(uint32_t n=s_hash_head[spu_fn_hash(lsa)];n;n=s_hash_next[n-1]) {
++            const spu_reg_entry* e=&s_registry[n-1];
++            if(e->execution_domain==SPU_EXECUTION_ISOLATED && e->image_id==ctx->image_id && e->addr==lsa) return e->fn;
++        }
++        return NULL;
++    }
++    if(ctx && ctx->execution_domain!=SPU_EXECUTION_GAMEOS) {
++        spu_domain_fault("unknown SPU execution domain");
++    }
+     const int mode = spu_dcache_mode();
+     if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
+     spu_context* c = (spu_context*)ctx;
+@@ -1903,7 +2021,8 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -4434,7 +4617,7 @@
  /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
   * the same job code buffer at LS 0x4000, dispatched by content signature). */
  #define SPU_OVL_SRC_MAX 128
-@@ -1995,7 +2045,7 @@
+@@ -1995,7 +2114,7 @@
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
  enum { SPU_OVERLAY_PENDING = 1, SPU_OVERLAY_VERIFIED, SPU_OVERLAY_REJECTED };
@@ -4443,7 +4626,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,6 +2074,137 @@
+@@ -2024,6 +2143,137 @@
      return 1;
  }
  
@@ -4581,7 +4764,7 @@
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot)
  {
      int* state = &ctx->resident_code[slot].verify_state;
-@@ -2035,6 +2216,100 @@
+@@ -2035,6 +2285,100 @@
          *state = match ? SPU_OVERLAY_VERIFIED : SPU_OVERLAY_REJECTED;
      }
      return *state == SPU_OVERLAY_VERIFIED;
@@ -4682,7 +4865,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2221,6 +2496,10 @@
+@@ -2221,6 +2565,10 @@
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
          if (lsa < end && lsa + size > base) {
@@ -4693,7 +4876,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2510,34 @@
+@@ -2231,6 +2579,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -4728,7 +4911,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,6 +2546,10 @@
+@@ -2239,6 +2615,10 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -4739,7 +4922,7 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2694,6 +3005,24 @@
+@@ -2694,6 +3074,24 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -4764,7 +4947,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3059,10 @@
+@@ -2730,6 +3128,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -4775,7 +4958,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3199,14 @@
+@@ -2866,6 +3268,14 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -4790,7 +4973,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3755,4 @@
+@@ -3414,4 +3824,4 @@
  
  #ifdef __cplusplus
  }
@@ -10698,22 +10881,34 @@
          (self.root / 'input.bin').write_bytes(elf(unsupported=True))
 --- a/tools/build_spu_workloads.py
 +++ b/tools/build_spu_workloads.py
-@@ -122,6 +122,8 @@
+@@ -107,6 +107,7 @@
+     inputs.add_argument("--images", help="dir containing SPU ELFs (*.elf)")
+     ap.add_argument("--lifted", required=True, help="output dir for per-image lifted C (one subdir per image)")
+     ap.add_argument("--out", required=True, help="output registration C file")
++    ap.add_argument("--execution-domain", choices=("gameos", "isolated"), default="gameos")
+     ap.add_argument("--register-fn", default="spu_register_all",
+                     help="name of the emitted registration function")
+     ap.add_argument("--title", default="spu", help="label used in comments")
+@@ -122,6 +123,10 @@
                           "e.g. --extra-funcs pm_wwsjob=0xA2C")
      ap.add_argument("--constructor", action="store_true",
                      help="also emit an __attribute__((constructor)) that calls the register fn at startup")
 +    ap.add_argument('--code-end', action='append', default=[], metavar='IMAGE=ADDR',
 +                    help='Explicit executable-prefix boundary for an exact discovered image; retain all loaded data')
++    ap.add_argument('--data-range', action='append', default=[], metavar='IMAGE=START:END',
++                    help='Exclude audited data inside executable sections of an exact image; retain its bytes')
      ap.add_argument("--relift", action="store_true", help="re-lift even if a prior lift exists")
      ap.add_argument("--skip-lift", action="store_true",
                      help="do not run the lifter; assume --lifted already populated (still fixes includes + emits registry)")
-@@ -143,10 +145,16 @@
+@@ -143,10 +148,18 @@
                      help="With --input: {sha256: image_id} pinning every registered program's "
                           "image id. A registered program missing from the map is an error, so "
                           "ids are reviewed and stable instead of content-derived")
 +    ap.add_argument('--code-variants', metavar='JSON',
 +                    help='With --input: exact owner/variant ELF SHA256 bindings for offline-generated code')
      args = ap.parse_args()
++    if args.execution_domain == "isolated" and not args.input:
++        ap.error("isolated execution requires --input and fresh AOT generation")
      if args.input:
          from spu_program_pipeline import build_programs
          sys.exit(build_programs(args, write_registry))
@@ -10724,18 +10919,19 @@
  
      elfs = sorted(glob.glob(os.path.join(args.images, "*.elf")))
      if not elfs:
-@@ -207,7 +215,9 @@
+@@ -207,7 +220,10 @@
      write_registry(args, imgs, text_fps)
  
  
 -def write_registry(args, imgs, text_fps, image_ids=None):
 +def write_registry(args, imgs, text_fps, image_ids=None, code_map=None, load_map=None, variants=None):
++    isolated = getattr(args, "execution_domain", "gameos") == "isolated"
 +    variants = variants or []
 +    variant_names = {v['variant'] for v in variants}
      L = []
      L.append(f"/* {os.path.basename(args.out)} -- GENERATED by tools/build_spu_workloads.py.")
      L.append(f" * Registers the {len(imgs)} lifted SPU images of \"{args.title}\" with the workload")
-@@ -218,6 +228,21 @@
+@@ -218,22 +234,76 @@
      L.append(" * Build note: add <repo>/runtime/spu to this target's include dirs (the lifted")
      L.append(' * sources use bare #include "spu_context.h" etc.). */')
      L.append('#include "spu_workload.h"')
@@ -10756,8 +10952,9 @@
 +            L.append('};')
      L.append("")
      L.append("extern void spu_begin_image(int image_id);")
++    L.append("extern void spu_begin_isolated_image(int image_id);")
      L.append("")
-@@ -225,15 +250,49 @@
+     L.append("/* per-image extern decls (prefixed entry fn + recomp_register) */")
      for img, prefix, fp, ent in imgs:
          L.append(f"extern void {prefix}spu_func_{ent:08X}(spu_context*);")
          L.append(f"extern void {prefix}spu_recomp_register(void);")
@@ -10789,6 +10986,7 @@
      L.append("{")
      for index, (img, prefix, fp, ent) in enumerate(imgs, 1):
          i = image_ids[img] if image_ids else index
+-        L.append(f"    spu_begin_image({i}); {prefix}spu_recomp_register();")
 +        if img in variant_names:
 +            continue
 +        if code_map and img in code_map:
@@ -10796,20 +10994,51 @@
 +            if load_map and img in load_map:
 +                address, size, fingerprint = load_map[img]
 +                L.append(f'    if (!spu_overlay_register_initial_payload({i}, {address}, {size}, 0x{fingerprint:016X}ULL)) abort();')
-         L.append(f"    spu_begin_image({i}); {prefix}spu_recomp_register();")
++        begin = "spu_begin_isolated_image" if isolated else "spu_begin_image"
++        L.append(f"    {begin}({i}); {prefix}spu_recomp_register();")
++        if isolated:
++            continue
          L.append(f"    spu_workload_register_img(0x{fp:016X}ULL, {prefix}spu_func_{ent:08X}, {i}, \"{img}\");")
          if text_fps.get(img):  # same entry, keyed by the text segment (raw SPU proxy-DMA load)
              L.append(f"    spu_workload_register_img(0x{text_fps[img]:016X}ULL, {prefix}spu_func_{ent:08X}, {i}, \"{img}.text\");")
 +    for owner, address in sorted(dispatchers):
 +        i = image_ids[owner]
-+        L.append(f'    spu_begin_image({i}); spu_register_function({address}, {owner}_variant_{address:08X});')
++        begin = 'spu_begin_isolated_image' if isolated else 'spu_begin_image'
++        L.append(f'    {begin}({i}); spu_register_function({address}, {owner}_variant_{address:08X});')
 +        L.append(f'    if (!spu_overlay_register_aot_entry({i}, {address})) abort();')
      L.append("    spu_begin_image(0);")
      L.append("}")
      if args.constructor:
 --- a/tools/spu_program_pipeline.py
 +++ b/tools/spu_program_pipeline.py
-@@ -95,6 +95,22 @@
+@@ -42,6 +42,26 @@
+     if not any(a <= info['entry'] < b for a, b in ranges):
+         raise ValueError('ELF entry is not in an executable file range')
+     return ranges
++
++
++def exclude_data_ranges(ranges, data_ranges, entry):
++    previous = -1
++    result = list(ranges)
++    for start, end in sorted(data_ranges):
++        if start < previous or start >= end or start % 4 or end % 4:
++            raise ValueError('invalid or overlapping SPU data range')
++        if start <= entry < end or not any(a <= start < end <= b for a, b in ranges):
++            raise ValueError('SPU data range excludes entry or escapes executable sections')
++        previous = end
++        next_ranges = []
++        for a, b in result:
++            if end <= a or start >= b:
++                next_ranges.append((a, b))
++            else:
++                if a < start: next_ranges.append((a, start))
++                if end < b: next_ranges.append((end, b))
++        result = next_ranges
++    return result
+ 
+ 
+ def publish(stage, destination):
+@@ -95,6 +115,22 @@
          tool_paths = [Path(__file__).with_name(n) for n in tool_names] + [Path(args.lifter).resolve()]
          handled = json.loads(Path(args.handled).read_text()) if getattr(args, 'handled', None) else {}
          pinned_ids = json.loads(Path(args.image_ids).read_text()) if getattr(args, 'image_ids', None) else None
@@ -10832,18 +11061,20 @@
          if not all(isinstance(v, str) and v for v in handled.values()):
              raise ValueError('--handled maps sha256 to a non-empty reason')
          if pinned_ids is not None:
-@@ -103,8 +119,8 @@
+@@ -103,8 +139,10 @@
                  raise ValueError('--image-ids maps sha256 to distinct positive image ids')
          report['provenance'] = dict(tools={str(p): sha256(p.read_bytes()) for p in tool_paths},
                                      python=sys.version, options=dict(register_fn=args.register_fn, constructor=args.constructor,
 -                                                 extra_funcs=args.extra_funcs, allow_partial=args.allow_partial,
 -                                                 handled=handled, image_ids=pinned_ids))
 +                                                 extra_funcs=args.extra_funcs, code_end=args.code_end, allow_partial=args.allow_partial,
-+                                                 handled=handled, image_ids=pinned_ids, code_variants=variant_config))
++                                                 handled=handled, image_ids=pinned_ids, code_variants=variant_config,
++                                                 execution_domain=getattr(args, 'execution_domain', 'gameos'),
++                                                 data_range=getattr(args, 'data_range', [])))
          unique = {}
          blobs = {}
          layouts = {}
-@@ -135,6 +151,9 @@
+@@ -135,6 +173,9 @@
                           fingerprint=f'{fnv1a64(blob):016X}', status='discovered', occurrences=[occurrence])
                  unique[digest], blobs[digest], layouts[digest] = p, blob, info
                  report['programs'].append(p)
@@ -10853,7 +11084,7 @@
          # Runtime keys cannot distinguish collisions, including identical text
          # with differing data or one image's text matching another's full ELF.
          owners = {}
-@@ -163,12 +182,18 @@
+@@ -163,12 +204,24 @@
              report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
                                      ', '.join(sorted(stale)))
          extra = {}
@@ -10863,6 +11094,12 @@
 +            if not sep or name not in {p['name'] for p in unique.values()} or name in code_end:
 +                raise ValueError('--code-end requires a distinct discovered content name=ADDR')
 +            code_end[name] = int(value, 0)
++        data_ranges = {}
++        for spec in getattr(args, 'data_range', []):
++            name, sep, value = spec.partition('=')
++            if not sep or name not in {p['name'] for p in unique.values()} or value.count(':') != 1:
++                raise ValueError('--data-range requires discovered content name=START:END')
++            data_ranges.setdefault(name, []).append(tuple(int(part, 0) for part in value.split(':')))
          for spec in args.extra_funcs:
              name, sep, value = spec.partition('=')
              if not sep or name not in {p['name'] for p in unique.values()}:
@@ -10873,10 +11110,11 @@
          from find_spu_functions import detect_functions
          from build_spu_workloads import debase_includes
          for digest, program in sorted(unique.items()):
-@@ -181,6 +206,13 @@
+@@ -181,7 +234,18 @@
              (outdir / 'image.elf').write_bytes(blob)
              try:
                  ranges = code_ranges(info)
+-                functions, (offset, base, size) = detect_functions(blob, verbose=False)
 +                if name in code_end:
 +                    boundary = code_end[name]
 +                    if boundary % 4 or not any(info['entry'] < boundary <= b for a, b in ranges if a <= info['entry']):
@@ -10884,10 +11122,15 @@
 +                    program['declared_executable_ranges'] = ranges
 +                    program['code_end'] = boundary
 +                    ranges = [(a, min(b, boundary)) for a, b in ranges if a < boundary]
-                 functions, (offset, base, size) = detect_functions(blob, verbose=False)
++                if name in data_ranges:
++                    program.setdefault('declared_executable_ranges', list(ranges))
++                    ranges = exclude_data_ranges(ranges, data_ranges[name], info['entry'])
++                    program['data_ranges'] = sorted(data_ranges[name])
++                functions, (offset, base, size) = detect_functions(blob, verbose=False, execution_domain=getattr(args, 'execution_domain', 'gameos'))
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
-@@ -195,11 +227,8 @@
+                 for address in extra.get(name, []):
+@@ -195,11 +259,8 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
@@ -10896,12 +11139,12 @@
 -                if want_ret:
 -                    command += ['--return-entries', '--merge-chunks']
 -                elif getattr(args, 'merge_chunks', False):
-+                command += ['--return-entries']
++                command += ['--return-entries', '--execution-domain', getattr(args, 'execution_domain', 'gameos')]
 +                if getattr(args, 'merge_chunks', False):
                      command += ['--merge-chunks']
                  result = subprocess.run(command, capture_output=True, text=True)
                  (outdir / 'lift.log').write_text(result.stdout + result.stderr)
-@@ -214,7 +243,8 @@
+@@ -214,7 +275,8 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -10911,7 +11154,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -232,6 +262,35 @@
+@@ -232,6 +294,35 @@
              imgs.append((name, prefix, int(program['fingerprint'], 16), info['entry']))
              image_ids[name] = program['image_id']
              text_fps[name] = int(program['text_fingerprint'], 16)
@@ -10947,11 +11190,14 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -244,7 +303,7 @@
+@@ -243,8 +334,9 @@
+         usable = not report['errors'] and (report['complete'] or args.allow_partial)
          if usable:
              registry_args = type('RegistryArgs', (), dict(out=str(stage / registry.name), title='discovered SPU programs',
-                                                         register_fn=args.register_fn, constructor=args.constructor))()
+-                                                        register_fn=args.register_fn, constructor=args.constructor))()
 -            registry_writer(registry_args, imgs, text_fps, image_ids)
++                                                        register_fn=args.register_fn, constructor=args.constructor,
++                                                        execution_domain=getattr(args, 'execution_domain', 'gameos')))()
 +            registry_writer(registry_args, imgs, text_fps, image_ids, code_map, load_map, prepared_variants)
              sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
              # Bracket arguments preserve spaces and avoid expansion of $ in paths.
@@ -10966,11 +11212,12 @@
  #include "ps3emu/ps3_tprof.h"   /* PS3_TPROF: in-process thread samples */
  
  #include <stdio.h>
-@@ -10,6 +11,14 @@
+@@ -10,6 +11,15 @@
  #include <string.h>
  
  extern uint8_t* vm_base;
 +#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
 +static void deployment_fault(void)
 +{
 +    extern void ps3_native_stop(void);
@@ -10981,7 +11228,7 @@
  
  /* The lifted-code registry, the dispatcher and the per-context MFC engine
   * table, all in spu_channels.c. */
-@@ -44,6 +53,26 @@
+@@ -44,6 +54,26 @@
   * keeps this working for images built by either convention. */
  static void spu_deploy_image(spu_context* ctx, uint32_t img_ea)
  {
@@ -11008,7 +11255,7 @@
      if (!img_ea || !vm_base) return;
      uint32_t segs_ea = rd_be32(img_ea + 0x08);
      int32_t  nsegs   = (int32_t)rd_be32(img_ea + 0x0C);
-@@ -63,6 +92,7 @@
+@@ -63,6 +93,7 @@
              memset(&ctx->ls[ls], (int)(src & 0xFFu), size);
          }
      }
@@ -11016,6 +11263,21 @@
  }
  
  int spu_lifted_thread_available(uint32_t entry)
+@@ -111,6 +142,14 @@
+     spu_lifted_thread_result r;
+     memset(&r, 0, sizeof(r));
+     if (!ctx) { if (out) *out = r; return; }
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS) {
++        fprintf(stderr,"[native-blocked] isolated SPU cannot use the GameOS thread lifecycle\n");fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++        ps3_native_stop();
++#else
++        abort();
++#endif
++    }
+ 
+     fprintf(stderr, "[SPU] tid=0x%X RUNNING lifted image entry=0x%05X (image %d)\n",
+             ctx->spu_id, ctx->pc, ctx->image_id);
 --- a/runtime/spu/spu_overlay_residency.h
 +++ b/runtime/spu/spu_overlay_residency.h
 @@ -13,6 +13,7 @@
@@ -11067,7 +11329,23 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -519,6 +523,7 @@
+@@ -439,7 +443,15 @@
+      * reservation ends on this thread. Owner thread only. */
+     uint32_t coh_live_line;
+     int coh_live_counted;
++    /* Host-owned launch domain, cleared by spu_context_init. Isolated firmware
++     * must never resolve GameOS code or use its thread-exit STOP protocol. */
++    uint32_t execution_domain;
++    int (*isolated_stop)(struct spu_context*,uint32_t,void*);
++    void* isolated_owner;
+ } spu_context;
++
++enum { SPU_EXECUTION_GAMEOS=0, SPU_EXECUTION_ISOLATED=1 };
++enum { SPU_ISOLATED_TRAP_HALT=0, SPU_ISOLATED_TRAP_RESUME=1 };
+ 
+ /* event_status is written from more than one host thread: the SPU's own
+  * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
+@@ -519,6 +531,7 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -11075,7 +11353,7 @@
  static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
  {
      lsa &= SPU_LS_MASK;
-@@ -527,6 +532,9 @@
+@@ -527,6 +540,9 @@
      p[1] = (uint8_t)(val >> 16);
      p[2] = (uint8_t)(val >> 8);
      p[3] = (uint8_t)(val);
@@ -11085,7 +11363,7 @@
  }
  
  /* Local-store quadword access.
-@@ -779,6 +787,9 @@
+@@ -779,6 +795,9 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -11095,7 +11373,7 @@
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
          spu_ls_write_diag(ctx, lsa, val);
  }
-@@ -880,7 +891,11 @@
+@@ -880,7 +899,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -11108,7 +11386,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -929,6 +944,13 @@
+@@ -929,6 +952,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -11145,6 +11423,22 @@
          /* SPU_STACKEA_WATCH (b): scan the just-loaded payload for a 0xD00Cxxxx
           * dword = the completion-word EA arriving in a job buffer. */
          { static int s_se = -1; if (s_se < 0) s_se = getenv("SPU_STACKEA_WATCH") ? 1 : 0;
+@@ -1072,6 +1079,15 @@
+ 
+ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
+ {
++    if(spu->execution_domain!=SPU_EXECUTION_GAMEOS) {
++        fprintf(stderr,"[native-blocked] isolated SPU DMA requires its verified firmware address space\n");fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++        extern void ps3_native_stop(void);
++        ps3_native_stop();
++#else
++        abort();
++#endif
++    }
+     /* SPU_CMDHIST=1: every MFC command that reaches the engine, by opcode and
+      * SPU image. Catches list DMAs (putl/getl) that never reach
+      * mfc_do_transfer's per-element path. */
 --- a/runtime/spu/spu_drain.c
 +++ b/runtime/spu/spu_drain.c
 @@ -256,7 +256,11 @@
@@ -12383,7 +12677,19 @@
          return 0;
 --- a/tools/spu_lifter.py
 +++ b/tools/spu_lifter.py
-@@ -556,6 +556,15 @@
+@@ -514,7 +514,10 @@
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
+ class SPULifter:
+-    def __init__(self, trace: bool = False, prefix: str = ""):
++    def __init__(self, trace: bool = False, prefix: str = "", execution_domain: str = "gameos"):
++        if execution_domain not in ("gameos", "isolated"):
++            raise ValueError("Unknown SPU execution domain")
++        self.execution_domain = execution_domain
+         self.functions: list[LiftedFunction] = []
+         self.call_targets: set[int] = set()
+         self.branch_targets: set[int] = set()
+@@ -556,6 +559,15 @@
                        start: int, end: int) -> LiftedFunction:
          func = LiftedFunction(name=f"{self.prefix}spu_func_{start:08X}",
                                start_addr=start, end_addr=end)
@@ -12399,7 +12705,55 @@
  
          internal: set[int] = set()
          for insn in insns:
-@@ -999,11 +1008,11 @@
+@@ -601,7 +613,7 @@
+         if (last_insn is not None
+                 and (last_insn.mnemonic not in _TERMINATORS
+                      or (last_insn.mnemonic == "stop"
+-                         and (last_insn.raw & 0x3FFF) in LV2_RESUMING_STOPS))
++                         and (self.execution_domain == "isolated" or (last_insn.raw & 0x3FFF) in LV2_RESUMING_STOPS)))
+                 and end in getattr(self, "func_starts", set())):
+             func.body_lines.append(
+                 f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
+@@ -681,7 +693,7 @@
+         if mn in ("nop", "lnop"):
+             return "/* nop */;"
+         if mn in ("sync", "dsync", "syncc"):
+-            # SPU ISA v1.2 §13 + the 'Synchronize (Data)' pages: these order
++            # SPU ISA v1.2 Â§13 + the 'Synchronize (Data)' pages: these order
+             # earlier LS/channel accesses before later ones and publish LS for
+             # external observers (Table 13-6 = our exact PPU-thread->SPU
+             # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
+@@ -694,11 +706,11 @@
+             # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
+             # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
+             code = insn.raw & 0x3FFF
+-            if code in LV2_RESUMING_STOPS:
+-                # lv2 services these and resumes at the next instruction (the
+-                # reply is read from the inbound mailbox right after the stop).
+-                # spu_stop puts the context back to RUNNING when it serviced it.
+-                return (f"ctx->stop_code = 0x{code:X}u; "
++            if self.execution_domain == "isolated" or code in LV2_RESUMING_STOPS:
++                # Compile the continuation without assuming a successful service.
++                # Only the matching runtime domain can authorize resumption.
++                return ((f"ctx->pc = {self._pc(insn.addr)}; " if self.execution_domain == "isolated" else "") +
++                        f"ctx->stop_code = 0x{code:X}u; "
+                         f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
+                         f"if (ctx->status != SPU_STATUS_RUNNING) return;")
+             return (f"ctx->stop_code = 0x{code:X}u; "
+@@ -907,10 +919,10 @@
+         if mn in ("fma", "fms", "fnms", "mpya"):
+             rc = _reg(ops[3])
+             return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
+-        # sfx: extended subtract — RT is also a source (carry-in = low bit of old RT).
++        # sfx: extended subtract â€” RT is also a source (carry-in = low bit of old RT).
+         if mn == "sfx":
+             return f"{g(rt())} = spu_sfx({g(ra())}, {g(rb())}, {g(rt())});"
+-        # cgx: extended carry-generate — RT is also a source (carry-in = low bit).
++        # cgx: extended carry-generate â€” RT is also a source (carry-in = low bit).
+         if mn == "cgx":
+             return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
+         # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
+@@ -999,11 +1011,11 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -12413,7 +12767,21 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1067,11 +1076,11 @@
+@@ -1030,11 +1042,11 @@
+         if mn in ("bi",):
+             tgt_reg = _reg(ops[0])
+             # SPU ABI: $r0 is the link register. `bi $r0` is the standard
+-            # function return — translate to a host return so call/return
++            # function return â€” translate to a host return so call/return
+             # discipline matches the C function nesting from brsl. EXCEPTION:
+             # when r0 was reloaded from memory (lqa/lqr) it is a COMPUTED TAIL
+             # JUMP (e.g. the SPURS task launch `lqa $r0,savedContextLr; bi $r0`),
+-            # flagged by compute_bi_r0_jumps() — emit the indirect dispatch.
++            # flagged by compute_bi_r0_jumps() â€” emit the indirect dispatch.
+             if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
+                     or addr in self.link_return:
+                 # SPU_RET: host return while a matched brsl frame is live
+@@ -1067,11 +1079,11 @@
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
@@ -12427,6 +12795,73 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
+@@ -1086,7 +1098,7 @@
+             cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
+             tgt_reg = _reg(ops[1])
+             # $r0 is the link register: a conditional branch to it is a
+-            # conditional function return — emit a host return so it composes
++            # conditional function return â€” emit a host return so it composes
+             # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
+             # Dispatching to the return address would miss the C frame and
+             # land on an unregistered mid-function PC.
+@@ -1225,7 +1237,7 @@
+     p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
+     p.add_argument("--trace", action="store_true",
+                    help="Emit spu_trace_pc/spu_trace_rt around each instruction "
+-                        "for §3 diff-vs-RPCS3 validation. Output goes to stderr "
++                        "for Â§3 diff-vs-RPCS3 validation. Output goes to stderr "
+                         "unless spu_trace_init(path) is called by the harness.")
+     p.add_argument("--symbol-prefix", default="",
+                    help="Prefix for all emitted spu_func_* / spu_recomp_register "
+@@ -1279,13 +1291,15 @@
+                         "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
+                         "dispatched blocks later -- classified as a return, which "
+                         "silently skipped every job-command handler).")
++    p.add_argument("--execution-domain", choices=("gameos", "isolated"), default="gameos",
++                   help="Prepare isolated STOP continuations; runtime services must authorize resumption")
+     args = p.parse_args()
+ 
+     if args.auto_functions:
+         from find_spu_functions import detect_functions, parse_elf, pick_text, text_image
+         with open(args.auto_functions, "rb") as f:
+             elf_buf = f.read()
+-        funcs, (text_off, base, size) = detect_functions(elf_buf)
++        funcs, (text_off, base, size) = detect_functions(elf_buf, execution_domain=args.execution_domain)
+         data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
+         if args.base != 0:
+             base = args.base  # caller override
+@@ -1342,6 +1356,14 @@
+                          % (len(rets), len(bounds), len(by_start)))
+         bounds = sorted(by_start.items())
+ 
++    # Firmware STOP services may resume or redirect through the common AOT driver.
++    # Prepare only continuations already inside declared code, never a data gap.
++    if args.execution_domain == "isolated":
++        resumes = {i.addr + 4 for i in disassemble_spu(data, base) if i.mnemonic == "stop"
++                   and any(start <= i.addr + 4 < end for start, end in bounds)}
++        resumes |= {int(x, 0) for x in (args.extra_funcs or "").split(",") if x.strip()}
++        args.extra_funcs = ",".join(hex(address) for address in sorted(resumes))
++
+     # Add extra function entry points (indirect-branch targets auto-detect misses)
+     # by splitting whichever bound contains each address.
+     if args.extra_funcs:
+@@ -1392,7 +1414,7 @@
+ 
+     insns = disassemble_spu(data, base)
+ 
+-    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
++    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix, execution_domain=args.execution_domain)
+     lifter.reloc = args.reloc
+     lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
+     if lifter.bi_r0_jump:
+@@ -1439,6 +1461,7 @@
+         with open(args.report, "w", encoding="utf-8") as report:
+             json.dump({"functions": [[f.start_addr, f.end_addr] for f in lifter.functions],
+                        "unsupported": lifter.unsupported,
++                       "execution_domain": args.execution_domain,
+                        "call_targets": sorted(lifter.call_targets),
+                        "branch_targets": sorted(lifter.branch_targets)}, report, indent=2)
+ 
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
 @@ -20,6 +20,9 @@
@@ -16075,3 +16510,14 @@
      init_default_mappings();
  
      if (!ps3_path || !host_buf || buf_size == 0)
+--- a/runtime/spu/spu_interp.h
++++ b/runtime/spu/spu_interp.h
+@@ -21,6 +21,8 @@
+ 
+ /* A lifted SPU function: void f(spu_context*). Matches the lifter's signature. */
+ typedef void (*spu_lifted_fn)(spu_context*);
++void spu_begin_image(int image_id);
++void spu_begin_isolated_image(int image_id);
+ 
+ /* Resolve this LSA using runtime ownership: bounded resident code (including
+  * authoritative misses), then task, overlay, and primary image. This is the

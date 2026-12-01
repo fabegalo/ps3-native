@@ -4,6 +4,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/thread/spu_recomp.c" "${gen}/thread/spu_recomp.h"
+    "${gen}/isolated/spu_recomp.c" "${gen}/isolated/spu_recomp.h"
     "${gen}/lle_bridge.cpp" "${gen}/lle_recomp.cpp"
     "${gen}/nonlocal_recomp.cpp" "${gen}/nonlocal_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
@@ -99,7 +100,7 @@ add_test(NAME spu.aot.dma.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURR
     $<TARGET_FILE:ps3-native-spu> corrupt-input)
 set_tests_properties(ppu.aot spu.aot.dma spu.aot.variants PROPERTIES TIMEOUT 30)
 set_tests_properties(ppu.aot.negative spu.aot.dma.negative PROPERTIES TIMEOUT 35)
-add_executable(ps3-native-contracts native_contracts.cpp "${gen}/thread/spu_recomp.c")
+add_executable(ps3-native-contracts native_contracts.cpp "${gen}/thread/spu_recomp.c" "${gen}/isolated/spu_recomp.c")
 target_include_directories(ps3-native-contracts PRIVATE "${PS3RECOMP_DIR}/libs/input")
 target_compile_definitions(ps3-native-contracts PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-contracts PRIVATE fixture_ppu)
@@ -167,6 +168,7 @@ add_test(NAME lv2.config.session COMMAND ps3-native-contracts config_session)
 add_test(NAME lv2.config.notifications COMMAND ps3-native-contracts config_events)
 add_test(NAME lv2.storage.devices COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_storage.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME lv2.storage.fat COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_fat.py" $<TARGET_FILE:ps3-native-contracts>)
+add_test(NAME spu.aot.isolation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_isolation.py" $<TARGET_FILE:ps3-native-contracts>)
 set_tests_properties(lv2.storage.fat PROPERTIES TIMEOUT 60)
 set_tests_properties(lv2.storage.devices PROPERTIES TIMEOUT 35)
 add_test(NAME input.wrapper COMMAND ps3-native-contracts input_wrapper)

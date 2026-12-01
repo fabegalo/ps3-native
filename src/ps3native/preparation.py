@@ -14,7 +14,7 @@ from ps3native.dependency import dependency
 from ps3native.codegen import guard_sources
 
 
-def spu_artifacts(root, directory, elf=None):
+def spu_artifacts(root, directory, elf=None, *, execution_domain="gameos"):
     directory = directory.resolve()
     manifest = directory / 'inventory.json'
     report = json.loads(manifest.read_text(encoding='utf-8'))
@@ -22,6 +22,9 @@ def spu_artifacts(root, directory, elf=None):
         raise ValueError('Invalid SPU preparation inventory')
     if not report.get('complete') and not report['provenance']['options'].get('allow_partial'):
         raise ValueError('Partial SPU registration was not explicitly prepared')
+    domain = report['provenance']['options'].get('execution_domain', 'gameos')
+    if execution_domain not in ('gameos', 'isolated') or domain != execution_domain:
+        raise ValueError('SPU preparation execution domain does not match the consumer')
     tools = root / 'external/ps3recomp/tools'
     expected_tools = {'spu_program_pipeline.py', 'build_spu_workloads.py', 'spu_elf.py',
                       'find_spu_functions.py', 'spu_disasm.py', 'spu_lifter.py'}
@@ -43,6 +46,8 @@ def spu_artifacts(root, directory, elf=None):
             continue
         if program['status'] != 'registered' or program['diagnostics']['unsupported']:
             raise ValueError('SPU program has no validated registration')
+        if program['diagnostics'].get('execution_domain', 'gameos') != domain:
+            raise ValueError('SPU program execution domain changed')
         if not re.fullmatch(r'spu_[0-9a-f]{64}', program['name']):
             raise ValueError('Invalid SPU program path')
         program_outputs = {name.replace('\\', '/'): value for name, value in program['outputs'].items()}
