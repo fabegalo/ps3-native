@@ -4351,7 +4351,17 @@
  
  /* ---------------------------------------------------------------------------
   * Clean SPU job abort (longjmp). The `br .` halt idiom and other terminal
-@@ -195,6 +206,10 @@
+@@ -192,9 +203,20 @@
+             fprintf(stderr, " r%d=%08X", r, ctx->gpr[r]._u32[0]);
+         fprintf(stderr, " r80=%08X r85=%08X\n",
+                 ctx->gpr[80]._u32[0], ctx->gpr[85]._u32[0]);
++        /* Assertions can depend on any vector lane, including policy bitsets. */
++        for (unsigned r = 0; r < 128; ++r) {
++            if (!(r & 3)) fputs("[spu-halt-vector]", stderr);
++            fprintf(stderr, " r%u=%08X/%08X/%08X/%08X", r, ctx->gpr[r]._u32[0],
++                ctx->gpr[r]._u32[1], ctx->gpr[r]._u32[2], ctx->gpr[r]._u32[3]);
++            if ((r & 3) == 3) fputc('\n', stderr);
++        }
          fflush(stderr);
        } }
      if (s_spu_halt_armed) { s_spu_halt_armed = 0; SPU_LONGJMP(s_spu_halt_env, 1); }
@@ -4362,7 +4372,7 @@
  }
  
  /* Diagnostic: dump the taskset-policy scheduler's working tables (LS 0x2700..)
-@@ -223,6 +238,40 @@
+@@ -223,6 +245,40 @@
   * service. Env YDKJ_STOP_NOHALT restores the old (looping) behavior for A/B. */
  void spu_stop(spu_context* ctx)
  {
@@ -4403,7 +4413,7 @@
      /* A lifted `stop` sets status and RETURNS to its caller -- for a SPURS
       * policy this is stop-and-signal: it returns up into the kernel/policy
       * service loop, which continues (i.e. the SPU "resumes" past the stop). That
-@@ -989,6 +1038,8 @@
+@@ -989,6 +1045,8 @@
   * ===========================================================================*/
  void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
  {
@@ -4412,7 +4422,7 @@
      /* SPU_CHHIST=1: which channels a job actually touches, and how often. A
       * worker that never issues an MFC command is either not being handed its
       * work descriptor or is waiting on a channel we never satisfy; the channel
-@@ -1128,14 +1179,23 @@
+@@ -1128,14 +1186,23 @@
  
  static int yz_ch_block(void)
  {
@@ -4441,7 +4451,7 @@
  /* MFC_LLR_LOST_EVENT (0x400) -- the only producer for it.
   *
   * The SPU "wait until another processor touches this variable" idiom is: GETLLAR
-@@ -1166,10 +1226,10 @@
+@@ -1166,10 +1233,10 @@
  {
      if (channel == SPU_RdEventStat) spu_resv_lost_poll(ctx);
      switch (channel) {
@@ -4456,7 +4466,7 @@
      default:                return 1;   /* non-blocking channels: always ready */
      }
  }
-@@ -1260,6 +1320,8 @@
+@@ -1260,6 +1327,8 @@
   * ===========================================================================*/
  u128 spu_rdch(spu_context* ctx, uint32_t channel)
  {
@@ -4465,7 +4475,7 @@
      spu_honour_stop_request(ctx);
      { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
        if (s_c) { static unsigned long long r[128]; static unsigned long long n;
-@@ -1274,7 +1336,13 @@
+@@ -1274,7 +1343,13 @@
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
@@ -4480,7 +4490,7 @@
          spu_ch_wait(ctx, channel, "rdch");
  
      uint32_t v = 0;
-@@ -1340,7 +1408,7 @@
+@@ -1340,7 +1415,7 @@
       * not unmasked (an Lr left by a lost reservation, an Sn) must not show up
       * in a read that is waiting on a different set; this is the condition
       * spu_ch_ready and rchcnt already use. */
@@ -4489,7 +4499,7 @@
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1357,6 +1425,8 @@
+@@ -1357,6 +1432,8 @@
   * ===========================================================================*/
  uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
  {
@@ -4498,7 +4508,7 @@
      spu_honour_stop_request(ctx);
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
-@@ -1507,7 +1577,7 @@
+@@ -1507,7 +1584,7 @@
              extern void spu_halt(spu_context*);
              spu_halt(ctx);
          }
@@ -4507,7 +4517,7 @@
      /* Free slots, CLAMPED. The queue behind each channel is SPU_CHANNEL_CAP
       * deep -- deeper than the hardware depth reported here -- so `count` can
       * exceed the depth and a bare subtraction underflows, telling the SPU it
-@@ -1515,13 +1585,13 @@
+@@ -1515,13 +1592,13 @@
       * into an unbounded one for any title that polls before writing, which is
       * every SPU-heavy one. */
      case SPU_WrOutMbox:
@@ -4527,7 +4537,7 @@
      case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
      /* An enabled event pending, or 0 -- NOT the `default: 1` this used to fall
       * through to. The SPU idiom is `rchcnt SPU_RdEventStat; brnz -> rdch`: it
-@@ -1537,7 +1607,7 @@
+@@ -1537,7 +1614,7 @@
       * lost-reservation poll, so the two now agree by construction. */
      case SPU_RdEventStat:
          spu_resv_lost_poll(ctx);
@@ -4536,7 +4546,7 @@
      case MFC_RdTagStat:      return 1;  /* synchronous: status always ready */
      /* Stall-and-notify status is a single-value channel: count is 1 while a
       * newly-stalled tag is pending to be read, else 0. The wwsjob interrupt
-@@ -1558,6 +1628,7 @@
+@@ -1558,6 +1635,7 @@
      uint32_t addr;
      spu_fn   fn;
      int      image_id;   /* which recompiled image this function belongs to */
@@ -4544,7 +4554,7 @@
  } spu_reg_entry;
  
  /* One entry per lifted SPU function across EVERY registered image, and a game
-@@ -1612,7 +1683,26 @@
+@@ -1612,7 +1690,26 @@
   * LS, so each registers under a distinct id via spu_begin_image() before calling
   * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
  static int s_reg_image = 0;
@@ -4572,7 +4582,7 @@
  
  void spu_register_function(uint32_t addr, spu_fn fn)
  {
-@@ -1638,6 +1728,7 @@
+@@ -1638,6 +1735,7 @@
      s_registry[i].addr = addr;
      s_registry[i].fn = fn;
      s_registry[i].image_id = s_reg_image;
@@ -4580,7 +4590,7 @@
      uint32_t h = spu_fn_hash(addr);
      s_hash_next[i] = 0;
      if (s_hash_head[h] == 0)
-@@ -1695,8 +1786,12 @@
+@@ -1695,8 +1793,12 @@
       * any, for back-compat with single-image contexts. */
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -4595,7 +4605,7 @@
              /* One compare on the return path; the report itself is rare. */
              if (e->image_id != image_id)
                  spu_report_cross_image(addr, image_id, e->image_id);
-@@ -1740,7 +1835,7 @@
+@@ -1740,7 +1842,7 @@
  {
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -4604,7 +4614,7 @@
      }
      return -1;
  }
-@@ -1757,6 +1852,8 @@
+@@ -1757,6 +1859,8 @@
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -4613,7 +4623,7 @@
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1771,7 +1868,13 @@
+@@ -1771,7 +1875,13 @@
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
@@ -4628,7 +4638,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1785,10 +1888,13 @@
+@@ -1785,10 +1895,13 @@
              }
              return (spu_lifted_fn)f;
          }
@@ -4644,7 +4654,7 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1848,6 +1954,18 @@
+@@ -1848,6 +1961,18 @@
  }
  spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
  {
@@ -4663,7 +4673,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1903,7 +2021,8 @@
+@@ -1903,7 +2028,8 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -4673,7 +4683,7 @@
  /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
   * the same job code buffer at LS 0x4000, dispatched by content signature). */
  #define SPU_OVL_SRC_MAX 128
-@@ -1995,7 +2114,7 @@
+@@ -1995,7 +2121,7 @@
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
  enum { SPU_OVERLAY_PENDING = 1, SPU_OVERLAY_VERIFIED, SPU_OVERLAY_REJECTED };
@@ -4682,7 +4692,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,6 +2143,137 @@
+@@ -2024,6 +2150,137 @@
      return 1;
  }
  
@@ -4820,7 +4830,7 @@
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot)
  {
      int* state = &ctx->resident_code[slot].verify_state;
-@@ -2035,6 +2285,100 @@
+@@ -2035,6 +2292,100 @@
          *state = match ? SPU_OVERLAY_VERIFIED : SPU_OVERLAY_REJECTED;
      }
      return *state == SPU_OVERLAY_VERIFIED;
@@ -4921,7 +4931,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2221,6 +2565,10 @@
+@@ -2221,6 +2572,10 @@
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
          if (lsa < end && lsa + size > base) {
@@ -4932,7 +4942,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2579,34 @@
+@@ -2231,6 +2586,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -4967,7 +4977,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,6 +2615,10 @@
+@@ -2239,6 +2622,10 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -4978,7 +4988,7 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2694,6 +3074,29 @@
+@@ -2694,6 +3081,29 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -5008,7 +5018,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3133,10 @@
+@@ -2730,6 +3140,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -5019,7 +5029,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3273,18 @@
+@@ -2866,6 +3280,18 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -5038,7 +5048,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3833,4 @@
+@@ -3414,4 +3840,4 @@
  
  #ifdef __cplusplus
  }
@@ -10230,7 +10240,22 @@
          pthread_cond_broadcast(&q->not_empty);
      }
      pthread_mutex_unlock(&q->lock);
-@@ -534,6 +567,9 @@
+@@ -461,10 +494,13 @@
+      * (PS3 priority semantics). Their job objects are fully initialized by now. */
+     { extern void ydkj_release_pending_threads(void); ydkj_release_pending_threads(); }
+     ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
+-    if (ps3_log_verbose())
++    static _Thread_local unsigned wait_logs;
++    if (ps3_log_verbose() && wait_logs < 128) {
++        ++wait_logs;
+         fprintf(stderr, "[WAIT] event_queue_receive(q=%u timeout=%llu) tid=%llu cia=0x%08X lr=0x%08X\n",
+                 queue_id, (unsigned long long)timeout_us,
+                 (unsigned long long)ctx->thread_id, (uint32_t)ctx->cia, (uint32_t)ctx->lr);
++    }
+ 
+     /* PS3_WAITBT: one-shot guest-stack dump per (tid,queue) so we can name the
+      * exact game function the main thread is stuck polling in the flip loop. */
+@@ -534,6 +570,9 @@
                                            uint32_t queue_id, uint32_t event_addr,
                                            uint64_t timeout_us)
  {
@@ -10240,7 +10265,7 @@
      /* SPURS bring-up: when a PPU thread is about to block forever for SPU
       * completion (libsre created the taskset correctly but never started its SPU
       * kernel), drive the title's REAL lifted SPU task runtime (image 22 @guest
-@@ -643,6 +679,8 @@
+@@ -643,6 +682,8 @@
          spu_dispatch_frame_by_queue(queue_id, 0);
      }
  
@@ -10249,7 +10274,7 @@
      EVT_TEST_HOOK("event.receive.before_lock", queue_id);
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
-@@ -653,7 +691,14 @@
+@@ -653,7 +694,14 @@
      /* Counted while inside (every return below gives it back): destroy needs it
       * for its EBUSY / FORCE decision and to know when we are out. */
      q->waiters++;
@@ -10265,7 +10290,7 @@
      /* EVT_RECV_KICK=<qid>:<ms>: an infinite wait on that queue that sees
       * nothing for <ms> gets the last event pushed to the queue re-delivered.
       * For a completion queue whose producer intermittently loses a wakeup:
-@@ -664,9 +709,10 @@
+@@ -664,9 +712,10 @@
          if (e) { s_kq = atoi(e); const char* c = strchr(e, ':'); s_kms = c ? (DWORD)atoi(c + 1) : 500; } }
      if (timeout_us == 0 && s_kq == (int)queue_id && s_have_last_evt[queue_id - 1]) {
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -10277,7 +10302,7 @@
                  LeaveCriticalSection(&q->lock);
                  { static int n = 0; if (n++ < 16)
                      fprintf(stderr, "[evt] EVT_RECV_KICK: q=%u idle %lu ms -> re-delivered last event\n",
-@@ -682,27 +728,16 @@
+@@ -682,27 +731,16 @@
              }
          }
      }
@@ -10308,7 +10333,7 @@
          }
      } else {
          /* Wait to an absolute deadline. A fixed `timeout_us / 1000` per wait
-@@ -717,10 +752,11 @@
+@@ -717,10 +755,11 @@
          while (q->count == 0 && q->active && !q->cancelled) {
              const DWORD ms = evt_ms_until(deadline);
              if (ms == 0) {
@@ -10321,7 +10346,7 @@
              SleepConditionVariableCS(&q->not_empty, &q->lock, ms);
          }
      }
-@@ -728,17 +764,17 @@
+@@ -728,17 +767,17 @@
      if (!q->active) {
          /* Destroyed with SYS_EVENT_QUEUE_DESTROY_FORCE while we waited: lv2
           * hands every waiter CELL_ECANCELED. */
@@ -10342,7 +10367,7 @@
          LeaveCriticalSection(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-@@ -747,7 +783,7 @@
+@@ -747,7 +786,7 @@
      q->head = (q->head + 1) % q->capacity;
      q->count--;
  
@@ -10351,7 +10376,7 @@
      LeaveCriticalSection(&q->lock);
  #else
      pthread_mutex_lock(&q->lock);
-@@ -755,10 +791,17 @@
+@@ -755,10 +794,17 @@
          pthread_mutex_unlock(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
@@ -10370,7 +10395,7 @@
              pthread_cond_wait(&q->not_empty, &q->lock);
          }
      } else {
-@@ -771,9 +814,10 @@
+@@ -771,9 +817,10 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -10382,7 +10407,7 @@
                  pthread_mutex_unlock(&q->lock);
                  return (int64_t)(int32_t)CELL_ETIMEDOUT;
              }
-@@ -781,17 +825,17 @@
+@@ -781,17 +828,17 @@
      }
  
      if (!q->active) {                   /* FORCE-destroyed while waiting */
@@ -10403,7 +10428,7 @@
          pthread_mutex_unlock(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-@@ -800,7 +844,7 @@
+@@ -800,7 +847,7 @@
      q->head = (q->head + 1) % q->capacity;
      q->count--;
  
@@ -10412,7 +10437,7 @@
      pthread_mutex_unlock(&q->lock);
  #endif
  
-@@ -820,6 +864,7 @@
+@@ -820,6 +867,7 @@
          (unsigned long long)evt.source, (unsigned long long)evt.data1,
          (unsigned long long)evt.data2); }
  
@@ -10420,7 +10445,7 @@
      /* Also write the (legacy) guest memory buffer in big-endian, for callers that
       * pass a real sys_event_t* and read from it. */
      if (event_addr != 0) {
-@@ -829,6 +874,7 @@
+@@ -829,6 +877,7 @@
          out[2] = bswap64(evt.data2);
          out[3] = bswap64(evt.data3);
      }
@@ -10428,7 +10453,7 @@
      /* Diagnostic: prove the blocked receiver was WOKEN and is returning an event
       * (vs. staying blocked forever). Distinguishes a wake bug from game logic. */
      /* Was hardcoded to queue 1, which makes every other queue look silent: the
-@@ -962,8 +1008,10 @@
+@@ -962,8 +1011,10 @@
  /* Helper to enqueue an event into a queue */
  static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
  {
@@ -10439,7 +10464,7 @@
      /* EVT_PUSHLOG=<qid>: log every push to that queue with the host caller, to
       * find which producer feeds a queue when nothing logs a port_send. */
      { static int s_q = -1; if (s_q < 0) { const char* e = getenv("EVT_PUSHLOG"); s_q = e ? atoi(e) : 0; }
-@@ -1023,9 +1071,15 @@
+@@ -1023,9 +1074,15 @@
      q->count++;
  
  #ifdef _WIN32
@@ -10455,7 +10480,7 @@
      pthread_cond_signal(&q->not_empty);
      pthread_mutex_unlock(&q->lock);
  #endif
-@@ -1046,11 +1100,9 @@
+@@ -1046,11 +1103,9 @@
      return rc;
  }
  
@@ -10470,7 +10495,7 @@
  
      evt_table_lock();
  
-@@ -1060,7 +1112,7 @@
+@@ -1060,7 +1115,7 @@
      }
      if (slot < 0) {
          evt_table_unlock();
@@ -10479,7 +10504,7 @@
      }
  
      sys_event_port_info* p = &g_sys_event_ports[slot];
-@@ -1073,11 +1125,22 @@
+@@ -1073,11 +1128,22 @@
      uint32_t port_id = (uint32_t)(slot + 1);
      fprintf(stderr, "[evt] port_create -> id=%u type=%d name=0x%llX\n",
              port_id, (int)port_type, (unsigned long long)name);
@@ -10506,7 +10531,7 @@
      return CELL_OK;
  }
  
-@@ -1096,6 +1159,11 @@
+@@ -1096,6 +1162,11 @@
          return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
      }
  
@@ -10518,7 +10543,7 @@
      p->active = 0;
      evt_table_unlock();
      return CELL_OK;
-@@ -1123,6 +1191,11 @@
+@@ -1123,6 +1194,11 @@
      if (!g_sys_event_queues[queue_id - 1].active) {
          evt_table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
@@ -10530,7 +10555,7 @@
      }
  
      if (p->connected_queue != 0) {
-@@ -1139,6 +1212,23 @@
+@@ -1139,6 +1215,23 @@
       * exists". */
      fprintf(stderr, "[evt] port_connect_local(port=%u -> q=%u)\n", port_id, queue_id);
      return CELL_OK;
@@ -10554,7 +10579,7 @@
  }
  
  int64_t sys_event_port_disconnect(ppu_context* ctx)
-@@ -1223,8 +1313,41 @@
+@@ -1223,8 +1316,41 @@
      return 0;
  }
  
@@ -10596,7 +10621,7 @@
      uint32_t port_id = LV2_ARG_U32(ctx, 0);
      uint64_t data1   = LV2_ARG_U64(ctx, 1);
      uint64_t data2   = LV2_ARG_U64(ctx, 2);
-@@ -1327,13 +1450,14 @@
+@@ -1327,13 +1453,14 @@
  
      event_queue_end((uint32_t)qidx);
      return CELL_OK;
@@ -10612,7 +10637,7 @@
  
  /* An event flag the runtime makes for a guest object (no attribute block),
   * its id stored big-endian at the guest address id_out. */
-@@ -1344,17 +1468,47 @@
+@@ -1344,17 +1471,47 @@
      c.gpr[3] = id_out;
      c.gpr[4] = 0;
      c.gpr[5] = init_pattern;
@@ -10664,7 +10689,7 @@
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_FLAG_MAX; i++) {
          if (!g_sys_event_flags[i].active) { slot = i; break; }
-@@ -1368,7 +1522,12 @@
+@@ -1368,7 +1525,12 @@
      memset(f, 0, sizeof(*f));
      f->active  = 1;
      f->pattern = init_pattern;
@@ -10678,7 +10703,7 @@
      if (attr_addr != 0) {
          uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
          uint32_t proto_be, type_be;
-@@ -1384,6 +1543,7 @@
+@@ -1384,6 +1546,7 @@
          f->type     = type_be;
          memcpy(f->name, attr_raw + 8, 8);
      }
@@ -10686,7 +10711,7 @@
  
  #ifdef _WIN32
      InitializeCriticalSection(&f->lock);
-@@ -1405,6 +1565,8 @@
+@@ -1405,6 +1568,8 @@
      evt_table_unlock();
      return CELL_OK;
  }
@@ -10695,7 +10720,7 @@
  
  int64_t sys_event_flag_destroy(ppu_context* ctx)
  {
-@@ -1548,6 +1710,7 @@
+@@ -1548,6 +1713,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -10703,7 +10728,7 @@
              SleepConditionVariableCS(&f->cv, &f->lock, INFINITE);
          }
      } else if (timeout_us < 1000) {
-@@ -1574,6 +1737,7 @@
+@@ -1574,6 +1740,7 @@
      } else {
          DWORD ms = (DWORD)(timeout_us / 1000);
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -10711,7 +10736,7 @@
              if (!SleepConditionVariableCS(&f->cv, &f->lock, ms)) {
                  if (GetLastError() == ERROR_TIMEOUT) {
                      /* Write current pattern even on timeout */
-@@ -1608,6 +1772,7 @@
+@@ -1608,6 +1775,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -10719,7 +10744,7 @@
              pthread_cond_wait(&f->cv, &f->lock);
          }
      } else {
-@@ -1620,6 +1785,7 @@
+@@ -1620,6 +1788,7 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -10727,7 +10752,7 @@
              int rc = pthread_cond_timedwait(&f->cv, &f->lock, &ts);
              if (rc == ETIMEDOUT) {
                  if (result_addr != 0) {
-@@ -1825,9 +1991,6 @@
+@@ -1825,9 +1994,6 @@
      memset(g_sys_event_ports,  0, sizeof(g_sys_event_ports));
      memset(g_sys_event_flags,  0, sizeof(g_sys_event_flags));
  
@@ -10737,7 +10762,7 @@
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1840,6 +2003,7 @@
+@@ -1840,6 +2006,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);

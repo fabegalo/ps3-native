@@ -165,6 +165,7 @@ extern "C" void ps3_native_trophy_install(const char* identity,uint32_t user,uin
     *count=uint32_t(prepared.entries.size());
     for(unsigned i=0;i<*count;++i) {
         uint64_t tick=0;for(unsigned j=0;j<8;++j) tick=tick<<8|state[64+8*i+j];
+        if(tick) blocked("restoring unlocked native trophy state requires validated unlock lifecycle");
         times[i]=tick;unlocked[i]=tick!=0;
     }
     std::fprintf(stderr,"[sysutil-server] native trophy installation committed user=%08u identity=%s trophies=%u\n",user,identity,*count);

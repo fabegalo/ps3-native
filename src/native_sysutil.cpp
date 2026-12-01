@@ -466,11 +466,16 @@ std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Reque
         ctx.gpr[3]=port;
         if(sys_event_port_disconnect(&ctx) || sys_event_port_destroy(&ctx)) { std::fputs("[native-blocked] trophy notification port teardown failed\n",stderr);ps3_native_stop(); }
         if(status) return np_result("NPTR",uint32_t(status));
-        auto reply=np_result("NPTR",0,false,true);reply.resize(160);
-        write32(reply.data()+28,18);std::memcpy(reply.data()+128,"result\0platinumId",18);
-        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,160);
-        write32(reply.data()+92,7);write32(reply.data()+96,1);write32(reply.data()+100,UINT32_MAX);
-        write32(reply.data()+108,0);write32(reply.data()+112,1);return reply;
+        // VSH 0x19053C/0x191668: platinumId is a child element with a
+        // flag_id attribute. A flat attribute makes the original client fail.
+        std::vector<uint8_t> reply(192);
+        auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+        std::memcpy(reply.data(),"NPTR",4);put(4,0x110);put(8,64);put(12,88);
+        put(16,160);put(24,160);put(28,26);put(32,192);put(40,192);put(48,192);
+        std::memcpy(reply.data()+160,"result\0platinumId\0flag_id",26);
+        put(68,1);for(unsigned offset:{72u,76u,80u,120u,124u,128u,132u}) put(offset,UINT32_MAX);
+        put(84,44);put(88,44);put(96,1);put(108,7);put(112,1);
+        put(136,18);put(140,1);put(144,UINT32_MAX);return reply;
     }
     if(call.id=='h') {
         u32 state=0;const auto status=ps3_native_trophy_status_host(int32_t(call.payload),int32_t(call.handle),current_user(),&state);

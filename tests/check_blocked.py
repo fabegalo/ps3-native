@@ -48,7 +48,7 @@ if os.name=='nt':
         other=hdd/'.native-trophies/00000002/NPWR00001_00/state.bin'
         if result.returncode or other.read_bytes()[20:24]!=bytes.fromhex('00000002') or state.read_bytes()!=original:
             raise AssertionError(('Trophy user isolation',result.returncode))
-        for offset in (0,8,20,24,56,60):
+        for offset in (0,8,20,24,56,60,64):
             corrupt=bytearray(original);corrupt[offset]^=1;state.write_bytes(corrupt)
             result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,env=env)
             if result.returncode!=86 or state.read_bytes()!=corrupt:raise AssertionError(('trophy corruption preservation',offset,result.returncode))

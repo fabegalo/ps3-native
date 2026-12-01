@@ -560,21 +560,25 @@ authenticated catalog. Protected VSH trophy databases remain unsupported and are
 preserved; the native HLE format does not claim compatibility with them.
 Angry Birds consumed the offline SAVE lease,
 backend initialization, absent-save metadata and original callback cancellation.
-It consumed the verified absent-database status (`NPTR/h`) and now requests
-trophy installation (`NPTR/i`). God of War I now opens `gow1.psarc`, loads the original
+It now consumes trophy installation (`NPTR/i`) with the original nested
+`platinumId/flag_id` response. A bounded 60-second run presents its original loading
+indicator at 1280×720 in real D3D12 readbacks. A traced run also exposed an original
+SPU policy assertion at LS `0xF00`; synchronization remains under investigation.
+Menu and gameplay are not verified. God of War I now opens `gow1.psarc`, loads the original
 NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
 queues, including priority, transfer, timeout and retained destruction. Live SPU
 local-store reads and four-word mailbox writes now use the executing AOT context;
 the original renderer SPUs print `Renderer_SPU: Startup`. God of War I consumes the
 native installation of its 36-trophy set and releases the context and handle.
-Remaining boot services are still being exercised; no menu or gameplay is verified.
+It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physical
+compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 91 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
+No network/TLS exchange, decoded audio, menu or gameplay has
 been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the
@@ -681,6 +685,11 @@ no invented golden output and are not consumed by the ZCULL counter comparator.
 The [envytools NV40 decoder](https://github.com/envytools/envytools/blob/master/nvhw/comp.c)
 is an MIT technical reference for separate stencil, not evidence that its byte
 layout matches RSX/NV47. This additional hardware probe is also unbuilt/unrun.
+The optional `--tile7` run compares compression 0/7 with surface AA modes 0/3,
+recording seeded color memory, completed clear/draw operations, and the same raw
+byte evidence. RPCS3 currently uses a linear copy for `C32_2X1` with an alternative
+interpretation commented out; this does not establish physical NV47 semantics.
+The mode-7 probe has no golden output and has not run on hardware here.
 
 No selector transition or gameplay is verified. Original and derived
 proprietary files remain outside Git.

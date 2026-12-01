@@ -589,22 +589,26 @@ Bancos protegidos de troféus do VSH continuam sem suporte e são preservados; o
 formato HLE nativo não afirma compatibilidade com eles.
 O Angry Birds consumiu a reserva SAVE offline, a inicialização
 do backend, os metadados de save ausente e o cancelamento do callback original.
-Consumiu o estado verificado de banco ausente (`NPTR/h`) e agora solicita
-a instalação dos troféus (`NPTR/i`). God of War I abre `gow1.psarc`, carrega os módulos
+Agora consome a instalação dos troféus (`NPTR/i`) com a resposta original aninhada
+`platinumId/flag_id`. Uma execução limitada a 60 segundos apresenta seu indicador
+original de carregamento em 1280×720 nas capturas reais do D3D12. Uma execução com
+rastreamento também expôs uma assertiva da política SPU original em LS `0xF00`;
+a sincronização continua em investigação. Menu e gameplay não foram verificados.
+God of War I abre `gow1.psarc`, carrega os módulos
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
 liberam seus lugares na PPE; esperas lwcond originais usam as filas de mutex existentes,
 incluindo prioridade, transferência, timeout e destruição com referências retidas.
 Leituras da memória local SPU e escritas do mailbox de quatro palavras usam o
 contexto AOT em execução; as SPUs originais imprimem `Renderer_SPU: Startup`.
 God of War I consome a instalação nativa de seu conjunto de 36 troféus e libera
-contexto e handle. Os serviços seguintes do boot continuam em teste; menu e gameplay
-não foram verificados. O boot seguro do VSH original continua
+contexto e handle. Em seguida chega à configuração gráfica e para num tile modo 7,
+`C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
+verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 91 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo
-e gameplay ainda não foram verificados.
+Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
 12.884 funções do `GOW1.self` original. Caminho de boot, prioridade 1001 e pilha
@@ -713,6 +717,11 @@ observações não têm resultado esperado inventado e não usam o comparador de
 O [decodificador NV40 do envytools](https://github.com/envytools/envytools/blob/master/nvhw/comp.c)
 é referência técnica MIT para stencil separado; sua equivalência ao RSX/NV47 ainda
 precisa ser verificada. Essa sonda adicional também não foi compilada/executada.
+O modo opcional `--tile7` compara compressão 0/7 e AA 0/3, registrando a memória de
+cor inicializada, clear/draw concluídos e os mesmos bytes reais. O RPCS3 usa uma
+cópia linear em `C32_2X1` e mantém outra interpretação comentada; isso não comprova
+a semântica física do NV47. A sonda do modo 7 não tem resultado esperado inventado
+e não foi executada em hardware aqui.
 
 Nenhuma transição para o seletor ou gameplay foi verificado.
 Originais e derivados proprietários permanecem fora do Git.

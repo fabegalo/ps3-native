@@ -799,8 +799,10 @@ int main(int argc, char** argv) {
                             puts("NPTR handle release: actual manager slot is reusable");return 0;
                         }
                         if(trophy_install) {
-                            if(size!=160 || word(tree+4)!=2 || word(tree+32)!=1 || word(tree+36)!=UINT32_MAX ||
-                               strcmp((char*)response+strings+7,"platinumId") || word(tree+52)) return 91;
+                            if(size!=192 || word(12)!=88 || strings!=160 || word(tree+4)!=1 || word(tree+36) ||
+                               word(tree+20)!=44 || word(tree+24)!=44 || word(tree+44)!=7 || word(tree+48)!=1 ||
+                               word(tree+72)!=18 || word(tree+76)!=1 || word(tree+80)!=UINT32_MAX || word(52) ||
+                               strcmp((char*)response+strings+7,"platinumId") || strcmp((char*)response+strings+18,"flag_id")) return 91;
                             const uint32_t queue=sys_event_find_queue_by_key(UINT64_C(0x8006010000000100));
                             auto& events=g_sys_event_queues[queue-1];
                             const bool reloaded=getenv("OWN_TROPHY_RELOAD")!=nullptr;
