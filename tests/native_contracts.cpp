@@ -3511,7 +3511,7 @@ int main(int argc, char** argv) {
         std::puts("Verified typed HLE FS activation, real reads/counts and closed-handle error");
         return 0;
     }
-    if (argc == 2 && strncmp(argv[1], "mutex_", 6) && strncmp(argv[1], "rw_", 3) && std::string(argv[1]) != "gcm_prepared_multiple" && std::string(argv[1]) != "gcm_prepared_backend_missing") {
+    if (argc == 2 && std::string(argv[1]) != "spu_join_scheduler" && strncmp(argv[1], "mutex_", 6) && strncmp(argv[1], "rw_", 3) && std::string(argv[1]) != "gcm_prepared_multiple" && std::string(argv[1]) != "gcm_prepared_backend_missing") {
         if (!strcmp(argv[1], "callback_missing")) {
             if (vm_init()) return 1;
             vm_write32(0x38000, 0x12380); vm_write32(0x38004, 0);
@@ -4586,25 +4586,53 @@ int main(int argc, char** argv) {
     if (ctx.gpr[3]) return 204;
     ctx.gpr[11] = 130; ctx.gpr[3] = unmatched_queue; ctx.gpr[4] = 0; ctx.gpr[5] = 1000; lv2_syscall(&ctx);
     if (ctx.gpr[3] || ctx.gpr[4] != 0xFFFFFFFF53505500ull || ctx.gpr[5] != event_spu_group || ctx.gpr[6] || ctx.gpr[7]) return 205;
+    const bool scheduled_join=argc==2 && !std::strcmp(argv[1],"spu_join_scheduler");
+    int32_t join_priorities[]={100,10,20};
+    std::atomic<bool> peer_started{false},peer_release{false};
+    std::thread peer;
+    if(scheduled_join) {
+        ctx.thread_id=1;ppu_scheduler_begin();
+        for(unsigned id=1;id<=3;++id) ppu_scheduler_register(id,&join_priorities[id-1]);
+        ppu_scheduler_start(1);ppu_scheduler_attach(1);ppu_scheduler_checkpoint(1);
+        ppu_scheduler_start(2);ppu_scheduler_start(3);
+        peer=std::thread([&] {
+            ppu_scheduler_attach(2);ppu_scheduler_checkpoint(2);peer_started=true;
+            while(!peer_release) ppu_scheduler_checkpoint(2);
+            ppu_scheduler_finish(2);
+        });
+    }
     std::atomic<bool> join_entered{false}, join_finished{false};
     u32 join_result = UINT32_MAX;
     const auto join_cause = reserved_a + 0x9500, join_status = join_cause + 4;
     vm_write32(join_cause, 0xA5A5A5A5); vm_write32(join_status, 0xA5A5A5A5);
     std::thread group_joiner([&] {
-        ppu_context local{}; local.thread_id = 120; local.gpr[1] = 0xD033FFF0;
+        ppu_context local{}; local.thread_id = scheduled_join?3:120; local.gpr[1] = 0xD033FFF0;
+        if(scheduled_join) { ppu_scheduler_attach(3);ppu_scheduler_checkpoint(3); }
         local.gpr[11] = 178; local.gpr[3] = event_spu_group;
         local.gpr[4] = join_cause; local.gpr[5] = join_status;
         join_entered.store(true); lv2_syscall(&local);
         join_result = (u32)local.gpr[3]; join_finished.store(true);
+        if(scheduled_join) ppu_scheduler_finish(3);
     });
+    if(scheduled_join) {
+        do { ppu_scheduler_checkpoint(1);std::this_thread::yield(); }
+        while(!peer_started || !join_entered);
+        if(join_finished) std::abort();
+    }
     while (!join_entered.load()) std::this_thread::yield();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const bool joined_early = join_finished.load() || vm_read32(join_cause) != 0xA5A5A5A5 || vm_read32(join_status) != 0xA5A5A5A5;
     // Internal mailbox delivery; guest syscall 190 retains its separate audit gate.
     ctx.gpr[11] = 190; ctx.gpr[3] = event_spu_thread; ctx.gpr[4] = 42;
     if (!lv2_try_syscall(&ctx) || ctx.gpr[3]) std::abort();
+    if(scheduled_join) { peer_release=true;ppu_scheduler_block_current();peer.join(); }
     group_joiner.join();
     if (joined_early || join_result || vm_read32(join_cause) != 2 || vm_read32(join_status) != 0) return 211;
+    if(scheduled_join) {
+        ppu_scheduler_checkpoint(1);ppu_scheduler_finish(1);
+        puts("SPU group join releases a PPE context while pending; lower-priority producer runs and completion stays ordered");
+        return 0;
+    }
     const auto thread_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     do {
         // Internal completion check; guest syscall 165 remains gated pending its full state audit.

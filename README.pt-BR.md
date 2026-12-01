@@ -585,10 +585,13 @@ do filesystem real. Bancos de troféus existentes continuam bloqueados até vali
 seu estado de instalação. O Angry Birds consumiu a reserva SAVE offline, a inicialização
 do backend, os metadados de save ausente e o cancelamento do callback original.
 Consumiu o estado verificado de banco ausente (`NPTR/h`) e agora solicita
-a instalação dos troféus (`NPTR/i`);
-instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
+a instalação dos troféus (`NPTR/i`). God of War I passou pelo início dos módulos
+originais e pela configuração do SPURS após corrigir o escalonador compartilhado:
+joins pendentes de grupos SPU liberam seus lugares de execução na PPE. O boot real
+para na espera original de lwcond ainda não implementada (LV2 113). Instalação de
+troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 88 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 89 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu, quadro renderizado do jogo

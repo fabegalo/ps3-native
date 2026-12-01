@@ -556,10 +556,12 @@ backing filesystem allocation unit. Existing trophy databases remain blocked unt
 their installation state is verified. Angry Birds consumed the offline SAVE lease,
 backend initialization, absent-save metadata and original callback cancellation.
 It consumed the verified absent-database status (`NPTR/h`) and now requests
-trophy installation (`NPTR/i`);
-no trophy installation, menu or gameplay is verified. The original VSH secure
+trophy installation (`NPTR/i`). God of War I now passes original module startup
+and SPURS setup after a shared scheduler fix: pending SPU-group joins release their
+PPE execution permits. Its real boot stops at the unimplemented original lwcond
+queue wait (LV2 113). No trophy installation, menu or gameplay is verified. The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 88 CTests, including
+still stop explicitly. Windows x64 Release validation passes 89 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu, rendered game frame or gameplay has
