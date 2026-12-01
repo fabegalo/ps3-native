@@ -590,10 +590,15 @@ formato HLE nativo não afirma compatibilidade com eles.
 O Angry Birds consumiu a reserva SAVE offline, a inicialização
 do backend, os metadados de save ausente e o cancelamento do callback original.
 Agora consome a instalação dos troféus (`NPTR/i`) com a resposta original aninhada
-`platinumId/flag_id`. Uma execução limitada a 60 segundos apresenta seu indicador
-original de carregamento em 1280×720 nas capturas reais do D3D12. Uma execução com
-rastreamento também expôs uma assertiva da política SPU original em LS `0xF00`;
-a sincronização continua em investigação. Menu e gameplay não foram verificados.
+`platinumId/flag_id`. O consumidor original de callbacks agora abre os objetos de
+mutex/condição Sysutil verificados e conecta os dois bancos IPC. Leituras SPU
+GETLLAR estritas usam o mesmo lock de linha dos escritores; um controle negativo
+concorrente reproduziu leituras incompletas de 128 bytes antes da correção.
+O boot real passa pela antiga assertiva SPU, entrega callbacks de troféus, inicia
+threads de carregamento e consome a consulta do estado de áudio nativo. Apresenta
+seu indicador de carregamento em 1280×720 nas capturas reais do D3D12. O último
+boot rastreado não encontra a fila do serviço de áudio MIOS2 e depois para num
+ponteiro nulo de mutex. Menu e gameplay não foram verificados.
 God of War I abre `gow1.psarc`, carrega os módulos
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
 liberam seus lugares na PPE; esperas lwcond originais usam as filas de mutex existentes,
@@ -605,7 +610,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 91 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 92 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

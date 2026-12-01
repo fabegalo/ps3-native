@@ -21,6 +21,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "spu_interp.h"
 #include "spu_workload.h"
 #include "spu_coherency.h"
+#include "spu_helpers.h"
 #include "spu_lifted_thread.h"
 #include "spu_overlay_residency.h"
 #define PPU_CONTEXT_H // ppu_recomp.h already supplies the generated context ABI.
@@ -76,6 +77,7 @@ void ps3_indirect_call(ppu_context*);
 void lv2_syscall(ppu_context*);
 void ppu_sysprx_register(void);
 void lv2_init_syscalls(void);
+int32_t sys_process_getpid(void);
 int ppu_process_set_paramsfo(const void*, uint32_t);
 int ps3_native_lv2dbg_cex(ppu_context*);
 void sys_memory_set_image_query(uint64_t (*)(uint64_t, uint64_t));
@@ -456,6 +458,11 @@ int main(int argc, char** argv) {
         for(u32 i=0;i<0x10000;++i) if(vm_read8(base+i)) return 8;
         vm_write32(base+12,0x12345678);
         if(invoke(332,key,0x10000,0x200,0x31004) || vm_read32(base+12)!=0x12345678) return 9;
+        vm_write32(0x31400,2);vm_write32(0x31404,0x20);
+        vm_write32(0x31408,0x100);vm_write32(0x3140C,0x2000);
+        vm_write64(0x31410,UINT64_C(0x8006010000000110));vm_write32(0x31418,2);
+        vm_write32(0x31500,0xABCD);
+        if(invoke(100,0x31500,0x31400,0,0)!=(u32)CELL_ESRCH || vm_read32(0x31500)!=0xABCD) return 140;
         if(invoke(332,UINT64_C(0x8006010000000010),0x10000,0x200,0x31004)) return 10;
         const u32 transport=vm_read32(0x31004);
         if(invoke(337,base,transport,0x40000,0x3100C)) return 11;
@@ -466,10 +473,78 @@ int main(int argc, char** argv) {
             if(vm_read32(address)!=0x400 || vm_read32(address+4)!=0x7C00) return 13;
             for(u32 i=8;i<0x8000;++i) if(vm_read8(address+i)) return 14;
         }
+        // Original callback initialization opens the server's named pair.
+        // Closing imports must leave the session roots available to reopen.
+        if(invoke(100,0x31500,0x31400,0,0)) return 141;
+        const u32 callback_mutex=vm_read32(0x31500);
+        vm_write32(0x31440,0x100);vm_write32(0x31444,2);
+        vm_write64(0x31448,UINT64_C(0x8006010000000111));
+        if(invoke(105,0x31504,callback_mutex,0x31440,0)) return 142;
+        const u32 callback_cond=vm_read32(0x31504);
+        if(invoke(102,callback_mutex,0,0,0) || invoke(108,callback_cond,0,0,0) ||
+           invoke(104,callback_mutex,0,0,0) || invoke(106,callback_cond,0,0,0) ||
+           invoke(101,callback_mutex,0,0,0)) return 143;
+        if(invoke(100,0x31500,0x31400,0,0) || invoke(101,vm_read32(0x31500),0,0,0)) return 144;
+        const char* connection_mode=argc==3 ? argv[2] : "";
+        const u32 callback_queue=!strcmp(connection_mode,"command_no_queue") ? 0 :
+            sys_event_queue_create_direct(UINT64_C(0x8006010000000100),!strcmp(connection_mode,"basic_full") ? 1 : 127);
+        if(!callback_queue && strcmp(connection_mode,"command_no_queue")) return 145;
+        auto connect_bank=[&](unsigned bank) {
+            const u32 address=mapped+bank*0x8000;
+            vm_write32(0x31400,2);vm_write32(0x31404,0x20);vm_write32(0x31408,0x100);vm_write32(0x3140C,0x2000);
+            vm_write64(0x31410,UINT64_C(0x8006010000000020)|bank);vm_write32(0x31418,2);
+            if(invoke(100,0x31500,0x31400,0,0)) return false;
+            const auto mutex=vm_read32(0x31500);
+            vm_write32(0x31440,0x100);vm_write32(0x31444,2);vm_write64(0x31448,UINT64_C(0x8006010000000030)|bank);
+            if(invoke(105,0x31504,mutex,0x31440,0)) return false;
+            const auto condition=vm_read32(0x31504);
+            u8 packet[176]{};
+            auto put=[&](u32 off,u32 value) { for(unsigned j=0;j<4;++j) packet[off+j]=u8(value>>(24-j*8)); };
+            const u32 length=bank ? 112 : 176,strings=bank ? 96 : 144;
+            memcpy(packet,"CMND",4);put(4,0x110);put(8,64);put(12,bank ? 28 : 76);
+            put(16,strings);put(24,strings);put(28,bank ? 8 : 22);
+            for(u32 off:{32u,40u,48u}) put(off,length);
+            for(u32 off:{72u,76u,80u,84u,88u}) put(off,UINT32_MAX);
+            memcpy(packet+strings,"connect\0port\0pid\0mcid",bank ? 8 : 22);
+            if(!bank) {
+                put(68,3);put(92,8);put(96,1);put(100,!strcmp(connection_mode,"command_bad_port") ? 4 : 0);
+                put(108,13);put(112,1);put(116,uint32_t(sys_process_getpid())+!strcmp(connection_mode,"command_bad_pid"));
+                put(124,17);put(128,1);put(132,!strcmp(connection_mode,"command_container") ? 1 : UINT32_MAX);
+                if(!strcmp(connection_mode,"command_malformed")) put(128,6);
+            }
+            if(invoke(102,mutex,0,0,0)) return false;
+            memcpy(vm_base+address+0x400,packet,length);
+            vm_write32(address+8,length);vm_write32(address+12,0);vm_write32(address+16,length);
+            vm_write32(address+20,2);vm_write32(address+24,1);
+            if(invoke(108,condition,0,0,0) || invoke(104,mutex,0,0,0)) return false;
+            bool received=false;
+            for(unsigned retry=0;retry<2000;++retry) {
+                if(invoke(102,mutex,0,0,0)) return false;
+                if(vm_read32(address+24)==2) {
+                    const auto offset=vm_read32(address+12);
+                    received=vm_read32(address+16)==128 && vm_read32(address+0x400+offset)==0x434D4E44 &&
+                        vm_read32(address+0x400+offset+100)==0;
+                    for(u32 off=8;off<=24;off+=4) vm_write32(address+off,0);
+                    if(invoke(104,mutex,0,0,0)) return false;
+                    break;
+                }
+                if(invoke(104,mutex,0,0,0)) return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return !invoke(106,condition,0,0,0) && !invoke(101,mutex,0,0,0) && received;
+        };
+        if(!strcmp(connection_mode,"command_second_bank")) { connect_bank(1);return 146; }
+        if(!connect_bank(0) || !connect_bank(1)) return 147;
+        bool attached=false;
+        for(const auto& port:g_sys_event_ports) if(port.active && port.connected_queue==int32_t(callback_queue)) attached=true;
+        if(!attached) return 148;
+        if(!strcmp(connection_mode,"command_repeat")) { connect_bank(0);return 149; }
+        if(!strcmp(connection_mode,"command_connect")) return 0;
         if(argc==3) {
             const bool unknown=!strcmp(argv[2],"request"),pending=!strcmp(argv[2],"pending");
             const bool failed=!strcmp(argv[2],"failed");
             const bool state=!strcmp(argv[2],"state"),state_error=!strcmp(argv[2],"state_error");
+            const bool audio_state=!strncmp(argv[2],"audio_state",11);
             const bool request_wrap=!strcmp(argv[2],"device_request_wrap"),reply_wrap=!strcmp(argv[2],"device_reply_wrap");
             const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
@@ -507,10 +582,10 @@ int main(int argc, char** argv) {
             if(user_list || trophy || save_owner) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
-            const u32 basic_queue=basic_cycle ? sys_event_queue_create_direct(UINT64_C(0x8006010000000100),basic_full ? 1 : 127) : 0;
+            const u32 basic_queue=basic_cycle ? callback_queue : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
@@ -538,6 +613,11 @@ int main(int argc, char** argv) {
             put(108,7);put(112,1);for(u32 offset:{120u,124u,128u,132u}) put(offset,UINT32_MAX);
             put(136,13);put(140,6);put(148,8);memcpy(packet+160,"get\0id\0param\0payload\0",21);
             if(state || state_error) { put(52,32);put(100,0x4B06);put(148,24); }
+            if(audio_state) {
+                put(52,32);put(100,0x4C07);put(148,28);
+                if(!strcmp(argv[2],"audio_state_absent")) own_audio_output=0;
+                if(!strcmp(argv[2],"audio_state_index")) put(196,1);
+            }
             if(device) { put(52,464);put(100,0x4B05);put(148,464); }
             if(configure || wrong_verb) {
                 put(52,32);put(100,0x4B07);put(148,28);
@@ -667,7 +747,7 @@ int main(int argc, char** argv) {
                         memcpy(packet+144,"h\0context\0mem_context\0options",30);
                         if(trophy_install) {
                             packet[144]='i';
-                            if(!sys_event_queue_create_direct(UINT64_C(0x8006010000000100),127)) return 90;
+                            if(!sys_event_find_queue_by_key(UINT64_C(0x8006010000000100))) return 90;
                         }
                     }
                 }
@@ -684,7 +764,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -911,10 +991,10 @@ int main(int argc, char** argv) {
                         puts("Current user name: persisted UTF-8 profile or original missing-user error");return 0;
                     }
                     if(basic) {
-                        const u32 status=!strcmp(argv[2],"basic_empty") ? 0x8002A6A3u : np_step==1 ? 0x8002A6A2u : 0;
+                        const u32 status=!strcmp(argv[2],"basic_empty") ? 0x8002A6A3u : np_step==1 ? 0x8002A6A2u : np_step>=5 ? 0x8002A66Au : 0;
                         if(size!=128 || memcmp(response,"NPBA",4) || strings!=112 || memcmp(response+strings,"result",7) ||
                            word(tree+4)!=1 || word(tree+28) || word(tree+32)!=1 || word(tree+36)!=status || word(52)) return 49;
-                        if(basic_cycle && np_step<4) {
+                        if(basic_cycle && np_step<6) {
                             ++np_step;packet[272]=1; // Same ID with a different number is still a duplicate.
                             if(np_step==2) packet[264]='2';
                             if(np_step==3) {
@@ -923,6 +1003,10 @@ int main(int argc, char** argv) {
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                                 memcpy(packet+96,"basicGetInitialPresence",24);
                                 packet_size=128;
+                            }
+                            if(np_step==5) {
+                                memset(packet+96,0,32);memcpy(packet+96,"basicGetEvent",14);put(28,14);
+                                put(32,112);put(40,112);put(48,112);packet_size=112;
                             }
                             const auto cursor=vm_read32(mapped+8);
                             for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
@@ -938,7 +1022,7 @@ int main(int argc, char** argv) {
                                !vm_read64(0x33000) || vm_read64(0x33008)!=0x10C || vm_read64(0x33010) || vm_read64(0x33018)!=7) return 54;
                         }
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 52;
-                        puts("NP Basic context: original result, nine-byte identity, duplicate rejection and bounded fields");return 0;
+                        puts("NP Basic context: original result, identity, duplicate rejection, one inline completion and repeatable NO_EVENT without bodies");return 0;
                     }
                     if(np) {
                         const bool session=np_status || np_step==3;
@@ -991,6 +1075,17 @@ int main(int argc, char** argv) {
                         puts("Sysutil GAME bootCheck: original GAME layout, measured storage and shared content session");return 0;
                     }
                     if(strings>size-7 || tree>size-44 || memcmp(response+strings,"result",7) || vm_read32(mapped+20)!=2) return 25;
+                    if(audio_state) {
+                        if(strcmp(argv[2],"audio_state")) {
+                            if(word(tree+36)!=0x8002B244u || word(12)!=44 || word(52)) return 150;
+                        } else {
+                            const u8 expected[20]={0,0,0,0,0,0,0,0,0,0,0,0,0,2,4,0,0,0,0,1};
+                            if(word(tree+36) || word(tree+100)!=28 || file>size-28 || word(file) || word(file+4) ||
+                               memcmp(response+file+8,expected,sizeof expected)) return 151;
+                        }
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 152;
+                        puts("Sysutil audio state: shared native stereo configuration and measured host availability");return 0;
+                    }
                     if(state_error) {
                         if(word(tree+36)!=0x8002B223u || word(12)!=44 || word(52)) return 29;
                     } else {
@@ -2385,6 +2480,54 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("Original PRX tables: pending weak imports, real error OPD, late AOT binding, opaque variable exports and invalid bounds verified");
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "spu_atomic_snapshot")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        static spu_context reader{};spu_context_init(&reader,0);
+        memset(vm_base+0x30000,0x11,128);
+        reader.mfc_lsa=0x8000;reader.mfc_eal=0x30000;
+        auto read_line=[&] {
+            spu_wrch(&reader,MFC_Cmd,spu_splat_u32(0xD0));
+            return spu_rdch(&reader,MFC_RdAtomicStat)._u32[0]==4;
+        };
+        if(!read_line()) return 2;
+        // A writer may be preempted halfway through its locked 128-byte
+        // commit. Losing a reservation cannot repair an already torn load.
+        std::atomic<bool> begin{false},half_ready{false},read_attempt{false};
+        std::thread writer([&] {
+            while(!begin.load(std::memory_order_acquire)) std::this_thread::yield();
+            for(unsigned i=0;i<10000;++i) {
+                const int value=i&1 ? 0x11 : 0x22;
+                spu_lockline_lock();
+                memset(vm_base+0x30000,value,64);
+                if(!i) {
+                    half_ready.store(true,std::memory_order_release);
+                    while(!read_attempt.load(std::memory_order_acquire)) std::this_thread::yield();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                std::this_thread::yield();
+                memset(vm_base+0x30040,value,64);spu_coh_notify_write(0x30000);
+                spu_lockline_unlock();
+            }
+        });
+        begin.store(true,std::memory_order_release);
+        while(!half_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+        read_attempt.store(true,std::memory_order_release);
+        bool coherent=true;
+        for(unsigned i=0;i<20000;++i) {
+            if(!read_line()) { coherent=false;break; }
+            const auto value=reader.ls[0x8000];
+            for(unsigned j=0;j<128;++j) if(reader.ls[0x8000+j]!=value) coherent=false;
+            if((value!=0x11 && value!=0x22) || memcmp(reader.ls+0x8000,reader.resv_line,128)) coherent=false;
+            if(!coherent) {
+                std::fprintf(stderr,"GETLLAR torn snapshot: first=%02X second=%02X iteration=%u\n",reader.ls[0x8000],reader.ls[0x8040],i);
+                break;
+            }
+        }
+        writer.join();spu_coh_unregister(&reader);vm_shutdown();
+        if(!coherent) return 3;
+        puts("GETLLAR: 20,000 complete snapshots against 10,000 split, serialized peer writes");return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "event_ipc")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
@@ -2407,6 +2550,29 @@ int main(int argc, char** argv) {
         if (call(138, port, 0x1111222233334444ull, 0x5555666677778888ull, 0x9999AAAABBBBCCCCull) ||
             call(130, queue, 0, 1000) || c.gpr[4] != source || c.gpr[5] != 0x1111222233334444ull ||
             c.gpr[6] != 0x5555666677778888ull || c.gpr[7] != 0x9999AAAABBBBCCCCull) return 5;
+        if(call(138,port,0x1020304050607080ull,9,10) || call(138,port,11,12,13)) return 40;
+        // Zero/negative limits do not consume; records and count allow byte
+        // alignment, retain FIFO order, and use distinct big-endian fields.
+        if(call(131,queue,0,0,0x31201) || vm_read32(0x31201) ||
+           call(131,queue,0,UINT32_MAX,0x31201) || vm_read32(0x31201) ||
+           call(131,queue,0x31101,INT32_MAX,0x31201) || vm_read32(0x31201)!=2 ||
+           vm_read64(0x31101)!=source || vm_read64(0x31109)!=0x1020304050607080ull ||
+           vm_read64(0x31111)!=9 || vm_read64(0x31119)!=10 ||
+           vm_read64(0x31121)!=source || vm_read64(0x31129)!=11 || vm_read64(0x31131)!=12 || vm_read64(0x31139)!=13) return 41;
+        if(call(131,queue,0,1,0x31201) || vm_read32(0x31201)) return 42;
+        // The kernel detaches events before copyout; a bad record pointer
+        // leaves count untouched and does not put consumed events back.
+        vm_write32(0x31201,0xA5A5A5A5);
+        if(call(138,port,14) || call(131,queue,UINT64_MAX,1,0x31201)!=(u32)CELL_EFAULT ||
+           vm_read32(0x31201)!=0xA5A5A5A5 || call(131,queue,0,1,0x31201) || vm_read32(0x31201)) return 43;
+        if(call(138,port,15) || call(131,queue,0x31100,1,0)!=(u32)CELL_EFAULT ||
+           vm_read64(0x31108)!=15 || call(131,queue,0,1,0x31201) || vm_read32(0x31201)) return 44;
+        vm_write32(0x31014,SYS_SPU_QUEUE);
+        if(call(128,0x31004,0x31010,0,2)) return 45;
+        const auto spu_queue=vm_read32(0x31004);vm_write32(0x31201,0xA5A5A5A5);
+        if(call(131,spu_queue,0,0,0x31201)!=(u32)CELL_EINVAL || vm_read32(0x31201)!=0xA5A5A5A5 ||
+           call(129,spu_queue,0) || call(131,0,0,0,0)!=(u32)CELL_ESRCH) return 46;
+        vm_write32(0x31014,SYS_PPU_QUEUE);
         if (call(133,0)!=(u32)CELL_ESRCH || call(138,port,1) || call(138,port,2) || call(133,queue) ||
             call(130,queue,0,1)!=(u32)CELL_ETIMEDOUT || call(133,queue) ||
             call(138,port,3) || call(130,queue,0,1) || c.gpr[5]!=3) return 8;
@@ -2416,7 +2582,7 @@ int main(int argc, char** argv) {
         const u32 replacement = vm_read32(0x31000);
         if (call(137, port) || call(137, port) != (u32)CELL_ENOTCONN || call(135, port) ||
             call(135, port) != (u32)CELL_ESRCH || call(129, replacement, 0)) return 7;
-        vm_shutdown(); puts("IPC ports: keyed connection, payload, type errors and no stale routing after queue replacement verified");
+        vm_shutdown(); puts("IPC ports and tryreceive: keyed connection, FIFO BE batches, signed limits, copyout failures, type errors and no stale routing verified");
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "lv2dbg_selector")) {
@@ -2809,7 +2975,41 @@ int main(int argc, char** argv) {
             g_sys_event_flags[named-1].ipc_key!=0x80004D494F323221ull) return 8;
         vm_write64(0x31108,0);
         if (create()!=(u32)CELL_EINVAL) return 9;
-        vm_shutdown();puts("LV2 event flags: original attribute offsets, initial 64-bit pattern, distinct IDs and rejected inputs verified");return 0;
+        vm_write32(0x31104,0x200);
+        c.gpr[11]=82;c.gpr[3]=0x31000;c.gpr[4]=0x31100;c.gpr[5]=0;lv2_syscall(&c);
+        if(c.gpr[3]) return 10;
+        const auto combined=vm_read32(0x31000);
+        std::atomic<bool> failed{false};std::thread writers[8];
+        for(unsigned i=0;i<8;++i) writers[i]=std::thread([&,i] {
+            for(unsigned bit=i;bit<64;bit+=8) {
+                ppu_context set{};set.gpr[11]=87;set.gpr[3]=combined;set.gpr[4]=UINT64_C(1)<<bit;
+                lv2_syscall(&set);if(set.gpr[3]) failed.store(true);
+            }
+        });
+        for(auto& writer:writers) writer.join();
+        c.gpr[11]=87;c.gpr[3]=0;c.gpr[4]=UINT64_MAX;lv2_syscall(&c);
+        if(failed.load() || g_sys_event_flags[combined-1].pattern!=UINT64_MAX || (u32)c.gpr[3]!=(u32)CELL_ESRCH) return 11;
+        c.gpr[11]=87;c.gpr[3]=combined;c.gpr[4]=0;lv2_syscall(&c);
+        if(c.gpr[3] || g_sys_event_flags[combined-1].pattern!=UINT64_MAX) return 12;
+        std::atomic<bool> ready{false},finish{false};
+        std::thread racing_set([&] {
+            ready.store(true);
+            do {
+                ppu_context set{};set.gpr[11]=87;set.gpr[3]=combined;set.gpr[4]=1;lv2_syscall(&set);
+                if(set.gpr[3] && (u32)set.gpr[3]!=(u32)CELL_ESRCH) failed.store(true);
+            } while(!finish.load());
+        });
+        while(!ready.load()) std::this_thread::yield();
+        c.gpr[11]=83;c.gpr[3]=combined;lv2_syscall(&c);const auto destroyed=c.gpr[3];
+        finish.store(true);racing_set.join();
+        if(destroyed || failed.load() || g_sys_event_flags[combined-1].active) return 13;
+        c.gpr[11]=83;c.gpr[3]=combined;lv2_syscall(&c);
+        if((u32)c.gpr[3]!=(u32)CELL_ESRCH) return 14;
+        c.gpr[11]=87;c.gpr[3]=combined;c.gpr[4]=1;lv2_syscall(&c);
+        if((u32)c.gpr[3]!=(u32)CELL_ESRCH) return 15;
+        c.gpr[11]=82;c.gpr[3]=0x31000;c.gpr[4]=0x31100;c.gpr[5]=0x8000000000000000ull;lv2_syscall(&c);
+        if(c.gpr[3] || vm_read32(0x31000)!=combined || g_sys_event_flags[combined-1].pattern!=0x8000000000000000ull) return 16;
+        vm_shutdown();puts("LV2 event flags: original attributes, concurrent OR/destruction, rejected IDs and slot reuse verified");return 0;
     }
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "spu_system_group")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;

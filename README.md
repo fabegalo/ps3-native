@@ -561,10 +561,14 @@ preserved; the native HLE format does not claim compatibility with them.
 Angry Birds consumed the offline SAVE lease,
 backend initialization, absent-save metadata and original callback cancellation.
 It now consumes trophy installation (`NPTR/i`) with the original nested
-`platinumId/flag_id` response. A bounded 60-second run presents its original loading
-indicator at 1280×720 in real D3D12 readbacks. A traced run also exposed an original
-SPU policy assertion at LS `0xF00`; synchronization remains under investigation.
-Menu and gameplay are not verified. God of War I now opens `gow1.psarc`, loads the original
+`platinumId/flag_id` response. Its original callback consumer now opens the verified
+Sysutil mutex/condition roots and connects both IPC banks. Strict SPU GETLLAR reads
+hold the same line lock as writers; a concurrent negative control reproduced torn
+128-byte snapshots before this fix. The real boot passes the former SPU assertion,
+delivers trophy callbacks, starts loading threads and consumes the native audio
+state query. It presents its loading indicator at 1280×720 in real D3D12 readbacks.
+The latest traced boot finds no MIOS2 audio-service queue, then stops on a null
+mutex pointer. Menu and gameplay are not verified. God of War I now opens `gow1.psarc`, loads the original
 NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
 queues, including priority, transfer, timeout and retained destruction. Live SPU
@@ -575,7 +579,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 91 CTests, including
+still stop explicitly. Windows x64 Release validation passes 92 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has
