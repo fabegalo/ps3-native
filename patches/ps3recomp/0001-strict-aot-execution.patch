@@ -16328,7 +16328,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +371,48 @@
+@@ -291,8 +371,98 @@
      return CELL_OK;
  }
  
@@ -16341,6 +16341,36 @@
 +    memset(&s_handles[slot],0,sizeof s_handles[slot]);s_handles[slot].in_use=1;
 +    *handle=(s32)slot;manager_unlock();return CELL_OK;
 +}
++s32 ps3_native_trophy_destroy_handle_host(SceNpTrophyHandle handle)
++{
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    memset(&s_handles[handle],0,sizeof s_handles[handle]);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_destroy_context_host(SceNpTrophyContext context)
++{
++    manager_lock();
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    /* Registered state was committed before notification. Teardown never
++     * rewrites it through the legacy HLE client's persistence format. */
++    memset(&s_contexts[context],0,sizeof s_contexts[context]);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_term_host(void)
++{
++    manager_lock();
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_CONTEXTS;++i) if(s_contexts[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy service termination with live contexts requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy service termination with live handles requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    /* Every transaction is durable before registration completes; there are
++     * no open streams or pending jobs once these objects have been released. */
++    memset(s_contexts,0,sizeof s_contexts);memset(s_handles,0,sizeof s_handles);
++    manager_unlock();return CELL_OK;
++}
 +extern uint64_t ps3_native_trophy_required_space(const char*,uint32_t);
 +s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u64* size)
 +{
@@ -16352,7 +16382,7 @@
 +    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
 +    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
 +    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
-+    if(s_handles[handle].aborted || s_contexts[context].registered) {
++    if(s_handles[handle].aborted) {
 +        fprintf(stderr,"[native-blocked] trophy required-space state requires audit\n");fflush(stderr);ps3_native_stop();
 +    }
 +    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
@@ -16360,12 +16390,32 @@
 +}
 +s32 ps3_native_trophy_status_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u32* status)
 +{
-+    /* The shared resource validator currently admits only authenticated sets
-+     * with an absent user database. Existing/installed databases stop there.
-+     * np_trophy_util 0x19CE4 -> 0x6ED4 and VSH 0x1907AC map that state to 1. */
++    extern uint32_t ps3_native_trophy_storage_status(const char*,uint32_t);
 +    u64 size;const s32 result=sceNpTrophyRequiredSpaceHost(context,handle,user,&size);
-+    if(!result) *status=1;
++    if(!result) {
++        manager_lock();char canonical[13];
++        snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
++        *status=ps3_native_trophy_storage_status(canonical,user);manager_unlock();
++    }
 +    return result;
++}
++s32 ps3_native_trophy_register_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,
++    void(*progress)(void*,uint32_t,uint32_t,uint32_t),void* argument)
++{
++    extern void ps3_native_trophy_install(const char*,uint32_t,uint8_t*,uint64_t*,uint32_t*,
++        void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    TrophyContext* target=&s_contexts[context];
++    if(s_handles[handle].aborted || target->registered) {
++        fprintf(stderr,"[native-blocked] repeated/aborted trophy registration requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",target->commId.data,(unsigned)target->commId.num);
++    ps3_native_trophy_install(canonical,user,target->unlocked,target->unlock_time,&target->total_trophies,progress,argument);
++    target->registered=1;manager_unlock();return CELL_OK;
 +}
 +#endif
  s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)

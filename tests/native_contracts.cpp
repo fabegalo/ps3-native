@@ -496,8 +496,12 @@ int main(int argc, char** argv) {
             const bool save_stat=!strncmp(argv[2],"save_owner_stat",15);
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
-            const bool trophy_handle=!strcmp(argv[2],"trophy_handle");
-            const bool trophy_status=!strcmp(argv[2],"trophy_status");
+            const bool trophy_term=!strncmp(argv[2],"trophy_term",11);
+            const bool trophy_destroy_context=!strcmp(argv[2],"trophy_destroy_context");
+            const bool trophy_destroy=!strcmp(argv[2],"trophy_destroy") || trophy_destroy_context;
+            const bool trophy_handle=!strcmp(argv[2],"trophy_handle") || trophy_destroy;
+            const bool trophy_install=!strcmp(argv[2],"trophy_install");
+            const bool trophy_status=!strcmp(argv[2],"trophy_status") || trophy_install;
             const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
             if(user_list || trophy || save_owner) mapped+=0x8000;
@@ -625,6 +629,26 @@ int main(int argc, char** argv) {
                     put(16,128);put(24,128);put(28,2);put(32,144);put(40,144);put(48,144);put(68,2);
                     for(u32 offset:{72u,76u,80u,84u,88u,92u,108u}) put(offset,UINT32_MAX);
                     memcpy(packet+128,"8",2);
+                    if(trophy_destroy) {
+                        SceNpTrophyHandle handle=0;
+                        if(trophy_destroy_context) {
+                            uint8_t signature[160];own_trophy_signature(signature);SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
+                            if(sceNpTrophyCreateContextHost(&handle,&identity,signature) || handle!=1) return 95;
+                        } else if(sceNpTrophyCreateHandleHost(&handle) || handle!=1) return 95;
+                        put(12,44);put(16,112);put(24,112);put(28,14);put(32,128);put(40,128);put(48,128);put(68,1);
+                        put(92,2);put(96,1);put(100,handle);put(104,0);memset(packet+112,0,32);memcpy(packet+112,"9\0mem_context",14);
+                        if(trophy_destroy_context) {put(28,10);memset(packet+112,0,32);memcpy(packet+112,"1\0context",10);}
+                    }
+                }
+                if(trophy_term) {
+                    if(!strcmp(argv[2],"trophy_term_busy")) {
+                        SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);SceNpTrophyContext context=0;
+                        if(sceNpTrophyCreateContextHost(&context,&identity,packet+304)) return 98;
+                    }
+                    memset(packet,0,sizeof packet);memcpy(packet,"NPTR",4);put(4,0x110);put(8,64);put(12,28);
+                    put(16,96);put(24,96);put(28,5);put(32,112);put(40,112);put(48,112);
+                    for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                    memcpy(packet+96,"term",5);
                 }
                 if(trophy_space) {
                     extern void own_trophy_package();
@@ -641,6 +665,10 @@ int main(int argc, char** argv) {
                         put(12,76);put(16,144);put(24,144);put(28,30);put(32,176);put(40,176);put(48,176);put(52,16);put(68,3);
                         put(124,22);put(128,6);put(132,0);put(136,8);memset(packet+144,0,48);
                         memcpy(packet+144,"h\0context\0mem_context\0options",30);
+                        if(trophy_install) {
+                            packet[144]='i';
+                            if(!sys_event_queue_create_direct(UINT64_C(0x8006010000000100),127)) return 90;
+                        }
                     }
                 }
 #else
@@ -656,7 +684,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -760,6 +788,36 @@ int main(int argc, char** argv) {
                         puts("SAVE utility ownership: original response, exclusive lease and repeated-acquire rejection");return 0;
                     }
                     if(trophy) {
+                        if(trophy_term) {if(size!=128 || word(tree+4)!=1 || word(tree+36)) return 99;return 0;}
+                        if(trophy_destroy) {
+                            if(size!=128 || word(tree+4)!=1 || word(tree+36)) return 96;
+                            SceNpTrophyHandle handle=0;
+                            if(trophy_destroy_context) {
+                                uint8_t signature[160];own_trophy_signature(signature);SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
+                                if(sceNpTrophyCreateContextHost(&handle,&identity,signature) || handle!=1) return 97;
+                            } else if(sceNpTrophyCreateHandleHost(&handle) || handle!=1) return 97;
+                            puts("NPTR handle release: actual manager slot is reusable");return 0;
+                        }
+                        if(trophy_install) {
+                            if(size!=160 || word(tree+4)!=2 || word(tree+32)!=1 || word(tree+36)!=UINT32_MAX ||
+                               strcmp((char*)response+strings+7,"platinumId") || word(tree+52)) return 91;
+                            const uint32_t queue=sys_event_find_queue_by_key(UINT64_C(0x8006010000000100));
+                            auto& events=g_sys_event_queues[queue-1];
+                            const bool reloaded=getenv("OWN_TROPHY_RELOAD")!=nullptr;
+                            if(events.count!=(reloaded?1:5)) return 92;
+                            const unsigned statuses[]={5,6,6,7,8},current[]={0,1,2,2,0};
+                            for(unsigned i=0;i<unsigned(events.count);++i) {
+                                const auto& event=events.buffer[(events.head+i)%events.capacity];
+                                const unsigned j=reloaded?4:i;
+                                if(event.data1!=299 || event.data2!=((UINT64_C(1)<<32)|statuses[j]) ||
+                                   event.data3!=((uint64_t(current[j])<<32)|(j==4?0:2))) return 93;
+                            }
+                            u64 space=UINT64_MAX;u32 state=0;
+                            const char* selected=getenv("PS3_CURRENT_USER_ID");if(!selected) return 94;
+                            const auto user=uint32_t(strtoul(selected,nullptr,10));
+                            if(sceNpTrophyRequiredSpaceHost(1,1,user,&space) || space || ps3_native_trophy_status_host(1,1,user,&state) || state!=3) return 94;
+                            puts("NPTR registration: durable assets/database, real LV2 notification order and original reply");return 0;
+                        }
                         if(trophy_status) {
                             if(size!=144 || memcmp(response,"NPTR",4) || word(52) || word(tree+4)!=2 ||
                                strcmp((char*)response+strings,"result") || strcmp((char*)response+strings+7,"status") ||

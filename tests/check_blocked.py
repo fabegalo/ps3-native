@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
         if result.returncode!=expected:raise AssertionError(('SAVE backend initialization',mode,result.returncode,result.stderr[-2000:]))
         if (saved/'DATA').read_bytes()!=original:raise AssertionError('SAVE preparation changed existing data')
 if os.name=='nt':
-    for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
+    for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_destroy',0),('trophy_destroy_context',0),('trophy_term',0),('trophy_term_busy',86),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
         if result.returncode!=expected:raise AssertionError(('trophy IPC',mode,result.returncode,result.stderr[-2000:]))
     with tempfile.TemporaryDirectory(prefix='ps3-trophy-') as tmp:
@@ -30,6 +30,32 @@ if os.name=='nt':
             if mode=='trophy_space_existing':(hdd/'home/00000001/trophy').mkdir(parents=True)
             result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
             if result.returncode!=expected:raise AssertionError(('trophy required space',mode,result.returncode,result.stderr[-2000:]))
+    with tempfile.TemporaryDirectory(prefix='ps3-trophy-install-') as tmp:
+        root=Path(tmp);disc=root/'disco ação';hdd=root/'hdd';hdd.mkdir()
+        source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True);source.write_bytes(b'Q'*8193)
+        env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
+        state=hdd/'.native-trophies/00000001/NPWR00001_00/state.bin'
+        for reload in (False,True):
+            result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,
+                                  env={**env,**({'OWN_TROPHY_RELOAD':'1'} if reload else {})})
+            if result.returncode:raise AssertionError(('trophy install/reload',reload,result.returncode,result.stderr[-2000:]))
+            original=state.read_bytes()
+            if len(original)!=80 or original[:8]!=b'PS3NTRP1' or any(original[64:]):raise AssertionError('New database has unexpected unlocks')
+            if (state.parent/'resources.trp').read_bytes()!=source.read_bytes():raise AssertionError('Installed assets differ from source')
+            if (hdd/'home/00000001/trophy').exists():raise AssertionError('HLE installation wrote a protected VSH database')
+        result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,
+                              env={**env,'PS3_CURRENT_USER_ID':'00000002'})
+        other=hdd/'.native-trophies/00000002/NPWR00001_00/state.bin'
+        if result.returncode or other.read_bytes()[20:24]!=bytes.fromhex('00000002') or state.read_bytes()!=original:
+            raise AssertionError(('Trophy user isolation',result.returncode))
+        for offset in (0,8,20,24,56,60):
+            corrupt=bytearray(original);corrupt[offset]^=1;state.write_bytes(corrupt)
+            result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,env=env)
+            if result.returncode!=86 or state.read_bytes()!=corrupt:raise AssertionError(('trophy corruption preservation',offset,result.returncode))
+        state.write_bytes(original)
+        assets=state.parent/'resources.trp';assets.write_bytes(b'R'*8193)
+        result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,env=env)
+        if result.returncode!=86 or assets.read_bytes()!=b'R'*8193:raise AssertionError('Corrupt trophy assets were accepted/overwritten')
 for language,expected in (('en',(1,1,1,1)),('ja',(0,0,0,0)),('pl',(16,1,16,16)),
                           ('pt-br',(17,7,7,17)),('en-gb',(18,1,1,18)),('tr',(19,1,1,18))):
     for parameter,value in zip(('111','2101','2102','2103'),expected):

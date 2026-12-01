@@ -581,8 +581,13 @@ Esses parâmetros derivados do firmware permanecem locais e não podem ser distr
 O cliente original AOT consumiu alocações reais de contexto e handle e a consulta
 de espaço necessário (`NPTR/o`). A preparação autentica o catálogo assinado do TRP
 (`PS3_NATIVE_TROPHY_PACKAGE`); a execução confere seu hash e mede a unidade de alocação
-do filesystem real. Bancos de troféus existentes continuam bloqueados até validar
-seu estado de instalação. O Angry Birds consumiu a reserva SAVE offline, a inicialização
+do filesystem real. O serviço offline grava o TRP vinculado por hash e um banco HLE
+por usuário em `/dev_hdd0/.native-trophies`, valida ambos ao reabrir e entrega o
+progresso real da instalação pelo protocolo original de eventos LV2. Quantidades,
+graus, flags de troféu oculto e vínculos de platina vêm do catálogo autenticado.
+Bancos protegidos de troféus do VSH continuam sem suporte e são preservados; o
+formato HLE nativo não afirma compatibilidade com eles.
+O Angry Birds consumiu a reserva SAVE offline, a inicialização
 do backend, os metadados de save ausente e o cancelamento do callback original.
 Consumiu o estado verificado de banco ausente (`NPTR/h`) e agora solicita
 a instalação dos troféus (`NPTR/i`). God of War I abre `gow1.psarc`, carrega os módulos
@@ -591,8 +596,9 @@ liberam seus lugares na PPE; esperas lwcond originais usam as filas de mutex exi
 incluindo prioridade, transferência, timeout e destruição com referências retidas.
 Leituras da memória local SPU e escritas do mailbox de quatro palavras usam o
 contexto AOT em execução; as SPUs originais imprimem `Renderer_SPU: Startup`.
-God of War I também chega à instalação de troféus (`NPTR/i`).
-Instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
+God of War I consome a instalação nativa de seu conjunto de 36 troféus e libera
+contexto e handle. Os serviços seguintes do boot continuam em teste; menu e gameplay
+não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 91 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos

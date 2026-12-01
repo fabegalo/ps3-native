@@ -40,10 +40,27 @@ def signed_catalog(data, image):
     identity=root.findtext('npcommid')
     if root.tag!='trophyconf' or not identity or not re.fullmatch(r'NPWR[0-9]{5}_[0-9]{2}',identity):
         raise ValueError('Unsupported trophy catalog identity')
-    ids=[int(t.attrib['id']) for t in root.findall('trophy')]
+    if root.get('version') not in ('1.0','1.1') or len(root.findall('npcommid'))!=1 or root.findall('group'):
+        raise ValueError('Unsupported trophy catalog version or groups')
+    trophies=root.findall('trophy')
+    ids=[int(t.attrib['id']) for t in trophies]
     if not ids or len(ids)>128 or sorted(ids)!=list(range(len(ids))):
         raise ValueError('Unsupported trophy catalog ID layout')
-    return identity
+    entries=[]
+    for trophy in sorted(trophies,key=lambda t:int(t.attrib['id'])):
+        grade=trophy.get('ttype');hidden=trophy.get('hidden');parent=trophy.get('pid')
+        if grade not in ('P','G','S','B') or hidden not in ('yes','no') or parent is None or not re.fullmatch(r'-1|[0-9]{1,3}',parent):
+            raise ValueError('Unsupported trophy catalog attributes')
+        parent=int(parent)
+        if parent>=len(ids) or parent==int(trophy.attrib['id']):
+            raise ValueError('Invalid trophy parent')
+        if trophy.get('gid', '0')!='0':
+            raise ValueError('Trophy groups require a supported persistence contract')
+        entries.append({'grade':('P','G','S','B').index(grade)+1,'hidden':hidden=='yes','parent':parent})
+    for entry in entries:
+        if entry['parent']>=0 and (entry['grade']==1 or entries[entry['parent']]['grade']!=1):
+            raise ValueError('Trophy parent must be platinum')
+    return {'identity':identity,'entries':entries}
 
 
 def package(source, firmware):
@@ -69,14 +86,15 @@ def package(source, firmware):
     offset,length=entries['tropconf.sfm']
     if not 353<length<=1024*1024:
         raise ValueError('Trophy catalog exceeds supported bounds')
-    identity=signed_catalog(data[offset:offset+length],audited_image(firmware))
-    return {'identity':identity,'size':size,'sha256':hashlib.sha256(data).hexdigest()}
+    catalog=signed_catalog(data[offset:offset+length],audited_image(firmware))
+    return {**catalog,'size':size,'sha256':hashlib.sha256(data).hexdigest()}
 
 
 def generate(source,firmware,output):
     verified=package(source,firmware)
     text='#include "native_trophy.h"\nnamespace {\nstatic const uint8_t digest[]={'+','.join(str(b) for b in bytes.fromhex(verified['sha256']))+'};\n'
-    text+='struct Package { Package() { ps3_native_trophy_package_register("'+verified['identity']+'",'+str(verified['size'])+'ull,digest); } }; Package package; }\n'
+    text+='static const ps3_native_trophy_entry entries[]={'+','.join('{'+str(e['grade'])+','+str(int(e['hidden']))+','+str(e['parent'])+'}' for e in verified['entries'])+'};\n'
+    text+='struct Package { Package() { ps3_native_trophy_package_register("'+verified['identity']+'",'+str(verified['size'])+'ull,digest,entries,'+str(len(verified['entries']))+'); } }; Package package; }\n'
     output=Path(output)
     if not output.is_file() or output.read_text(encoding='utf-8')!=text:
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(text,encoding='utf-8',newline='\n')

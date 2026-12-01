@@ -27,6 +27,10 @@
 
 extern "C" [[noreturn]] void ps3_native_stop();
 extern "C" int ppu_host_video_state();
+extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
+extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
+extern "C" int32_t ps3_native_trophy_destroy_context_host(int32_t);
+extern "C" int32_t ps3_native_trophy_term_host();
 
 namespace {
 struct Region { uint64_t key; uint32_t size, alignment, address=0; uint8_t* bytes=nullptr; };
@@ -140,7 +144,18 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         return seen==(load?7u:3u) && result.payload==0 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
-        const bool status=tree_size==76 && text(word(tree),"h");
+        if(tree_size==28 && text(word(tree),"term") && !word(tree+4) && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            result.id='T';return true;
+        }
+        if(tree_size==44 && (text(word(tree),"9") || text(word(tree),"1")) && word(tree+4)==1 && !word(0x34)) {
+            const bool context=text(word(tree),"1");
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            if(!text(word(tree+28),context?"context":"mem_context") || word(tree+32)!=1 || word(tree+40)) return false;
+            result.id=context?'1':'9';result.handle=word(tree+36);return true;
+        }
+        const bool install=tree_size==76 && text(word(tree),"i");
+        const bool status=tree_size==76 && (install || text(word(tree),"h"));
         if((status || (tree_size==60 && text(word(tree),"o"))) && word(tree+4)==(status?3u:2u) && (status || !word(0x34))) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
@@ -157,7 +172,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                     (bit==1?result.payload:result.handle)=word(tree+field+8);
                 }
             }
-            result.id=status?'h':'o';return seen==(status?7u:3u);
+            result.id=install?'i':status?'h':'o';return seen==(status?7u:3u);
         }
         if(tree_size==60 && text(word(tree),"8") && word(tree+4)==2 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u,28u,44u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -429,6 +444,34 @@ std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) 
 } catch(...) { std::fputs("[native-blocked] SAVE backend initialization failed\n",stderr);ps3_native_stop(); }
 uint32_t current_user();
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    if(call.id=='9') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_handle_host(int32_t(call.handle))));
+    if(call.id=='1') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_context_host(int32_t(call.handle))));
+    if(call.id=='T') return np_result("NPTR",uint32_t(ps3_native_trophy_term_host()));
+    if(call.id=='i') {
+        // VSH 4.93 0x18F1EC and original client 0x5E4: event 299 carries
+        // context/status and current/total. Use a real LV2 IPC port/queue.
+        const auto port=sys_event_port_create_direct(SYS_EVENT_PORT_IPC,0);
+        if(!port) { std::fputs("[native-blocked] trophy notification port allocation failed\n",stderr);ps3_native_stop(); }
+        ppu_context ctx{};ctx.gpr[3]=port;ctx.gpr[4]=UINT64_C(0x8006010000000100);
+        if(sys_event_port_connect_ipc(&ctx)) { std::fputs("[native-blocked] trophy original notification queue unavailable\n",stderr);ps3_native_stop(); }
+        struct Delivery { uint32_t port,context; } delivery{port,call.payload};
+        auto notify=[](void* argument,uint32_t status,uint32_t completed,uint32_t total) {
+            const auto& target=*static_cast<Delivery*>(argument);ppu_context event{};
+            event.gpr[3]=target.port;event.gpr[4]=299;
+            event.gpr[5]=(uint64_t(target.context)<<32)|status;event.gpr[6]=(uint64_t(completed)<<32)|total;
+            if(sys_event_port_send(&event)) { std::fputs("[native-blocked] trophy notification delivery failed\n",stderr);ps3_native_stop(); }
+        };
+        const auto status=ps3_native_trophy_register_host(int32_t(call.payload),int32_t(call.handle),current_user(),notify,&delivery);
+        if(!status) notify(&delivery,8,0,0);
+        ctx.gpr[3]=port;
+        if(sys_event_port_disconnect(&ctx) || sys_event_port_destroy(&ctx)) { std::fputs("[native-blocked] trophy notification port teardown failed\n",stderr);ps3_native_stop(); }
+        if(status) return np_result("NPTR",uint32_t(status));
+        auto reply=np_result("NPTR",0,false,true);reply.resize(160);
+        write32(reply.data()+28,18);std::memcpy(reply.data()+128,"result\0platinumId",18);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,160);
+        write32(reply.data()+92,7);write32(reply.data()+96,1);write32(reply.data()+100,UINT32_MAX);
+        write32(reply.data()+108,0);write32(reply.data()+112,1);return reply;
+    }
     if(call.id=='h') {
         u32 state=0;const auto status=ps3_native_trophy_status_host(int32_t(call.payload),int32_t(call.handle),current_user(),&state);
         if(status) return np_result("NPTR",uint32_t(status));

@@ -14,11 +14,11 @@ N = int('e7e97ba5b1863c9744cbd2184ceae058bf028195d13c2656218976a29e82fcdebe8c846
 D = int('b16804f48dc71896c743fc2626c10e7a15347f98f204c776e014de322c7c1ba0f1b7609d4178a1d6ad31825947ab79e6a30e50258932dd58983194dd506c162497e0dee9f9ee4b76302758182cf132c876edb68994b9a758b008311d8e95a73b75e2afd117797ecd3b36b774f7d88e5faf107e757d8d496a28c1301a0426eec1',16)
 KEY = b'K'*64
 
-def fixture():
+def fixture(body=None):
     image=bytearray(0x56000);struct.pack_into('>I',image,0x55E68,256)
     for i in range(16):struct.pack_into('>Q',image,0x55E70+8*i,(N>>(64*i))&((1<<64)-1))
     image[0x55F70:0x55FB0]=KEY
-    body=b'<trophyconf version="1.1"><npcommid>NPWR00001_00</npcommid><trophy id="0"/></trophyconf>'
+    if body is None:body=b'<trophyconf version="1.1"><npcommid>NPWR00001_00</npcommid><trophy id="0" ttype="B" hidden="no" pid="-1"/></trophyconf>'
     header=bytes.fromhex('4c39b98c0100000000000000')
     mac=hmac.new(KEY,body+header,hashlib.sha1).digest()
     digest=hashlib.sha1(body+header+mac).digest()
@@ -32,7 +32,7 @@ def fixture():
 class TrophyPackageTests(unittest.TestCase):
     def test_authenticated_catalog_and_mutations(self):
         image,data,catalog=fixture()
-        self.assertEqual(signed_catalog(catalog,image),'NPWR00001_00')
+        self.assertEqual(signed_catalog(catalog,image),{'identity':'NPWR00001_00','entries':[{'grade':4,'hidden':False,'parent':-1}]})
         for offset in (0,29,37,41,53,93,347,349,360,len(catalog)-1):
             corrupt=bytearray(catalog);corrupt[offset]^=1
             with self.subTest(offset=offset),self.assertRaises(ValueError):signed_catalog(corrupt,image)
@@ -45,7 +45,7 @@ class TrophyPackageTests(unittest.TestCase):
         image,data,catalog=fixture()
         with tempfile.TemporaryDirectory() as tmp,patch('ps3native.trophy_package.audited_image',return_value=image):
             source=Path(tmp)/'own.trp';source.write_bytes(data)
-            expected={'identity':'NPWR00001_00','size':len(data),'sha256':hashlib.sha256(data).hexdigest()}
+            expected={'identity':'NPWR00001_00','entries':[{'grade':4,'hidden':False,'parent':-1}],'size':len(data),'sha256':hashlib.sha256(data).hexdigest()}
             self.assertEqual(package(source,'own.prx'),expected)
             out=Path(tmp)/'generated.cpp';generate(source,'own.prx',out)
             self.assertIn('NPWR00001_00',out.read_text());before=out.stat().st_mtime_ns
@@ -55,5 +55,15 @@ class TrophyPackageTests(unittest.TestCase):
                 with self.subTest(offset=offset),self.assertRaises(ValueError):package(source,'own.prx')
             source.write_bytes(data+bytes(64*1024*1024))
             with self.assertRaises(ValueError):package(source,'own.prx')
+
+    def test_parent_grade_hidden_and_id_order(self):
+        image,data,catalog=fixture(b'<trophyconf version="1.1"><npcommid>NPWR00001_00</npcommid><trophy id="1" ttype="G" hidden="yes" pid="000"/><trophy id="0" ttype="P" hidden="no" pid="-1"/></trophyconf>')
+        self.assertEqual(signed_catalog(catalog,image)['entries'],[{'grade':1,'hidden':False,'parent':-1},{'grade':2,'hidden':True,'parent':0}])
+
+    def test_authenticated_metadata_rejects_unknown_or_invalid_attributes(self):
+        for attributes in ('ttype="X" hidden="no" pid="-1"','ttype="B" hidden="maybe" pid="-1"',
+                           'ttype="B" hidden="no" pid="0"','ttype="B" hidden="no" pid="-1" gid="1"',''):
+            image,data,catalog=fixture(('<trophyconf version="1.1"><npcommid>NPWR00001_00</npcommid><trophy id="0" '+attributes+'/></trophyconf>').encode())
+            with self.subTest(attributes=attributes),self.assertRaises(ValueError):signed_catalog(catalog,image)
 
 if __name__=='__main__':unittest.main()

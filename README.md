@@ -552,8 +552,13 @@ Those firmware-derived parameters remain local build inputs; never distribute th
 The original AOT client consumed real context and handle allocations and the
 required-space query (`NPTR/o`). Preparation authenticates the signed TRP catalog
 (`PS3_NATIVE_TROPHY_PACKAGE`); execution checks its digest and measures the actual
-backing filesystem allocation unit. Existing trophy databases remain blocked until
-their installation state is verified. Angry Birds consumed the offline SAVE lease,
+backing filesystem allocation unit. The offline service commits the hash-bound TRP
+and a per-user HLE database under `/dev_hdd0/.native-trophies`, validates both on
+reopen, and delivers actual installation progress through the original LV2 event
+protocol. Catalog counts, grades, hidden flags and platinum parents come from the
+authenticated catalog. Protected VSH trophy databases remain unsupported and are
+preserved; the native HLE format does not claim compatibility with them.
+Angry Birds consumed the offline SAVE lease,
 backend initialization, absent-save metadata and original callback cancellation.
 It consumed the verified absent-database status (`NPTR/h`) and now requests
 trophy installation (`NPTR/i`). God of War I now opens `gow1.psarc`, loads the original
@@ -561,9 +566,10 @@ NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
 queues, including priority, transfer, timeout and retained destruction. Live SPU
 local-store reads and four-word mailbox writes now use the executing AOT context;
-the original renderer SPUs print `Renderer_SPU: Startup`. God of War I also reaches
-trophy installation (`NPTR/i`). No trophy installation,
-menu or gameplay is verified. The original VSH secure
+the original renderer SPUs print `Renderer_SPU: Startup`. God of War I consumes the
+native installation of its 36-trophy set and releases the context and handle.
+Remaining boot services are still being exercised; no menu or gameplay is verified.
+The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 91 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,

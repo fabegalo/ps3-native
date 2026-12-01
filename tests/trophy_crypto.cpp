@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
+extern "C" int32_t ps3_native_trophy_destroy_context_host(int32_t);
 
 namespace {
 BCRYPT_KEY_HANDLE signing_key;
@@ -41,7 +43,8 @@ void own_trophy_package() {
     std::array<uint8_t,8193> bytes;bytes.fill(0x51);uint8_t digest[32];BCRYPT_ALG_HANDLE algorithm=nullptr;
     require(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0));
     require(BCryptHash(algorithm,nullptr,0,bytes.data(),ULONG(bytes.size()),digest,32));
-    BCryptCloseAlgorithmProvider(algorithm,0);ps3_native_trophy_package_register("NPWR00001_00",bytes.size(),digest);
+    const ps3_native_trophy_entry entries[]={{1,0,-1},{4,1,0}};
+    BCryptCloseAlgorithmProvider(algorithm,0);ps3_native_trophy_package_register("NPWR00001_00",bytes.size(),digest,entries,2);
 }
 int own_trophy_test() {
     const auto* id=(const uint8_t*)"NPWR00001_00";std::array<uint8_t,160> signature{};
@@ -68,5 +71,10 @@ int own_trophy_test() {
     for(int i=1;i<=4;++i) if(sceNpTrophyCreateHandleHost(&context) || context!=i) return 8;
     context=0x1234;
     if(uint32_t(sceNpTrophyCreateHandleHost(&context))!=0x80022907 || context!=0x1234) return 9;
+    if(ps3_native_trophy_destroy_handle_host(3) || uint32_t(ps3_native_trophy_destroy_handle_host(3))!=0x80022911 ||
+       uint32_t(ps3_native_trophy_destroy_handle_host(0))!=0x80022906 || sceNpTrophyCreateHandleHost(&context) || context!=3) return 13;
+    if(ps3_native_trophy_destroy_context_host(2) || uint32_t(ps3_native_trophy_destroy_context_host(2))!=0x8002290A ||
+       uint32_t(ps3_native_trophy_destroy_context_host(0))!=0x80022906 ||
+       sceNpTrophyCreateContextHost(&context,&communication,signature.data()) || context!=2) return 14;
     puts("Trophy authentication: generated RSA signatures, HMAC/identity/header mutations, real context exhaustion");return 0;
 }
