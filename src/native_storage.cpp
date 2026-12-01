@@ -1,4 +1,6 @@
 #include "native_storage.h"
+#include "native_fat.h"
+#include <memory>
 #include <filesystem>
 #include <vector>
 #include <string>
@@ -40,7 +42,7 @@ namespace fs=std::filesystem;
 // Logical GameOS device identities; directory backing provides file access,
 // never a fabricated disk geometry or a sector-addressable image.
 constexpr uint64_t hdd=UINT64_C(0x0101000000000007),flash=UINT64_C(0x0100000000000001),disc=UINT64_C(0x0101000000000006);
-struct Mount { std::string name;fs::path root;uint64_t device;bool readonly;uint64_t generation; };
+struct Mount { std::string name;fs::path root;uint64_t device;bool readonly;uint64_t generation; std::shared_ptr<native_fat::Volume> volume; };
 std::mutex catalog_mutex,medium_mutex;
 std::vector<Mount> mounts;
 uint64_t generation=0;
@@ -81,6 +83,19 @@ void refresh(const char* fallback) {
     add("/dev_hdd1",environment("PS3_HDD1_ROOT"),hdd,false);
     add("/dev_flash2",environment("PS3_FLASH2_ROOT"),flash,false);
     add("/dev_flash3",environment("PS3_FLASH3_ROOT"),flash,false);
+    for(auto& mount:next) if(mount.name=="/dev_flash2" || mount.name=="/dev_flash3") {
+        const auto image=environment(mount.name=="/dev_flash2" ? "PS3_FLASH2_VOLUME" : "PS3_FLASH3_VOLUME");
+        if(image.empty()) continue;
+        const auto* profile=getenv("PS3_STORAGE_PROFILE");
+        if(!profile || strcmp(profile,"virtual-fat16-v1")) blocked("volume images require the explicit virtual storage profile");
+        std::error_code error;const auto parent=fs::canonical(image.parent_path(),error);
+        if(error || parent!=mount.root.parent_path() || image.filename()!=fs::path(mount.name.substr(1)+".fat"))
+            blocked("volume image is outside its owned session state");
+        const auto resolved=parent/image.filename();
+        for(const auto& old:mounts) if(old.name==mount.name && old.root==resolved) mount.volume=old.volume;
+        mount.root=resolved;
+        if(!mount.volume) mount.volume=std::make_shared<native_fat::Volume>(resolved);
+    }
     add("/dev_flash",environment("PS3_DEV_FLASH"),flash,true);
     auto configured=environment("PS3_VFS_ROOT");
     if(!configured.empty()) base=configured;
@@ -109,6 +124,18 @@ void refresh(const char* fallback) {
     for(auto device:old_devices) if(!new_devices.count(device) || altered.count(device)) ps3_native_config_storage_publish(device,0);
     for(auto device:new_devices) if(!old_devices.count(device) || altered.count(device)) ps3_native_config_storage_publish(device,1);
 }
+std::pair<std::shared_ptr<native_fat::Volume>,std::string> volume(const char* guest) {
+    refresh(nullptr);std::lock_guard lock(catalog_mutex);
+    if(guest) for(const auto& mount:mounts) if(mount.volume && !strncmp(guest,mount.name.c_str(),mount.name.size()) &&
+        (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) return {mount.volume,guest+mount.name.size()};
+    return {};
+}
+struct Directory { std::shared_ptr<native_fat::Volume> volume;std::string path;uint32_t cursor=0; };
+struct File { std::shared_ptr<native_fat::Volume> volume;uint32_t entry,flags;uint64_t position=0; };
+void stat_bytes(const native_fat::Stat& stat,uint8_t* output) {
+    const auto put=[&](unsigned at,uint64_t value,unsigned length) { for(unsigned i=0;i<length;++i) output[at+i]=uint8_t(value>>(8*(length-i-1))); };
+    put(0,stat.mode,4);put(4,stat.uid,4);put(8,stat.gid,4);put(12,stat.atime,8);put(20,stat.mtime,8);put(28,stat.ctime,8);put(36,stat.size,8);put(44,stat.block,8);
+}
 void medium_change(uint64_t device,bool registered) {
     std::lock_guard lock(medium_mutex);
     for(auto it=medium_queues.begin();it!=medium_queues.end();) {
@@ -129,6 +156,10 @@ extern "C" int ps3_native_storage_translate(const char* guest,char* out,size_t c
     for(const auto& mount:storage::mounts) {
         const size_t width=mount.name.size();
         if(strncmp(guest,mount.name.c_str(),width) || (guest[width] && guest[width]!='/')) continue;
+        if(mount.volume) {
+            std::fprintf(stderr,"[storage] unsupported FAT path operation '%s'\n",guest);
+            storage::blocked("FAT path requires an implemented image operation; host directory fallback is forbidden");
+        }
         const char* relative=guest+width+(guest[width]=='/');
         const auto path=*relative ? (mount.root/std::filesystem::u8path(relative)).lexically_normal() : mount.root;
         std::error_code error;
@@ -148,6 +179,58 @@ extern "C" int ps3_native_storage_translate(const char* guest,char* out,size_t c
         storage::blocked("requested device has no configured mount");
     return 0;
 } catch(const std::exception&) { storage::blocked("host error while resolving a device mount"); }
+extern "C" int ps3_native_storage_volume_path(const char* guest) try {
+    return storage::volume(guest).first ? 1 : 0;
+} catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_stat(const char* guest,uint8_t* output) try {
+    const auto [volume,path]=storage::volume(guest);
+    if(!volume) storage::blocked("FAT stat without a volume binding");
+    storage::stat_bytes(volume->stat(path),output);
+    return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_opendir(const char* guest,void** out) try {
+    const auto [volume,path]=storage::volume(guest);if(!volume) storage::blocked("FAT opendir without a volume");
+    volume->directory(path);*out=new storage::Directory{volume,path,0};return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_readdir(void* token,uint8_t* output,uint64_t* count) try {
+    auto& dir=*static_cast<storage::Directory*>(token);
+    *count=dir.volume->readdir(dir.path,dir.cursor,output) ? 258 : 0;return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" void ps3_native_storage_volume_closedir(void* token) { delete static_cast<storage::Directory*>(token); }
+extern "C" int32_t ps3_native_storage_volume_read(void* token,void* output,uint32_t requested,uint32_t* count) try {
+    auto& file=*static_cast<storage::File*>(token);*count=0;
+    if((file.flags&3)==1) return int32_t(CELL_EBADF);
+    *count=file.volume->read(file.entry,file.position,output,requested);file.position+=*count;return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_write(void* token,const void* input,uint32_t requested,uint32_t* count) try {
+    auto& file=*static_cast<storage::File*>(token);*count=0;
+    if(!(file.flags&3)) return int32_t(CELL_EBADF);
+    *count=file.volume->write(file.entry,file.position,input,requested);file.position+=*count;return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_seek(void* token,int64_t offset,uint32_t origin,uint64_t* result) try {
+    auto& file=*static_cast<storage::File*>(token);
+    if(origin>2) return int32_t(CELL_EINVAL);
+    const auto base=origin==0 ? 0 : origin==1 ? file.position : file.volume->size(file.entry);
+    uint64_t position;
+    if(offset<0) { const auto magnitude=uint64_t(-(offset+1))+1;if(magnitude>base) return int32_t(CELL_EINVAL);position=base-magnitude; }
+    else { if(uint64_t(offset)>uint64_t(INT64_MAX)-base) return int32_t(CELL_EINVAL);position=base+uint64_t(offset); }
+    *result=file.position=position;return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_fstat(void* token,uint8_t* output) try {
+    auto& file=*static_cast<storage::File*>(token);storage::stat_bytes(file.volume->fstat(file.entry),output);return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_volume_sync(void* token) try {
+    static_cast<storage::File*>(token)->volume->sync();return CELL_OK;
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" void ps3_native_storage_volume_close(void* token) { delete static_cast<storage::File*>(token); }
 extern "C" int32_t ps3_native_storage_medium(uint32_t device,uint32_t queue,uint64_t output) try {
     // 4.93 0x27C4B0 uses the root control predicate before object lookup.
     if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
@@ -218,6 +301,10 @@ extern "C" int ps3_native_storage_directory_mode(const char* guest,uint32_t* mod
     return 1;
 } catch(const std::exception&) { storage::blocked("directory permission query failed"); }
 extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try {
+    if(const auto [volume,path]=storage::volume(guest);volume) {
+        if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("FAT mkdir caller rights require audit");
+        volume->mkdir(path,mode);std::fprintf(stderr,"[storage] virtual FAT mkdir '%s' mode=%o\n",guest,mode);return CELL_OK;
+    }
     if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
     if(strpbrk(guest,"\\:") || strlen(guest)>=1024) storage::blocked("mkdir path syntax/length requires audit");
     for(const auto& part:std::filesystem::u8path(guest)) if(part=="..") storage::blocked("mkdir parent traversal");
@@ -297,9 +384,16 @@ extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try
     if(stat(path.c_str(),&info) || (info.st_mode&0777)!=0700) storage::blocked("host umask changed mkdir permissions");
 #endif
     std::fprintf(stderr,"[storage] mkdir '%s' mode=0700\n",guest);return CELL_OK;
-} catch(const std::exception&) { storage::blocked("host error while creating directory"); }
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
 extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint32_t mode,FILE** result) try {
     *result=nullptr;
+    if(const auto [volume,path]=storage::volume(guest);volume) {
+        if((flags&3) && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("FAT open caller write rights require audit");
+        // This is a backend attachment to the existing kernel FD table, never a stdio stream.
+        auto file=std::make_unique<storage::File>();file->volume=volume;file->flags=flags;file->entry=volume->open(path,flags,mode);
+        *result=reinterpret_cast<FILE*>(file.release());return CELL_OK;
+    }
     if((flags!=1 && flags!=2) || mode) {
         std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest?guest:"",flags,mode);
         ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
@@ -334,7 +428,8 @@ extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint
     std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest,flags,mode);
     ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
     storage::blocked("write open needs verified creation/descriptor binding");
-} catch(const std::exception&) { storage::blocked("host error while validating write open"); }
+} catch(const native_fat::Error& e) { return e.code; }
+  catch(const std::exception& e) { storage::blocked(e.what()); }
 namespace {
 namespace fs = std::filesystem;
 constexpr int32_t param = (int32_t)0x8002CB07u, failure = (int32_t)0x8002CB22u;
@@ -629,6 +724,8 @@ extern "C" void ps3_native_install_charge(uint64_t requested) {
 }
 
 extern "C" int32_t ps3_native_fs_existing_mount(const char* device,const char* type,const char* guest,const char* translated) {
+    if(ps3_native_storage_volume_path(guest) && !strcmp(device,"CELL_FS_IOS:BUILTIN_FLASH") &&
+       !strcmp(type,"CELL_FS_FAT") && (!strcmp(guest,"/dev_flash2") || !strcmp(guest,"/dev_flash3"))) return int32_t(CELL_EBUSY);
     // Configured flash roots are already exposed by the same VFS translator.
     // Retail 4.93 0x296D94..0x296DBC preserves EBUSY for an existing mount.
     char registered[32768];

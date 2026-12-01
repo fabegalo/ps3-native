@@ -4,6 +4,7 @@
 #include "ps3emu/nid.h"
 #include "ps3emu/error_codes.h"
 #include "native_storage.h"
+#include "native_fat.h"
 #include "native_system_manager.h"
 #include "native_lle.h"
 #include "native_scheduler.h"
@@ -280,6 +281,94 @@ static void staged_worker(ppu_context* c) {
     c->gpr[3]=0xBEEF;
 }
 int main(int argc, char** argv) {
+    if(argc==2 && !strcmp(argv[1],"storage_volume_fallback")) {
+        char output[1100];ps3_native_storage_translate("/dev_flash2/etc",output,sizeof output,nullptr);return 1;
+    }
+    if(argc==2 && !strcmp(argv[1],"storage_volume")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_fs_register();uint8_t root_control[32]{};root_control[0]=0x40;ppu_process_set_control(root_control,sizeof root_control);
+        ppu_context c{};c.gpr[1]=0x3FF00;
+        auto invoke=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        strcpy((char*)vm_base+0x31200,"/dev_flash2/etc");
+        if(invoke(811,0x31200,0700)) return 2;
+        memset(vm_base+0x31300,0xA5,64);
+        if(invoke(808,0x31200,0x31301) || vm_read32(0x31301)!=0040711 || vm_read32(0x31305) ||
+           vm_read64(0x31301+36)!=2048 || vm_read64(0x31301+44)!=512 || vm_base[0x31300]!=0xA5 || vm_base[0x31335]!=0xA5) return 3;
+        if(invoke(808,0x31200,UINT64_C(0x100031301))!=(u32)CELL_EFAULT) return 4;
+        strcpy((char*)vm_base+0x31200,"/dev_flash2");
+        if(invoke(805,0x31200,0x31100)) return 5;
+        const u32 fd=vm_read32(0x31100);
+        memset(vm_base+0x31400,0xA5,272);
+        if(invoke(806,fd,0x31401,0x31108) || vm_read64(0x31108)!=258 || vm_base[0x31401]!=1 ||
+           std::string((char*)vm_base+0x31403)!="etc" || vm_base[0x31400]!=0xA5 || vm_base[0x31503]!=0xA5) return 6;
+        memset(vm_base+0x31401,0xA5,258);
+        if(invoke(806,fd,0x31401,0x31108) || vm_read64(0x31108)) return 7;
+        for(unsigned i=0;i<258;++i) if(vm_base[0x31401+i]!=0xA5) return 8;
+        if(invoke(807,fd) || invoke(807,fd)!=(u32)CELL_EBADF) return 9;
+        strcpy((char*)vm_base+0x31200,"/dev_flash2/missing");
+        memset(vm_base+0x31300,0xA5,64);
+        if(invoke(808,0x31200,0x31301)!=(u32)CELL_ENOENT) return 10;
+        for(unsigned i=0;i<64;++i) if(vm_base[0x31300+i]!=0xA5) return 11;
+        if(ps3_native_fs_existing_mount("CELL_FS_IOS:BUILTIN_FLASH","CELL_FS_FAT","/dev_flash2","")!=(s32)CELL_EBUSY) return 12;
+        strcpy((char*)vm_base+0x31200,"/dev_flash2/etc/xRegistry.sys");
+        if(invoke(801,0x31200,0x242,0x31100,0600)) return 13;
+        const u32 writer=vm_read32(0x31100);
+        for(u32 i=0;i<7000;++i) vm_base[0x32000+i]=uint8_t(i*7);
+        if(invoke(803,writer,0x32000,7000,0x31108) || vm_read64(0x31108)!=7000) return 14;
+        if(invoke(809,writer,0x31301) || vm_read64(0x31301+36)!=7000 || vm_read32(0x31301)!=0100600) return 15;
+        if(invoke(801,0x31200,0,0x31100)) return 16;
+        const u32 reader=vm_read32(0x31100);if(reader==writer) return 17;
+        memset(vm_base+0x34000,0xA5,7100);
+        if(invoke(802,reader,0x34000,7100,0x31108) || vm_read64(0x31108)!=7000 || memcmp(vm_base+0x32000,vm_base+0x34000,7000) || vm_base[0x34000+7000]!=0xA5) return 18;
+        if(invoke(818,writer,-1,0,0x31108)!=(u32)CELL_EINVAL || invoke(818,writer,-3,2,0x31108) || vm_read64(0x31108)!=6997) return 19;
+        memcpy(vm_base+0x32000,"END",3);
+        if(invoke(803,writer,0x32000,3,0x31108) || invoke(818,reader,-3,2,0x31108) || invoke(802,reader,0x34000,3,0x31108) || memcmp(vm_base+0x34000,"END",3)) return 20;
+        if(invoke(803,reader,0x32000,3,0x31108)!=(u32)CELL_EBADF || vm_read64(0x31108)) return 21;
+        if(invoke(804,reader) || invoke(804,writer) || invoke(804,writer)!=(u32)CELL_EBADF) return 22;
+        puts("Virtual FAT through LV2: shared descriptors, big-endian stat/dirent, EOF, intact canaries");return 0;
+    }
+    if(argc==3 && !strcmp(argv[1],"fat_volume")) try {
+        native_fat::Volume volume(std::filesystem::u8path(argv[2]));
+        try { volume.mkdir("/etc",0700); } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_EEXIST) return 1; }
+        try { volume.mkdir("/etc/backup",0700); } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_EEXIST) return 2; }
+        const auto stat=volume.stat("/etc/backup");
+        if(stat.mode!=0040711 || stat.uid || stat.gid || stat.size!=2048 || stat.block!=512 || stat.mtime<=0) return 3;
+        try { volume.mkdir("/etc/backup",0700);return 4; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_EEXIST) return 5; }
+        try { volume.stat("/etc/xRegistry.sys");return 6; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOENT) return 7; }
+        try { volume.mkdir("/../escape",0700);return 8; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_EINVAL) return 9; }
+        try { native_fat::Volume duplicate(std::filesystem::u8path(argv[2]));return 11; } catch(const std::runtime_error&) {}
+        const std::string filename="/etc/ação-😺.sys";bool exists=true;
+        try { volume.stat(filename); } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOENT) return 12;exists=false; }
+        std::vector<uint8_t> payload(7000);for(size_t i=0;i<payload.size();++i) payload[i]=uint8_t(i*13);
+        if(!exists) {
+            const auto entry=volume.open(filename,0x242,0600);
+            if(volume.write(entry,4093,payload.data(),7000)!=7000 || volume.size(entry)!=11093) return 13;
+            try { volume.write(entry,UINT32_MAX,payload.data(),1);return 14; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOSPC) return 15; }
+            const auto cleared=volume.open(filename,0x242,0600);if(volume.size(cleared)) return 16;
+            if(volume.write(cleared,4093,payload.data(),7000)!=7000) return 17;
+            volume.sync();
+        }
+        const auto entry=volume.open(filename,0,0);std::vector<uint8_t> actual(12000,0xA5);
+        if(volume.read(entry,0,actual.data(),12000)!=11093 || actual[11093]!=0xA5 || memcmp(actual.data()+4093,payload.data(),7000)) return 18;
+        for(size_t i=0;i<4093;++i) if(actual[i]) return 19;
+        if(volume.fstat(entry).mode!=0100600 || volume.read(entry,11093,actual.data(),1)) return 20;
+        std::vector<uint8_t> full(16*1024*1024);
+        constexpr uint32_t capacity=((32768-1-2*32-32)/4)*2048;
+        try { volume.write(entry,0,full.data(),capacity);return 24; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOSPC) { fprintf(stderr,"Unexpected FAT exhaustion status %08X\n",(unsigned)e.code);return 25; } }
+        if(volume.size(entry)!=11093 || volume.read(entry,4093,actual.data(),7000)!=7000 || memcmp(actual.data(),payload.data(),7000)) return 26;
+        uint32_t cursor=0;uint8_t dirent[258];bool named=false;
+        while(volume.readdir("/etc",cursor,dirent)) if(std::string((char*)dirent+2)=="ação-😺.sys") named=true;
+        if(!named) return 21;
+        for(unsigned i=0;i<65;++i) {
+            const auto child="/etc/F"+std::to_string(i);
+            try { volume.open(child,0,0); } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOENT) return 22;volume.open(child,0x242,0600); }
+        }
+        if(volume.stat("/etc").size!=4096) return 23;
+        puts("Virtual FAT: persistent allocated directories, original attribute/stat mapping, path errors");return 0;
+    } catch(const std::exception& e) { fprintf(stderr,"FAT rejected: %s\n",e.what());return 10; }
     if(argc>=2 && !strcmp(argv[1],"diagnostic_pause")) {
         ppu_context suspended{};suspended.thread_id=2;suspended.gpr[11]=999;
         suspended.gpr[3]=0x123456789ABCDEF0ull;suspended.lr=0x45678;suspended.cia=0x12340;
@@ -376,6 +465,10 @@ int main(int argc, char** argv) {
         c.gpr[4]=0x31300;c.gpr[5]=5;c.gpr[6]=0x31108;call(c,"cellFsRead",fd);
         if(c.gpr[3] || vm_read64(0x31108)!=5 || memcmp(vm_base+0x31300,"owned",5)) return 5;
         call(c,"cellFsClose",fd);if(c.gpr[3]) return 6;
+        strcpy((char*)vm_base+0x31200,"/dev_flash/own");
+        if(invoke(801,0x31200,0,0x31100) || invoke(802,vm_read32(0x31100),0x31300,5,0x31108) ||
+           vm_read64(0x31108)!=5 || memcmp(vm_base+0x31300,"owned",5) || invoke(804,vm_read32(0x31100))) return 27;
+        if(invoke(801,0x31200,1,0x31100)!=(u32)CELL_EROFS) return 28;
         vm_write32(0x31010,1);vm_write32(0x31014,1);
         if(invoke(128,0x31000,0x31010,0,32)) return 7;
         const u32 q=vm_read32(0x31000);uint8_t control[32]{};

@@ -43,6 +43,7 @@ def main(argv=None):
             p.add_argument('--experimental-memory-boot', action='store_true', help='Explicit VSH-only 240 MiB reference quota; requires experimental SM boot')
             p.add_argument('--experimental-product-mode', action='store_true', help='VSH-only diagnostic with unverified product-mode byte 0xFF, separate state and a 20-second limit; requires experimental SM boot')
             p.add_argument('--experimental-pause-threads', action='store_true', help='VSH-only diagnostic: suspend threads at unimplemented service entries without returning results; separate state, at most 20 seconds, requires experimental SM boot')
+            p.add_argument('--virtual-storage', action='store_true', help='Explicit virtual hardware: persistent FAT16 images for writable flash, separate from original state')
         if command in ('prepare', 'run'):
             p.add_argument('--fixture', choices=['ppu', 'spu'])
             p.add_argument('--build-dir', type=Path, default=ROOT / 'build')
@@ -59,7 +60,7 @@ def main(argv=None):
             print(json.dumps({'runnable': False, 'blocker': 'Original VSH/XMB loading, PRX dependency binding and system/game lifecycle are not implemented.'}))
             return 3
         if getattr(args, 'fixture', None):
-            if any(getattr(args, name, False) for name in ('experimental_sm_boot', 'experimental_memory_boot', 'experimental_product_mode', 'experimental_pause_threads')):
+            if any(getattr(args, name, False) for name in ('experimental_sm_boot', 'experimental_memory_boot', 'experimental_product_mode', 'experimental_pause_threads', 'virtual_storage')):
                 raise ValueError('Experimental System Manager boot requires a bound original VSH')
             if args.source:
                 raise ValueError('Fixture mode does not accept user content')
@@ -109,7 +110,7 @@ def main(argv=None):
                              experimental_sm_boot=args.experimental_sm_boot,
                              experimental_memory_boot=args.experimental_memory_boot,
                              experimental_product_mode=args.experimental_product_mode,
-                             experimental_pause_threads=args.experimental_pause_threads)
+                             experimental_pause_threads=args.experimental_pause_threads, virtual_storage=args.virtual_storage)
                 print(json.dumps(result, ensure_ascii=True, indent=2))
                 return result['exit'] if not result['stop'] else 3
             result['blocker'] = 'No hash-bound native module prepared for this input revision.'

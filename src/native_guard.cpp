@@ -72,7 +72,7 @@ static void filesystem_path(ppu_context* ctx) {
     // Relative names are rejected by the LV2 handlers before any host translation.
     if (path.size() < 1024 && (path.empty() || path[0] != '/')) return;
     bool mount = false;
-    for (const char* name : {"/dev_bdvd", "/app_home", "/dev_hdd0", "/dev_hdd1", "/dev_flash2", "/dev_flash3"}) {
+    for (const char* name : {"/dev_bdvd", "/app_home", "/dev_hdd0", "/dev_hdd1", "/dev_flash", "/dev_flash2", "/dev_flash3"}) {
         std::string prefix(name);
         mount |= path == prefix || path.starts_with(prefix + '/');
     }
@@ -439,7 +439,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 111 || number == 112 || number == 116) return;
     if ((number >= 120 && number <= 125) || number == 127 || number == 148) return;
     if (number == 403) return;
-    if (number == 801 || number == 802 || (number >= 804 && number <= 809) || number == 811 || number == 818) return;
+    if (number == 801 || number == 802 || number == 803 || (number >= 804 && number <= 809) || number == 811 || number == 818) return;
     if (number == 130 || number == 133) return;
     if (number == 138) return;
     if (number == 251) return;

@@ -397,31 +397,44 @@ código AOT ausente continuam parando explicitamente. O supervisor encerra o
 diagnóstico e registra `paused_threads`; `reported_cia` pode estar desatualizado
 porque o AOT não atualiza CIA a cada instrução. A suspensão altera a temporização
 e não comprova comportamento do PS3.
-O VSH original agora conclui detach/exit, cria `/dev_flash2/etc` e seu diretório
-`backup`, e recebe erros reais de busca nas aberturas para escrita sem criação.
-O adaptador compartilhado de mkdir suporta `0700` para chamadores root auditados,
-preserva arquivos existentes e volumes somente de leitura, e valida Unicode e
-contenção dos caminhos. No Windows, a criação usa uma ACL protegida somente para
-o dono; em POSIX, verifica o modo real. As permissões sobrevivem a outro processo
-host. Outros modos e aberturas para escrita bem-sucedidas seguem bloqueados;
-nenhum conteúdo de registro foi fabricado.
-A execução real com as quatro opções inicializa D3D12 na RTX 4070 e chega ao
-limite de duração do supervisor com três threads suspensas: storage info (609,
-LR `0x0050F124`), configuração de armazenamento (610, LR `0x00512BCC`) e stat de
-`/dev_flash2/etc/backup` na thread principal (808, LR `0x00627F40`). No kernel 4.93,
-o caminho FAT `0x1D2248 -> 0x1DE074 -> 0x16EB84 -> 0x16E554` obtém `st_blksize`
-pela consulta de tamanho do dispositivo do volume (`0x16E928..0x16E964`), não por
-uma constante verificada. O backing em diretórios não fornece esses metadados
-originais. Permissões e tamanho de diretório no FAT também exigem validação;
-o modo host `0700` não certifica o stat original do FAT. Os
-[parâmetros de flash2/3 do RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/lv2/sys_fs.cpp)
-estão marcados para confirmação e não são usados como substitutos. Nenhum quadro
-da XMB ou menu de jogo foi comprovado.
+O perfil explicitamente autorizado `--virtual-storage` acrescenta duas imagens
+FAT16 persistentes para a flash gravável, em estado separado
+`.local/state-virtual-storage` (`.local/state-virtual-storage-diagnostic` com os
+diagnósticos do System Manager). Cada imagem tem 32.768 setores reais de 512 bytes,
+clusters de 2.048 bytes, duas FATs e raiz fixa. Esses parâmetros definem dispositivos
+virtuais; não foram medidos em PS3. Estado anterior em diretórios, firmware e saves
+não são migrados nem sobrescritos. O catálogo único de mounts e a tabela existente
+de descritores LV2 atendem os arquivos/diretórios das imagens; operações ainda sem
+suporte param, sem fallback para diretórios host. Criação, truncamento, leitura,
+escrita, seek, stat/fstat, enumeração e sync usam entradas e cadeias FAT reais.
+Os modos root auditados `0700`/`0600` viram atributos FAT; o stat aplica as regras
+do kernel 4.93 (diretório `0711`, arquivo `0600`). O setor vem do BPB, o tamanho de
+diretório dos clusters alocados e as datas dos campos FAT em disco. Nomes Unicode
+longos, espelhos de alocação, exclusão entre sessões, substituição atômica,
+crescimento, esgotamento e imagens inválidas têm regressões focadas. Este perfil
+FAT16 limitado não certifica FAT geral nem armazenamento físico do PS3.
+
+O VSH original concluiu a inicialização do registro e persistiu seus próprios
+dados na imagem, depois leu os layouts originais de 480p/720p/1080p/272p pela
+`/dev_flash` somente de leitura. O último diagnóstico limitado inicializou D3D12
+na RTX 4070 e atingiu o limite do supervisor (20,119 segundos incluindo encerramento),
+com as threads de storage info/configuração ainda suspensas (609/610) e a thread
+principal agora no syscall 867, pacote `0x19004`, LR `0x0047FA90`. O caminho original
+`0x2294DC -> 0x22A6A8 -> 0x22B49C` copia oito bytes da resposta do serviço seguro
+somente após sucesso. O LV1 original identifica a operação de oito bytes como
+`aim_get_ps_code` (`0x80001610` no serviço interno). O produtor e os dados de
+sessão ainda não estão implementados;
+não foi substituído nenhum dado de console/modelo nem uma resposta de sucesso.
+O `aim_spu_module` original foi descriptografado localmente para estudo offline;
+ainda não foi integrado nem executado. Nenhum quadro da XMB ou menu de jogo foi
+comprovado.
 `make -f tests/product_mode_probe.mk` e `make -f tests/storage_info_probe.mk`
 compilam sondas somente de leitura com PSL1GHT existente. A sonda de armazenamento
 aceita um ID hexadecimal opcional e captura os 64 bytes;
 `storage_info_probe.elf --stat /dev_flash2/etc/backup` captura os 52 bytes de stat
 com canários, incluindo `st_blksize` em `+0x2C`, sem modificar o volume.
+`storage_info_probe.elf --appliance-info` captura os oito bytes e o status do syscall
+867, pacote `0x19004`, com canários ao redor.
 Registre firmware/hash,
 modelo, autoridade e condições de boot com cada JSON; permissão negada não comprova
 um valor. Nenhuma sonda foi compilada com PSL1GHT ou executada em PS3; as verificações
@@ -441,7 +454,8 @@ sem certificar gameplay.
 O comando público `system` permanece bloqueado.
 O TTY preserva bytes binários e quantidades reais. A consulta somente de leitura
 valida caminhos, categoria SFO e buffers; diretórios vazios não são instalações.
-Escritas ficam restritas à instalação ativa; links, substituição de metadados
+Escritas em diretórios host continuam restritas ao mkdir auditado e à instalação
+ativa; escritas na flash virtual explícita usam a imagem FAT. Links, substituição de metadados
 e excesso do orçamento diagnóstico param explicitamente. Chamadas LV2 e HLE
 compartilham descritores, contagens e escritas coerentes na memória guest.
 O idioma usa valores suportados da configuração/host; outras preferências e

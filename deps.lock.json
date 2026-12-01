@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "b3da508c244b33fe69f41b82d92020b47cb11693e27fb77e001a465a46fc9bae",
+        "sha256": "88cf42856cc85c260e796398e1be2feb829bbf846b33930655301ae175662ccf",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -41,7 +41,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "59a36737a1760b7dc7d53ab2783e6601935febe1d22b1431a81ae901867b8b60"
+            "after": "400b01e327058f169723db2179de728ae1a61e34b09ca3c5310990f61a638e1d"
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
@@ -225,7 +225,7 @@
           },
           "runtime/syscalls/sys_fs.c": {
             "before": "08a4799085009a0ecc50ae46afd531f704152ae2c92269aad592e48c828dad5f",
-            "after": "38e76495b42a9fd50d1b283e557e79f8a78cc071e37b043bfad9441c06a367b1"
+            "after": "4931282114659183e0cd3816ec53fdff6097e275cba231f0c891fea6b658aad2"
           },
           "libs/audio/cellAudio.c": {
             "before": "0fb012570fd42f782e9f5954ffe6b5342268837e0485fdee8d31023e9af70895",

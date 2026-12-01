@@ -116,7 +116,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
                'generation': {**{str(p.resolve()): digest(p) for p in generation.glob('ppu_recomp*.*')}, **spu_files, **firmware_files},
                'guard_sha256': digest(root / 'src/native_guard.cpp'),
                'own_sources': {str(p): digest(root / p) for p in
-                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
+                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
     target = build / 'module/receipt.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.pending')
@@ -125,7 +125,9 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, usb_devices='none', bluetooth_devices='none'):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none'):
+    if type(virtual_storage) is not bool:
+        raise ValueError('Virtual storage must be an explicit boolean')
     if usb_devices != 'none':
         raise ValueError('USB forwarding is not implemented; supported device routing is none')
     if bluetooth_devices != 'none':
@@ -168,6 +170,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                     '.local/state-product-mode-diagnostic' if experimental_product_mode else
                     '.local/state-memory-diagnostic' if experimental_memory_boot else
                     '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
+    if virtual_storage:
+        state = root / ('.local/state-virtual-storage-diagnostic' if experimental_sm_boot else '.local/state-virtual-storage')
     state.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     # Diagnostic overrides in the upstream must not silently change guest behavior.
@@ -193,6 +197,9 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                PS3_NATIVE_CONTENT_ID=original['id'],
                PS3_HDD1_ROOT=str(state / 'dev_hdd1'), PS3_FLASH2_ROOT=str(state / 'dev_flash2'),
                PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
+    if virtual_storage:
+        env.update(PS3_STORAGE_PROFILE='virtual-fat16-v1', PS3_FLASH2_VOLUME=str(state / 'dev_flash2.fat'),
+                   PS3_FLASH3_VOLUME=str(state / 'dev_flash3.fat'))
     metadata = original.get('metadata', {}).get('PARAM.SFO', {})
     env['PS3_VFS_DISC'] = 'present' if metadata.get('CATEGORY') == 'DG' else 'none'
     if boot_path and boot_path.startswith('/dev_flash/') and self_input:
@@ -235,6 +242,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
             'experimental_pause_threads': experimental_pause_threads,
+            'storage_profile': 'virtual-fat16-v1' if virtual_storage else 'host-directories',
             'paused_threads': paused,
             'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices,
             'bluetooth_devices': bluetooth_devices}

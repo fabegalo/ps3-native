@@ -64,7 +64,7 @@ class SessionTests(unittest.TestCase):
             root = Path(tmp)
             generation, build = root / 'aot', root / 'build'
             generation.mkdir(); build.mkdir()
-            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
+            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('own contract input')
@@ -81,7 +81,7 @@ class SessionTests(unittest.TestCase):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0
                 launch.return_value.wait.return_value = 0
-                with patch.dict('os.environ', {'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
+                with patch.dict('os.environ', {'PS3_STORAGE_PROFILE':'virtual-fat16-v1', 'PS3_FLASH2_VOLUME':'untrusted-image', 'PS3_FLASH3_VOLUME':'untrusted-image', 'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
                     for button in (None, 'cross', 'circle'):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
@@ -99,6 +99,9 @@ class SessionTests(unittest.TestCase):
                         self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', env)
                         self.assertNotIn('PS3_PRODUCT_MODE_DIAGNOSTIC',env)
                         self.assertNotIn('PS3_THREAD_PAUSE_DIAGNOSTIC',env)
+                        self.assertNotIn('PS3_STORAGE_PROFILE',env)
+                        self.assertNotIn('PS3_FLASH2_VOLUME',env)
+                        self.assertNotIn('PS3_FLASH3_VOLUME',env)
                 with self.assertRaisesRegex(ValueError, 'restricted'):
                     run(root, original, build, experimental_sm_boot=True)
                 with self.assertRaisesRegex(ValueError,'USB forwarding'):
@@ -154,6 +157,13 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_THREAD_PAUSE_DIAGNOSTIC'],'unimplemented-calls')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-thread-pause-diagnostic')
                 self.assertEqual(result['paused_threads'],[dict(thread=25,operation='storage-info',value='100000000000001',reported_cia='006E72F0',lr='0050F124',arguments=['1','2','3','4','5','6'])])
+                result=run(root,original,build,experimental_sm_boot=True,virtual_storage=True)
+                self.assertEqual(result['storage_profile'],'virtual-fat16-v1')
+                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-virtual-storage-diagnostic')
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_FLASH2_VOLUME'],str(root/'.local/state-virtual-storage-diagnostic/dev_flash2.fat'))
+                for invalid in (1,'virtual-fat16-v1',None):
+                    with self.assertRaisesRegex(ValueError,'Virtual storage'):
+                        run(root,original,build,virtual_storage=invalid)
                 for invalid in (1, 'reference', None):
                     with self.assertRaisesRegex(ValueError, 'explicit boolean'):
                         run(root, original, build, experimental_sm_boot=invalid)
@@ -162,6 +172,9 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(result['experimental_memory_boot'])
                 self.assertFalse(result['experimental_product_mode'])
                 self.assertFalse(result['experimental_pause_threads'])
+                self.assertEqual(result['storage_profile'],'host-directories')
+                self.assertNotIn('PS3_STORAGE_PROFILE',launch.call_args.kwargs['env'])
+                self.assertNotIn('PS3_FLASH2_VOLUME',launch.call_args.kwargs['env'])
                 self.assertEqual(result['paused_threads'],[])
                 self.assertNotIn('PS3_THREAD_PAUSE_DIAGNOSTIC',launch.call_args.kwargs['env'])
                 self.assertNotIn('PS3_PRODUCT_MODE_DIAGNOSTIC',launch.call_args.kwargs['env'])
@@ -201,7 +214,7 @@ class SessionTests(unittest.TestCase):
                 launch.reset_mock()
                 with self.assertRaisesRegex(ValueError, 'cross or circle'):
                     run(root, original, build, enter_button='invalid')
-                for name in ('src/native_storage.cpp', 'src/native_storage.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_input.cpp', 'src/native_config.cpp'):
+                for name in ('src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_input.cpp', 'src/native_config.cpp'):
                     source = root / name; before = source.read_bytes()
                     source.write_bytes(before + b'changed storage contract')
                     with self.assertRaisesRegex(ValueError, 'artifact changed'):
