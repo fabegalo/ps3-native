@@ -55,7 +55,7 @@ def own_prx_data_export():
     return bytes(data)
 
 
-def own_prx_function_import():
+def own_prx_function_import(function_refs=False):
     data=bytearray(own_prx()); data.extend(bytes(96))
     struct.pack_into('>Q',data,208,240)
     struct.pack_into('>II',data,0x14C,0x11C,0x148)
@@ -68,6 +68,18 @@ def own_prx_function_import():
     struct.pack_into('>4I',data,0x1A0,0xF8410028,0x3D600000,0x616B0000,0x4E800020)
     for i,(slot,segment,addend) in enumerate([(0x2C,1,0x90),(0x30,1,0xA0),(0x34,1,0xA4),(0xA4,0,0xA0)],6):
         struct.pack_into('>QHBBIQ',data,0x300+i*24,slot,0,segment,1,1,addend)
+    if function_refs:
+        data.extend(bytes(72));struct.pack_into('>Q',data,208,312)
+        struct.pack_into('>H',data,0x220,0x2009)
+        struct.pack_into('>I',data,0x234,0x1D0)
+        struct.pack_into('>II',data,0x2A4,0x1B0,0)
+        struct.pack_into('>6I',data,0x2B0,6,0x82,0,4,0x86,0)
+        struct.pack_into('>I',data,0x2D0,0xA0)
+        struct.pack_into('>3I',data,0x180,0x3C600000,0x38630190,0x4E800020)
+        struct.pack_into('>Q',data,0x300+9*24,0xD0)
+        struct.pack_into('>Q',data,0x300+8*24+16,0xD0)
+        for i,(slot,segment,addend) in enumerate([(0xA4,1,0xB0),(0xB4,0,0x82),(0xC0,0,0x86)],10):
+            struct.pack_into('>QHBBIQ',data,0x300+i*24,slot,0,segment,1,1,addend)
     return bytes(data)
 
 

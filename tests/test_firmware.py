@@ -13,6 +13,27 @@ from lle_fixture import own_prx, own_prx_data_export, own_prx_data_import, own_p
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_function_address_references_use_the_existing_import_dispatch(self):
+        sys.path.insert(0,str(ROOT/'external/ps3recomp/tools'))
+        from lift_prx import Prx
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp);source=d/'own.prx';original=own_prx_function_import(function_refs=True)
+            source.write_bytes(original)
+            base=0x09008000
+            out=prepare_prx(ROOT,source,d/'cache',base,'ownSynthetic')
+            image=(out/'relocated/own_image.bin').read_bytes()
+            hi,lo=struct.unpack_from('>II',image,0x80)
+            pointer=(((hi&65535)<<16)+struct.unpack('>h',struct.pack('>H',lo&65535))[0])&0xFFFFFFFF
+            self.assertEqual(pointer,base+0x200)
+            self.assertEqual(struct.unpack_from('>II',image,0x200),(base+0xA0,base+0x8180))
+            code=(out/'lift/ppu_recomp.c').read_text()
+            self.assertIn('ps3_native_prx_import("ownImport", 1u, 0xCAFEBABEu, ctx);',code)
+            self.assertEqual(source.read_bytes(),original)
+            for offset,value in ((0x2B0,57),(0x2B8,1),(0x180,0x38600000),
+                                 (0x434,0x82),(0x2C8,1)):
+                bad=bytearray(original);struct.pack_into('>I',bad,offset,value);source.write_bytes(bad)
+                with self.assertRaises(SystemExit):Prx(str(source)).build_image(base)
+
     def test_original_function_import_preserves_namespace_and_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             d=Path(tmp); source=d/'own.prx'; source.write_bytes(own_prx_function_import())

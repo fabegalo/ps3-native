@@ -540,8 +540,10 @@ inicialização do backend. Os controles de wrap do ring, payload inválido e
 dispositivo ausente passam. A configuração `SET 0x4B07` confirma somente o modo
 nativo já ativo após a disponibilidade do backend; mudanças de modo e opções
 sem auditoria param. O jogo consumiu essa resposta e continuou a inicialização
-RSX; a última parada é um fixup de referência de função ainda não resolvido no
-cliente original de gestão de jogo. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
+RSX. As referências de função com flag `0x2000` agora usam OPDs locais preparados
+pelo mesmo despachante de namespace, versão e ciclo de vida, separados dos exports
+originais. O jogo real passou pelo callback e chegou ao pedido original
+`GAME/bootCheck`, a lacuna atual do servidor. O boot seguro do VSH original continua como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 85 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.

@@ -16874,7 +16874,7 @@
 +}
 --- a/tools/lift_prx.py
 +++ b/tools/lift_prx.py
-@@ -106,6 +106,10 @@
+@@ -106,12 +106,86 @@
              elif rtype == 6:      # ADDR16_HA
                  img[target:target + 2] = struct.pack(
                      ">H", ((value + 0x8000) >> 16) & 0xFFFF)
@@ -16885,6 +16885,82 @@
              elif rtype == 44:     # REL64 (rare)
                  img[target:target + 8] = struct.pack(">Q", value & (2**64 - 1))
              else:
+                 raise SystemExit(f"unhandled relocation type {rtype} "
+                                  f"(entry {i}) — extend lift_prx.py")
++        self.bind_function_refs(img, base)
+         return bytes(img), counts
++
++    def bind_function_refs(self, img, base):
++        """Lift function-address imports through the same prepared import stubs.
++
++        Local OPDs are AOT adapter metadata, not original firmware exports.
++        Their entry stubs retain namespace/version dispatch and PRX lifecycle checks.
++        """
++        def offset(address, size):
++            if not any(base + va <= address and address + size <= base + va + fs
++                       for _, va, fs, _ in self.loads):
++                raise SystemExit("function-reference metadata exceeds file-backed loads")
++            return address - base
++
++        def word(address):
++            return be32(img, offset(address, 4))
++
++        first, last = struct.unpack_from(">II", self.data, self.modinfo_off + 0x2C)
++        cursor = base + first
++        fixups, targets = [], set()
++        while cursor < base + last:
++            o = offset(cursor, 0x2C)
++            if img[o] != 0x2C or cursor + 0x2C > base + last:
++                raise SystemExit("unsupported function-reference import header")
++            count, flags = be16(img, o + 6), be16(img, o + 4)
++            if flags & 0x2000:
++                nids, stubs = word(cursor + 0x14), word(cursor + 0x18)
++                offset(nids, count * 8); offset(stubs, count * 4)
++                for i in range(count):
++                    ref = word(nids + (count + i) * 4)
++                    if not ref:
++                        continue
++                    stub = word(stubs + i * 4)
++                    if stub & 3 or not self.loads[0][1] + base <= stub < self.loads[0][1] + base + self.loads[0][2]:
++                        raise SystemExit("function-reference stub is not prepared code")
++                    refs = []
++                    for _ in range(4096):
++                        kind = word(ref)
++                        if not kind:
++                            break
++                        slot, addend = word(ref + 4), word(ref + 8)
++                        if addend or kind not in (1, 4, 6):
++                            raise SystemExit("unsupported function-reference relocation/addend")
++                        width = 4 if kind == 1 else 2
++                        offset(slot, width)
++                        if slot % 4 != (0 if kind == 1 else 2) or slot in targets:
++                            raise SystemExit("unaligned or duplicate function-reference target")
++                        if kind != 1:
++                            op = word(slot - 2) >> 26
++                            if op not in ((14, 24) if kind == 4 else (15,)):
++                                raise SystemExit("unsupported function-reference instruction")
++                        targets.add(slot); refs.append((kind, slot)); ref += 12
++                        if len(targets) > 65536:
++                            raise SystemExit("function-reference count exceeds preparation limit")
++                    else:
++                        raise SystemExit("unterminated function-reference table")
++                    fixups.append((stub, refs))
++            cursor += 0x2C
++        if cursor != base + last:
++            raise SystemExit("reversed function-reference import table")
++        toc = base + be32(self.data, self.modinfo_off + 0x20)
++        for stub, refs in fixups:
++            img.extend(bytes((-len(img)) % 8))
++            opd = base + len(img)
++            if opd + 8 > min(0x100000000, base + 64 * 1024 * 1024):
++                raise SystemExit("function-reference descriptors exceed image limit")
++            img.extend(struct.pack(">II", stub, toc))
++            for kind, slot in refs:
++                value = opd if kind == 1 else opd & 0xFFFF if kind == 4 else (opd + 0x8000) >> 16
++                struct.pack_into(">I" if kind == 1 else ">H", img, slot - base, value)
+ 
+     def parse_modinfo(self, img, base):
+         """Exports/imports from the RELOCATED image (tables hold real EAs)."""
 --- a/runtime/syscalls/sys_cond.h
 +++ b/runtime/syscalls/sys_cond.h
 @@ -32,6 +32,8 @@

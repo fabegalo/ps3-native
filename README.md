@@ -511,8 +511,10 @@ not a host-monitor measurement. Pending backend initialization retains the reque
 Ring-wrap, malformed-payload and missing-device controls pass. Configuration
 `SET 0x4B07` confirms only the already active native mode after backend readiness;
 mode changes and unaudited options stop. The game consumed this reply and
-continued RSX initialization; the latest stop is an unresolved function-reference
-fixup in the original game-management client. The original VSH secure startup
+continued RSX initialization. Function-address imports (flag `0x2000`) now use
+prepared local OPDs through the same namespace/version and lifecycle dispatcher;
+they remain separate from original exports. The real game passed the callback
+and reached the original `GAME/bootCheck` request, the current server gap. The original VSH secure startup
 remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
 still stop explicitly. Windows x64 Release validation passes 85 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
