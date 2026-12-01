@@ -21,6 +21,7 @@
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/statvfs.h>
 #ifdef __linux__
 #include <sys/syscall.h>
 #include <linux/fs.h>
@@ -182,6 +183,30 @@ extern "C" int ps3_native_storage_translate(const char* guest,char* out,size_t c
 extern "C" int ps3_native_storage_volume_path(const char* guest) try {
     return storage::volume(guest).first ? 1 : 0;
 } catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_free_size(const char* guest,uint32_t* unit,uint64_t* available) try {
+    if(!guest || !unit || !available) return int32_t(CELL_EFAULT);
+    if(storage::volume(guest).first) storage::blocked("FAT free allocation query requires implementation");
+    char translated[1100];
+    if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOENT);
+    const auto path=std::filesystem::u8path(translated);
+    std::error_code error;const auto status=std::filesystem::status(path,error);
+    if(error==std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) return int32_t(CELL_ENOENT);
+    if(error==std::errc::permission_denied) return int32_t(CELL_EACCES);
+    if(error) return int32_t(CELL_EIO);
+    uint64_t bytes,blocks;
+#ifdef _WIN32
+    wchar_t volume[MAX_PATH];DWORD sectors,sector_bytes,free_clusters,total;
+    if(!GetVolumePathNameW(path.c_str(),volume,MAX_PATH) ||
+       !GetDiskFreeSpaceW(volume,&sectors,&sector_bytes,&free_clusters,&total)) return int32_t(CELL_EIO);
+    bytes=uint64_t(sectors)*sector_bytes;blocks=free_clusters;
+#else
+    struct statvfs measured{};
+    if(statvfs(path.c_str(),&measured)) return int32_t(errno==EACCES?CELL_EACCES:CELL_EIO);
+    bytes=measured.f_frsize;blocks=measured.f_bavail;
+#endif
+    if(!bytes || bytes>UINT32_MAX) storage::blocked("host filesystem allocation unit exceeds the guest field");
+    *unit=uint32_t(bytes);*available=blocks;return 0;
+} catch(const std::exception&) { storage::blocked("host error while measuring free allocation units"); }
 extern "C" int32_t ps3_native_storage_volume_stat(const char* guest,uint8_t* output) try {
     const auto [volume,path]=storage::volume(guest);
     if(!volume) storage::blocked("FAT stat without a volume binding");

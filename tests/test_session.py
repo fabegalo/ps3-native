@@ -108,7 +108,7 @@ class SessionTests(unittest.TestCase):
             root = Path(tmp)
             generation, build = root / 'aot', root / 'build'
             generation.mkdir(); build.mkdir()
-            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
+            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/ps3native/trophy_package.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('own contract input')
@@ -274,6 +274,15 @@ class SessionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'artifact changed'):
                     run(root,original,build)
                 reference.write_bytes(b'own reference material')
+                package_source=root/'own.trp';package_source.write_bytes(b'own signed resource')
+                cache_path.write_text(cache_path.read_text()+f'PS3_NATIVE_TROPHY_PACKAGE:FILEPATH={package_source}\n')
+                from ps3native.catalog import digest
+                with patch('ps3native.trophy_reference.reference'),patch('ps3native.trophy_package.package',return_value={'sha256':digest(package_source)}):
+                    receipt=bind(root,original,elf,generation,build)
+                self.assertIn(str(package_source.resolve()),receipt['generation'])
+                package_source.write_bytes(b'changed package')
+                with self.assertRaisesRegex(ValueError,'artifact changed'):run(root,original,build)
+                package_source.write_bytes(b'own signed resource')
                 exe.write_bytes(b'changed binary')
                 with self.assertRaisesRegex(ValueError, 'artifact changed'):
                     run(root, original, build)

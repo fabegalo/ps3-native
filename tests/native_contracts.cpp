@@ -10,6 +10,9 @@
 #include "native_lle.h"
 #include "native_scheduler.h"
 #include "native_rsxaudio.h"
+#ifdef _WIN32
+#include "sceNpTrophy.h"
+#endif
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
@@ -484,6 +487,7 @@ int main(int argc, char** argv) {
             const bool trophy=!strncmp(argv[2],"trophy",6);
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle");
+            const bool trophy_space=!strncmp(argv[2],"trophy_space",12);
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
             if(user_list || trophy) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
@@ -611,11 +615,23 @@ int main(int argc, char** argv) {
                     for(u32 offset:{72u,76u,80u,84u,88u,92u,108u}) put(offset,UINT32_MAX);
                     memcpy(packet+128,"8",2);
                 }
+                if(trophy_space) {
+                    extern void own_trophy_package();
+                    if(strcmp(argv[2],"trophy_space_unprepared")) own_trophy_package();
+                    SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
+                    SceNpTrophyContext context=0;SceNpTrophyHandle handle=0;
+                    if(sceNpTrophyCreateContextHost(&context,&identity,packet+304) || sceNpTrophyCreateHandleHost(&handle)) return 73;
+                    memset(packet,0,sizeof packet);memcpy(packet,"NPTR",4);put(4,0x110);put(8,64);put(12,60);
+                    put(16,128);put(24,128);put(28,22);put(32,160);put(40,160);put(48,160);put(68,2);
+                    for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                    put(92,2);put(96,1);put(100,context);put(108,10);put(112,1);put(116,handle);
+                    memcpy(packet+128,"o\0context\0mem_context",22);
+                }
 #else
                 return 15;
 #endif
             }
-            u32 packet_size=unknown ? 4 : trophy ? (trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : trophy ? (trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -640,6 +656,20 @@ int main(int argc, char** argv) {
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     const auto strings=word(24),file=word(48),tree=word(8);
                     if(trophy) {
+                        if(trophy_space) {
+                            uint32_t unit=0;uint64_t blocks=0;
+                            if(ps3_native_storage_free_size("/dev_hdd0",&unit,&blocks) || !unit || !blocks) return 74;
+                            const uint64_t expected=((8193+0x100000-1)/unit+1)*unit;
+                            if(size!=176 || word(52)!=16 || word(tree+4)!=2 || strcmp((char*)response+strings+7,"req_space") ||
+                               word(tree+28)!=7 || word(tree+32)!=6 || word(tree+36) || word(tree+40)!=8 || word(tree+44) ||
+                               word(tree+48)!=1 || word(tree+52) || ((uint64_t(word(file))<<32)|word(file+4))!=expected) return 75;
+                            for(u32 i=file+8;i<176;++i) if(response[i]) return 76;
+                            uint32_t unchanged=0x12345678;uint64_t preserved=0x12345678;
+                            if(ps3_native_storage_free_size("/dev_hdd0/missing",&unchanged,&preserved)!=(s32)CELL_ENOENT ||
+                               unchanged!=0x12345678 || preserved!=0x12345678) return 77;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 78;
+                            puts("NPTR required space: bound package, actual allocation unit, endian payload and missing-path canary");return 0;
+                        }
                         if(memcmp(response,"NPTR",4) || word(52) || strcmp((char*)response+strings,"result")) return 70;
                         if(trophy_bad ? size!=128 || word(tree+4)!=1 || word(tree+36)!=0x80022918u :
                             size!=(trophy_handle?160u:144u) || word(tree+4)!=2 || word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36)!=1 ||

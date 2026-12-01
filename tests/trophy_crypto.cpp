@@ -37,6 +37,12 @@ void own_trophy_signature(uint8_t* signature) {
     require(BCryptSignHash(signing_key,&padding,digest,20,signature+32,128,&written,BCRYPT_PAD_PKCS1));
     if(written!=128) std::abort();
 }
+void own_trophy_package() {
+    std::array<uint8_t,8193> bytes;bytes.fill(0x51);uint8_t digest[32];BCRYPT_ALG_HANDLE algorithm=nullptr;
+    require(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0));
+    require(BCryptHash(algorithm,nullptr,0,bytes.data(),ULONG(bytes.size()),digest,32));
+    BCryptCloseAlgorithmProvider(algorithm,0);ps3_native_trophy_package_register("NPWR00001_00",bytes.size(),digest);
+}
 int own_trophy_test() {
     const auto* id=(const uint8_t*)"NPWR00001_00";std::array<uint8_t,160> signature{};
     if(ps3_native_trophy_signature(id,signature.data())!=-1) return 1;
@@ -52,6 +58,10 @@ int own_trophy_test() {
     SceNpTrophyContext context=0x1234;signature[40]^=1;
     if(uint32_t(sceNpTrophyCreateContextHost(&context,&communication,signature.data()))!=0x80022918 || context!=0x1234) return 5;
     signature[40]^=1;
+    uint64_t space=0x12345678;
+    if(uint32_t(sceNpTrophyRequiredSpaceHost(1,0,1,&space))!=0x80022906 || space!=0x12345678) return 10;
+    if(uint32_t(sceNpTrophyRequiredSpaceHost(1,1,1,&space))!=0x80022911 || space!=0x12345678) return 11;
+    if(uint32_t(sceNpTrophyRequiredSpaceHost(0,1,1,&space))!=0x80022911 || space!=0x12345678) return 12;
     for(int i=1;i<=4;++i) if(sceNpTrophyCreateContextHost(&context,&communication,signature.data()) || context!=i) return 6;
     context=0x1234;
     if(uint32_t(sceNpTrophyCreateContextHost(&context,&communication,signature.data()))!=0x80022907 || context!=0x1234) return 7;

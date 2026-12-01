@@ -45,7 +45,7 @@ uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
 struct Request {
-    uint32_t id=0,payload=0,size=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false;
+    uint32_t id=0,payload=0,size=0,handle=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false;
     BasicContext context{};
     std::string directory;
 };
@@ -71,6 +71,16 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
     if(result.trophy) {
+        if(tree_size==60 && text(word(tree),"o") && word(tree+4)==2 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field:{28u,44u}) {
+                const auto bit=text(word(tree+field),"context")?1u:text(word(tree+field),"mem_context")?2u:0u;
+                if(!bit || (seen&bit) || word(tree+field+4)!=1 || word(tree+field+12)) return false;
+                seen|=bit;(bit==1?result.payload:result.handle)=word(tree+field+8);
+            }
+            result.id='o';return seen==3;
+        }
         if(tree_size==60 && text(word(tree),"8") && word(tree+4)==2 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u,28u,44u}) if(word(tree+field)!=UINT32_MAX) return false;
             for(unsigned field:{32u,36u,40u,48u,52u,56u}) if(word(tree+field)) return false;
@@ -249,7 +259,18 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
     std::fprintf(stderr,"[sysutil-server] NP manager subscription %u -> %u\n",unsigned(previous),unsigned(np_manager_subscribed));
     return np_result("NPMG",0);
 }
+uint32_t current_user();
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    if(call.id=='o') {
+        u64 space=0;const auto status=sceNpTrophyRequiredSpaceHost(int32_t(call.payload),int32_t(call.handle),current_user(),&space);
+        if(status) return np_result("NPTR",uint32_t(status));
+        auto reply=np_result("NPTR",0,false,true);reply.resize(160);
+        write32(reply.data()+28,17);std::memcpy(reply.data()+128,"result\0req_space",17);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,160);
+        reply.resize(176);write32(reply.data()+52,16);
+        write32(reply.data()+92,7);write32(reply.data()+96,6);write32(reply.data()+100,0);write32(reply.data()+104,8);
+        write32(reply.data()+108,0);write32(reply.data()+112,1);write64(reply.data()+160,space);return reply;
+    }
     SceNpCommunicationId identity{};std::memcpy(identity.data,call.context.id.data(),9);identity.num=call.context.number;
     SceNpTrophyContext context=0;
     const auto status=call.id==8 ? sceNpTrophyCreateHandleHost(&context) :

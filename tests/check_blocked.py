@@ -9,6 +9,15 @@ if os.name=='nt':
     for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
         if result.returncode!=expected:raise AssertionError(('trophy IPC',mode,result.returncode,result.stderr[-2000:]))
+    with tempfile.TemporaryDirectory(prefix='ps3-trophy-') as tmp:
+        root=Path(tmp);disc=root/'disco ação';hdd=root/'hdd';hdd.mkdir()
+        source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True)
+        env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
+        for mode,expected in (('trophy_space',0),('trophy_space_changed',86),('trophy_space_unprepared',86),('trophy_space_existing',86)):
+            source.write_bytes(b'Q'*8193 if mode!='trophy_space_changed' else b'Q'*8192+b'R')
+            if mode=='trophy_space_existing':(hdd/'home/00000001/trophy').mkdir(parents=True)
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('trophy required space',mode,result.returncode,result.stderr[-2000:]))
 for language,expected in (('en',(1,1,1,1)),('ja',(0,0,0,0)),('pl',(16,1,16,16)),
                           ('pt-br',(17,7,7,17)),('en-gb',(18,1,1,18)),('tr',(19,1,1,18))):
     for parameter,value in zip(('111','2101','2102','2103'),expected):

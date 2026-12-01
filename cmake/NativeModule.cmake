@@ -37,6 +37,22 @@ if(PS3_NATIVE_TROPHY_SERVICE_PRX)
         "${PROJECT_SOURCE_DIR}/src/ps3native/trophy_reference.py")
 endif()
 
+set(PS3_NATIVE_TROPHY_PACKAGE "" CACHE FILEPATH "Original local TRP with authenticated catalog")
+if(PS3_NATIVE_TROPHY_PACKAGE)
+    if(NOT PS3_NATIVE_TROPHY_SERVICE_PRX)
+        message(FATAL_ERROR "Trophy package requires the audited firmware reference")
+    endif()
+    set(trophy_package "${CMAKE_CURRENT_BINARY_DIR}/module/trophy_package.cpp")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/src/ps3native/trophy_package.py"
+        "${PS3_NATIVE_TROPHY_PACKAGE}" "${PS3_NATIVE_TROPHY_SERVICE_PRX}" "${trophy_package}" RESULT_VARIABLE package_rc)
+    if(NOT package_rc EQUAL 0)
+        message(FATAL_ERROR "Original trophy package verification failed")
+    endif()
+    target_sources(ps3-native-module PRIVATE "${trophy_package}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PS3_NATIVE_TROPHY_PACKAGE}"
+        "${PROJECT_SOURCE_DIR}/src/ps3native/trophy_package.py")
+endif()
+
 set(PS3_NATIVE_FIRMWARE_DIR "" CACHE PATH "Verified original PRX AOT generation")
 if(PS3_NATIVE_FIRMWARE_DIR)
     execute_process(COMMAND "${Python3_EXECUTABLE}" -c

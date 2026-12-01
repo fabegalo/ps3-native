@@ -16070,7 +16070,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +371,22 @@
+@@ -291,8 +371,39 @@
      return CELL_OK;
  }
  
@@ -16082,6 +16082,23 @@
 +    if(slot>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022907; }
 +    memset(&s_handles[slot],0,sizeof s_handles[slot]);s_handles[slot].in_use=1;
 +    *handle=(s32)slot;manager_unlock();return CELL_OK;
++}
++extern uint64_t ps3_native_trophy_required_space(const char*,uint32_t);
++s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u64* size)
++{
++    manager_lock();
++    /* VSH 4.93 0x190C68: handle validation precedes context validation. */
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) {
++        manager_unlock();return (s32)0x80022906;
++    }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    if(s_handles[handle].aborted || s_contexts[context].registered) {
++        fprintf(stderr,"[native-blocked] trophy required-space state requires audit\n");fflush(stderr);ps3_native_stop();
++    }
++    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
++    *size=ps3_native_trophy_required_space(canonical,user);manager_unlock();return CELL_OK;
 +}
 +#endif
  s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)
@@ -16107,13 +16124,14 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
  #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
-@@ -64,6 +65,10 @@
+@@ -64,6 +65,11 @@
  typedef s32 SceNpTrophyContext;
  typedef s32 SceNpTrophyHandle;
  typedef s32 SceNpTrophyId;
 +#ifdef PS3_NATIVE_STRICT
 +s32 sceNpTrophyCreateContextHost(SceNpTrophyContext*,const SceNpCommunicationId*,const u8*);
 +s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle*);
++s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext,SceNpTrophyHandle,u32,u64*);
 +#endif
  
  typedef struct SceNpTrophyDetails {
@@ -17357,6 +17375,21 @@
      init_default_mappings();
  
      if (!ps3_path || !host_buf || buf_size == 0)
+@@ -754,6 +758,14 @@
+ /* NID: 0xAA3B4BCD */
+ s32 cellFsGetFreeSize(const char* path, u32* block_size, u64* free_block_count)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ps3_native_storage_free_size(const char*,uint32_t*,uint64_t*);
++    if(!path || !block_size || !free_block_count) return CELL_EFAULT;
++    uint32_t measured_unit;uint64_t measured_blocks;
++    const int32_t status=ps3_native_storage_free_size(gpath(path),&measured_unit,&measured_blocks);
++    if(!status) { vm_write32((u32)(uintptr_t)block_size,measured_unit);vm_write64((u32)(uintptr_t)free_block_count,measured_blocks); }
++    return status;
++#endif
+     printf("[cellFs] GetFreeSize(path='%s')\n", gpath(path) ? gpath(path) : "<null>");
+ 
+     if (!path)
 --- a/runtime/spu/spu_interp.h
 +++ b/runtime/spu/spu_interp.h
 @@ -21,6 +21,8 @@

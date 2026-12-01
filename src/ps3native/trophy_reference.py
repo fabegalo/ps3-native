@@ -5,7 +5,7 @@ import struct
 import sys
 
 
-def reference(source):
+def audited_image(source):
     with Path(source).open('rb') as stream:
         data = stream.read(1024 * 1024 + 1)
     if len(data)>1024 * 1024:
@@ -18,7 +18,11 @@ def reference(source):
     original = Prx(Path(source))
     if original.data != data:
         raise ValueError('Original trophy service changed while reading')
-    image, _ = original.build_image(0)
+    return original.build_image(0)[0]
+
+
+def reference(source):
+    image = audited_image(source)
     version = struct.unpack_from('>I', image, 0x55C58)[0]
     # The SDK stores the modulus in least-significant-first 64-bit limbs.
     modulus = b''.join(image[0x55C60+i*8:0x55C68+i*8] for i in reversed(range(16)))

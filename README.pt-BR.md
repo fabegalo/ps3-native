@@ -578,9 +578,12 @@ O servidor offline Sysutil agora autentica assinaturas de comunicação de trof�
 com HMAC-SHA1 e RSA/PKCS#1 no Windows, usando parâmetros do `np_trophy_util.prx`
 local verificado por hash (`PS3_NATIVE_TROPHY_SERVICE_PRX` na configuração).
 Esses parâmetros derivados do firmware permanecem locais e não podem ser distribuídos.
-O cliente original AOT consumiu alocações reais de contexto e handle e chegou à
-consulta de espaço necessário (`NPTR/o`). A operação de armazenamento/catálogo ainda
-está bloqueada; instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
+O cliente original AOT consumiu alocações reais de contexto e handle e a consulta
+de espaço necessário (`NPTR/o`). A preparação autentica o catálogo assinado do TRP
+(`PS3_NATIVE_TROPHY_PACKAGE`); a execução confere seu hash e mede a unidade de alocação
+do filesystem real. Bancos de troféus existentes continuam bloqueados até validar
+seu estado de instalação. O Angry Birds agora chega a `SAVE/getOwnerShip`;
+instalação de troféus, menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
 continuam parando explicitamente. A validação Windows x64 Release passa 88 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
