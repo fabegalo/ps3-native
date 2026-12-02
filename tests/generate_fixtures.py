@@ -23,6 +23,14 @@ for i, (addr, off, size, flags) in enumerate([(0x10000, 0x100, len(code), 6), (0
     elf[0x200+i*64:0x240+i*64] = struct.pack('>IIQQQQIIQQ', 0, 1, flags, addr, off, size, 0, 0, 4, 0)
 (out / 'ppu.elf').write_bytes(elf)
 
+entry = bytearray(elf) + bytearray(0x100)
+struct.pack_into('>Q',entry,32,0x300)
+struct.pack_into('>H',entry,56,4)
+entry[0x300:0x3A8]=elf[64:232]
+struct.pack_into('>IIQQQQQQ',entry,0x3A8,7,4,0x194,0x20014,0x20014,4,8,4)
+struct.pack_into('>I',entry,0x194,0x11223344)
+(out / 'entry.elf').write_bytes(entry)
+
 # A process resident is registered by LV2 from PT_PRX_PARAM before its CRT runs.
 process = bytearray(elf) + bytearray(0x180)
 struct.pack_into('>Q', process, 32, 0x300)
@@ -140,6 +148,13 @@ for name, data in payloads.items():
 # Own PPU setjmp/longjmp-shaped instructions; no proprietary code or ABI substitution.
 from ppu_disasm import decode
 from ppu_lifter import PPULifter
+from ps3native.audio_service import program, lift_bootstrap
+service_image, service_functions=program(['/dev_flash/sys/external/own.sprx'])
+(out/'service.elf').write_bytes(service_image)
+_, service_sources=lift_bootstrap(root,service_functions)
+(out/'service').mkdir(exist_ok=True)
+for name,text in service_sources.items():
+    (out/'service'/name).write_text(text,encoding='utf-8')
 def addi(rt, ra, value): return (14 << 26) | (rt << 21) | (ra << 16) | (value & 0xffff)
 def ld(rt, ra, offset): return (58 << 26) | (rt << 21) | (ra << 16) | (offset & 0xfffc)
 def std(rs, ra, offset): return (62 << 26) | (rs << 21) | (ra << 16) | (offset & 0xfffc)

@@ -146,6 +146,9 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     if extra_firmware:
         for directory in extra_firmware[1].split(';'):
             firmware_files.update(firmware_artifacts(root, Path(directory)))
+    audio_service = re.search(r'^PS3_NATIVE_AUDIO_SERVICE_DIR:PATH=(.+)$', cache, re.M)
+    if audio_service:
+        firmware_files.update(firmware_artifacts(root, Path(audio_service[1])))
     trophy_reference = re.search(r'^PS3_NATIVE_TROPHY_SERVICE_PRX:FILEPATH=(.+)$', cache, re.M)
     if trophy_reference:
         from ps3native.trophy_reference import reference
@@ -167,7 +170,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
                'generation': {**{str(p.resolve()): digest(p) for p in generation.glob('ppu_recomp*.*')}, **spu_files, **firmware_files},
                'guard_sha256': digest(root / 'src/native_guard.cpp'),
                'own_sources': {str(p): digest(root / p) for p in
-                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/ps3native/trophy_package.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
+                               ('src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/ps3native/trophy_package.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/native_service.cpp', 'src/native_service.h', 'src/ps3native/audio_service.py', 'src/ps3native/native_symbols.py', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py')}}
     target = build / 'module/receipt.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.pending')

@@ -98,12 +98,6 @@ extern "C" int ppu_prx_registered_export(const char*, uint32_t, uint32_t, int);
 extern "C" int ppu_prx_resolve_import(const char*, uint16_t, uint32_t, uint32_t*);
 extern "C" void ps3_hle_call(uint32_t,ppu_context*);
 extern "C" int32_t ppu_prx_register_library(uint64_t);
-static void require_root_process() {
-    if (guest_process_current()) {
-        std::fprintf(stderr, "[native-blocked] isolated process PRX ownership is not integrated\n");
-        std::fflush(stderr); ps3_native_stop();
-    }
-}
 static uint32_t be32(const uint8_t* p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
@@ -246,6 +240,12 @@ extern "C" int ps3_native_lle_library(const char* library) {
         if (has_library(loaded[i].module, library)) return 1;
     return 0;
 }
+extern "C" int ps3_native_lle_ready(const char* library) {
+    for(size_t i=0;library && i<loaded_count.load(std::memory_order_acquire);++i)
+        if(has_library(loaded[i].module,library))
+            return loaded[i].mapped.load(std::memory_order_acquire) && loaded[i].started.load(std::memory_order_acquire)==2;
+    return 0;
+}
 extern "C" int ps3_native_lle_named(const char* name) {
     for (size_t i = 0; name && i < loaded_count.load(std::memory_order_acquire); ++i)
         if (!std::strncmp(loaded[i].module->name, name, 28)) return 1;
@@ -353,7 +353,6 @@ extern "C" void ps3_native_lle_start_all(ppu_context* ctx) {
         }
 }
 extern "C" int ps3_native_lle_process_boot(ppu_context* ctx, uint32_t opd, uint32_t code, uint32_t toc, uint32_t stack_bottom) {
-    require_root_process();
     Resident* crt = nullptr;
     for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i)
         if (process_crt(loaded[i].module)) crt = &loaded[i];
@@ -591,6 +590,16 @@ extern "C" int64_t ps3_native_prx_load_list(ppu_context* ctx) {
     for (int32_t i=0; i<count; ++i) bind_data((uint32_t)output + (uint32_t)i*4, ids[i]);
     return CELL_OK;
 }
+static void unmap_module(Resident& module) {
+    if(!module.module->execution_tracked || module.active)
+        prx_blocked("unload requires tracked, inactive original code");
+    const auto* image=module.module;
+    if(!ppu_unregister_image_region(image->base,image->size)) prx_blocked("original image unmapping failed");
+    module.mapped.store(false,std::memory_order_release);
+    if(module.memory_charge) { sys_memory_release_image(module.memory_charge);module.memory_charge=0; }
+    std::fprintf(stderr,"[prx] LV2 unloaded original %s id=%u\n",module.filename.c_str(),module.id);
+    module.id=0;module.started.store(0,std::memory_order_release);
+}
 extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
     // Retail 4.93 0x81358..0x81480: options are checked before ID lookup.
     if (!ctx->gpr[5] || (int32_t)ctx->gpr[3] <= 0) return (int32_t)CELL_EINVAL;
@@ -648,6 +657,18 @@ extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
     if (module->started.load() != 1) return (int32_t)0x80011001u;
     if (ctx != module->start_context || ctx->thread_id != module->start_thread) prx_blocked("completion from a different starter");
     const uint64_t result = vm_read64(opt + 0x18);
+    if(result==1) {
+        // Retail 4.93 0x87A68..0x87A80 -> 0x879E0: nonresident start
+        // removes linkage/backing and returns the original initializer result.
+        if(!module->module->execution_tracked || module->active ||
+           module->module->data_export_count || module->module->data_import_count)
+            prx_blocked("nonresident start requires inactive code and audited data teardown");
+        if(!ppu_prx_unlink_libraries(module->exports_begin,module->exports_end))
+            prx_blocked("nonresident start export unlink failed");
+        module->linked.store(false,std::memory_order_release);
+        unmap_module(*module);
+        return 1;
+    }
     if (result) {
         module->started.store(3, std::memory_order_release);
         prx_blocked("original module start failed; rollback requires audit");
@@ -721,13 +742,6 @@ extern "C" int64_t ps3_native_prx_unload(ppu_context* ctx) {
     const int stage=module->started.load();
     if (stage==0 || stage==1) prx_blocked("unload of a loaded/starting image requires audit");
     if (stage!=5) return (int32_t)0x80011138u;
-    if (!module->module->execution_tracked || module->active)
-        prx_blocked("unload requires tracked, inactive original code");
-    const auto* image=module->module;
-    if (!ppu_unregister_image_region(image->base,image->size)) prx_blocked("original image unmapping failed");
-    module->mapped.store(false,std::memory_order_release);
-    if (module->memory_charge) { sys_memory_release_image(module->memory_charge); module->memory_charge=0; }
-    std::fprintf(stderr,"[prx] LV2 unloaded original %s id=%u\n",module->filename.c_str(),module->id);
-    module->id=0; module->started.store(0,std::memory_order_release);
+    unmap_module(*module);
     return CELL_OK;
 }

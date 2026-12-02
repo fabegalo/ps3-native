@@ -5,6 +5,16 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+service_exe=Path(sys.argv[1]).with_name('ps3-native-service-test'+('.exe' if os.name=='nt' else ''))
+result=subprocess.run([str(service_exe),str(Path(sys.argv[4]).with_name('service.elf')),'failure'],capture_output=True,timeout=10)
+if result.returncode!=86 or b'original module start failed' not in result.stderr:
+    raise AssertionError(('AOT service initializer failure',result.returncode,result.stderr[-2000:]))
+result=subprocess.run([str(service_exe),str(Path(sys.argv[4]).with_name('service.elf')),'unloaded_call'],capture_output=True,timeout=10)
+if result.returncode!=86 or b'AOT call to inactive original PRX' not in result.stderr:
+    raise AssertionError(('AOT nonresident start revokes code',result.returncode,result.stderr[-2000:]))
+result=subprocess.run([sys.argv[1],'process_events','reset'],capture_output=True,timeout=5)
+if result.returncode!=86 or b'resetting live process event objects' not in result.stderr:
+    raise AssertionError(('live process event reset',result.returncode,result.stderr[-2000:]))
 for mode in ('raw_wrap','raw_store_wrap','raw_unmapped'):
     result=subprocess.run([sys.argv[1],'process_threads',mode],capture_output=True,timeout=5)
     if result.returncode!=86 or b'raw PPU memory range' not in result.stderr:

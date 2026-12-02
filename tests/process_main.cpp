@@ -2,8 +2,12 @@
 #include "ppu_recomp.h"
 #include "guest_process.h"
 #include "native_lle.h"
+#include "native_scheduler.h"
+#define PPU_CONTEXT_H
+#include "sys_ppu_thread.h"
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -18,12 +22,49 @@ extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 void ps3_native_hle_gate(uint32_t, ppu_context*);
 void ps3_native_syscall_gate(ppu_context*);
 int ps3_native_lle_dispatch(uint32_t, ppu_context*);
+uint32_t ppu_load_elf(const char*);
+uint32_t ppu_load_elf_memory(const void*,uint32_t);
+int ppu_process_set_boot_path(const char*);
+int ppu_run(uint32_t,uint32_t);
+void lv2_init_syscalls(void);
+void lv2_syscall(ppu_context*);
+uint32_t ppu_thread_allocate_main_stack(uint32_t);
+uint32_t ppu_primary_stack_size(void);
+void ppu_write_coherent(uint32_t,const void*,uint32_t);
+void ppu_resv_register(ppu_context*);
+extern ppu_context* volatile g_ppu_main_ctx;
 }
 static std::atomic<unsigned> failures{0};
+static const char* entry_mode="";
 #define CHECK(expression) do { if (!(expression)) { \
     std::fprintf(stderr, "process check failed: %s at %d\n", #expression, __LINE__); ++failures; } } while (0)
 static void first(ppu_context* ctx) { ctx->gpr[3] = vm_read32(0x10000) + 1; }
 static void second(ppu_context* ctx) { ctx->gpr[3] = vm_read32(0x10000) + 2; }
+static void process_crt_start(ppu_context* ctx) {
+    NativeLleExecution execution(0x09000000);
+    CHECK(ctx->gpr[11]==0x20000 && ctx->gpr[7]==ctx->thread_id && ctx->thread_id!=1);
+    vm_write32(0x09000030,1);
+    if(!std::strcmp(entry_mode,"crt_bad_tls")) ctx->gpr[13]=UINT64_MAX;
+    ctx->gpr[2]=0x20000;ctx->ctr=0x10000;ps3_indirect_call(ctx);std::abort();
+}
+static const uint8_t process_crt_image[128]={9,0,0,0x40,9,0,0,0x70};
+static const NativeLleFunction process_crt_functions[]={{0x09000040,process_crt_start}};
+static const NativeLleExport process_crt_exports[]={{0xD00DC0DE,0x09000000}};
+static const NativeLleModule process_crt=[] {
+    NativeLleModule m{"liblv2","sysPrxForUser",0x09000000,sizeof process_crt_image,process_crt_image,
+        process_crt_functions,1,process_crt_exports,1,0x09000000};m.execution_tracked=true;return m;
+}();
+static void process_entry(ppu_context* ctx) {
+    CHECK(guest_process_current() && ctx->thread_id!=1 && ctx->gpr[7]==ctx->thread_id);
+    CHECK(ctx->gpr[8]==0x20014 && ctx->gpr[9]==4 && ctx->gpr[10]==8);
+    CHECK(ctx->gpr[13]==VM_PPU_TLS_BASE+0x7000 && vm_read32(VM_PPU_TLS_BASE)==0x11223344 &&
+        vm_read32(VM_PPU_TLS_BASE+4)==0 && g_ppu_main_ctx==nullptr);
+    CHECK(ctx==ppu_thread_main_context(ctx->thread_id));
+    if(*entry_mode) CHECK(vm_read32(0x09000030)==1);
+    func_00010000(ctx);
+    CHECK(vm_read32(0x20010)==42);
+    ctx->gpr[11]=41;ctx->gpr[3]=77;lv2_syscall(ctx);std::abort();
+}
 static void process_module_start(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);
     vm_write32(0x09000030,vm_read32(0x09000030)+1);ctx->gpr[3]=0;
@@ -46,6 +87,36 @@ static void run(unsigned expected) {
     CHECK(g_active_ctx == previous);
 }
 int main(int argc, char** argv) {
+    if((argc==3 || argc==4) && !std::strcmp(argv[1],"entry")) {
+        if(argc==4) entry_mode=argv[3];
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();const auto root_main=ppu_thread_register_main();
+        ppu_resv_register(&g_ppu_threads[root_main-1].ctx);
+        ppu_thread_scheduler_begin();ppu_scheduler_checkpoint(root_main);
+        const guest_process_id children[]={guest_process_create(),guest_process_create()};
+        std::thread workers[2];
+        for(unsigned i=0;i<2;++i) workers[i]=std::thread([&,i] {
+            CHECK(guest_process_bind(children[i]));
+            const auto entry=ppu_load_elf(argv[2]);CHECK(entry==0x20000);
+            CHECK(ppu_process_set_boot_path("/native/tests/entry"));
+            const auto top=ppu_thread_allocate_main_stack(ppu_primary_stack_size());
+            CHECK(top && !ppu_thread_allocate_main_stack(0x10000));
+            if(*entry_mode) CHECK(ps3_native_lle_load(&process_crt));
+            ppu_register_function(0x10000,process_entry);
+            CHECK(!ppu_run(entry,top));
+            const auto main=ppu_thread_register_main();
+            CHECK(main && g_ppu_threads[main-1].state==PPU_THREAD_STATE_FINISHED &&
+                g_ppu_threads[main-1].exit_status==77);
+            CHECK(ppu_thread_unregister_main(main));
+            CHECK(!g_active_ctx && !g_ppu_main_ctx && guest_process_bind(0));
+        });
+        for(auto& worker:workers) worker.join();
+        const uint32_t zero=0;ppu_write_coherent(0x30000,&zero,sizeof zero);
+        CHECK(guest_process_destroy(children[0]) && guest_process_destroy(children[1]));
+        ppu_scheduler_finish(root_main);CHECK(ppu_thread_unregister_main(root_main));
+        vm_shutdown();std::printf("Concurrent isolated PPU entries: %u failures\n",failures.load());return failures ? 1 : 0;
+    }
     const auto a = guest_process_create(), b = guest_process_create();
     CHECK(a && b && a != b);
     if (!a || !b) return 1;

@@ -404,7 +404,24 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         const auto n=ctx->gpr[11];
         // These handlers use the calling address space and enforce thread ownership.
         if(n==1 || n==41 || n==43 || n==44 || n==45 || n==47 || n==48 || n==52 || n==53) return;
-        std::fprintf(stderr, "[native-blocked] isolated process LV2/SPU/RSX ownership is not integrated\n");
+        if(n==128 || n==129 || n==130 || n==131 || n==133 ||
+           n==134 || n==135 || n==136 || n==137 || n==138 || n==140) return;
+        if(n==480 || n==481 || n==484 || n==486 || n==30) return;
+        if((n>=95 && n<=104) || n==117) return;
+        if((n>=90 && n<=94) || n==114) return;
+        if(n==348 || n==349 || n==352) return;
+        if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==337 || n==339) return;
+        if(n==330) {
+            const auto flags=ctx->gpr[4],page=flags&~0xFull;
+            if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
+        }
+        if(n==141 || n==147) return;
+        if(n==871) return;
+        if(n>=516 && n<=522) return;
+        if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
+        if(n==105 || n==106 || n==107 || n==108 || n==462) return;
+        if((n>=111 && n<=113) || n==115 || n==116) return;
+        std::fprintf(stderr, "[native-blocked] isolated process LV2/SPU/RSX ownership is not integrated syscall=%llu\n",(unsigned long long)n);
         std::fflush(stderr); ps3_native_stop();
     }
     const auto number = ctx->gpr[11];

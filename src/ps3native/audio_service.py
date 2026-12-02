@@ -1,0 +1,121 @@
+"""Build the supervisor's own AOT bootstrap for the original audio service."""
+import json
+from pathlib import Path
+import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from ps3native.firmware import firmware_artifacts
+from ps3native.prx_identity import identity
+from ps3native.session import _self_metadata
+
+
+def program(paths):
+    def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 0xFFFF)
+    def ld(rt, offset): return d(58, rt, 1, offset & 0xFFFC)
+    def store(rt, offset): return d(62, rt, 1, offset & 0xFFFC)
+    def compare(reg, value=0, wide=False): return (11 << 26) | (int(wide) << 21) | (reg << 16) | (value & 0xFFFF)
+
+    main = [0x7C0802A6, store(0, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1)]
+    errors = []
+    for index in range(len(paths)):
+        main += [d(15, 3, 0, 2), d(24, 3, 3, 0x100 + index * 0x80)]
+        pc = 0x10000 + len(main) * 4
+        main += [(18 << 26) | ((0x10100 - pc) & 0x3FFFFFC) | 1, compare(3)]
+        errors.append(len(main)); main.append(0)
+    leave = len(main)
+    main += [ld(0, 272), d(14, 1, 1, 256), 0x7C0803A6, d(14, 11, 0, 41), 0x44000002, 0x4E800020]
+    for index in errors:
+        main[index] = (16 << 26) | (4 << 21) | (2 << 16) | ((leave - index) * 4)
+
+    helper = [0x7C0802A6, store(0, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1), store(30, 240),
+              d(14, 4, 0, 0), d(14, 5, 0, 0), d(14, 11, 0, 480), 0x44000002, compare(3)]
+    load_error = len(helper); helper.append(0)
+    helper += [d(14, 30, 3, 0), d(14, 0, 0, 0x28), store(0, 0x60),
+               d(14, 0, 0, 1), store(0, 0x68), d(14, 4, 0, 0), d(14, 5, 1, 0x60),
+               d(14, 11, 0, 481), 0x44000002, compare(3)]
+    start_error = len(helper); helper.append(0)
+    helper += [ld(12, 0x70), compare(12, -1, True)]
+    absent = len(helper); helper.append(0)
+    helper += [store(2, 40), d(32, 2, 12, 4), d(32, 12, 12, 0), 0x7D8903A6,
+               d(14, 3, 0, 0), d(14, 4, 0, 0), 0x4E800421, ld(2, 40)]
+    finished = len(helper); helper.append(0)
+    no_start = len(helper); helper += [d(14, 3, 0, 0)]
+    complete = len(helper)
+    helper += [store(3, 0x78), d(14, 0, 0, 2), store(0, 0x68), d(14, 3, 30, 0),
+               d(14, 4, 0, 0), d(14, 5, 1, 0x60), d(14, 11, 0, 481), 0x44000002]
+    end = len(helper)
+    helper += [ld(30, 240), ld(0, 272), d(14, 1, 1, 256), 0x7C0803A6, 0x4E800020]
+    helper[load_error] = (16 << 26) | (12 << 21) | ((end - load_error) * 4)
+    helper[start_error] = (16 << 26) | (4 << 21) | (2 << 16) | ((end - start_error) * 4)
+    helper[absent] = (16 << 26) | (12 << 21) | (2 << 16) | ((no_start - absent) * 4)
+    helper[finished] = (18 << 26) | ((complete - finished) * 4)
+    if len(main) > 64 or len(helper) > 64 or len(paths) > 2:
+        raise ValueError('Native service bootstrap exceeds its prepared layout')
+    image = bytearray(0x2300)
+    image[:64] = struct.pack('>16sHHIQQQIHHHHHH', b'\x7fELF\x02\x02\x01' + bytes(9),
+                             2, 21, 1, 0x20000, 64, 0, 0, 64, 56, 4, 0, 0, 0)
+    headers = [(1, 5, 0x1000, 0x10000, 0x200, 16), (1, 6, 0x2000, 0x20000, 0x300, 16),
+               (0x60000001, 0, 0x2040, 0, 32, 4), (0x60000002, 0, 0x2080, 0, 32, 4)]
+    for index, (kind, flags, offset, address, size, alignment) in enumerate(headers):
+        struct.pack_into('>IIQQQQQQ', image, 64 + index * 56, kind, flags, offset, address, address, size, size, alignment)
+    for base, words in ((0x10000, main), (0x10100, helper)):
+        struct.pack_into('>' + 'I' * len(words), image, 0x1000 + base - 0x10000, *words)
+    struct.pack_into('>II', image, 0x2000, 0x10000, 0x20000)
+    # This is our LV2-only program, without an SDK; these are its declared parameters.
+    struct.pack_into('>8I', image, 0x2040, 32, 0x13BCC5F6, 1, 0, 1001, 0x100000, 0x100000, 0)
+    struct.pack_into('>8I', image, 0x2080, 32, 0x1B434CEC, 4, 0, 0, 0, 0, 0)
+    for index, path in enumerate(paths):
+        encoded = path.encode('ascii') + b'\0'
+        if len(encoded) > 0x80:
+            raise ValueError('Original service path exceeds its owned bootstrap slot')
+        image[0x2100 + index * 0x80:0x2100 + index * 0x80 + len(encoded)] = encoded
+    return bytes(image), ((0x10000, main), (0x10100, helper))
+
+
+def lift_bootstrap(root, functions):
+    sys.path.insert(0, str(root / 'external/ps3recomp/tools'))
+    from ppu_disasm import decode
+    from ppu_lifter import PPULifter
+    lifter = PPULifter(prefix='audio_boot_')
+    for base, words in functions:
+        lifter.lift_function([decode(word, base + index * 4) for index, word in enumerate(words)], base, base + len(words) * 4)
+    lifter.header_name = 'audio_boot_recomp.h'
+    return lifter, {'audio_boot_recomp.h': lifter.emit_header(), 'audio_boot_recomp.cpp': lifter.emit_source()}
+
+
+def generate(root, audio, io, output):
+    root, audio, io, output = map(Path, (root, audio, io, output))
+    firmware_artifacts(root, audio)
+    firmware_artifacts(root, io)
+    receipt = json.loads((audio / 'receipt.json').read_text(encoding='utf-8'))
+    if receipt['library'] != '_cellAudio':
+        raise ValueError('Expected the original system audio provider')
+    selves = [Path(path) for path in receipt['inputs'] if Path(path).suffix == '.sprx']
+    images = [Path(path) for path in receipt['inputs'] if Path(path).suffix == '.prx']
+    if len(selves) != 1 or len(images) != 1:
+        raise ValueError('Audio service needs its verified original SELF metadata')
+    metadata = _self_metadata(selves[0], images[0])
+    elf, functions = program([identity(io)['guest_path'], identity(audio)['guest_path']])
+    lifter, sources = lift_bootstrap(root, functions)
+    output.mkdir(parents=True, exist_ok=True)
+    source = ['#include "audio_boot_recomp.h"', '#include "native_service.h"',
+              'extern "C" void ppu_register_function(uint64_t,void(*)(ppu_context*));',
+              'extern "C" const NativeLleModule* ps3_native_audio_firmware_definition(void);',
+              'static void register_boot() {']
+    source.extend(f'ppu_register_function(0x{function.start_addr:08X}u,{function.name});' for function in lifter.functions)
+    source += ['}', 'static const uint8_t elf[] = {']
+    source.extend(','.join(str(byte) for byte in elf[index:index + 32]) + ',' for index in range(0, len(elf), 32))
+    source += ['};', 'extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void) {',
+               'static const NativeAudioServiceDefinition definition{elf,sizeof elf,register_boot,ps3_native_audio_firmware_definition(),{' +
+               ','.join(str(byte) for byte in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL};',
+               'return &definition;', '}']
+    sources['audio_definition.cpp'] = '\n'.join(source) + '\n'
+    for name, text in sources.items():
+        path = output / name
+        if not path.exists() or path.read_text(encoding='utf-8') != text:
+            path.write_text(text, encoding='utf-8', newline='\n')
+
+
+if __name__ == '__main__':
+    generate(*sys.argv[1:])

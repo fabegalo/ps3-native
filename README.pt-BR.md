@@ -607,9 +607,16 @@ concorrente reproduziu leituras incompletas de 128 bytes antes da correção.
 O boot real passa pela antiga assertiva SPU, entrega callbacks de troféus, inicia
 threads de carregamento e consome a consulta do estado de áudio nativo. Apresenta
 seu indicador de carregamento em 1280×720 nas capturas reais do D3D12. O último
-boot rastreado alcança esse ponto em 13,7 segundos após corrigir varreduras excessivas
-de validação de memória, não encontra a fila do serviço de áudio MIOS2 e depois para num
-ponteiro nulo de mutex. Menu e gameplay não foram verificados.
+boot anterior à integração do serviço de áudio alcançou esse ponto em 13,7 segundos
+após corrigir varreduras excessivas de validação de memória; parou pela ausência da
+fila MIOS2. O caminho supervisionado de áudio agora executa o CRT, `sys_io` e o início
+do `sys_audio` originais num processo guest isolado. O código original cria MIOS2;
+suas workers, inicialização USB e reserva de buffers executam no mesmo LV2.
+Esse caminho para atualmente no syscall 170, ao criar o grupo SPU de sistema `0x20A`.
+Conclusão do serviço, áudio decodificado, menu e gameplay continuam sem verificação.
+As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
+handles de eventos/mutexes/condições/semáforos por processo, USB, memória e notificações
+IPC reais. Imagens AOT originais com PCs guest iguais têm símbolos host distintos.
 God of War I abre `gow1.psarc`, carrega os módulos
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
 liberam seus lugares na PPE; esperas lwcond originais usam as filas de mutex existentes,
@@ -620,8 +627,8 @@ God of War I consome a instalação nativa de seu conjunto de 36 troféus e libe
 contexto e handle. Em seguida chega à configuração gráfica e para num tile modo 7,
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
-como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 94 CTests,
+como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
+continuam parando explicitamente. A validação Windows x64 Release cobre 104 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

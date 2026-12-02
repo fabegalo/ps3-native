@@ -1,6 +1,7 @@
 #include "native_usb.h"
 #include "native_scheduler.h"
 #include "ps3emu/error_codes.h"
+#include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include <condition_variable>
 #include <array>
 #include <cstdio>
@@ -24,6 +25,9 @@ struct Client {
     std::condition_variable changed;
     bool receiving = false, closing = false;
     uint64_t receiver=0;
+    uint64_t process=0;
+    bool retained=false;
+    ~Client() { if(retained) guest_process_release(process); }
 };
 std::map<uint32_t, std::shared_ptr<Client>> clients;
 // 4.93 0x25AF20/0x25314C: global driver names, 32 slots, slot index as ID.
@@ -55,6 +59,9 @@ extern "C" int32_t ps3_native_usb_initialize(uint64_t output) {
     if (clients.size()==64 || serial==0xFFFFFF) blocked("client capacity exhausted");
     try {
         auto client=std::make_shared<Client>();
+        client->process=guest_process_current();
+        if(!guest_process_retain(client->process)) return int32_t(CELL_EAGAIN);
+        client->retained=true;
         const uint32_t handle=0x2B000000u | ++serial;
         clients.emplace(handle,std::move(client));
         const uint8_t bytes[]={uint8_t(handle>>24),uint8_t(handle>>16),uint8_t(handle>>8),uint8_t(handle)};
@@ -67,7 +74,7 @@ extern "C" int32_t ps3_native_usb_list(uint32_t handle, uint64_t output, int32_t
     if (!output || maximum<0 || maximum>254) return int32_t(CELL_EINVAL);
     std::lock_guard lock(mutex);
     const auto found=clients.find(handle);
-    if (found==clients.end()) return int32_t(CELL_ESRCH);
+    if (found==clients.end() || found->second->process!=guest_process_current()) return int32_t(CELL_ESRCH);
     if (found->second->closing) blocked("enumeration overlaps client shutdown");
     // The configured bus exposes no host USB devices. No descriptor is made up,
     // and a zero-length copy (0x25DC88) does not touch the caller's array.
@@ -78,13 +85,14 @@ extern "C" int32_t ps3_native_usb_register_driver(uint32_t handle, uint64_t name
     if (!name) return int32_t(CELL_EINVAL);
     std::lock_guard lock(mutex);
     const auto found=clients.find(handle);
-    if (found==clients.end()) return int32_t(CELL_ESRCH);
+    if (found==clients.end() || found->second->process!=guest_process_current()) return int32_t(CELL_ESRCH);
     if (found->second->closing) blocked("driver registration overlaps client shutdown");
     if (type!=0 && type!=4) blocked("driver registration type requires audit");
     if (length<0 || length==INT32_MAX) blocked("invalid driver name allocation requires audit");
     const auto size=uint32_t(length)+1;
     if (!backed(name,size)) return int32_t(CELL_EFAULT);
-    const auto* bytes=reinterpret_cast<const char*>(vm_base+uint32_t(name));
+    const auto* base=guest_process_current() ? guest_process_base() : vm_base;
+    const auto* bytes=reinterpret_cast<const char*>(base+uint32_t(name));
     const auto* end=static_cast<const char*>(std::memchr(bytes,0,size));
     if (!end) blocked("unterminated driver name requires audit");
     try {
@@ -102,7 +110,7 @@ extern "C" int32_t ps3_native_usb_register_driver(uint32_t handle, uint64_t name
 extern "C" int32_t ps3_native_usb_receive(uint32_t handle, uint64_t a, uint64_t b, uint64_t c,uint64_t thread) {
     std::unique_lock lock(mutex);
     const auto found=clients.find(handle);
-    if (found==clients.end()) return int32_t(CELL_ESRCH);
+    if (found==clients.end() || found->second->process!=guest_process_current()) return int32_t(CELL_ESRCH);
     const auto client=found->second;
     if (client->receiving || client->closing) blocked("multiple receiver ordering requires audit");
     client->receiving=true;client->receiver=thread;client->changed.notify_all();
@@ -117,7 +125,7 @@ extern "C" int32_t ps3_native_usb_receive(uint32_t handle, uint64_t a, uint64_t 
 extern "C" int32_t ps3_native_usb_finalize(uint32_t handle) {
     std::unique_lock lock(mutex);
     const auto found=clients.find(handle);
-    if (found==clients.end()) return int32_t(CELL_ESRCH);
+    if (found==clients.end() || found->second->process!=guest_process_current()) return int32_t(CELL_ESRCH);
     const auto client=found->second;
     if (client->closing) blocked("concurrent finalizers require audit");
     client->closing=true;

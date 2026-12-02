@@ -37,7 +37,7 @@ static void own_prx_exports(uint8_t* image, u32 base, const char* name, u32 nid,
     memcpy(image+0x340,name,strlen(name)+1); put(0x360,nid); put(0x364,opd);
 }
 static const char* prx_mode;
-static void prx_fixture_start(ppu_context* ctx) { NativeLleExecution execution(0x09000000); shared_start(ctx); if (!strcmp(prx_mode, "prx_failure")) ctx->gpr[3] = 1; }
+static void prx_fixture_start(ppu_context* ctx) { NativeLleExecution execution(0x09000000); shared_start(ctx); if (!strcmp(prx_mode, "prx_failure")) ctx->gpr[3] = uint64_t(int64_t(-7)); }
 static void prx_fixture_export(ppu_context* ctx) { NativeLleExecution execution(0x09000000); extra_export(ctx); }
 static void prx_fixture_stop(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);

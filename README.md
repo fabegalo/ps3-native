@@ -578,9 +578,17 @@ hold the same line lock as writers; a concurrent negative control reproduced tor
 128-byte snapshots before this fix. The real boot passes the former SPU assertion,
 delivers trophy callbacks, starts loading threads and consumes the native audio
 state query. It presents its loading indicator at 1280×720 in real D3D12 readbacks.
-The latest traced boot reaches this in 13.7 seconds after correcting excessive
-memory-validation scans, finds no MIOS2 audio-service queue, then stops on a null
-mutex pointer. Menu and gameplay are not verified. God of War I now opens `gow1.psarc`, loads the original
+Before audio-service integration, a traced boot reached this in 13.7 seconds after
+correcting excessive memory-validation scans, then stopped because the MIOS2 queue
+was absent. The supervised audio path now runs the original CRT, `sys_io` and
+`sys_audio` startup in an isolated guest process. Original code creates MIOS2;
+its workers, USB initialization and buffer reservation execute through the same
+LV2. This path currently stops at syscall 170 for the original system SPU group
+`0x20A`; service completion, decoded audio, menus and gameplay remain unverified.
+Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
+process-owned event/mutex/condition/semaphore handles, USB, memory and real IPC
+notifications. Original AOT images with equal guest PCs have distinct host symbols.
+God of War I now opens `gow1.psarc`, loads the original
 NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
 queues, including priority, transfer, timeout and retained destruction. Live SPU
@@ -590,8 +598,8 @@ native installation of its 36-trophy set and releases the context and handle.
 It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physical
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
-startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 94 CTests, including
+startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
+still stop explicitly. Windows x64 Release validation covers 104 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has

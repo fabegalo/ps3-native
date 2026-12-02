@@ -108,7 +108,7 @@ class SessionTests(unittest.TestCase):
             root = Path(tmp)
             generation, build = root / 'aot', root / 'build'
             generation.mkdir(); build.mkdir()
-            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/ps3native/trophy_package.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
+            for name in ('src/native_guard.cpp', 'src/module_hooks.cpp', 'src/native_stop.cpp', 'src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_sysutil.cpp', 'src/native_sysutil.h', 'src/native_trophy.cpp', 'src/native_trophy.h', 'src/ps3native/trophy_reference.py', 'src/ps3native/trophy_package.py', 'src/native_config.cpp', 'src/native_input.cpp', 'src/native_gpu_memory.cpp', 'src/native_lle.cpp', 'src/native_lle.h', 'src/native_service.cpp', 'src/native_service.h', 'src/ps3native/audio_service.py', 'src/ps3native/native_symbols.py', 'src/ps3native/firmware.py', 'src/ps3native/prx_identity.py', 'src/ps3native/session.py', 'cmake/NativeModule.cmake', 'CMakeLists.txt', 'src/ps3native/codegen.py'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('own contract input')
@@ -119,8 +119,15 @@ class SessionTests(unittest.TestCase):
             exe = build / ('ps3-native-module.exe' if os.name == 'nt' else 'ps3-native-module')
             exe.write_bytes(b'not executed by this test')
             original = {'id': 'own-input', 'source': str(elf)}
-            with patch('ps3native.session.dependency', return_value=(None, {'commit': 'own-pin'})), patch('ps3native.session.subprocess.Popen') as launch:
-                bind(root, original, elf, generation, build)
+            audio_input=root/'own-audio-input';audio_input.write_bytes(b'own prepared audio')
+            with (build/'CMakeCache.txt').open('a') as cache:
+                cache.write(f'PS3_NATIVE_AUDIO_SERVICE_DIR:PATH={root / "audio-cache"}\n')
+            from ps3native.catalog import digest
+            with patch('ps3native.session.firmware_artifacts', return_value={str(audio_input):digest(audio_input)}) as firmware, patch('ps3native.session.dependency', return_value=(None, {'commit': 'own-pin'})), patch('ps3native.session.subprocess.Popen') as launch:
+                receipt=bind(root, original, elf, generation, build)
+                firmware.assert_called_once_with(root,root/'audio-cache')
+                self.assertIn(str(audio_input),receipt['generation'])
+                self.assertIn('src/native_service.cpp',receipt['own_sources'])
                 with self.assertRaisesRegex(ValueError, 'does not match'):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0

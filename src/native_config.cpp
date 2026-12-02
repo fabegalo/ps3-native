@@ -7,8 +7,10 @@
 #include <set>
 #include <cstring>
 #include "ps3emu/error_codes.h"
+#include "../external/ps3recomp/runtime/memory/guest_process.h"
 
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
+extern "C" uint64_t sys_event_queue_owned_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
@@ -16,7 +18,7 @@ extern "C" uint8_t* vm_base;
 extern "C" [[noreturn]] void ps3_native_stop(void);
 
 namespace {
-struct Session { uint32_t queue; uint64_t generation; };
+struct Session { uint32_t queue; uint64_t generation,process; };
 struct Listener { uint32_t config; uint64_t service, verbosity; uint32_t mode; std::set<uint32_t> delivered; };
 struct Service { uint32_t config; uint64_t key, user, verbosity; std::vector<uint8_t> data; };
 struct Event { uint32_t config; std::vector<uint8_t> bytes; };
@@ -26,6 +28,10 @@ std::map<uint32_t, Listener> listeners;
 std::map<uint32_t, Service> services;
 std::map<uint32_t, Event> events;
 uint32_t next_id = 0x10000;
+bool owns(uint32_t id) {
+    const auto found=sessions.find(id);
+    return found!=sessions.end() && found->second.process==guest_process_current();
+}
 void (*storage_observer)(uint64_t,bool)=nullptr;
 [[noreturn]] void blocked(const char* reason) {
     std::fprintf(stderr,"[native-blocked] Config: %s\n",reason);
@@ -105,7 +111,7 @@ extern "C" void ps3_native_config_storage_watch(void (*callback)(uint64_t,bool))
 extern "C" int32_t ps3_native_config_open(uint32_t queue, uint64_t output) {
     // Retail 4.93 0xA0038 retains a queue, allocates a type-0x41 object,
     // registers its handle and copies four bytes out; 0x9707C emits no event.
-    const uint64_t generation = sys_event_queue_generation(queue);
+    const uint64_t generation = sys_event_queue_owned_generation(queue);
     if (!generation) return int32_t(CELL_ESRCH);
     std::lock_guard<std::mutex> lock(mutex);
     if (next_id == UINT32_MAX) {
@@ -113,10 +119,12 @@ extern "C" int32_t ps3_native_config_open(uint32_t queue, uint64_t output) {
         std::fflush(stderr); ps3_native_stop();
     }
     const uint32_t id = next_id++;
-    try { sessions.emplace(id, Session{queue, generation}); }
-    catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
+    const auto process=guest_process_current();
+    if(!guest_process_retain(process)) return int32_t(CELL_EAGAIN);
+    try { sessions.emplace(id, Session{queue, generation,process}); }
+    catch (const std::bad_alloc&) { guest_process_release(process);return int32_t(CELL_ENOMEM); }
     if (output > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)output, 4)) {
-        sessions.erase(id); return int32_t(CELL_EFAULT);
+        sessions.erase(id);guest_process_release(process);return int32_t(CELL_EFAULT);
     }
     const uint8_t bytes[] = {uint8_t(id >> 24), uint8_t(id >> 16), uint8_t(id >> 8), uint8_t(id)};
     ppu_write_coherent((uint32_t)output, bytes, sizeof bytes);
@@ -126,20 +134,22 @@ extern "C" int32_t ps3_native_config_open(uint32_t queue, uint64_t output) {
 extern "C" int32_t ps3_native_config_close(uint32_t id) {
     // Retail 4.93 0xA0C90 removes the type-0x41 handle before releasing its state.
     std::lock_guard<std::mutex> lock(mutex);
+    if(!owns(id)) return int32_t(CELL_ESRCH);
     for (const auto& [key,service]:services)
         if (service.config==id) blocked("closing a session with registered services requires lifetime audit");
-    if (!sessions.erase(id)) return int32_t(CELL_ESRCH);
+    const auto process=sessions.at(id).process;
+    sessions.erase(id);
     for (auto it = listeners.begin(); it != listeners.end();)
         if (it->second.config == id) it = listeners.erase(it); else ++it;
     for (auto it=events.begin();it!=events.end();)
         if (it->second.config==id) it=events.erase(it);else ++it;
-    return CELL_OK;
+    guest_process_release(process);return CELL_OK;
 }
 
 extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, uint64_t verbosity,
                                            uint64_t input, uint64_t size, uint32_t mode, uint64_t output) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!sessions.count(config)) return int32_t(CELL_ESRCH);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
     if (!(service >> 63) || size || mode > 1) {
         std::fprintf(stderr, "[native-blocked] config listener requires verified LV2 producer, filter or mode service=0x%016llX\n",
                      (unsigned long long)service);
@@ -168,7 +178,7 @@ extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, u
 
 extern "C" int32_t ps3_native_config_unlisten(uint32_t config, uint32_t listener) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!sessions.count(config)) return int32_t(CELL_ESRCH);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
     const auto it = listeners.find(listener);
     if (it == listeners.end() || it->second.config != config) return int32_t(CELL_ESRCH);
     listeners.erase(it); return CELL_OK;
@@ -178,7 +188,7 @@ extern "C" int32_t ps3_native_config_register(uint32_t config,uint64_t key,uint6
     // 4.93 0xA04CC checks the service sign before the config handle.
     if (!(key>>63)) return int32_t(CELL_EINVAL);
     std::lock_guard lock(mutex);
-    if (!sessions.count(config)) return int32_t(CELL_ESRCH);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
     if (size>UINT32_MAX) blocked("oversized service data allocation requires audit");
     const bool copy=data && size;
     if (copy && (data>UINT32_MAX || size>UINT64_C(0x100000000)-data ||
@@ -188,7 +198,8 @@ extern "C" int32_t ps3_native_config_register(uint32_t config,uint64_t key,uint6
     try {
         Service service{config,key,user,verbosity,{}};
         // 0x9D510 -> 0x9D34C owns an opaque copy, never a guest pointer.
-        if (copy) service.data.assign(vm_base+uint32_t(data),vm_base+uint32_t(data)+uint32_t(size));
+        const auto* base=guest_process_current() ? guest_process_base() : vm_base;
+        if (copy) service.data.assign(base+uint32_t(data),base+uint32_t(data)+uint32_t(size));
         services.emplace(id,std::move(service));
         notify_all(id,services.at(id),true);
     } catch (const std::bad_alloc&) {
@@ -208,16 +219,16 @@ extern "C" int32_t ps3_native_config_register(uint32_t config,uint64_t key,uint6
 }
 extern "C" int32_t ps3_native_config_unregister(uint32_t config,uint32_t id) {
     std::lock_guard lock(mutex);
-    if (!sessions.count(config)) return int32_t(CELL_ESRCH);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
     const auto found=services.find(id);
-    if (found==services.end()) return int32_t(CELL_ESRCH);
+    if (found==services.end() || found->second.config!=config) return int32_t(CELL_ESRCH);
     try { notify_all(id,found->second,false); }
     catch (const std::bad_alloc&) { blocked("service removal notification allocation failed"); }
     services.erase(found);return CELL_OK;
 }
 extern "C" int32_t ps3_native_config_get_event(uint32_t config,uint32_t id,uint64_t output,uint64_t size) {
     std::lock_guard lock(mutex);
-    if (!sessions.count(config)) return int32_t(CELL_ESRCH);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
     auto found=events.find(id);
     if (found==events.end() || found->second.config!=config) return int32_t(CELL_ESRCH);
     // 0x9729C -> 0x9B610 removes the event before serialization, including

@@ -1,7 +1,8 @@
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(GLOB tools "${PS3RECOMP_DIR}/tools/*.py")
 add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
-    "${gen}/process.elf"
+    "${gen}/process.elf" "${gen}/entry.elf"
+    "${gen}/service.elf" "${gen}/service/audio_boot_recomp.cpp" "${gen}/service/audio_boot_recomp.h"
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/thread/spu_recomp.c" "${gen}/thread/spu_recomp.h"
@@ -11,7 +12,8 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
-    DEPENDS generate_fixtures.py lle_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py" ${tools})
+    DEPENDS generate_fixtures.py lle_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+        "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
@@ -27,10 +29,22 @@ target_link_libraries(fixture_ppu PUBLIC ps3recomp_runtime)
 add_executable(ps3-native-ppu ppu_main.cpp)
 target_link_libraries(ps3-native-ppu PRIVATE fixture_ppu)
 add_executable(ps3-native-process process_main.cpp)
+target_compile_definitions(ps3-native-process PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-process PRIVATE fixture_ppu)
+add_executable(ps3-native-service-test service_main.cpp "${gen}/service/audio_boot_recomp.cpp")
+target_compile_definitions(ps3-native-service-test PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-service-test PRIVATE fixture_ppu)
+add_test(NAME runtime.service_bootstrap COMMAND ps3-native-service-test "${gen}/service.elf")
+add_test(NAME runtime.service_nonresident COMMAND ps3-native-service-test "${gen}/service.elf" nonresident)
+set_tests_properties(runtime.service_nonresident PROPERTIES TIMEOUT 15)
+set_tests_properties(runtime.service_bootstrap PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_isolation COMMAND ps3-native-process)
 set_tests_properties(runtime.process_isolation PROPERTIES TIMEOUT 30)
-add_test(NAME runtime.process_isolation.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_process.py" $<TARGET_FILE:ps3-native-process>)
+add_test(NAME runtime.process_entry COMMAND ps3-native-process entry "${gen}/entry.elf")
+set_tests_properties(runtime.process_entry PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_crt COMMAND ps3-native-process entry "${gen}/entry.elf" crt)
+set_tests_properties(runtime.process_crt PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_isolation.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_process.py" $<TARGET_FILE:ps3-native-process> "${gen}/entry.elf")
 set_tests_properties(runtime.process_isolation.negative PROPERTIES TIMEOUT 35)
 add_executable(ps3-native-nonlocal nonlocal_main.cpp "${gen}/nonlocal_recomp.cpp")
 target_compile_definitions(ps3-native-nonlocal PRIVATE PS3_NATIVE_STRICT)
@@ -123,6 +137,8 @@ set_tests_properties(spu.aot.stack_reset PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.scheduler COMMAND ps3-native-contracts scheduler)
 add_test(NAME runtime.scheduler.processes COMMAND ps3-native-contracts process_scheduler)
 add_test(NAME runtime.threads.processes COMMAND ps3-native-contracts process_threads)
+add_test(NAME runtime.events.processes COMMAND ps3-native-contracts process_events)
+set_tests_properties(runtime.events.processes PROPERTIES TIMEOUT 15)
 set_tests_properties(runtime.threads.processes PROPERTIES TIMEOUT 10)
 set_tests_properties(runtime.scheduler.processes PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.lwcond.queue COMMAND ps3-native-contracts lwcond_queue)
@@ -138,6 +154,8 @@ add_test(NAME runtime.scheduler.inheritance COMMAND ps3-native-contracts schedul
 add_test(NAME runtime.scheduler.privileged COMMAND ps3-native-contracts scheduler_privileged)
 set_tests_properties(runtime.scheduler runtime.scheduler.inheritance PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.usb.empty COMMAND ps3-native-contracts usb_empty)
+add_test(NAME runtime.usb.process COMMAND ps3-native-contracts usb_process)
+set_tests_properties(runtime.usb.process PROPERTIES TIMEOUT 15 ENVIRONMENT "PS3_USB_DEVICES=none")
 set_tests_properties(runtime.usb.empty PROPERTIES TIMEOUT 15 ENVIRONMENT "PS3_USB_DEVICES=none")
 add_test(NAME runtime.bluetooth.empty COMMAND ps3-native-contracts bluetooth_empty)
 set_tests_properties(runtime.bluetooth.empty PROPERTIES TIMEOUT 5 ENVIRONMENT "PS3_BLUETOOTH_DEVICES=none")
@@ -145,6 +163,8 @@ add_test(NAME runtime.sysutil.clients COMMAND ps3-native-contracts sysutil_clien
 add_test(NAME runtime.semaphore.post COMMAND ps3-native-contracts semaphore_post)
 add_test(NAME runtime.semaphore.waiter COMMAND ps3-native-contracts semaphore_post_waiter)
 add_test(NAME runtime.semaphore.fifo COMMAND ps3-native-contracts semaphore_post_fifo)
+add_test(NAME runtime.semaphore.processes COMMAND ps3-native-contracts semaphore_post_process)
+set_tests_properties(runtime.semaphore.processes PROPERTIES TIMEOUT 15)
 set_tests_properties(runtime.semaphore.post runtime.semaphore.waiter runtime.semaphore.fifo PROPERTIES TIMEOUT 15)
 add_test(NAME memory.mapper.named COMMAND ps3-native-contracts mapper_named)
 add_test(NAME memory.mapper.search COMMAND ps3-native-contracts mapper_search)
@@ -181,12 +201,16 @@ add_test(NAME runtime.prx.unlink COMMAND ps3-native-contracts prx_registration_u
 set_tests_properties(runtime.prx.unlink PROPERTIES TIMEOUT 15)
 add_test(NAME memory.container COMMAND ps3-native-contracts memory_container)
 add_test(NAME memory.hierarchy COMMAND ps3-native-contracts memory_hierarchy)
+add_test(NAME memory.hierarchy.process_gate COMMAND ps3-native-contracts memory_hierarchy_gate)
+set_tests_properties(memory.hierarchy.process_gate PROPERTIES TIMEOUT 15)
 set_tests_properties(memory.hierarchy PROPERTIES TIMEOUT 15)
 add_test(NAME memory.hierarchy.negative COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_memory.py" $<TARGET_FILE:ps3-native-contracts>)
 set_tests_properties(memory.hierarchy.negative PROPERTIES TIMEOUT 110)
 add_test(NAME memory.prx_malloc COMMAND ps3-native-contracts prx_malloc)
 add_test(NAME lv2.config.session COMMAND ps3-native-contracts config_session)
+add_test(NAME lv2.config.processes COMMAND ps3-native-contracts process_config)
+set_tests_properties(lv2.config.processes PROPERTIES TIMEOUT 15)
 add_test(NAME lv2.config.notifications COMMAND ps3-native-contracts config_events)
 add_test(NAME lv2.storage.devices COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_storage.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME lv2.storage.fat COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_fat.py" $<TARGET_FILE:ps3-native-contracts>)
@@ -208,6 +232,8 @@ add_test(NAME rsx.video.clock COMMAND ps3-native-contracts video_clock)
 add_test(NAME runtime.mutex.fifo COMMAND ps3-native-contracts mutex_queue)
 add_test(NAME runtime.mutex.priority COMMAND ps3-native-contracts mutex_queue_priority)
 add_test(NAME runtime.mutex.kernel_lw COMMAND ps3-native-contracts kernel_lwmutex)
+add_test(NAME runtime.mutex.processes COMMAND ps3-native-contracts process_mutexes)
+set_tests_properties(runtime.mutex.processes PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.mutex.named COMMAND ps3-native-contracts mutex_named)
 add_test(NAME runtime.mutex.import COMMAND ps3-native-contracts mutex_named open)
 set_tests_properties(runtime.mutex.import PROPERTIES TIMEOUT 15)
