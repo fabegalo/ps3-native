@@ -1,18 +1,27 @@
 #include "native_rsxaudio.h"
+#include "native_service.h"
+#include "../external/ps3recomp/libs/audio/cellAudio.h"
 #include "../external/ps3recomp/runtime/memory/vm.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include "../external/ps3recomp/runtime/platform/win32_compat.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_event.h"
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <thread>
 extern "C" int ps3_native_guest_range_backed(uint32_t,uint32_t);
 extern "C" void ppu_write_coherent(uint32_t,const void*,uint32_t);
 extern "C" uint32_t vm_read32(uint64_t);
+extern "C" uint64_t vm_read64(uint64_t);
+extern "C" uint64_t ppu_timebase_now(void);
 extern "C" int ps3_audio_output_claim_original(void);
 extern "C" void ps3_audio_output_release_original(void);
 extern "C" [[noreturn]] void ps3_native_stop(void);
@@ -21,7 +30,14 @@ namespace {
 // hardware address. HLE and original producers cannot own the arena together.
 constexpr uint32_t view=VM_AUDIO_BASE, size=0x20000, control=0x1C000;
 std::mutex mutex;
+std::mutex lifecycle;
+std::condition_variable wake;
+std::thread consumer;
+bool output_installed=false, consumer_cancel=false;
+const NativeAudioServiceDefinition* format_definition=nullptr;
+uint64_t consumer_generation=0;
 std::once_flag guard;
+std::once_flag output_guard;
 std::atomic<bool> imported{false};
 std::atomic<uint64_t> owner{UINT64_MAX};
 std::atomic<uintptr_t> mapping{0};
@@ -55,6 +71,132 @@ void publish(uint32_t address,uint64_t value,unsigned count) {
 }
 bool owns(uint32_t id) { return handle && id==handle && owner.load()==guest_process_current(); }
 uint8_t* device_memory() { return guest_process_current() ? guest_process_base() : vm_base; }
+uint8_t read8(uint32_t address) { return device_memory()[address]; }
+
+void validate_format() {
+    const auto* definition=format_definition;
+    if(!definition || !definition->module || !definition->dma.config_pointer_offset ||
+       !definition->dma.spu_switch_offset)
+        stop("original image has no verified DMA format contract");
+    const auto& module=*definition->module;
+    const auto& dma=definition->dma;
+    if(dma.config_pointer_offset>module.size || module.size-dma.config_pointer_offset<4 ||
+       dma.spu_switch_offset>=module.size || uint64_t(module.base)+module.size>UINT64_C(0x100000000) ||
+       !ps3_native_guest_range_backed(module.base+dma.config_pointer_offset,4) ||
+       !ps3_native_guest_range_backed(module.base+dma.spu_switch_offset,1) ||
+       !ps3_native_lle_library("_cellAudio"))
+        stop("DMA format metadata is not backed by its original module");
+    const uint32_t config=vm_read32(module.base+dma.config_pointer_offset);
+    if(!output_valid(config,0x9D)) stop("original DMA configuration is not backed");
+    // The audited PPU formatter produces four 32-frame groups of S32BE lanes.
+    // Other rates, conversions and the SPU formatter need their own evidence.
+    if(vm_read32(config+0x98)!=0 || read8(config+0x9C)!=0 ||
+       (read8(module.base+dma.spu_switch_offset) && read8(config+4)))
+        stop("DMA format or original SPU output path is not implemented");
+}
+
+// Device mutex held, with the worker bound to the original producer's process.
+// 1 transferred; 0 pending/backpressure; -1 host endpoint failed.
+int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
+    if(!imported.load() || !connected || !notifications_prepared || !dma_armed) return 0;
+    if(dma_armed!=1) stop("only the audited primary PCM DMA port is implemented");
+    const uint32_t ring=view+control;
+    if(vm_read32(ring)!=1) stop("active DMA port changed without stopping the device");
+    const auto q=queues[0];
+    if(sys_event_queue_owned_generation(q.id)!=q.generation) stop("DMA notification queue was replaced");
+    const uint32_t read=vm_read32(ring+8), count=vm_read32(ring+0x10);
+    const uint32_t notify=vm_read32(ring+0x14), step=vm_read32(ring+0x18);
+    if(!count || count>16 || read>=count || !step || step>count || notify>=step ||
+       vm_read32(ring+0xC)>=count) stop("invalid DMA ring bounds");
+    const uint32_t item=ring+0x30+read*0x20;
+    if(!(vm_read32(item)&1) || (due && now<due)) return 0;
+    validate_format();
+    const uint32_t source=vm_read32(item+0x1C);
+    if(source!=view+read*0x1000 || !ps3_native_rsxaudio_range_backed(source,0x1000))
+        stop("DMA source is outside its assigned original buffer");
+    std::array<float,256> pcm;
+    float peak=0;
+    for(unsigned frame=0;frame<128;++frame) {
+        const uint32_t offset=(frame/32)*0x400+(frame%32)*4;
+        pcm[frame*2]=float(int32_t(vm_read32(source+offset)))*0x1p-31f;
+        pcm[frame*2+1]=float(int32_t(vm_read32(source+offset+0x80)))*0x1p-31f;
+        for(unsigned lane=2;lane<8;++lane)
+            if(vm_read32(source+offset+lane*0x80))
+                stop("non-stereo DMA lanes require verified AV routing");
+        peak=std::fmax(peak,std::fmax(std::fabs(pcm[frame*2]),std::fabs(pcm[frame*2+1])));
+    }
+    const int accepted=ps3_audio_output_original_submit128(pcm.data());
+    if(accepted<=0) return accepted;
+    if(accepted_peak) *accepted_peak=peak;
+    uint64_t completed;
+    do { completed=ppu_timebase_now(); } while(!uint32_t(completed));
+    const uint32_t delta=count>2?1:0;
+    // Retail IRQ dispatcher runs 0x10533C before 0x105258 when both fire.
+    // These are DMA completion timestamps, not endpoint playback positions.
+    const uint32_t stamp=(read+count-delta-1)%count;
+    publish(ring+0x40+stamp*0x20,completed,8);
+    publish(item,0,4);
+    const uint32_t next_notify=(notify+1)%step;
+    publish(ring+0x14,next_notify,4);
+    publish(ring+8,(read+1)%count,4);
+    if(next_notify==delta) {
+        const uint32_t payload=(read+count-delta)%count;
+        const uint64_t block=vm_read64(ring+0x38+payload*0x20);
+        const uint64_t timestamp=vm_read64(ring+0x40+payload*0x20);
+        const int32_t result=sys_event_queue_push_generation(q.id,q.generation,
+            (uint64_t(handle)<<32)|1,0,block,timestamp);
+        if(result && result!=int32_t(CELL_EBUSY)) stop("DMA notification lost its original queue");
+        // Original IRQ ignores a full queue (0x119BE0 returns unchecked).
+    }
+    // A deadline paces actual transfers; only the actual TBL above is published.
+    constexpr uint64_t period=79800000ull*128/48000;
+    due=(due?due:now)+period;
+    return 1;
+}
+
+void consume(uint64_t process,uint64_t generation) {
+    if(!guest_process_bind(process)) stop("cannot bind the DMA owner process");
+    if(ps3_audio_output_original_open()<0) stop("cannot open the existing host output");
+    uint64_t due=0;
+    uint64_t frames=0;
+    bool nonzero_reported=false,consumption_reported=false;
+    {
+        std::unique_lock lock(mutex);
+        while(!consumer_cancel && generation==consumer_generation) {
+            CellAudioOriginalOutputStatus status;
+            if(ps3_audio_output_original_status(&status)<0) stop("host output consumption is unavailable");
+            if(status.consumed_frames && !consumption_reported) {
+                std::fprintf(stderr,"[rsxaudio] host endpoint dequeued frames=%llu submitted=%llu\n",
+                    (unsigned long long)status.consumed_frames,(unsigned long long)status.submitted_frames);
+                consumption_reported=true;
+            }
+            float peak=0;
+            const int result=transfer_one(ppu_timebase_now(),due,&peak);
+            if(result<0) stop("host output rejected a complete DMA block");
+            if(result) {
+                frames+=128;
+                if(peak>0 && !nonzero_reported) {
+                    std::fprintf(stderr,"[rsxaudio] accepted original nonzero stereo PCM frames=%llu peak=%g\n",
+                        (unsigned long long)frames,double(peak));
+                    nonzero_reported=true;
+                }
+                continue;
+            }
+            wake.wait_for(lock,std::chrono::microseconds(500),[&] {
+                return consumer_cancel || generation!=consumer_generation;
+            });
+        }
+    }
+    if(ps3_audio_output_original_close()<0) stop("cannot stop the existing host output");
+    if(!guest_process_bind(0)) stop("cannot release the DMA owner process binding");
+}
+void stop_consumer(std::unique_lock<std::mutex>& lock) {
+    if(!consumer.joinable()) return;
+    consumer_cancel=true;
+    if(consumer_generation==UINT64_MAX) stop("DMA consumer generation exhausted");
+    ++consumer_generation;wake.notify_all();
+    lock.unlock();consumer.join();lock.lock();
+}
 void reset_ring(unsigned port) {
     const uint32_t ring=view+control+port*0x230;
     publish(ring+4,100,4);publish(ring+8,0,4);publish(ring+0xC,0,4);
@@ -66,14 +208,32 @@ void reset_ring(unsigned port) {
 }
 void revoke() {
     if (!imported.load()) return;
-    // While unmapped, this storage is the sole backing. No audio consumer is
-    // running yet; active DMA start remains gated in this implementation.
+    if(consumer.joinable()) stop("mapping revocation requires the DMA worker to stop");
+    // While unmapped, this storage is the sole backing.
     std::memcpy(storage->data(),device_memory()+view,size);
     imported.store(false,std::memory_order_release);
     if (guest_process_current()) {
         if (!guest_process_unmap(view,size)) stop("cannot revoke process device mapping");
     } else if (vm_protect(view,size,0,0,0)!=CELL_OK) stop("cannot revoke shared-memory mapping");
 }
+}
+extern "C" void ps3_native_rsxaudio_install(const NativeAudioServiceDefinition* definition) {
+    std::lock_guard lock(mutex);
+    if(definition && definition!=format_definition) {
+        if(handle || consumer.joinable()) stop("DMA metadata changed with an active context");
+        format_definition=definition;
+    }
+    std::call_once(output_guard,[] {
+        if(std::atexit(ps3_native_rsxaudio_shutdown)) stop("cannot register output shutdown");
+    });
+    output_installed=true;
+}
+extern "C" void ps3_native_rsxaudio_shutdown(void) {
+    std::lock_guard operation(lifecycle);
+    std::unique_lock lock(mutex);
+    dma_armed=0;
+    stop_consumer(lock);
+    output_installed=false;
 }
 extern "C" int ps3_native_rsxaudio_range_backed(uint32_t address,uint32_t count) {
     return imported.load(std::memory_order_acquire) && owner.load()==guest_process_current() &&
@@ -132,6 +292,7 @@ extern "C" int32_t ps3_native_rsxaudio_unimport(uint32_t id,uint64_t address) {
     revoke();return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_finalize(uint32_t id) {
+    std::lock_guard operation(lifecycle);
     std::lock_guard lock(mutex);
     if (!owns(id)) return int32_t(CELL_ESRCH);
     if (connected) stop("finalize requires closing the active device connection");
@@ -167,11 +328,13 @@ extern "C" int32_t ps3_native_rsxaudio_connect(uint32_t id) {
     queues=next;connected=true;return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_disconnect(uint32_t id) {
-    std::lock_guard lock(mutex);
+    std::lock_guard operation(lifecycle);
+    std::unique_lock lock(mutex);
     if(!owns(id)) return int32_t(CELL_ESRCH);
     if(!connected) stop("closing an absent connection requires verified port-state semantics");
-    // Retire notification routes; no host playback consumer is active yet.
-    dma_armed=0;notifications_prepared=false;queues={};connected=false;return CELL_OK;
+    dma_armed=0;
+    stop_consumer(lock);
+    notifications_prepared=false;queues={};connected=false;return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_prepare(uint32_t id) {
     std::lock_guard lock(mutex);
@@ -182,13 +345,14 @@ extern "C" int32_t ps3_native_rsxaudio_prepare(uint32_t id) {
         if(sys_event_queue_owned_generation(queue.id)!=queue.generation)
             stop("notification queue was destroyed or replaced");
     // 0xED138 -> 0x119604 prepares interrupt delivery. Retain its queue
-    // identities without launching a dummy task. Arming DMA emits its original
-    // prefill request; playback completions require a real consumption producer.
+    // identities. Arming DMA emits its original prefill request; only the real
+    // output transport may complete subsequent DMA transfers.
     notifications_prepared=true;
     return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_start(uint32_t id) {
-    std::lock_guard lock(mutex);
+    std::lock_guard operation(lifecycle);
+    std::unique_lock lock(mutex);
     if(!owns(id)) return int32_t(CELL_ESRCH);
     if(!notifications_prepared || !imported.load()) stop("start requires prepared interrupt delivery");
     uint32_t next_armed=0;
@@ -197,6 +361,7 @@ extern "C" int32_t ps3_native_rsxaudio_start(uint32_t id) {
             stop("notification queue was destroyed or replaced");
         if(vm_read32(view+control+port*0x230)) next_armed|=1u<<port;
     }
+    stop_consumer(lock);
     // Retail 4.93 0xED048..0xED134 and 0x10517C reset active rings before
     // arming DMA. Buffer addresses and inactive rings are preserved.
     for(unsigned port=0;port<3;++port) if(next_armed&(1u<<port)) reset_ring(port);
@@ -216,16 +381,27 @@ extern "C" int32_t ps3_native_rsxaudio_start(uint32_t id) {
         if(result && result!=int32_t(CELL_EBUSY)) stop("startup notification lost its original queue");
         // The original caller ignores a full queue (0xED0C4/0xED10C).
     }
-    std::fprintf(stderr,"[rsxaudio] DMA armed mask=0x%X; initial prefill requested; no playback completion published\n",dma_armed);
+    if(output_installed && dma_armed) {
+        if(dma_armed!=1) stop("only the audited primary PCM DMA port is implemented");
+        if(consumer_generation==UINT64_MAX) stop("DMA consumer generation exhausted");
+        consumer_cancel=false;
+        const auto generation=++consumer_generation;
+        try { consumer=std::thread(consume,owner.load(),generation); }
+        catch(...) { stop("cannot launch the host output worker"); }
+    }
+    std::fprintf(stderr,"[rsxaudio] DMA armed mask=0x%X; initial prefill requested; host output %s\n",dma_armed,
+        consumer.joinable()?"active":"not installed");
     return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_stop_process(uint32_t id) {
-    std::lock_guard lock(mutex);
+    std::lock_guard operation(lifecycle);
+    std::unique_lock lock(mutex);
     if(!owns(id)) return int32_t(CELL_ESRCH);
     if(!imported.load()) stop("stop requires imported control memory");
-    // 0xECF98 -> 0x11946C disables/drains DMA; no output consumer has
-    // started without an AV clock yet. 0xECFD4..0xED024 reset active rings.
+    // 0xECF98 -> 0x11946C disables DMA. Join its host owner before resetting
+    // the original rings (0xECFD4..0xED024) or allowing mapping revocation.
     dma_armed=0;
+    stop_consumer(lock);
     for(unsigned port=0;port<3;++port)
         if(vm_read32(view+control+port*0x230)) reset_ring(port);
     return CELL_OK;

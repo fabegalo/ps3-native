@@ -1,6 +1,7 @@
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_service.h"
+#include "native_rsxaudio.h"
 #include "native_scheduler.h"
 #include "guest_process.h"
 #define PPU_CONTEXT_H
@@ -45,6 +46,7 @@ extern "C" void ps3_native_start_system_services(ppu_context* parent) {
     if(!definition || guest_process_current()) return;
     if(!parent || !parent->thread_id || !definition->module || !definition->bootstrap ||
        !definition->bootstrap_size || !definition->register_aot) stop("invalid supervisor definition");
+    ps3_native_rsxaudio_install(definition);
     if(ps3_native_lle_library("_cellAudio")) {
         if(phase.load()) stop("VSH handoff requires stopping the existing original provider");
         return;

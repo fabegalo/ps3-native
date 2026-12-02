@@ -410,7 +410,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if((n>=95 && n<=104) || n==117) return;
         if((n>=90 && n<=94) || n==114) return;
         if(n==348 || n==349 || n==352) return;
-        if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==337 || n==339) return;
+        if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
         if(n==330) {
             const auto flags=ctx->gpr[4],page=flags&~0xFull;
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
@@ -448,7 +448,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 380 || number == 382) return;
     if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
-    if (number == 331 || number == 334 || number == 337 || number == 339) return;
+    if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339) return;
     if (number == 817) return;
     if (number == 837) return;
     if (number == 675 || number == 668 || number == 670 || number == 672 || number == 674 || number == 677) return;

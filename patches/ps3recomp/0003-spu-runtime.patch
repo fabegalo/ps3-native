@@ -5,7 +5,7 @@
  /* spu_interp.c — SPU interpreter core. See spu_interp.h.
   *
   * Decode tables are generated from the validated Python decoder
-@@ -442,6 +443,10 @@
+@@ -442,11 +443,15 @@
  }
  
  uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa) {
@@ -16,6 +16,12 @@
      if (interp_stats_on()) {
          /* Credit an entry inside a resident code region to the image that
           * owns it, so the list names the lift that's missing the entry. */
+         uint32_t pc = start_lsa & 0x3FFFC, key = pc; int owner = ctx->image_id;
+-        for (unsigned s = 0; s < 4; ++s)
++        for (unsigned s = 0; s < SPU_RESIDENT_CODE_CAPACITY; ++s)
+             if (ctx->resident_code[s].image_id && pc >= ctx->resident_code[s].lsa &&
+                 pc - ctx->resident_code[s].lsa < ctx->resident_code[s].size) {
+                 owner = ctx->resident_code[s].image_id;
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -1,3 +1,5 @@
@@ -324,23 +330,35 @@
      }
      return -1;
  }
-@@ -1757,6 +1865,9 @@
+@@ -1757,6 +1865,10 @@
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
 +static int spu_overlay_resident_target_verified(spu_context* ctx, unsigned slot, uint32_t lsa);
++static int spu_overlay_resident_initial_source(const spu_context* ctx, unsigned slot);
 +static spu_lifted_fn spu_overlay_bind_payload(spu_context* ctx, uint32_t lsa);
 +static spu_lifted_fn spu_overlay_aot_entry(const spu_context* ctx, uint32_t lsa);
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1771,7 +1882,13 @@
+@@ -1764,14 +1876,23 @@
+      * resolution and the first two usually miss, which is exactly the case a
+      * generation-keyed memo answers without walking the hash chain again. */
+     if (!ctx) return (spu_lifted_fn)spu_lookup_memoized(lsa, 0);
+-    for (unsigned slot = 0; slot < 4; ++slot)
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
+         if (ctx->resident_code[slot].image_id &&
+             lsa >= ctx->resident_code[slot].lsa &&
+             lsa - ctx->resident_code[slot].lsa < ctx->resident_code[slot].size) {
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
 -                !spu_overlay_resident_verified((spu_context*)ctx, slot)) return NULL;
 +                !spu_overlay_resident_target_verified((spu_context*)ctx, slot, lsa)) {
 +#ifdef PS3_NATIVE_STRICT
++                /* A known verified DMA source already identifies this owner.
++                 * Only an initial image may be replaced by an unknown-EA payload. */
++                if (!spu_overlay_resident_initial_source(ctx, slot)) return NULL;
 +                return spu_overlay_bind_payload((spu_context*)ctx, lsa);
 +#else
 +                return NULL;
@@ -349,7 +367,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1785,10 +1902,13 @@
+@@ -1785,10 +1906,13 @@
              }
              return (spu_lifted_fn)f;
          }
@@ -365,7 +383,7 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1848,6 +1968,18 @@
+@@ -1848,6 +1972,18 @@
  }
  spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
  {
@@ -384,7 +402,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1903,7 +2035,8 @@
+@@ -1903,12 +2039,19 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -394,7 +412,18 @@
  /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
   * the same job code buffer at LS 0x4000, dispatched by content signature). */
  #define SPU_OVL_SRC_MAX 128
-@@ -1994,8 +2127,8 @@
+ static spu_ovl_src s_ovl_src[SPU_OVL_SRC_MAX];
+ static int s_ovl_src_count = 0;
++static int spu_overlay_resident_initial_source(const spu_context* ctx, unsigned slot)
++{
++    const int source = ctx->resident_code[slot].source_index;
++    return source >= 0 && source < s_ovl_src_count && s_ovl_src[source].initial;
++}
++
+ /* Monotonic: published before any signature entry becomes visible through
+  * s_ovl_src_count. A reader that acquired that count cannot miss the flag.
+  * This lets EA-only registries reject unrelated GETs of every size. */
+@@ -1994,8 +2137,8 @@
   * once per load, at the first dispatch into the span, instead of at every
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
@@ -405,10 +434,21 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,6 +2157,151 @@
+@@ -2024,17 +2167,352 @@
      return 1;
  }
  
++/* Segments retain their canonical LSAs; every resident copy is checked at its
++ * actual DMA placement before dispatching the single relocatable AOT lift. */
++int spu_overlay_register_verified_reloc(uint32_t content_ea, uint32_t canonical_base,
++    uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
++{
++    if (!canonical_base || !spu_overlay_register_verified_region(content_ea,
++        canonical_base, span, image_id, code, count)) return 0;
++    s_ovl_src[s_ovl_src_count - 1].canon = canonical_base;
++    return 1;
++}
++
 +int spu_overlay_register_initial_image(int image_id, const spu_overlay_code_segment* code, unsigned count)
 +{
 +    if (!code || !count || count > SPU_OVERLAY_CODE_SEGMENTS) return 0;
@@ -478,20 +518,21 @@
 +    }
 +    return 0;
 +}
-+static int spu_code_region_changed(spu_context* ctx, const spu_ovl_src* o, uint32_t lsa, uint32_t size)
++static int spu_code_region_changed(spu_context* ctx, const spu_ovl_src* o, uint32_t lsa, uint32_t size, int32_t delta)
 +{
 +#ifdef PS3_NATIVE_STRICT
 +    for (unsigned i = 0; i < o->code_count; ++i) {
 +        const spu_overlay_code_segment* c = &o->code[i];
-+        const uint32_t start = lsa > c->lsa ? lsa : c->lsa;
++        const uint32_t address = (uint32_t)((int64_t)c->lsa + delta);
++        const uint32_t start = lsa > address ? lsa : address;
 +        const uint64_t write_end = (uint64_t)lsa + size;
-+        const uint32_t end = write_end < c->lsa + c->size ? (uint32_t)write_end : c->lsa + c->size;
-+        if (start < end && memcmp(ctx->ls + start, c->bytes + start - c->lsa, end - start)) {
++        const uint32_t end = write_end < address + c->size ? (uint32_t)write_end : address + c->size;
++        if (start < end && memcmp(ctx->ls + start, c->bytes + start - address, end - start)) {
 +            return 1;
 +        }
 +    }
 +#else
-+    (void)ctx; (void)o; (void)lsa; (void)size;
++    (void)ctx; (void)o; (void)lsa; (void)size; (void)delta;
 +#endif
 +    return 0;
 +}
@@ -524,14 +565,15 @@
 +        spu_overlay_code_segment active = *ctx->active_code;
 +        active.lsa = (uint32_t)((int64_t)active.lsa + ctx->active_code_delta);
 +        const spu_ovl_src current = {.code = &active, .code_count = 1};
-+        if (spu_code_region_changed(ctx, &current, lsa, size)) spu_code_changed_stop(ctx, ctx->image_id, lsa);
++        if (spu_code_region_changed(ctx, &current, lsa, size, 0)) spu_code_changed_stop(ctx, ctx->image_id, lsa);
 +    }
-+    if (!ctx->active_code && ctx->initial_code_index && spu_code_region_changed(ctx, &s_ovl_src[ctx->initial_code_index - 1], lsa, size))
++    if (!ctx->active_code && ctx->initial_code_index && spu_code_region_changed(ctx, &s_ovl_src[ctx->initial_code_index - 1], lsa, size, 0))
 +        spu_code_changed_stop(ctx, s_ovl_src[ctx->initial_code_index - 1].image_id, lsa);
-+    for (unsigned slot = 0; slot < 4; ++slot) {
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot) {
 +        if (!ctx->resident_code[slot].image_id || !ctx->resident_code[slot].verify_state) continue;
 +        const spu_ovl_src* o = &s_ovl_src[ctx->resident_code[slot].source_index];
-+        if (!spu_code_region_changed(ctx, o, lsa, size)) continue;
++        const int32_t delta = o->canon ? (int32_t)ctx->resident_code[slot].lsa - (int32_t)o->canon : 0;
++        if (!spu_code_region_changed(ctx, o, lsa, size, delta)) continue;
 +        if (!ctx->active_code) spu_code_changed_stop(ctx, o->image_id, lsa);
 +        if (ctx->resident_code[slot].verify_state != SPU_OVERLAY_REJECTED) {
 +            static int traced[SPU_OVL_SRC_MAX];
@@ -557,7 +599,13 @@
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot)
  {
      int* state = &ctx->resident_code[slot].verify_state;
-@@ -2035,6 +2313,154 @@
+     if (*state == SPU_OVERLAY_PENDING) {
+         const spu_ovl_src* o = &s_ovl_src[ctx->resident_code[slot].source_index];
++        const int32_t delta = o->canon ? (int32_t)ctx->resident_code[slot].lsa - (int32_t)o->canon : 0;
+         int match = 1;
+         for (unsigned i = 0; match && i < o->code_count; ++i)
+-            match = !memcmp(ctx->ls + o->code[i].lsa, o->code[i].bytes, o->code[i].size);
++            match = !memcmp(ctx->ls + (int64_t)o->code[i].lsa + delta, o->code[i].bytes, o->code[i].size);
          *state = match ? SPU_OVERLAY_VERIFIED : SPU_OVERLAY_REJECTED;
      }
      return *state == SPU_OVERLAY_VERIFIED;
@@ -567,10 +615,12 @@
 +    if (ctx->resident_code[slot].verify_state != SPU_OVERLAY_MODIFIED)
 +        return spu_overlay_resident_verified(ctx, slot);
 +    const spu_ovl_src* o = &s_ovl_src[ctx->resident_code[slot].source_index];
++    const int32_t delta = o->canon ? (int32_t)ctx->resident_code[slot].lsa - (int32_t)o->canon : 0;
 +    for (unsigned i = 0; i < o->code_count; ++i) {
 +        const spu_overlay_code_segment* c = &o->code[i];
-+        if (lsa >= c->lsa && lsa - c->lsa < c->size)
-+            return !memcmp(ctx->ls + c->lsa, c->bytes, c->size);
++        const uint32_t address = (uint32_t)((int64_t)c->lsa + delta);
++        if (lsa >= address && lsa - address < c->size)
++            return !memcmp(ctx->ls + address, c->bytes, c->size);
 +    }
 +    return 0;
 +}
@@ -601,7 +651,7 @@
 +        const spu_ovl_src* source = &s_ovl_src[owner];
 +        if (source->image_id != owner_image) continue;
 +        if (ctx->image_id == owner_image && ctx->initial_code_index == owner + 1) return 1;
-+        for (unsigned slot = 0; slot < 4; ++slot)
++        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
 +            if (ctx->resident_code[slot].image_id == owner_image &&
 +                ctx->resident_code[slot].source_index == owner && ctx->resident_code[slot].verify_state &&
 +                spu_overlay_resident_verified((spu_context*)ctx, slot)) return 1;
@@ -627,6 +677,34 @@
 +    }
 +    return found;
 +}
++/* Reuse the same physical copy before consuming a free record. Different
++ * verified owners may share a base while retaining distinct unaffected tails. */
++static unsigned spu_overlay_resident_slot(const spu_context* ctx, unsigned source,
++    uint32_t lsa, int image, int legacy_reloc)
++{
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
++        if (ctx->resident_code[slot].image_id == image &&
++            ctx->resident_code[slot].source_index == (int)source &&
++            ctx->resident_code[slot].lsa == lsa) return slot;
++    if (legacy_reloc)
++        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
++            if (ctx->resident_code[slot].image_id == image) return slot;
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
++        if (!ctx->resident_code[slot].image_id) return slot;
++    return SPU_RESIDENT_CODE_CAPACITY;
++}
++/* Latest code load owns overlaps, including while its bytes remain pending.
++ * Stable promotion retains every older physical copy outside that overlap. */
++static void spu_overlay_resident_promote(spu_context* ctx, unsigned slot)
++{
++    if (slot) {
++        uint8_t record[sizeof ctx->resident_code[0]];
++        memcpy(record, &ctx->resident_code[slot], sizeof record);
++        memmove(&ctx->resident_code[1], &ctx->resident_code[0], slot * sizeof record);
++        memcpy(&ctx->resident_code[0], record, sizeof record);
++    }
++    spu_dcache_residency_changed(ctx);
++}
 +static spu_lifted_fn spu_overlay_bind_payload(spu_context* ctx, uint32_t lsa)
 +{
 +#ifdef PS3_NATIVE_STRICT
@@ -645,10 +723,8 @@
 +    }
 +    if (selected >= 0) {
 +        const spu_ovl_src* o = &s_ovl_src[selected];
-+        for (unsigned slot = 0; slot < 4; ++slot) {
-+            if (ctx->resident_code[slot].image_id &&
-+                !(o->payload_lsa < ctx->resident_code[slot].lsa + ctx->resident_code[slot].size &&
-+                  ctx->resident_code[slot].lsa < o->payload_lsa + o->payload_size)) continue;
++        const unsigned slot = spu_overlay_resident_slot(ctx, (unsigned)selected, o->load_lsa, o->image_id, 0);
++        if (slot < SPU_RESIDENT_CODE_CAPACITY) {
 +            ctx->resident_code[slot].lsa = o->load_lsa;
 +            ctx->resident_code[slot].size = o->span;
 +            ctx->resident_code[slot].source_ea = 0;
@@ -656,8 +732,8 @@
 +            ctx->resident_code[slot].verify_state = SPU_OVERLAY_PENDING;
 +            ctx->resident_code[slot].source_index = selected;
 +            ctx->resident_code[slot].canon = 0;
-+            spu_dcache_residency_changed(ctx);
-+            if (!spu_overlay_resident_verified(ctx, slot)) return NULL;
++            spu_overlay_resident_promote(ctx, slot);
++            if (!spu_overlay_resident_verified(ctx, 0)) return NULL;
 +            return (spu_lifted_fn)spu_lookup_memoized(lsa, o->image_id);
 +        }
 +        fprintf(stderr, "[native-blocked] verified SPU payload residency capacity exhausted image=%d\n", o->image_id);
@@ -701,7 +777,7 @@
 +            o->payload_size && spu_workload_fingerprint(ctx->ls + o->payload_lsa, o->payload_size) == o->payload_fingerprint);
 +        ++reported;
 +    }
-+    for (unsigned slot = 0; slot < 4; ++slot)
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
 +        if (ctx->resident_code[slot].image_id)
 +            fprintf(stderr, "[spu-resident] slot=%u image=%d lsa=0x%05X size=0x%X state=%u source=%08X\n",
 +                slot, ctx->resident_code[slot].image_id, ctx->resident_code[slot].lsa,
@@ -712,18 +788,35 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2221,6 +2647,10 @@
+@@ -2216,11 +2694,26 @@
+ {
+     uint32_t lsa = (uint32_t)(ls - ctx->ls);
+     spu_ovl_dump(ctx, ea, lsa, ls, size);
+-    for (unsigned slot = 0; slot < 4; ++slot) {
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot) {
+         if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
          if (lsa < end && lsa + size > base) {
 +#ifdef PS3_NATIVE_STRICT
-+            if (ctx->resident_code[slot].verify_state && !spu_code_region_changed(ctx,
-+                &s_ovl_src[ctx->resident_code[slot].source_index], lsa, size)) continue;
++            const spu_ovl_src* source = &s_ovl_src[ctx->resident_code[slot].source_index];
++            const int32_t delta = source->canon ? (int32_t)base - (int32_t)source->canon : 0;
++            if (ctx->resident_code[slot].verify_state && !spu_code_region_changed(ctx, source, lsa, size, delta)) {
++                /* A split load may complete a previously rejected/pending image.
++                 * Invalidate its cached miss even when this piece now matches. */
++                if (lsa >= base && ea == ctx->resident_code[slot].source_ea + (lsa - base) &&
++                    (ctx->resident_code[slot].verify_state == SPU_OVERLAY_PENDING ||
++                     ctx->resident_code[slot].verify_state == SPU_OVERLAY_REJECTED)) {
++                    ctx->resident_code[slot].verify_state = SPU_OVERLAY_PENDING;
++                    spu_dcache_residency_changed(ctx);
++                }
++                continue;
++            }
 +#endif
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2661,34 @@
+@@ -2231,6 +2724,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -737,8 +830,8 @@
 +            for (int i = 0; i < nsrc; ++i) {
 +                const spu_ovl_src* o = &s_ovl_src[i];
 +                if (!o->initial || o->image_id != image || o->load_lsa != lsa || o->span > size) continue;
-+                for (unsigned slot = 0; slot < 4; ++slot) {
-+                    if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa) continue;
++                const unsigned slot = spu_overlay_resident_slot(ctx, (unsigned)i, lsa, image, 0);
++                if (slot < SPU_RESIDENT_CODE_CAPACITY) {
 +                    ctx->resident_code[slot].lsa = lsa;
 +                    ctx->resident_code[slot].size = o->span;
 +                    ctx->resident_code[slot].source_ea = ea;
@@ -746,7 +839,7 @@
 +                    ctx->resident_code[slot].verify_state = SPU_OVERLAY_PENDING;
 +                    ctx->resident_code[slot].source_index = i;
 +                    ctx->resident_code[slot].canon = 0;
-+                    spu_dcache_residency_changed(ctx);
++                    spu_overlay_resident_promote(ctx, slot);
 +                    return;
 +                }
 +                fprintf(stderr, "[native-blocked] verified SPU residency capacity exhausted image=%d\n", image);
@@ -758,7 +851,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,6 +2697,10 @@
+@@ -2239,19 +2760,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -769,7 +862,32 @@
          int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
                               : (o->src_ea == ea);
          if (hit) {
-@@ -2694,6 +3156,30 @@
+             if (o->span) {
+                 if (lsa + o->span > SPU_LS_SIZE) return;
+                 /* Verified code was lifted for one load address. */
+-                if (o->code && lsa != o->load_lsa) continue;
+-                for (unsigned slot = 0; slot < 4; ++slot) {
+-                    /* A relocatable image takes over its own previous placement's slot: each load
+-                     * lands somewhere new, and stale copies would fill the slots. */
+-                    if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
+-                        !(o->canon && ctx->resident_code[slot].image_id == o->image_id))
+-                        continue;
++                if (o->code && !o->canon && lsa != o->load_lsa) continue;
++                const unsigned slot = spu_overlay_resident_slot(ctx, (unsigned)i, lsa, o->image_id, o->canon && !o->code);
++                if (slot < SPU_RESIDENT_CODE_CAPACITY) {
+                     ctx->resident_code[slot].lsa = lsa;
+                     ctx->resident_code[slot].size = o->span;
+                     ctx->resident_code[slot].source_ea = ea;
+@@ -2259,7 +2780,7 @@
+                     ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
+                     ctx->resident_code[slot].source_index = i;
+                     ctx->resident_code[slot].canon = o->canon;
+-                    spu_dcache_residency_changed(ctx);
++                    spu_overlay_resident_promote(ctx, slot);
+                     return;
+                 }
+                 fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
+@@ -2694,6 +3215,30 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -800,7 +918,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3216,10 @@
+@@ -2730,6 +3275,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -811,7 +929,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3356,19 @@
+@@ -2866,6 +3415,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -831,7 +949,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3917,4 @@
+@@ -3414,4 +3976,4 @@
  
  #ifdef __cplusplus
  }
@@ -1268,10 +1386,14 @@
  
  /* Register a streamed code overlay by its DMA source EA, like
   * spu_overlay_register_region, plus the code bytes its lifted functions were
-@@ -28,6 +29,20 @@
+@@ -28,6 +29,24 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code,
      unsigned count);
++/* Exact streamed code at any DMA placement. Segments use canonical LSAs;
++ * dispatch translates them and supplies the generated lift's relocation delta. */
++int spu_overlay_register_verified_reloc(uint32_t content_ea, uint32_t canonical_base,
++    uint32_t span, int image_id, const spu_overlay_code_segment*, unsigned count);
 +/* Immutable offline code metadata for the initial image; mutable data gaps are excluded. */
 +int spu_overlay_register_initial_image(int image_id, const spu_overlay_code_segment*, unsigned count);
 +int spu_overlay_register_initial_payload(int image_id, uint32_t lsa, uint32_t size, uint64_t fingerprint);
@@ -1299,7 +1421,23 @@
  
  #ifdef __cplusplus
  extern "C" {
-@@ -311,6 +312,9 @@
+@@ -40,6 +41,9 @@
+ /* Local store size: 256 KB */
+ #define SPU_LS_SIZE         (256 * 1024)
+ #define SPU_LS_MASK         (SPU_LS_SIZE - 1)
++
++/* Bounded host AOT ownership metadata, independent of guest hardware state. */
++#define SPU_RESIDENT_CODE_CAPACITY 32
+ 
+ /* ---------------------------------------------------------------------------
+  * Reusable env-driven LS watchpoint (mini-debugger, no rebuild to retarget).
+@@ -306,11 +310,14 @@
+          * (spu_overlay_register_region_reloc): its functions are registered at
+          * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
+         uint32_t canon;
+-    } resident_code[4];
++    } resident_code[SPU_RESIDENT_CODE_CAPACITY];
+     /* Placement minus canonical base of the relocatable code running now (spu_lifter.py
       * --reloc): lifted relocatable code adds it to every address it derives from its own
       * pc. Set by the dispatcher on entry into such code; only that code reads it. */
      int32_t reloc_delta;
@@ -1309,7 +1447,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +443,15 @@
+@@ -439,7 +446,15 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1325,7 +1463,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,6 +531,7 @@
+@@ -519,6 +534,7 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -1333,7 +1471,7 @@
  static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
  {
      lsa &= SPU_LS_MASK;
-@@ -527,6 +540,9 @@
+@@ -527,6 +543,9 @@
      p[1] = (uint8_t)(val >> 16);
      p[2] = (uint8_t)(val >> 8);
      p[3] = (uint8_t)(val);
@@ -1343,7 +1481,7 @@
  }
  
  /* Local-store quadword access.
-@@ -779,6 +795,9 @@
+@@ -779,6 +798,9 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -1353,7 +1491,7 @@
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
          spu_ls_write_diag(ctx, lsa, val);
  }
-@@ -880,7 +899,11 @@
+@@ -880,7 +902,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1366,7 +1504,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -929,6 +952,13 @@
+@@ -929,6 +955,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -1393,6 +1531,15 @@
      /* The VM reserves the full 32-bit guest space but only commits specific
       * regions (main mem, stack, RSX). A DMA to an uncommitted page must
       * commit it on demand rather than crash. A bitmap caches the per-64K-page
+@@ -188,7 +192,7 @@
+     }
+     int code_image = 0;
+     const uint32_t pc = spu->pc & SPU_LS_MASK;
+-    for (unsigned i = 0; i < 4; ++i)
++    for (unsigned i = 0; i < SPU_RESIDENT_CODE_CAPACITY; ++i)
+         if (spu->resident_code[i].image_id && pc >= spu->resident_code[i].lsa &&
+             pc - spu->resident_code[i].lsa < spu->resident_code[i].size) {
+             code_image = spu->resident_code[i].image_id;
 @@ -662,6 +666,9 @@
            } }
          /* GET: main memory -> local store */
@@ -1729,3 +1876,39 @@
      const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
      return (bits[line >> 3] >> (line & 7)) & 1;
  }
+--- a/runtime/spu/tests/test_spu_lifted_start.c
++++ b/runtime/spu/tests/test_spu_lifted_start.c
+@@ -415,7 +415,7 @@
+     check(c->reloc_delta == 0x13450, "reloc: a cache hit restores the delta");
+     check(spu_lifted_lookup(c, 0x10000) == NULL, "reloc: the canonical address itself is not served");
+     spu_overlay_note_get(c, 0x900000, c->ls + 0x30000, 16);
+-    int n = 0; for (unsigned s = 0; s < 4; ++s) n += c->resident_code[s].image_id == 140;
++    int n = 0; for (unsigned s = 0; s < SPU_RESIDENT_CODE_CAPACITY; ++s) n += c->resident_code[s].image_id == 140;
+     check(n == 1, "reloc: a new placement takes over the image's slot");
+     check(spu_lifted_lookup(c, 0x30040) == rl_fn1 && c->reloc_delta == 0x20000, "reloc: new placement, new delta");
+     check(spu_lifted_lookup(c, 0x23450) == NULL, "reloc: the old placement is no longer resident");
+--- a/runtime/spu/tests/test_spu_overlay_allsize.c
++++ b/runtime/spu/tests/test_spu_overlay_allsize.c
+@@ -83,9 +83,9 @@
+     memset(c->resident_code,0,sizeof c->resident_code);c->resident_ovl=19;
+     spu_overlay_note_get(c,0x73000000,c->ls+SPU_LS_SIZE-0x100,16);
+     CHECK(!c->resident_code[0].image_id && c->resident_ovl==19);
+-    for(unsigned i=0;i<4;++i){c->resident_code[i].image_id=800+i;c->resident_code[i].lsa=0x3000+i*0x100;c->resident_code[i].size=16;}
++    for(unsigned i=0;i<SPU_RESIDENT_CODE_CAPACITY;++i){c->resident_code[i].image_id=800+i;c->resident_code[i].lsa=0x3000+i*0x100;c->resident_code[i].size=16;}
+     spu_overlay_note_get(c,0x73000000,c->ls+0x27000,512);
+-    for(unsigned i=0;i<4;++i)CHECK(c->resident_code[i].image_id==(int)(800+i));
++    for(unsigned i=0;i<SPU_RESIDENT_CODE_CAPACITY;++i)CHECK(c->resident_code[i].image_id==(int)(800+i));
+     memset(c->resident_code,0,sizeof c->resident_code);
+ }
+ static void list_resume(spu_context* c)
+--- a/tools/test_spu_overlay_allsize.py
++++ b/tools/test_spu_overlay_allsize.py
+@@ -65,7 +65,7 @@
+     if args.mutants:
+         changes={
+             'reject-matches':('!spu_ovl_ea_known(ea)', '1'),
+-            'drop-residency':('    for (unsigned slot = 0; slot < 4; ++slot) {\n        if (!ctx->resident_code[slot].image_id) continue;', '    for (unsigned slot = 4; slot < 4; ++slot) {\n        if (!ctx->resident_code[slot].image_id) continue;'),
++            'drop-residency':('    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot) {\n        if (!ctx->resident_code[slot].image_id) continue;', '    for (unsigned slot = SPU_RESIDENT_CODE_CAPACITY; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot) {\n        if (!ctx->resident_code[slot].image_id) continue;'),
+             'ignore-signatures':('!atomic_load_explicit(&s_ovl_has_sig, memory_order_acquire)', '1'),
+             'late-signature-flag':('        atomic_store_explicit(&s_ovl_has_sig, 1, memory_order_release);\n        __atomic_store_n(&s_ovl_src_count, s_ovl_src_count + 1, __ATOMIC_RELEASE);',
+                                     '        __atomic_store_n(&s_ovl_src_count, s_ovl_src_count + 1, __ATOMIC_RELEASE);\n        atomic_store_explicit(&s_ovl_has_sig, 1, memory_order_release);'),

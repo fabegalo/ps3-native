@@ -1,7 +1,13 @@
 import subprocess
 import sys
 
-for mode, reason in (('zcull_alias_pending', b'overlapping ZCULL use needs verified invalidation'),
+for mode, reason in (('inline_constants_object', b'unaudited RSX image object'),
+                     ('inline_constants_unbound', b'RSX image method before an audited object binding'),
+                     ('inline_constants_format', b'unaudited RSX inline color format'),
+                     ('inline_constants_reinit', b'RSX image method before an audited object binding'),
+                     ('inline_constants_reinit_format', b'unaudited RSX inline color format'),
+                     ('depth_bounds_no_depth', b'enabled depth bounds needs verified D3D12 implementation'),
+                     ('zcull_alias_pending', b'overlapping ZCULL use needs verified invalidation'),
                      ('zcull_alias_live', b'overlapping ZCULL use needs verified invalidation'),
                      ('zcull_alias_dirty', b'backend cannot apply ZCULL region'),
                      ('compressed_cpu_read', b'compressed RSX memory access'),

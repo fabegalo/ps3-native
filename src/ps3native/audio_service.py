@@ -10,6 +10,17 @@ from ps3native.prx_identity import identity
 from ps3native.session import _self_metadata
 
 
+def dma_contract(receipt):
+    # Retail 4.93: original formatter 0x9264 -> 0x90A8 -> 0xBAF0.
+    # firmware_artifacts verifies the receipt's inputs and every output first.
+    key = receipt.get('key', {})
+    if (key.get('source_sha256') == '5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653'
+            and receipt.get('outputs', {}).get('relocated/sys_audio_image.bin') ==
+            '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'):
+        return 0xB0704, 0xB0A2C
+    return 0, 0
+
+
 def program(paths):
     def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 0xFFFF)
     def ld(rt, offset): return d(58, rt, 1, offset & 0xFFFC)
@@ -96,6 +107,7 @@ def generate(root, audio, io, output):
     if len(selves) != 1 or len(images) != 1:
         raise ValueError('Audio service needs its verified original SELF metadata')
     metadata = _self_metadata(selves[0], images[0])
+    dma = dma_contract(receipt)
     elf, functions = program([identity(io)['guest_path'], identity(audio)['guest_path']])
     lifter, sources = lift_bootstrap(root, functions)
     output.mkdir(parents=True, exist_ok=True)
@@ -108,7 +120,8 @@ def generate(root, audio, io, output):
     source.extend(','.join(str(byte) for byte in elf[index:index + 32]) + ',' for index in range(0, len(elf), 32))
     source += ['};', 'extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void) {',
                'static const NativeAudioServiceDefinition definition{elf,sizeof elf,register_boot,ps3_native_audio_firmware_definition(),{' +
-               ','.join(str(byte) for byte in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL};',
+               ','.join(str(byte) for byte in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] +
+               'ULL,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '}};',
                'return &definition;', '}']
     sources['audio_definition.cpp'] = '\n'.join(source) + '\n'
     for name, text in sources.items():

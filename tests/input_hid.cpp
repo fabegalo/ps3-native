@@ -1,4 +1,5 @@
 /* Own controller samples exercise the real HID and Config implementations. */
+#undef NDEBUG
 #include "../src/native_input.cpp"
 #include "../src/native_config.cpp"
 #include <cassert>
@@ -103,9 +104,9 @@ int main(int argc,char** argv) {
         CHECK(ps3_native_hid_control(first,0xB,UINT64_MAX,0)==int32_t(CELL_ENOTSUP));
         CHECK(ps3_native_hid_control(first,0xB,UINT64_MAX,8)==int32_t(CELL_EFAULT));
         { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file<<"0x0008 500\n")); }
-        CHECK(ps3_native_input_automation_ldd_buttons()==CELL_PAD_CTRL_START);
+        CHECK(ps3_native_input_automation_ldd_sample()==(UINT64_C(0x80808080)<<16|CELL_PAD_CTRL_START));
         CHECK(std::filesystem::file_size(path)==0);
-        put16(memory[1]+0x508,ps3_native_input_automation_ldd_buttons());
+        put16(memory[1]+0x508,uint16_t(ps3_native_input_automation_ldd_sample()));
         for(unsigned i=12;i<20;i+=2) put16(memory[1]+0x500+i,128);
         CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
         CHECK(ps3_native_ldd_mode(ldd)==0);
@@ -159,12 +160,19 @@ int main(int argc,char** argv) {
         CHECK(!_wputenv_s(L"PS3_NATIVE_INPUT_FILE",path.c_str()));
         auto command=[&](const char* value) { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file<<value)); };
         const bool bad=std::strcmp(argv[1],"automation")!=0;
-        command(bad?"0x10000 500\n":"");samples[0].buttons=CELL_PAD_CTRL_CROSS;
+        const char* invalid="0x10000 500\n";
+        if(!std::strcmp(argv[1],"automation_axis_range")) invalid="0x0 500 0 256 128 128\n";
+        if(!std::strcmp(argv[1],"automation_axis_partial")) invalid="0x0 500 0 128\n";
+        if(!std::strcmp(argv[1],"automation_axis_extra")) invalid="0x0 500 0 128 128 128 1\n";
+        if(!std::strcmp(argv[1],"automation_neutral")) invalid="0x0 500 128 128 128 128\n";
+        if(!std::strcmp(argv[1],"automation_duration_zero")) invalid="0x4000 0\n";
+        if(!std::strcmp(argv[1],"automation_duration_long")) invalid="0x4000 1001\n";
+        command(bad?invalid:"");samples[0].buttons=CELL_PAD_CTRL_CROSS;
         CHECK(ps3_native_hid_open(1,0,0x110)==CELL_OK);const auto first=read32(0x110);
         CHECK(ps3_native_hid_open(1,0,0x114)==CELL_OK);const auto second=read32(0x114);
         CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0x40);
         const auto start=InputClock::now()+std::chrono::milliseconds(20);
-        auto tick=[&](InputClock::time_point when) { auto sample=samples[0];auto generation=sample_generations[0];input_automate(sample,generation,when); };
+        auto tick=[&](InputClock::time_point when) { auto sample=samples[0];auto generation=sample_generations[0];input_automate(sample,generation,when);return sample; };
         command("0x0008");tick(start);CHECK(!automated_input.buttons && std::filesystem::file_size(path)==6);
         command("0x0008 500\n");tick(start+std::chrono::milliseconds(20));
         CHECK(std::filesystem::file_size(path)==0);
@@ -186,8 +194,34 @@ int main(int argc,char** argv) {
         CHECK(!automated_input.buttons && std::filesystem::file_size(path)==0);
         samples[0].connected=1;samples[0].buttons=CELL_PAD_CTRL_CROSS;++sample_generations[0];
         CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0x40);
+        command("0x0 500 0 255 17 240\n");
+        tick(start+std::chrono::milliseconds(1700));
+        CHECK(automated_input.active && !automated_input.buttons);
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16);
+        CHECK(read32(0x608)==0x001100F0 && read32(0x60C)==0x000000FF);
+        tick(start+std::chrono::milliseconds(2300));
+        CHECK(!automated_input.active && !automated_input.axes_present);
+        CHECK(ps3_native_hid_read(second,2,0x600,16)==16);
+        CHECK(read32(0x608)==0x00330044 && read32(0x60C)==0x00110022);
+        samples[0].buttons=0;++sample_generations[0];
+        command("0x4000 1 0 255 17 240\n");
+        auto held=tick(start+std::chrono::milliseconds(2400));
+        CHECK(held.buttons==CELL_PAD_CTRL_CROSS && held.analog_lx==0 && held.analog_ly==255);
+        command("0x0 1000 0 255 17 240\n");
+        const auto previous_generation=automated_input.generation;
+        auto released=tick(start+std::chrono::milliseconds(2401));
+        CHECK(automated_input.active && automated_input.axes_present && automated_input.generation==previous_generation+2);
+        CHECK(std::filesystem::file_size(path)==0 && released.buttons==0 &&
+            released.analog_lx==0 && released.analog_ly==255 && released.analog_rx==17 && released.analog_ry==240);
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0 &&
+            read32(0x608)==0x001100F0 && read32(0x60C)==0x000000FF);
+        held=tick(start+std::chrono::milliseconds(3400));
+        CHECK(automated_input.active && held.analog_lx==0 && held.analog_ly==255);
+        released=tick(start+std::chrono::milliseconds(3401));
+        CHECK(!automated_input.active && !automated_input.axes_present && released.buttons==0 &&
+            released.analog_lx==0x11 && released.analog_ly==0x22 && released.analog_rx==0x33 && released.analog_ry==0x44);
         CHECK(ps3_native_hid_close(first)==CELL_OK && ps3_native_hid_close(second)==CELL_OK);
-        std::puts("Automated input: bounded command, original HID press/release, shared freshness, physical preservation and disconnect cancellation verified");return 0;
+        std::puts("Automated input: same-sample queued release preserves stick axes, bounded durations, shared freshness, physical state and disconnect cancellation verified");return 0;
 #else
         return 2;
 #endif

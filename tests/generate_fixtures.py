@@ -86,6 +86,25 @@ artifacts = {name: hashlib.sha256((out / name).read_bytes()).hexdigest() for nam
 (out / 'fixture.json').write_text(json.dumps({'provenance': 'ps3-native synthetic',
                                              'ppu_result': 42, 'artifacts': artifacts}), encoding='utf-8')
 
+# Own relocatable job exercises PC-relative loads/stores, a linked call and return.
+reloc = out / 'reloc'
+reloc.mkdir(exist_ok=True)
+reloc_words = [0x3380080A, 0x1C00450A, 0x2380090A, 0x33000280, 0x102,
+               0x40200000, 0x40200000, 0x40200000,
+               0x3380060B, 0x1C00458B, 0x2380050B, 0x35000000,
+               0, 0, 0, 0, 41, 9, 99, 0, 0, 0, 0, 0]
+reloc_raw = struct.pack('>24I', *reloc_words)
+(reloc / 'code.bin').write_bytes(reloc_raw)
+(reloc / 'functions.json').write_text(json.dumps([
+    {'start': '0x10000', 'end': '0x10014'}, {'start': '0x10020', 'end': '0x10030'}]))
+(reloc / 'bytes.h').write_text('static const unsigned char own_reloc_bytes[] = {' +
+    ','.join(str(b) for b in reloc_raw) + '};\n')
+run('spu_lifter.py', reloc / 'code.bin', '--base', '0x10000', '--functions', reloc / 'functions.json',
+    '--symbol-prefix', 'own_reloc_', '--reloc', '--output', reloc)
+for name in ('spu_recomp.h', 'spu_recomp.c'):
+    path = reloc / name
+    path.write_text(path.read_text().replace('../../runtime/spu/', ''), encoding='utf-8')
+
 # Independent LV2 thread: wait for a mailbox word, publish it as the exit status.
 thread_words = [(0x00d << 21) | (29 << 7) | 7, (0x10d << 21) | (28 << 7) | 7, 0x102, 0x40200000]
 thread = out / 'thread'

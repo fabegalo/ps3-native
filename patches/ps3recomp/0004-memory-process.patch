@@ -12,7 +12,7 @@
  #include <string.h>
  #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
  
-@@ -30,18 +32,45 @@
+@@ -30,18 +32,49 @@
  #define SYS_MAPPER_BASE     0x40000000u
  #define SYS_MAPPER_END      0xC0000000u
  static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;
@@ -25,6 +25,10 @@
 +static mapper_mapping s_mapper_mappings[SYS_MMAPPER_SHARED_MAX];
 +static uint32_t s_mapper_import_serial, s_mapper_mapping_end;
 +static uint64_t s_mapper_backing[SYS_MMAPPER_SHARED_MAX];
++static uint8_t s_mapper_owner_open[SYS_MMAPPER_SHARED_MAX];
++/* Opaque slot IDs stay retired for this bounded session after final close;
++ * reusing one would let a stale creator handle name unrelated new backing. */
++static uint8_t s_mapper_retired[SYS_MMAPPER_SHARED_MAX];
 +#endif
 +void sys_memory_set_service_query(const sys_mmapper_service* (*query)(uint64_t key)) { s_service_query=query; }
 +
@@ -60,7 +64,7 @@
  }
  
  /* Guest threads are real host threads; serialize the bump allocator. */
-@@ -56,14 +85,200 @@
+@@ -56,14 +89,200 @@
  static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
  #endif
  
@@ -85,7 +89,7 @@
 +/* Caller holds the existing memory ledger lock. */
 +static uint32_t mapper_object(uint32_t handle) {
 +    if(handle && handle<=SYS_MMAPPER_SHARED_MAX)
-+        return g_sys_mmapper_shared[handle-1].active && g_sys_mmapper_shared[handle-1].process==memory_process() ? handle : 0;
++        return g_sys_mmapper_shared[handle-1].active && g_sys_mmapper_shared[handle-1].process==memory_process() && s_mapper_owner_open[handle-1] ? handle : 0;
 +    for(unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
 +        if(handle && s_mapper_imports[i].handle==handle && s_mapper_imports[i].process==memory_process()) return s_mapper_imports[i].object;
 +    return 0;
@@ -267,7 +271,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -83,7 +298,7 @@
+@@ -83,7 +302,7 @@
      for (;;) {
          candidate = (candidate + alignment - 1u) & ~(uint64_t)(alignment - 1u);
          if (candidate + size > SYS_MEM_ALLOC_END) return 0;
@@ -276,7 +280,7 @@
          uint64_t injected = VM_HLE_INJECT_BASE;
          if (candidate < injected + VM_HLE_INJECT_SIZE && injected < candidate + size &&
              injected + VM_HLE_INJECT_SIZE > next)
-@@ -94,7 +309,7 @@
+@@ -94,7 +313,7 @@
          for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
              const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
              uint64_t end = (uint64_t)a->addr + a->size;
@@ -285,7 +289,7 @@
                  next = end;
          }
          if (next == candidate) return (uint32_t)candidate;
-@@ -106,42 +321,45 @@
+@@ -106,42 +325,45 @@
   * is the process's main pool. A container's memory already came out of that
   * pool when it was created, so its allocations are charged to the container
   * alone (its used_size), checked against its total. */
@@ -350,7 +354,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -158,10 +376,9 @@
+@@ -158,10 +380,9 @@
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -364,7 +368,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -174,14 +391,18 @@
+@@ -174,14 +395,18 @@
      uint32_t addr = LV2_ARG_U32(ctx, 0);
      bump_lock();
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -388,7 +392,7 @@
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -197,16 +418,13 @@
+@@ -197,16 +422,13 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -412,7 +416,7 @@
      return CELL_OK;
  }
  
-@@ -234,7 +452,7 @@
+@@ -234,7 +456,7 @@
      /* Report the page size of the allocation containing addr. */
      uint32_t page_size = 0x10000;  /* default 64K */
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -421,7 +425,7 @@
              addr >= g_sys_mem_allocs[i].addr &&
              addr <  g_sys_mem_allocs[i].addr + g_sys_mem_allocs[i].size) {
              page_size = g_sys_mem_allocs[i].page_size ? g_sys_mem_allocs[i].page_size : 0x10000;
-@@ -265,106 +483,76 @@
+@@ -265,106 +487,76 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
@@ -584,7 +588,7 @@
      return CELL_OK;
  }
  
-@@ -382,26 +570,36 @@
+@@ -382,26 +574,36 @@
  {
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
@@ -625,7 +629,7 @@
      s_mapper_bump_ptr = (uint32_t)(addr + size);
      return (uint32_t)addr;
  }
-@@ -411,9 +609,14 @@
+@@ -411,9 +613,14 @@
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -643,7 +647,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -422,6 +625,7 @@
+@@ -422,6 +629,7 @@
      if (addr) {
          mapper_reservation* r = &s_mapper_reservations[slot];
          r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -651,7 +655,7 @@
      }
      bump_unlock();
      if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
-@@ -439,7 +643,7 @@
+@@ -439,7 +647,7 @@
      mapper_reservation* found = NULL;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
          mapper_reservation* r = &s_mapper_reservations[i];
@@ -660,7 +664,7 @@
              found = r; if (start) break;
          }
      }
-@@ -450,7 +654,7 @@
+@@ -450,7 +658,7 @@
      if (start > addr) addr = start;
      addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
      uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
@@ -669,7 +673,7 @@
          bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
      }
      found->next = (uint32_t)end;
-@@ -465,10 +669,37 @@
+@@ -465,10 +673,37 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mmapper_free_address(ppu_context* ctx)
  {
@@ -707,7 +711,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +710,101 @@
+@@ -479,25 +714,105 @@
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
@@ -758,7 +762,7 @@
 +            /* Retail 4.93 0x7AFF4..0x7B17C: open registers a process-local
 +             * reference; a process already holding that object gets EEXIST. */
 +#ifdef PS3_NATIVE_STRICT
-+            if ((flags & 0xC000u)!=0xC000u && old->size==size && old->alignment==page && old->process!=memory_process()) {
++            if ((flags & 0xC000u)!=0xC000u && old->size==size && old->alignment==page && (old->process!=memory_process() || !s_mapper_owner_open[i])) {
 +                int empty=-1;
 +                for(unsigned alias=0;alias<SYS_MMAPPER_SHARED_MAX;++alias) {
 +                    const mapper_import* ref=&s_mapper_imports[alias];
@@ -786,9 +790,15 @@
 +    }
      int slot = -1;
      for (int i = 0; i < SYS_MMAPPER_SHARED_MAX; i++) {
-         if (!g_sys_mmapper_shared[i].active) { slot = i; break; }
-     }
+-        if (!g_sys_mmapper_shared[i].active) { slot = i; break; }
+-    }
 -    if (slot < 0)
++        if (!g_sys_mmapper_shared[i].active
++#ifdef PS3_NATIVE_STRICT
++            && !s_mapper_retired[i]
++#endif
++        ) { slot = i; break; }
++    }
 +    if (slot < 0) {
 +        bump_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
@@ -798,7 +808,7 @@
 +#ifdef PS3_NATIVE_STRICT
 +    const uint64_t backing=service ? 0 : guest_shared_create(size);
 +    if(!service && !backing) { bump_unlock();return (int32_t)CELL_ENOMEM; }
-+    s_mapper_backing[slot]=backing;
++    s_mapper_backing[slot]=backing; s_mapper_owner_open[slot]=1;
 +#endif
      sys_mmapper_shared_info* s = &g_sys_mmapper_shared[slot];
 +    s_mapper_services[slot]=service;
@@ -817,7 +827,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +812,84 @@
+@@ -505,6 +820,84 @@
      }
  
      return CELL_OK;
@@ -902,7 +912,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,41 +957,211 @@
+@@ -572,41 +965,300 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1065,6 +1075,95 @@
 +int64_t sys_mmapper_map_shared_memory(ppu_context* ctx) { return mapper_map_shared(ctx, 0); }
 +int64_t sys_mmapper_search_and_map(ppu_context* ctx) { return mapper_map_shared(ctx, 1); }
 +
++/* Retail 4.93 0x78CD0: resolve this process's exact view, copy its local
++ * handle out before removing the mapping, and keep the shared object alive. */
++int64_t sys_mmapper_unmap_shared_memory(ppu_context* ctx)
++{
++#ifdef PS3_NATIVE_STRICT
++    const uint32_t address=LV2_ARG_U32(ctx,0);
++    const uint64_t output=LV2_ARG_U64(ctx,1);
++    const int output_valid=memory_output_valid(output,4);
++    const uint64_t process=memory_process();
++    bump_lock();
++    for(unsigned i=0;i<s_mapper_mapping_end;++i) {
++        mapper_mapping* map=&s_mapper_mappings[i];
++        if(!map->object || map->address!=address || map->process!=process) continue;
++        const uint32_t object=map->object;
++        sys_mmapper_shared_info* shared=&g_sys_mmapper_shared[object-1];
++        uint32_t handle=shared->process==process && s_mapper_owner_open[object-1] ? object : 0;
++        for(unsigned j=0;!handle && j<SYS_MMAPPER_SHARED_MAX;++j)
++            if(s_mapper_imports[j].handle && s_mapper_imports[j].object==object && s_mapper_imports[j].process==process)
++                handle=s_mapper_imports[j].handle;
++        if(!output_valid) { bump_unlock();return (int32_t)CELL_EFAULT; }
++        if(!handle || !s_mapper_backing[object-1]) {
++            bump_unlock();fprintf(stderr,"[native-blocked] mapper unmap requires owned shared backing and service lifecycle\n");
++            fflush(stderr);ps3_native_stop();
++        }
++        write_be32((uint32_t)output,handle);
++        if(!guest_process_unmap(address,shared->size)) {
++            bump_unlock();fprintf(stderr,"[native-blocked] mapper could not remove its verified host view\n");
++            fflush(stderr);ps3_native_stop();
++        }
++        memset(map,0,sizeof(*map));
++        if(shared->process==process && shared->addr==address) {
++            shared->addr=0;
++            for(unsigned j=0;j<s_mapper_mapping_end;++j)
++                if(s_mapper_mappings[j].object==object && s_mapper_mappings[j].process==process) {
++                    shared->addr=s_mapper_mappings[j].address;break;
++                }
++        }
++        bump_unlock();return CELL_OK;
++    }
++    bump_unlock();return (int32_t)CELL_EINVAL;
++#else
++    (void)ctx;return (int32_t)CELL_ENOSYS;
++#endif
++}
++
++/* 0x7AF5C dispatches the legacy free API to the same type-specific close.
++ * 0x7383C/0x7AC94 reject mapped references with EBUSY. Named backing survives
++ * until the last process reference closes (0x7AB38..0x7AC74). */
++int64_t sys_mmapper_free_memory(ppu_context* ctx)
++{
++#ifdef PS3_NATIVE_STRICT
++    const uint32_t handle=LV2_ARG_U32(ctx,0);
++    const uint64_t process=memory_process();
++    bump_lock();
++    const uint32_t object=mapper_object(handle);
++    if(!object) { bump_unlock();return (int32_t)CELL_ESRCH; }
++    for(unsigned i=0;i<s_mapper_mapping_end;++i)
++        if(s_mapper_mappings[i].object==object && s_mapper_mappings[i].process==process) {
++            bump_unlock();return (int32_t)CELL_EBUSY;
++        }
++    if(!s_mapper_backing[object-1]) {
++        bump_unlock();fprintf(stderr,"[native-blocked] mapper service reference release requires its verified lifecycle\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    if(handle==object) s_mapper_owner_open[object-1]=0;
++    else for(unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
++        if(s_mapper_imports[i].handle==handle && s_mapper_imports[i].process==process) {
++            memset(&s_mapper_imports[i],0,sizeof s_mapper_imports[i]);break;
++        }
++    int referenced=s_mapper_owner_open[object-1];
++    for(unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
++        referenced|=s_mapper_imports[i].handle && s_mapper_imports[i].object==object;
++    if(!referenced) {
++        sys_mmapper_shared_info* shared=&g_sys_mmapper_shared[object-1];
++        sys_mem_container_info* budget=shared->container_id ? container_find_locked(shared->container_id) : &s_root_budget;
++        if(!budget || budget->used_size<shared->size || !guest_shared_close(s_mapper_backing[object-1])) {
++            bump_unlock();fprintf(stderr,"[native-blocked] mapper backing lifetime/accounting mismatch\n");
++            fflush(stderr);ps3_native_stop();
++        }
++        budget->used_size-=shared->size;
++        memset(shared,0,sizeof(*shared));s_mapper_backing[object-1]=0;s_mapper_services[object-1]=NULL;
++        s_mapper_retired[object-1]=1;
++    }
++    bump_unlock();return CELL_OK;
++#else
++    (void)ctx;return (int32_t)CELL_ENOSYS;
++#endif
++}
++
  /* ---------------------------------------------------------------------------
   * Registration
   * -----------------------------------------------------------------------*/
@@ -1097,7 +1196,7 @@
 +#ifdef PS3_NATIVE_STRICT
 +    memset(s_mapper_imports,0,sizeof s_mapper_imports);
 +    memset(s_mapper_mappings,0,sizeof s_mapper_mappings);
-+    memset(s_mapper_backing,0,sizeof s_mapper_backing);s_mapper_mapping_end=0;
++    memset(s_mapper_backing,0,sizeof s_mapper_backing);memset(s_mapper_owner_open,0,sizeof s_mapper_owner_open);memset(s_mapper_retired,0,sizeof s_mapper_retired);s_mapper_mapping_end=0;
 +#endif
      g_sys_mem_bump_ptr = 0;
 -    s_total_allocated  = 0;
@@ -1128,10 +1227,12 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1178,8 @@
+@@ -623,6 +1275,10 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
++    lv2_syscall_register(tbl, SYS_MMAPPER_UNMAP_SHARED_MEMORY, sys_mmapper_unmap_shared_memory);
++    lv2_syscall_register(tbl, 329, sys_mmapper_free_memory);
 +    lv2_syscall_register(tbl, SYS_MMAPPER_SEARCH_AND_MAP, sys_mmapper_search_and_map);
 +    lv2_syscall_register(tbl, 339, sys_mmapper_allocate_shared_memory_ext);
      lv2_syscall_register(tbl, 341, sys_mmapper_allocate_memory);
@@ -1185,12 +1286,14 @@
  } sys_mmapper_shared_info;
  
  extern sys_mem_alloc_info       g_sys_mem_allocs[SYS_MEMORY_ALLOC_MAX];
-@@ -68,7 +83,20 @@
+@@ -68,7 +83,22 @@
  int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t* out);
  int64_t sys_mmapper_free_address(ppu_context* ctx);
  int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx);
 +int64_t sys_mmapper_allocate_shared_memory_ext(ppu_context* ctx);
  int64_t sys_mmapper_map_shared_memory(ppu_context* ctx);
++int64_t sys_mmapper_unmap_shared_memory(ppu_context* ctx);
++int64_t sys_mmapper_free_memory(ppu_context* ctx);
 +int64_t sys_mmapper_search_and_map(ppu_context* ctx);
 +uint32_t sys_mmapper_shared_size(uint32_t id);
 +/* An implemented host service may own named backing. Its initializer runs
@@ -1206,7 +1309,7 @@
  
  /* Optional loader-owned image query: return addr unchanged when [addr, end)
   * is clear, otherwise the greatest exclusive end of an overlapping PT_LOAD.
-@@ -76,6 +104,17 @@
+@@ -76,6 +106,17 @@
   * allocations; sys_memory_init preserves it because ELF loading precedes LV2
   * initialization in the boot harness. NULL restores the no-loader behavior. */
  void sys_memory_set_image_query(uint64_t (*query)(uint64_t addr, uint64_t end));

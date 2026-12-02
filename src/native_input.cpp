@@ -67,6 +67,8 @@ struct AutomatedInput {
     bool ldd=false;
     std::filesystem::path path;
     uint16_t buttons=0;
+    bool active=false,axes_present=false;
+    std::array<uint8_t,4> axes{128,128,128,128};
     uint64_t generation=0;
     InputClock::time_point deadline{},next_check{};
 } automated_input;
@@ -92,7 +94,7 @@ void input_transition() {
     if(automated_input.generation==UINT64_MAX) input_blocked("automated input generation overflow");
     ++automated_input.generation;
 }
-bool input_command(uint16_t& buttons,uint32_t& duration) {
+bool input_command(uint16_t& buttons,uint32_t& duration,std::array<uint8_t,4>& axes,bool& axes_present) {
 #ifdef _WIN32
     HANDLE file=CreateFileW(automated_input.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
         OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
@@ -123,9 +125,19 @@ bool input_command(uint16_t& buttons,uint32_t& duration) {
     if(bytes[count-1]!='\n') { CloseHandle(file);return false; }
     uint32_t mask=0,hold=0;
     std::istringstream command(std::string(bytes.data(),count));
-    command>>std::hex>>mask>>std::dec>>hold;command>>std::ws;
-    if(command.fail() || !command.eof() || !mask || mask>UINT16_MAX || !hold || hold>1000) {
-        CloseHandle(file);input_blocked("automated input requires a button mask and 1..1000 milliseconds");
+    command>>std::hex>>mask>>std::dec>>hold;
+    bool valid=!command.fail();command>>std::ws;axes_present=!command.eof();
+    axes={128,128,128,128};
+    if(valid && axes_present) {
+        for(auto& axis:axes) {
+            uint32_t value=256;command>>value;
+            if(command.fail() || value>255) { valid=false;break; }
+            axis=uint8_t(value);
+        }
+        command>>std::ws;
+    }
+    if(!valid || !command.eof() || (!mask && axes==std::array<uint8_t,4>{128,128,128,128}) || mask>UINT16_MAX || !hold || hold>1000) {
+        CloseHandle(file);input_blocked("automated input requires a button mask, 1..1000 milliseconds and optional four 0..255 axes");
     }
     LARGE_INTEGER start{};
     const bool consumed=SetFilePointerEx(file,start,nullptr,FILE_BEGIN) && SetEndOfFile(file) && FlushFileBuffers(file);
@@ -133,30 +145,38 @@ bool input_command(uint16_t& buttons,uint32_t& duration) {
     if(!consumed || !closed) input_blocked("automated input command was not consumed");
     buttons=uint16_t(mask);duration=hold;return true;
 #else
-    (void)buttons;(void)duration;input_blocked("automated host input is not implemented on this platform");
+    (void)buttons;(void)duration;(void)axes;(void)axes_present;input_blocked("automated host input is not implemented on this platform");
 #endif
 }
 void input_automate(CellPadHostState& sample,uint64_t& generation,InputClock::time_point now) try {
     auto& automation=automated_input;
     input_automation_configure();
     if(automation.path.empty()) return;
-    if(automation.buttons && (!sample.connected || now>=automation.deadline)) {
-        automation.buttons=0;input_transition();automation.next_check=now+std::chrono::milliseconds(16);
+    if(automation.active && (!sample.connected || now>=automation.deadline)) {
+        automation.buttons=0;automation.active=false;automation.axes_present=false;input_transition();
+        // A queued release/axis change belongs to this sample, without a neutral gap.
+        automation.next_check=sample.connected ? now : now+std::chrono::milliseconds(16);
         std::fputs("[input-automation] released buttons\n",stderr);
-    } else if(!automation.buttons && now>=automation.next_check) {
+    }
+    if(!automation.active && now>=automation.next_check) {
         automation.next_check=now+std::chrono::milliseconds(16);
-        uint16_t buttons=0;uint32_t duration=0;
-        if(input_command(buttons,duration)) {
+        uint16_t buttons=0;uint32_t duration=0;std::array<uint8_t,4> axes;bool axes_present=false;
+        if(input_command(buttons,duration,axes,axes_present)) {
             if(!sample.connected) std::fputs("[input-automation] discarded command: no connected controller\n",stderr);
             else {
-                automation.buttons=buttons;automation.deadline=now+std::chrono::milliseconds(duration);input_transition();
-                std::fprintf(stderr,"[input-automation] pressed buttons=0x%04X duration_ms=%u\n",buttons,duration);
+                automation.buttons=buttons;automation.axes=axes;automation.axes_present=axes_present;automation.active=true;
+                automation.deadline=now+std::chrono::milliseconds(duration);input_transition();
+                std::fprintf(stderr,"[input-automation] pressed buttons=0x%04X axes=%u,%u,%u,%u duration_ms=%u\n",buttons,axes[0],axes[1],axes[2],axes[3],duration);
             }
         }
     }
     if(generation>UINT64_MAX-automation.generation) input_blocked("combined host input generation overflow");
     generation+=automation.generation;
     sample.buttons|=automation.buttons;
+    if(automation.active && automation.axes_present) {
+        sample.analog_lx=automation.axes[0];sample.analog_ly=automation.axes[1];
+        sample.analog_rx=automation.axes[2];sample.analog_ry=automation.axes[3];
+    }
 } catch(...) { input_blocked("automated input configuration failed"); }
 uint8_t* input_memory() { return guest_process_current() ? guest_process_base() : vm_base; }
 void put16(uint8_t* bytes, uint16_t value) { bytes[0]=uint8_t(value>>8);bytes[1]=uint8_t(value); }
@@ -203,11 +223,15 @@ static void input_ldd_retire() {
 extern "C" int ps3_native_input_automation_ldd_mode() {
     std::lock_guard lock(pad_mutex);input_automation_configure();return automated_input.ldd;
 }
-extern "C" uint16_t ps3_native_input_automation_ldd_buttons() {
+// Low 16 bits are buttons, followed by LX, LY, RX and RY bytes.
+extern "C" uint64_t ps3_native_input_automation_ldd_sample() {
     std::lock_guard lock(pad_mutex);input_automation_configure();
     if(!automated_input.ldd) input_blocked("LDD input requested outside its explicit mode");
-    CellPadHostState sample{};sample.connected=1;uint64_t generation=0;
-    input_automate(sample,generation,InputClock::now());return sample.buttons;
+    CellPadHostState sample{};sample.connected=1;
+    sample.analog_lx=sample.analog_ly=sample.analog_rx=sample.analog_ry=128;
+    uint64_t generation=0;input_automate(sample,generation,InputClock::now());
+    return uint64_t(sample.buttons)|(uint64_t(sample.analog_lx)<<16)|(uint64_t(sample.analog_ly)<<24)|
+        (uint64_t(sample.analog_rx)<<32)|(uint64_t(sample.analog_ry)<<40);
 }
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t handle) {
     std::lock_guard lock(pad_mutex);input_automation_configure();

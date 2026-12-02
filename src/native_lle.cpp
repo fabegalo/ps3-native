@@ -28,7 +28,7 @@ extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_aot_check_return(ppu_context*, uint64_t, uint64_t, uint64_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" int ps3_native_input_automation_ldd_mode();
-extern "C" uint16_t ps3_native_input_automation_ldd_buttons();
+extern "C" uint64_t ps3_native_input_automation_ldd_sample();
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
 
 struct Resident {
@@ -67,7 +67,7 @@ struct LleProcessState {
     std::mutex mutex;
     std::mutex input_mutex;
     int32_t input_handle=-1,input_port=-1;
-    uint16_t input_buttons=0;
+    uint64_t input_sample=0;
     bool input_inserted=false;
 };
 static LleProcessState& lle_state() {
@@ -177,8 +177,9 @@ static void input_original_hook(const NativeLleModule* module,uint32_t nid,ppu_c
     if(state.input_port!=port) {
         state.input_port=port;std::fprintf(stderr,"[input-automation] original LDD assigned port=%d\n",port);
     }
-    const auto buttons=ps3_native_input_automation_ldd_buttons();
-    if(state.input_inserted && state.input_buttons==buttons) return;
+    const auto sample=ps3_native_input_automation_ldd_sample();
+    const auto buttons=uint16_t(sample);
+    if(state.input_inserted && state.input_sample==sample) return;
     // The callback uses its existing private stack; preserve the caller's protected zone used for its argument.
     const auto sp=ctx->gpr[1];
     if(sp>UINT32_MAX || sp<0x120 || !ps3_native_guest_range_backed(uint32_t(sp-0x120),132)) input_aot_blocked("input argument requires a backed caller frame");
@@ -188,11 +189,12 @@ static void input_original_hook(const NativeLleModule* module,uint32_t nid,ppu_c
         ~Argument() { ppu_write_coherent(address,saved.data(),uint32_t(saved.size())); }
     } argument(uint32_t(sp-0x120));
     std::array<uint8_t,132> data{};data[3]=8;
-    const uint16_t words[]={0,0x74,uint16_t(buttons&255),uint16_t(buttons>>8),128,128,128,128};
+    const uint16_t words[]={0,0x74,uint16_t(buttons&255),uint16_t(buttons>>8),
+        uint16_t((sample>>32)&255),uint16_t((sample>>40)&255),uint16_t((sample>>16)&255),uint16_t((sample>>24)&255)};
     for(unsigned i=0;i<8;++i) { data[4+2*i]=uint8_t(words[i]>>8);data[5+2*i]=uint8_t(words[i]); }
     ppu_write_coherent(argument.address,data.data(),uint32_t(data.size()));
     if(int32_t(input_original_call(module,0xBAFD6409,uint32_t(state.input_handle),argument.address))) input_aot_blocked("original data insertion failed");
-    state.input_buttons=buttons;state.input_inserted=true;
+    state.input_sample=sample;state.input_inserted=true;
     std::fprintf(stderr,"[input-automation] original LDD inserted buttons=0x%04X\n",buttons);
 }
 static bool has_library(const NativeLleModule* m, const char* name) {
@@ -209,8 +211,12 @@ static void input_original_result(const NativeLleModule* module,uint32_t nid,ppu
     if(length>=4) {
         const auto buttons=uint16_t(vm_read16(uint32_t(output)+8))|uint16_t(vm_read16(uint32_t(output)+10))<<8;
         static std::atomic<unsigned> logs{0};
-        if(buttons && logs.fetch_add(1,std::memory_order_relaxed)<32)
-            std::fprintf(stderr,"[input-automation] original cellPadGetData returned buttons=0x%04X words=%u\n",buttons,length);
+        const uint16_t rx=length>=8?vm_read16(uint32_t(output)+12):128;
+        const uint16_t ry=length>=8?vm_read16(uint32_t(output)+14):128;
+        const uint16_t lx=length>=8?vm_read16(uint32_t(output)+16):128;
+        const uint16_t ly=length>=8?vm_read16(uint32_t(output)+18):128;
+        if((buttons || rx!=128 || ry!=128 || lx!=128 || ly!=128) && logs.fetch_add(1,std::memory_order_relaxed)<32)
+            std::fprintf(stderr,"[input-automation] original cellPadGetData returned buttons=0x%04X axes=%u,%u,%u,%u words=%u\n",buttons,lx,ly,rx,ry,length);
     }
 }
 static const NativeLleDataExport* find_data(const NativeLleModule* m, const char* library, uint32_t nid) {

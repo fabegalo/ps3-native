@@ -1,6 +1,11 @@
 #pragma once
 #include "native_lle.h"
 
+// Relative data locations are emitted only for a hash-verified audited image.
+struct NativeAudioDmaContract {
+    uint32_t config_pointer_offset = 0;
+    uint32_t spu_switch_offset = 0;
+};
 struct NativeAudioServiceDefinition {
     const uint8_t* bootstrap;
     uint32_t bootstrap_size;
@@ -8,6 +13,7 @@ struct NativeAudioServiceDefinition {
     const NativeLleModule* module;
     uint8_t control[32];
     uint64_t authority;
+    NativeAudioDmaContract dma;
 };
 extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void);
 extern "C" void ps3_native_start_system_services(ppu_context*);

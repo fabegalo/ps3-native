@@ -461,7 +461,9 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
         // VSH 4.93 F58BC -> 1B6860/1B5FE8: an absent subject yields AA06;
         // F58D4/F6F84 translates it to AA0C, with no subject/time attributes.
         // This offline server has no subject-creation or authenticated-session producer.
-        std::fputs("[sysutil-server] NP subject is absent; original subject-status error\n",stderr);
+        static std::atomic_flag reported=ATOMIC_FLAG_INIT;
+        if(!reported.test_and_set(std::memory_order_relaxed))
+            std::fputs("[sysutil-server] NP subject is absent; original subject-status error\n",stderr);
         return np_result("NPMG",0x8002AA0Cu,false,true);
     }
     // VSH 4.93 0x1B5BAC/0x1B5C04 replaces one callback slot without an

@@ -67,8 +67,9 @@ static void input_fixture_insert(ppu_context* ctx) {
     if(ctx->gpr[3]!=input_fixture_handle || !ps3_native_guest_range_backed(uint32_t(ctx->gpr[4]),132)) std::abort();
     for(unsigned i=0;i<132;++i) input_fixture_report[i]=vm_read8(uint32_t(ctx->gpr[4])+i);
     if(input_fixture_report[3]!=8 || input_fixture_report[7]!=0x74) std::abort();
+    const uint8_t axes[]={17,240,0,255};
     for(unsigned i=12;i<20;i+=2)
-        if(input_fixture_report[i] || input_fixture_report[i+1]!=128) std::abort();
+        if(input_fixture_report[i] || input_fixture_report[i+1]!=(input_fixture_inserts==3?axes[(i-12)/2]:128)) std::abort();
     for(unsigned i=20;i<132;++i) if(input_fixture_report[i]) std::abort();
     ++input_fixture_inserts;
     ppu_context call=*ctx;call.gpr[11]=572;lv2_syscall(&call);ctx->gpr[3]=call.gpr[3];
@@ -191,9 +192,16 @@ int main(int argc, char** argv) {
         if(input_fixture_inserts!=2 || vm_read32(base+0x708)!=0x00080000 || input_fixture_report[9]!=8) return 166;
         std::this_thread::sleep_for(std::chrono::milliseconds(30));dispatch(0x8B72CDA1);
         if(input_fixture_inserts!=3 || vm_read32(base+0x708) || input_fixture_report[9]) return 167;
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);if(!(file<<"0x0 100 0 255 17 240\n")) return 170; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));dispatch(0x8B72CDA1);
+        if(input_fixture_inserts!=4 || vm_read32(base+0x708) ||
+           vm_read32(base+0x70C)!=0x001100F0 || vm_read32(base+0x710)!=0x000000FF) return 171;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));dispatch(0x8B72CDA1);
+        if(input_fixture_inserts!=5 || vm_read32(base+0x70C)!=0x00800080 ||
+           vm_read32(base+0x710)!=0x00800080) return 172;
         dispatch(0x4D9B75D5);
         if(input_fixture_ends!=1 || ps3_native_ldd_epoch(0)) return 168;
-        std::puts("Synthetic input AOT: owning PPU/TLS, original-export hooks, mode/port, 132-byte neutral/Start/release, preserved caller frame and End cleanup verified");
+        std::puts("Synthetic input AOT: owning PPU/TLS, original-export hooks, mode/port, 132-byte buttons/axes/release, preserved caller frame and End cleanup verified");
         return 0;
 #else
         return 2;

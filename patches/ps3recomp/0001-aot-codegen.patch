@@ -79,10 +79,45 @@
          return runtime
  
      def test_exact_dedup_and_same_address_isolation(self):
-@@ -112,6 +160,44 @@
+@@ -112,6 +160,142 @@
          registered = next(p for p in report['programs'] if p['status'] == 'registered')
          source = (self.output / registered['name'] / 'spu_recomp.c').read_text()
          self.assertNotIn('TODO spu', source)
++
++    def test_successful_outputs_compact_diagnostics_without_changing_required_artifacts(self):
++        result = self.run_pipeline(('input.bin', elf(7)))
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        program = self.manifest()['programs'][0]
++        required = {'spu_recomp.c', 'spu_recomp.h', 'image.elf', 'lift.json'}
++        self.assertEqual({path.name for path in (self.output / program['name']).iterdir()}, required)
++        self.assertEqual({Path(path).name for path in program['outputs']}, required)
++        self.assertEqual(program['generation']['seed_functions'], [dict(start=0x100, end=0x108)])
++        self.assertIsInstance(program['generation']['lift_log'], str)
++        self.assertTrue(program['generation']['lift_log'])
++        self.assertEqual((self.output / program['name'] / 'image.elf').read_bytes(), elf(7))
++        self.assertEqual(json.loads((self.output / program['name'] / 'lift.json').read_text()), program['diagnostics'])
++        # Partial success compacts only usable registrations, keeping the failed
++        # program's individual source, seed input and lifter log for diagnosis.
++        result = self.run_pipeline(('input.bin', elf(7) + elf(unsupported=True)), partial=True)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        for p in self.manifest()['programs']:
++            files = {path.name for path in (self.output / p['name']).iterdir()}
++            if p['status'] == 'registered':
++                self.assertEqual(files, required)
++                self.assertIn('generation', p)
++            else:
++                self.assertEqual(p['status'], 'unsupported')
++                self.assertTrue({'code.bin', 'functions.json', 'lift.log'}.issubset(files))
++                self.assertNotIn('generation', p)
++        # A failed inventory keeps diagnostics even for its individually valid
++        # program: it has no usable registration and must not appear complete.
++        result = self.run_pipeline(('input.bin', elf(7) + elf(unsupported=True)))
++        self.assertNotEqual(result.returncode, 0)
++        self.assertFalse((self.output / 'spu_workloads.c').exists())
++        generated = next(p for p in self.manifest()['programs'] if p['status'] == 'generated')
++        self.assertTrue({'code.bin', 'functions.json', 'lift.log'}.issubset(
++            {path.name for path in (self.output / generated['name']).iterdir()}))
++        self.assertNotIn('generation', generated)
 +
 +    def test_wrapped_raw_code_keeps_its_nonexecutable_data_tail(self):
 +        sys.path.insert(0, str(TOOLS))
@@ -121,10 +156,73 @@
 +        live = wrap(struct.pack('>2I', 0x01000000, 0x35000000), base=0x100, entry=0x100)
 +        live_name = 'spu_' + hashlib.sha256(live).hexdigest()
 +        self.assertNotEqual(self.run_pipeline(('live.elf', live), extra=['--code-end', live_name + '=0x104']).returncode, 0)
++
++    def test_reloc_image_binds_verified_dma_source_and_preserves_function_guards(self):
++        from wrap_spu_elf import wrap
++        # lqr r3,canonical+0x10; bi r0. The remainder is loaded literal data.
++        payload = struct.pack('>8I', 0x33800203, 0x35000000, 0x01000000, 0x2D000000,
++                              0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00)
++        blob = wrap(payload, base=0x10000)
++        normal = elf(7)
++        name = 'spu_' + hashlib.sha256(blob).hexdigest()
++        normal_name = 'spu_' + hashlib.sha256(normal).hexdigest()
++        specs = ['--reloc-image', name + '=0x123400', '--code-end', name + '=0x10008']
++        result = self.run_pipeline(('pic.elf', blob), ('normal.elf', normal), extra=specs)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        report = self.manifest()
++        program = next(p for p in report['programs'] if p['name'] == name)
++        self.assertEqual(report['provenance']['options']['reloc_image'], [name + '=0x123400'])
++        self.assertEqual(program['relocation'], dict(source_ea=0x123400, canonical_base=0x10000, payload_size=32))
++        self.assertEqual(program['executable_ranges'], [[0x10000, 0x10008]])
++        self.assertEqual((self.output / name / 'image.elf').read_bytes(), blob)
++        registry = (self.output / 'spu_workloads.c').read_text()
++        image = program['image_id']
++        self.assertIn(f'if (!spu_overlay_register_verified_reloc(0x00123400u, 65536, 32, {image}, {name}_code, 1)) abort();', registry)
++        self.assertNotIn(f'spu_overlay_register_initial_image({image},', registry)
++        self.assertNotIn(f'spu_overlay_register_initial_payload({image},', registry)
++        self.assertNotIn(f'ULL, {name}_spu_func_', registry)
++        self.assertIn(f'spu_begin_image({image}); {name}_spu_recomp_register();', registry)
++        normal_program = next(p for p in report['programs'] if p['name'] == normal_name)
++        self.assertIn(f'spu_overlay_register_initial_image({normal_program["image_id"]},', registry)
++        self.assertIn(f'spu_overlay_register_initial_payload({normal_program["image_id"]},', registry)
++        self.assertIn(f'ULL, {normal_name}_spu_func_', registry)
++        source = (self.output / name / 'spu_recomp.c').read_text()
++        self.assertIn('spu_code_enter(ctx, &code, ctx->reloc_delta);', source)
++        self.assertIn('0x10010u + (uint32_t)ctx->reloc_delta', source)
++        self.assertNotIn('spu_func_00010008(', source)
++        self.assertIn('spu_code_enter(ctx, &code, 0);', (self.output / normal_name / 'spu_recomp.c').read_text())
++
++    def test_reloc_image_rejects_invalid_and_ambiguous_bindings_without_partial_registration(self):
++        from wrap_spu_elf import wrap
++        blob = elf(7)
++        name = 'spu_' + hashlib.sha256(blob).hexdigest()
++        for value in ('0', '-4', '3', '0x100000000', '0xFFFFFFFC', 'invalid', ''):
++            with self.subTest(value=value):
++                result = self.run_pipeline(('pic.elf', blob), partial=True, extra=['--reloc-image', name + '=' + value])
++                self.assertNotEqual(result.returncode, 0)
++                self.assertFalse((self.output / 'spu_workloads.c').exists())
++        for specs in (['unknown=0x1000'], [name + '=0x1000', name + '=0x2000'], [name]):
++            extra = [part for spec in specs for part in ('--reloc-image', spec)]
++            self.assertNotEqual(self.run_pipeline(('pic.elf', blob), partial=True, extra=extra).returncode, 0)
++        for invalid_blob in (wrap(struct.pack('>II', 0x40800383, 0x35000000), base=0), elf(multi=True)):
++            invalid_name = 'spu_' + hashlib.sha256(invalid_blob).hexdigest()
++            self.assertNotEqual(self.run_pipeline(('invalid.elf', invalid_blob), partial=True,
++                                extra=['--reloc-image', invalid_name + '=0x1000']).returncode, 0)
++        self.assertNotEqual(self.run_pipeline(('pic.elf', blob), extra=['--reloc-image', name + '=0x1000',
++                            '--execution-domain', 'isolated']).returncode, 0)
++        other = elf(9)
++        other_name = 'spu_' + hashlib.sha256(other).hexdigest()
++        self.assertNotEqual(self.run_pipeline(('pic.elf', blob), ('other.elf', other), partial=True,
++                            extra=['--reloc-image', name + '=0x1000', '--reloc-image', other_name + '=0x1004']).returncode, 0)
++        handled = self.root / 'handled.json'
++        handled.write_text(json.dumps({hashlib.sha256(blob).hexdigest(): 'own alternate provider'}))
++        self.assertNotEqual(self.run_pipeline(('pic.elf', blob), partial=True,
++                            extra=['--reloc-image', name + '=0x1000', '--handled', str(handled)]).returncode, 0)
++        self.assertFalse((self.output / 'spu_workloads.c').exists())
  
      def test_fresh_rerun_cannot_register_stale_code(self):
          first = self.run_pipeline(('input.bin', elf(7)))
-@@ -273,11 +359,16 @@
+@@ -273,11 +457,16 @@
                       f'assert(spu_lookup(0x100, id{i}) == f{i});',
                       # Each context contains a 256 KB local store. Keep the
                       # four fixtures off Windows' default 1 MB main stack.
@@ -143,7 +241,7 @@
              'extern void spu_register_all(void);\n'
              'extern spu_lifted_entry_fn spu_lookup(uint32_t, int);\n'
              'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
-@@ -302,7 +393,8 @@
+@@ -302,7 +491,8 @@
          self.assertEqual(configured.returncode, 0, configured.stderr + configured.stdout)
          built = subprocess.run([cmake, '--build', str(build)], capture_output=True, text=True)
          self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
@@ -163,7 +261,7 @@
      ap.add_argument("--register-fn", default="spu_register_all",
                      help="name of the emitted registration function")
      ap.add_argument("--title", default="spu", help="label used in comments")
-@@ -122,6 +123,10 @@
+@@ -122,6 +123,12 @@
                           "e.g. --extra-funcs pm_wwsjob=0xA2C")
      ap.add_argument("--constructor", action="store_true",
                      help="also emit an __attribute__((constructor)) that calls the register fn at startup")
@@ -171,10 +269,12 @@
 +                    help='Explicit executable-prefix boundary for an exact discovered image; retain all loaded data')
 +    ap.add_argument('--data-range', action='append', default=[], metavar='IMAGE=START:END',
 +                    help='Exclude audited data inside executable sections of an exact image; retain its bytes')
++    ap.add_argument('--reloc-image', action='append', default=[], metavar='IMAGE=SOURCE_EA',
++                    help='Lift an exact discovered raw-DMA image as position independent; bind only its verified source EA')
      ap.add_argument("--relift", action="store_true", help="re-lift even if a prior lift exists")
      ap.add_argument("--skip-lift", action="store_true",
                      help="do not run the lifter; assume --lifted already populated (still fixes includes + emits registry)")
-@@ -143,10 +148,18 @@
+@@ -143,10 +150,20 @@
                      help="With --input: {sha256: image_id} pinning every registered program's "
                           "image id. A registered program missing from the map is an error, so "
                           "ids are reviewed and stable instead of content-derived")
@@ -190,22 +290,25 @@
 +        raise SystemExit('--code-variants requires --input')
 +    if args.code_end:
 +        ap.error('--code-end requires --input with content-derived image identities')
++    if args.reloc_image:
++        ap.error('--reloc-image requires --input with content-derived image identities')
  
      elfs = sorted(glob.glob(os.path.join(args.images, "*.elf")))
      if not elfs:
-@@ -207,7 +220,10 @@
+@@ -207,7 +224,11 @@
      write_registry(args, imgs, text_fps)
  
  
 -def write_registry(args, imgs, text_fps, image_ids=None):
-+def write_registry(args, imgs, text_fps, image_ids=None, code_map=None, load_map=None, variants=None):
++def write_registry(args, imgs, text_fps, image_ids=None, code_map=None, load_map=None, variants=None, reloc_map=None):
 +    isolated = getattr(args, "execution_domain", "gameos") == "isolated"
 +    variants = variants or []
++    reloc_map = reloc_map or {}
 +    variant_names = {v['variant'] for v in variants}
      L = []
      L.append(f"/* {os.path.basename(args.out)} -- GENERATED by tools/build_spu_workloads.py.")
      L.append(f" * Registers the {len(imgs)} lifted SPU images of \"{args.title}\" with the workload")
-@@ -218,22 +234,76 @@
+@@ -218,22 +239,80 @@
      L.append(" * Build note: add <repo>/runtime/spu to this target's include dirs (the lifted")
      L.append(' * sources use bare #include "spu_context.h" etc.). */')
      L.append('#include "spu_workload.h"')
@@ -264,13 +367,17 @@
 +        if img in variant_names:
 +            continue
 +        if code_map and img in code_map:
-+            L.append(f'    if (!spu_overlay_register_initial_image({i}, {img}_code, {len(code_map[img])})) abort();')
-+            if load_map and img in load_map:
-+                address, size, fingerprint = load_map[img]
-+                L.append(f'    if (!spu_overlay_register_initial_payload({i}, {address}, {size}, 0x{fingerprint:016X}ULL)) abort();')
++            if img in reloc_map:
++                source_ea, canonical, span = reloc_map[img]
++                L.append(f'    if (!spu_overlay_register_verified_reloc(0x{source_ea:08X}u, {canonical}, {span}, {i}, {img}_code, {len(code_map[img])})) abort();')
++            else:
++                L.append(f'    if (!spu_overlay_register_initial_image({i}, {img}_code, {len(code_map[img])})) abort();')
++                if load_map and img in load_map:
++                    address, size, fingerprint = load_map[img]
++                    L.append(f'    if (!spu_overlay_register_initial_payload({i}, {address}, {size}, 0x{fingerprint:016X}ULL)) abort();')
 +        begin = "spu_begin_isolated_image" if isolated else "spu_begin_image"
 +        L.append(f"    {begin}({i}); {prefix}spu_recomp_register();")
-+        if isolated:
++        if isolated or img in reloc_map:
 +            continue
          L.append(f"    spu_workload_register_img(0x{fp:016X}ULL, {prefix}spu_func_{ent:08X}, {i}, \"{img}\");")
          if text_fps.get(img):  # same entry, keyed by the text segment (raw SPU proxy-DMA load)
@@ -335,7 +442,7 @@
          if not all(isinstance(v, str) and v for v in handled.values()):
              raise ValueError('--handled maps sha256 to a non-empty reason')
          if pinned_ids is not None:
-@@ -103,8 +139,10 @@
+@@ -103,8 +139,11 @@
                  raise ValueError('--image-ids maps sha256 to distinct positive image ids')
          report['provenance'] = dict(tools={str(p): sha256(p.read_bytes()) for p in tool_paths},
                                      python=sys.version, options=dict(register_fn=args.register_fn, constructor=args.constructor,
@@ -344,11 +451,12 @@
 +                                                 extra_funcs=args.extra_funcs, code_end=args.code_end, allow_partial=args.allow_partial,
 +                                                 handled=handled, image_ids=pinned_ids, code_variants=variant_config,
 +                                                 execution_domain=getattr(args, 'execution_domain', 'gameos'),
-+                                                 data_range=getattr(args, 'data_range', [])))
++                                                 data_range=getattr(args, 'data_range', []),
++                                                 reloc_image=getattr(args, 'reloc_image', [])))
          unique = {}
          blobs = {}
          layouts = {}
-@@ -135,6 +173,9 @@
+@@ -135,6 +174,9 @@
                           fingerprint=f'{fnv1a64(blob):016X}', status='discovered', occurrences=[occurrence])
                  unique[digest], blobs[digest], layouts[digest] = p, blob, info
                  report['programs'].append(p)
@@ -358,7 +466,7 @@
          # Runtime keys cannot distinguish collisions, including identical text
          # with differing data or one image's text matching another's full ELF.
          owners = {}
-@@ -163,12 +204,24 @@
+@@ -163,12 +205,49 @@
              report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
                                      ', '.join(sorted(stale)))
          extra = {}
@@ -368,6 +476,31 @@
 +            if not sep or name not in {p['name'] for p in unique.values()} or name in code_end:
 +                raise ValueError('--code-end requires a distinct discovered content name=ADDR')
 +            code_end[name] = int(value, 0)
++        reloc_sources = {}
++        programs_by_name = {p['name']: p for p in unique.values()}
++        for spec in getattr(args, 'reloc_image', []):
++            name, sep, value = spec.partition('=')
++            if not sep or name not in programs_by_name or name in reloc_sources:
++                raise ValueError('--reloc-image requires a distinct discovered content name=SOURCE_EA')
++            source = int(value, 0)
++            if source <= 0 or source > 0xFFFFFFFF or source % 4:
++                raise ValueError('reloc source EA must be a nonzero aligned 32-bit address')
++            program = programs_by_name[name]
++            if (getattr(args, 'execution_domain', 'gameos') != 'gameos' or
++                    program['status'] != 'discovered' or any(program['sha256'] in pair for pair in bindings)):
++                raise ValueError('reloc image requires an independent native GameOS lift without variant ownership')
++            info = layouts[program['sha256']]
++            if len(info['loads']) != 1 or len(info['executable']) != 1:
++                raise ValueError('reloc image requires one contiguous executable PT_LOAD')
++            segment = info['executable'][0]
++            if (not segment['addr'] or segment['filesz'] != segment['memsz'] or
++                    source + segment['filesz'] > 0x100000000):
++                raise ValueError('reloc image requires a nonzero canonical base, file-backed payload and bounded source span')
++            reloc_sources[name] = source
++        source_spans = sorted((source, source + layouts[programs_by_name[name]['sha256']]['executable'][0]['filesz'])
++                              for name, source in reloc_sources.items())
++        if any(end > following for (_, end), (following, _) in zip(source_spans, source_spans[1:])):
++            raise ValueError('reloc source spans overlap')
 +        data_ranges = {}
 +        for spec in getattr(args, 'data_range', []):
 +            name, sep, value = spec.partition('=')
@@ -384,7 +517,7 @@
          from find_spu_functions import detect_functions
          from build_spu_workloads import debase_includes
          for digest, program in sorted(unique.items()):
-@@ -181,7 +234,18 @@
+@@ -181,7 +260,18 @@
              (outdir / 'image.elf').write_bytes(blob)
              try:
                  ranges = code_ranges(info)
@@ -404,7 +537,7 @@
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
                  for address in extra.get(name, []):
-@@ -195,11 +259,8 @@
+@@ -195,12 +285,11 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
@@ -416,9 +549,12 @@
 +                command += ['--return-entries', '--execution-domain', getattr(args, 'execution_domain', 'gameos')]
 +                if getattr(args, 'merge_chunks', False):
                      command += ['--merge-chunks']
++                if name in reloc_sources:
++                    command += ['--reloc']
                  result = subprocess.run(command, capture_output=True, text=True)
                  (outdir / 'lift.log').write_text(result.stdout + result.stderr)
-@@ -214,7 +275,8 @@
+                 if result.returncode:
+@@ -214,7 +303,8 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -428,7 +564,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -232,6 +294,35 @@
+@@ -232,6 +322,43 @@
              imgs.append((name, prefix, int(program['fingerprint'], 16), info['entry']))
              image_ids[name] = program['image_id']
              text_fps[name] = int(program['text_fingerprint'], 16)
@@ -441,6 +577,14 @@
 +            code_map[name] = [(start, blob[offset + start - base:offset + end - base]) for start, end in merged]
 +            segment = info['executable'][0]
 +            load_map[name] = segment['addr'], segment['filesz'], int(program['text_fingerprint'], 16)
++        reloc_map = {}
++        for name, source in reloc_sources.items():
++            program = programs_by_name[name]
++            if program['status'] != 'registered':
++                raise ValueError('reloc image did not produce a complete native lift')
++            canonical, span, _ = load_map[name]
++            reloc_map[name] = source, canonical, span
++            program['relocation'] = dict(source_ea=source, canonical_base=canonical, payload_size=span)
 +        prepared_variants = []
 +        report['code_variants'] = []
 +        entries = set()
@@ -464,7 +608,7 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -243,8 +334,9 @@
+@@ -243,8 +370,9 @@
          usable = not report['errors'] and (report['complete'] or args.allow_partial)
          if usable:
              registry_args = type('RegistryArgs', (), dict(out=str(stage / registry.name), title='discovered SPU programs',
@@ -472,10 +616,25 @@
 -            registry_writer(registry_args, imgs, text_fps, image_ids)
 +                                                        register_fn=args.register_fn, constructor=args.constructor,
 +                                                        execution_domain=getattr(args, 'execution_domain', 'gameos')))()
-+            registry_writer(registry_args, imgs, text_fps, image_ids, code_map, load_map, prepared_variants)
++            registry_writer(registry_args, imgs, text_fps, image_ids, code_map, load_map, prepared_variants, reloc_map)
              sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
              # Bracket arguments preserve spaces and avoid expansion of $ in paths.
              cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
+@@ -257,6 +385,14 @@
+             if 'name' in program:
+                 outdir = stage / program['name']
+                 if outdir.exists():
++                    if usable and program['status'] == 'registered':
++                        program['generation'] = dict(
++                            seed_functions=json.loads((outdir / 'functions.json').read_text()),
++                            lift_log=(outdir / 'lift.log').read_text())
++                        # The ELF retains the original payload; validated C/H and
++                        # lift.json are sufficient for compilation and verification.
++                        for filename in ('code.bin', 'functions.json', 'lift.log'):
++                            (outdir / filename).unlink()
+                     program['outputs'] = {str(p.relative_to(stage)): sha256(p.read_bytes())
+                                           for p in sorted(outdir.iterdir()) if p.is_file()}
+         report['outputs'] = {filename: sha256((stage / filename).read_bytes())
 --- a/tools/wrap_spu_elf.py
 +++ b/tools/wrap_spu_elf.py
 @@ -89,7 +89,7 @@

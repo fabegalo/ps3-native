@@ -4,6 +4,7 @@
 #include "spu_workload.h"
 #include "spu_interp.h"
 #include "spu_bytes.h"
+#include "reloc/bytes.h"
 #include "variants/meta.h"
 #include "vm.h"
 #include <stdio.h>
@@ -17,6 +18,9 @@ extern void spu_begin_image(int);
 extern void spu_register_function(uint32_t, void (*)(spu_context*));
 extern void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
 extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+extern void own_reloc_spu_recomp_register(void);
+extern void own_reloc_spu_func_00010000(spu_context*);
+extern void own_reloc_spu_func_00010020(spu_context*);
 static int continued_after_stop;
 static void terminal_leaf(spu_context* context) {
     context->stop_code = 0x102;
@@ -26,6 +30,101 @@ static void terminal_leaf(spu_context* context) {
 static void terminal_outer(spu_context* context) {
     terminal_leaf(context);
     continued_after_stop = 2;
+}
+static int verified_overlap(void)
+{
+    const uint32_t canon = 0x10000, old_base = 0x18000, new_base = old_base + 0x100;
+    const uint32_t old_source = 0xA0000, new_source = 0xB0000;
+    const uint8_t disposable[] = {0x40, 0x80, 0x03, 0x83};
+    const spu_overlay_code_segment old_parts[] = {
+        {canon, 0x14, own_reloc_bytes}, {canon + 0x20, 0x10, own_reloc_bytes + 0x20},
+        {canon + 0x100, 0x14, own_reloc_bytes}, {canon + 0x200, 4, disposable},
+        {canon + 0x280, 4, disposable}};
+    const spu_overlay_code_segment new_parts[] = {
+        {canon, 0x14, own_reloc_bytes}, {canon + 0x20, 0x10, own_reloc_bytes + 0x20}};
+    if (!spu_overlay_register_verified_reloc(old_source, canon, 0x300, 140, old_parts, 5) ||
+        !spu_overlay_register_verified_reloc(new_source, canon, 0x60, 141, new_parts, 2)) return 60;
+    spu_begin_image(140); own_reloc_spu_recomp_register();
+    spu_register_function(canon + 0x100, terminal_leaf);
+    spu_register_function(canon + 0x280, terminal_leaf);
+    spu_begin_image(141); own_reloc_spu_recomp_register(); spu_begin_image(0);
+    spu_context_init(&ctx, 0); ctx.image_id = 123;
+    memcpy(ctx.ls + old_base, own_reloc_bytes, sizeof own_reloc_bytes);
+    memcpy(ctx.ls + old_base + 0x100, own_reloc_bytes, 0x14);
+    memcpy(ctx.ls + old_base + 0x200, disposable, 4);
+    memcpy(ctx.ls + old_base + 0x280, disposable, 4);
+    spu_overlay_note_get(&ctx, old_source, ctx.ls + old_base, 0x284);
+    if (spu_lifted_lookup(&ctx, old_base) != own_reloc_spu_func_00010000) return 61;
+    spu_code_enter(&ctx, &old_parts[0], (int32_t)old_base - (int32_t)canon);
+    spu_ls_write32(&ctx, old_base + 0x200, 0);
+    if (spu_lifted_lookup(&ctx, new_base) != terminal_leaf) return 62;
+    /* An older initial-payload alias is valid too, but cannot bypass the new owner. */
+    const spu_overlay_code_segment initial_alias = {new_base, 0x14, own_reloc_bytes};
+    if (!spu_overlay_register_initial_image(142, &initial_alias, 1) ||
+        !spu_overlay_register_initial_payload(142, new_base, 0x14,
+            spu_workload_fingerprint(own_reloc_bytes, 0x14))) return 73;
+    spu_begin_image(142); spu_register_function(new_base, terminal_leaf); spu_begin_image(0);
+    ctx.active_code = NULL;
+    /* The newer incomplete load must block a still-valid older target. */
+    memcpy(ctx.ls + new_base, own_reloc_bytes, 8);
+    spu_overlay_note_get(&ctx, new_source, ctx.ls + new_base, 8);
+    if (ctx.resident_code[0].image_id != 141 || spu_lifted_lookup(&ctx, new_base)) return 63;
+    if (spu_lifted_lookup(&ctx, old_base) != own_reloc_spu_func_00010000) return 64;
+    memcpy(ctx.ls + new_base + 8, own_reloc_bytes + 8, sizeof own_reloc_bytes - 8);
+    spu_overlay_note_get(&ctx, new_source + 8, ctx.ls + new_base + 8, sizeof own_reloc_bytes - 8);
+    if (spu_lifted_lookup(&ctx, new_base) != own_reloc_spu_func_00010000) return 65;
+    if (spu_lifted_lookup(&ctx, old_base) != own_reloc_spu_func_00010000) return 66;
+    ctx.pc = old_base; ctx.status = SPU_STATUS_RUNNING;
+    spu_run_with_halt(spu_indirect_branch, &ctx);
+    if (spu_ls_read32(&ctx, old_base + 0x50) != 43) return 67;
+    /* Old-image data DMA into the newer literal cannot reclaim code priority. */
+    ctx.active_code = NULL;
+    spu_ls_write32(&ctx, new_base + 0x40, 50);
+    spu_overlay_note_get(&ctx, old_source + 0x140, ctx.ls + new_base + 0x40, 4);
+    if (ctx.resident_code[0].image_id != 141 ||
+        spu_lifted_lookup(&ctx, new_base) != own_reloc_spu_func_00010000) return 68;
+    ctx.pc = new_base; ctx.status = SPU_STATUS_RUNNING;
+    spu_run_with_halt(spu_indirect_branch, &ctx);
+    if (spu_ls_read32(&ctx, new_base + 0x50) != 52) return 69;
+    /* Leave an earlier hole, then reload the exact existing copy: no duplicate. */
+    ctx.active_code = NULL;
+    memcpy(ctx.ls + 0x24000, own_reloc_bytes, sizeof own_reloc_bytes);
+    spu_overlay_note_get(&ctx, new_source, ctx.ls + 0x24000, sizeof own_reloc_bytes);
+    memset(ctx.ls + 0x24000, 0, 4);
+    spu_overlay_note_get(&ctx, 0xC0000, ctx.ls + 0x24000, 4);
+    memcpy(ctx.ls + new_base, own_reloc_bytes, sizeof own_reloc_bytes);
+    spu_overlay_note_get(&ctx, new_source, ctx.ls + new_base, sizeof own_reloc_bytes);
+    unsigned copies = 0;
+    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
+        copies += ctx.resident_code[slot].image_id == 141 && ctx.resident_code[slot].lsa == new_base;
+    if (copies != 1 || ctx.resident_code[0].image_id != 141 || ctx.resident_code[0].lsa != new_base) return 70;
+    /* A shorter owner at the same base must retain the older untouched tail. */
+    memcpy(ctx.ls + old_base, own_reloc_bytes, sizeof own_reloc_bytes);
+    spu_overlay_note_get(&ctx, new_source, ctx.ls + old_base, sizeof own_reloc_bytes);
+    if (ctx.resident_code[0].image_id != 141 || ctx.resident_code[0].lsa != old_base ||
+        spu_lifted_lookup(&ctx, old_base + 0x100) != own_reloc_spu_func_00010000) return 71;
+    /* Beyond both newer short spans, the older prepared tail remains authoritative. */
+    if (spu_lifted_lookup(&ctx, old_base + 0x280) != terminal_leaf) return 72;
+    /* Fixed-address verified sources obey the same no-initial-fallback rule. */
+    const uint32_t fixed_base = 0x28000, fixed_source = 0xD0000;
+    const spu_overlay_code_segment fixed_parts[] = {
+        {fixed_base, 0x14, own_reloc_bytes}, {fixed_base + 0x20, 0x10, own_reloc_bytes + 0x20}};
+    const spu_overlay_code_segment fixed_alias = {fixed_base, 0x14, own_reloc_bytes};
+    if (!spu_overlay_register_verified_region(fixed_source, fixed_base, 0x60, 143, fixed_parts, 2) ||
+        !spu_overlay_register_initial_image(144, &fixed_alias, 1) ||
+        !spu_overlay_register_initial_payload(144, fixed_base, 0x14,
+            spu_workload_fingerprint(own_reloc_bytes, 0x14))) return 74;
+    spu_begin_image(143); spu_register_function(fixed_base, terminal_outer);
+    spu_begin_image(144); spu_register_function(fixed_base, terminal_leaf); spu_begin_image(0);
+    ctx.active_code = NULL;
+    memcpy(ctx.ls + fixed_base, own_reloc_bytes, 0x14);
+    spu_overlay_note_get(&ctx, fixed_source, ctx.ls + fixed_base, 8);
+    if (ctx.resident_code[0].image_id != 143 || spu_lifted_lookup(&ctx, fixed_base)) return 75;
+    memcpy(ctx.ls + fixed_base + 0x14, own_reloc_bytes + 0x14, sizeof own_reloc_bytes - 0x14);
+    spu_overlay_note_get(&ctx, fixed_source + 0x14, ctx.ls + fixed_base + 0x14, sizeof own_reloc_bytes - 0x14);
+    if (spu_lifted_lookup(&ctx, fixed_base) != terminal_outer) return 76;
+    puts("Verified SPU overlap: newest pending/complete load wins, old code survives, data DMA preserves priority, exact reload is unique");
+    return 0;
 }
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "unsupported")) {
@@ -44,6 +143,95 @@ int main(int argc, char** argv) {
         spu_wrch(&ctx, MFC_TagID, spu_splat_u32(1));
         spu_wrch(&ctx, MFC_Cmd, spu_splat_u32(!strcmp(argv[1], "mfc_protected_get") ? 64 : 32));
         return 2;
+    }
+    if (argc > 1 && !strncmp(argv[1], "verified_reloc", 14)) {
+        const uint32_t canon = 0x10000, source = 0x40000;
+        const spu_overlay_code_segment segments[] = {
+            {canon, 0x14, own_reloc_bytes}, {canon + 0x20, 0x10, own_reloc_bytes + 0x20}};
+        const spu_overlay_code_segment outside = {canon + 0x58, 0x10, own_reloc_bytes};
+        if (spu_overlay_register_verified_reloc(source, 0, 0x60, 126, segments, 2) ||
+            spu_overlay_register_verified_reloc(source, canon, 0x60, 126, &outside, 1) ||
+            spu_overlay_register_verified_reloc(source, 0x3FFF0, 0x60, 126, segments, 2) ||
+            !spu_overlay_register_verified_reloc(source, canon, 0x60, 126, segments, 2)) return 40;
+        spu_begin_image(126); own_reloc_spu_recomp_register(); spu_begin_image(0);
+        spu_context_init(&ctx, 0); ctx.image_id = 123;
+        const uint32_t placements[] = {0x23400, 0x6000, 0x30000, 0x8000, 0xA000, 0xC000};
+        const unsigned placement_count = sizeof placements / sizeof placements[0];
+        for (unsigned cycle = 0; cycle < placement_count; ++cycle) {
+            const uint32_t place = placements[cycle];
+            const int32_t delta = (int32_t)place - (int32_t)canon;
+            ctx.active_code = NULL;
+            memcpy(ctx.ls + place, own_reloc_bytes, 8);
+            spu_overlay_note_get(&ctx, source, ctx.ls + place, 8);
+            if (spu_lifted_lookup(&ctx, place)) return 41;
+            memcpy(ctx.ls + place + 8, own_reloc_bytes + 8, sizeof own_reloc_bytes - 8);
+            spu_overlay_note_get(&ctx, source + 8, ctx.ls + place + 8, sizeof own_reloc_bytes - 8);
+            if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 42;
+            ctx.reloc_delta = 7;
+            if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 43;
+            for (unsigned previous = 0; previous < cycle; ++previous)
+                if (spu_lifted_lookup(&ctx, placements[previous]) != own_reloc_spu_func_00010000 ||
+                    ctx.reloc_delta != (int32_t)placements[previous] - (int32_t)canon) return 44;
+            /* A changed prepared instruction rejects the whole pending load. */
+            ctx.ls[place + 0x24] ^= 1;
+            spu_overlay_note_get(&ctx, source + 0x24, ctx.ls + place + 0x24, 4);
+            if (spu_lifted_lookup(&ctx, place)) return 45;
+            ctx.ls[place + 0x24] ^= 1;
+            spu_overlay_note_get(&ctx, source + 0x24, ctx.ls + place + 0x24, 4);
+            if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 46;
+            /* Literal state is guest data: changing it must affect the real LQR. */
+            spu_ls_write32(&ctx, place + 0x40, 50 + cycle);
+            spu_overlay_note_get(&ctx, 0x70000, ctx.ls + place + 0x40, 16);
+            if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 47;
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_active_mutation")) {
+                spu_code_enter(&ctx, &segments[0], delta);
+                spu_ls_write32(&ctx, place, 0); return 48;
+            }
+            ctx.pc = place; ctx.status = SPU_STATUS_RUNNING;
+            spu_run_with_halt(spu_indirect_branch, &ctx);
+            if (ctx.status != SPU_STATUS_STOPPED_BY_STOP ||
+                spu_ls_read32(&ctx, place + 0x50) != 52 + cycle ||
+                ctx.gpr[11]._u32[0] != 52 + cycle) return 49;
+            /* Reclaiming inactive code preserves only unchanged prepared targets. */
+            spu_code_enter(&ctx, &segments[0], delta);
+            spu_ls_write32(&ctx, place + 0x20, 0);
+            if (spu_lifted_lookup(&ctx, place + 0x20) ||
+                spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 50;
+            spu_ls_write32(&ctx, place + 0x20, 0x3380060B);
+            if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 51;
+        }
+        unsigned residents = 0;
+        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
+            residents += ctx.resident_code[slot].image_id == 126;
+        if (residents != placement_count) return 52;
+        /* Independent image identities also coexist with those six copies. */
+        for (unsigned image = 0; image < 5; ++image) {
+            const uint32_t address = 0x1000 + image * 0x200;
+            const uint32_t image_source = 0x50000 + image * 0x1000;
+            if (!spu_overlay_register_verified_reloc(image_source, canon, 0x60, 127 + image, segments, 2)) return 55;
+            spu_begin_image(127 + image); own_reloc_spu_recomp_register(); spu_begin_image(0);
+            ctx.active_code = NULL;
+            memcpy(ctx.ls + address, own_reloc_bytes, sizeof own_reloc_bytes);
+            spu_overlay_note_get(&ctx, image_source, ctx.ls + address, sizeof own_reloc_bytes);
+            if (spu_lifted_lookup(&ctx, address) != own_reloc_spu_func_00010000) return 56;
+        }
+        unsigned distinct_images = 0;
+        for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
+            distinct_images += ctx.resident_code[slot].image_id >= 127 && ctx.resident_code[slot].image_id < 132;
+        if (distinct_images != 5) return 57;
+        /* An overlapping unrelated DMA revokes only the copy it really changes. */
+        ctx.active_code = NULL;
+        memset(ctx.ls + placements[0] + 0x20, 0, 4);
+        spu_overlay_note_get(&ctx, 0x90000, ctx.ls + placements[0] + 0x20, 4);
+        if (spu_lifted_lookup(&ctx, placements[0])) return 53;
+        for (unsigned copy = 1; copy < placement_count; ++copy)
+            if (spu_lifted_lookup(&ctx, placements[copy]) != own_reloc_spu_func_00010000) return 54;
+        for (unsigned image = 0; image < 5; ++image)
+            if (spu_lifted_lookup(&ctx, 0x1000 + image * 0x200) != own_reloc_spu_func_00010000) return 58;
+        const int overlap = verified_overlap();
+        if (overlap) return overlap;
+        vm_shutdown(); puts("Verified relocatable SPU AOT: eleven coexisting regions/six image identities, split DMA, linked calls, literals and overlap/tamper rejection");
+        return 0;
     }
     if (argc > 1 && !strncmp(argv[1], "variant", 7)) {
         spu_context_init(&ctx, 0); ctx.image_id = OWN_VARIANT_OWNER_ID;

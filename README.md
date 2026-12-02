@@ -15,7 +15,7 @@
 
 </div>
 
-> **Experimental research, not a playable PS3 launcher.** The banner is concept art. Synthetic PPU/SPU and RSX tests pass. The launcher can now enter original retail PPU startup code in a bounded AOT diagnostic session. No game menu, gameplay or original VSH/XMB boot is verified.
+> **Experimental research with initial gameplay demonstrated locally.** The banner is concept art. Angry Birds Trilogy Classic 1-1 renders its world and responds to virtual input, with bird launches, trajectories, terrain collisions and the original failure screen. General compatibility, level completion and original VSH/XMB boot remain unverified.
 
 Built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) by **Ned Heller / sp00nznet**, following the shared architecture of [x360-native](https://github.com/fabegalo/x360-native), [ps2-native](https://github.com/fabegalo/ps2-native) and [xone-native](https://github.com/fabegalo/xone-native). The goal is an authentic **system → game → system** lifecycle; the management launcher does not imitate the XMB.
 
@@ -624,8 +624,20 @@ preserved. Native secure/normal reads authenticate before publication, and recre
 retains the previous revision until commit. Other update modes, early read-error
 envelopes and interrupted-transfer recovery remain gated. Identity gamma `1.0` uses
 the existing video state; other gamma values remain gated on D3D12.
-Fresh creation, secure loading and recreation are validated in the original title;
-decoded audio and gameplay remain unverified.
+Fresh creation, secure loading and recreation are validated in the original title.
+The shared SPU dispatcher retains verified relocatable DMA code at multiple local-store
+placements; 37 original SPU images run through the title and level-loading path.
+Original nonzero stereo PCM reaches the existing WASAPI output, whose endpoint
+dequeues submitted frames. Audibility and decoded-audio fidelity remain unverified.
+Phase 1-1 now renders its world and HUD and executes bird launches, trajectories,
+terrain collisions and the original failure screen through LDD input, including
+four analog axes. Level completion and general gameplay compatibility remain unverified.
+The previous black world came from confusing NV308A COLOR_FORMAT with NV309E FORMAT:
+POINT was lost and parameter data overwrote fragment instructions. Strict routing
+now follows the audited original objects and preserves offsets. A FIFO regression
+checks rebinding, instruction canaries and lifecycle; unknown objects/formats stop.
+The independent [PSL1GHT producer](https://github.com/ps3dev/PSL1GHT/blob/master/ppu/librsx/commands_impl.h)
+confirms the aligned destination plus pixel-offset protocol; no RPCS3 code is used.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,
 immutable SPU descriptors, RSX Audio mappings, USB, memory and real IPC
@@ -641,10 +653,10 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 129 CTests, including
+still stop explicitly. Windows x64 Release validation covers 138 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-No network/TLS exchange, decoded audio, menu or gameplay has
+No network/TLS exchange, decoded audio or gameplay has
 been verified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the

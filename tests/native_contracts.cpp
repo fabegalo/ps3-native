@@ -3911,6 +3911,58 @@ int main(int argc, char** argv) {
         if(c.gpr[3]||vm_read32(0x31028)!=2||vm_read32(0x3102C)) return 12;
         vm_shutdown();puts("Original system SPU: privilege, class reservation and descriptor without HLE parser executed through verified AOT and joined");return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"mapper_unmap")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};const uint8_t control[32]{};
+        if(!ppu_process_set_control(control,sizeof control)) return 2;
+        auto call=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(call(352,0x31030)) return 3;
+        const u32 before=vm_read32(0x31034);
+        const auto producer=guest_process_create(),consumer=guest_process_create();
+        u32 reservations[2]{};
+        for(unsigned i=0;i<2;++i) {
+            if(!guest_process_bind(i?consumer:producer) || !guest_process_map_private(0x30000,0x10000) ||
+               !sys_memory_bind_process(0,UINT32_MAX) || !ppu_process_set_control(control,sizeof control) ||
+               call(330,0x10000000,0,0,0x31000)) return 4;
+            reservations[i]=vm_read32(0x31000);
+        }
+        const u64 key=UINT64_C(0x80004F574E554D50);
+        if(!guest_process_bind(producer) || call(332,key,0x10000,0xC200,0x31010)) return 5;
+        const u32 owned=vm_read32(0x31010),source=reservations[0]+0x20000;
+        if(call(334,source,owned,0x40000)) return 6;
+        vm_write32(source+16,0xA1B2C3D4);
+        if(!guest_process_bind(consumer)) return 7;
+        vm_write32(0x31020,0xDEADBEEF);
+        if(call(329,owned)!=(u32)CELL_ESRCH || call(335,source,0x31020)!=(u32)CELL_EINVAL ||
+           vm_read32(0x31020)!=0xDEADBEEF || call(332,key,0x10000,0x200,0x31010)) return 8;
+        const u32 imported=vm_read32(0x31010),view=reservations[1],alias=view+0x40000;
+        if(imported==owned || call(334,view,imported,0x40000) || call(334,alias,imported,0x40000)) return 9;
+        if(call(335,view,0x10)!=(u32)CELL_EFAULT || !guest_process_range_backed(view,0x10000) ||
+           vm_read32(view+16)!=0xA1B2C3D4 || call(335,view+1,0x31020)!=(u32)CELL_EINVAL ||
+           vm_read32(0x31020)!=0xDEADBEEF || call(329,imported)!=(u32)CELL_EBUSY) return 10;
+        // The kernel copies the handle before unmapping, even when output aliases that view.
+        if(call(335,view,view+16) || guest_process_range_backed(view,4) || sys_memory_range_backed(view,4) ||
+           vm_read32(alias+16)!=imported || !guest_process_bind(producer) || vm_read32(source+16)!=imported) return 11;
+        if(call(329,owned)!=(u32)CELL_EBUSY || call(335,source,0x31020) || vm_read32(0x31020)!=owned ||
+           sys_memory_range_backed(source,4) || call(329,owned) || call(329,owned)!=(u32)CELL_ESRCH ||
+           sys_mmapper_shared_size(owned) || !g_sys_mmapper_shared[owned-1].active || call(331,reservations[0])) return 12;
+        if(!guest_process_bind(0) || guest_process_destroy(producer) || call(352,0x31030) ||
+           vm_read32(0x31034)!=before-0x10000 || !guest_process_bind(consumer)) return 13;
+        if(call(329,imported)!=(u32)CELL_EBUSY || call(335,alias,0x31020) || vm_read32(0x31020)!=imported ||
+           call(335,alias,0x31020)!=(u32)CELL_EINVAL || vm_read32(0x31020)!=imported || call(329,imported) ||
+           g_sys_mmapper_shared[owned-1].active || call(329,imported)!=(u32)CELL_ESRCH ||
+           call(332,key,0x10000,0x200,0x31010)!=(u32)CELL_ESRCH || call(331,reservations[1])) return 14;
+        if(call(332,UINT64_C(0xFFFF000000000000),0x10000,0x200,0x31010)) return 16;
+        const u32 replacement=vm_read32(0x31010);
+        if(replacement==owned || call(329,owned)!=(u32)CELL_ESRCH || call(329,replacement)) return 17;
+        if(!guest_process_bind(0) || call(352,0x31030) || vm_read32(0x31034)!=before ||
+           !guest_process_destroy(producer) || !guest_process_destroy(consumer)) return 15;
+        vm_shutdown();puts("LV2 mapper unmap: process-local handles, exact views, fault preservation, copyout before unmap, aliases and final-reference quota release");return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"mapper_processes")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;

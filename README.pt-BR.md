@@ -15,7 +15,7 @@
 
 </div>
 
-> **Pesquisa experimental, ainda sem jogos funcionais.** O banner é uma arte conceitual. Os testes sintéticos PPU/SPU e RSX passam. O launcher agora entra no código PPU original de inicialização de um jogo retail em uma sessão AOT diagnóstica e limitada. Menu, gameplay e boot da VSH/XMB original não foram verificados.
+> **Pesquisa experimental com gameplay inicial demonstrado localmente.** O banner é uma arte conceitual. Angry Birds Trilogy Classic 1-1 mostra o cenário e responde à entrada virtual, com lançamentos, trajetórias, colisões com o terreno e a tela original de derrota. Compatibilidade geral, conclusão da fase e boot da VSH/XMB original seguem sem verificação.
 
 Baseado no [ps3recomp](https://github.com/sp00nznet/ps3recomp), de **Ned Heller / sp00nznet**, e na arquitetura compartilhada de [x360-native](https://github.com/fabegalo/x360-native), [ps2-native](https://github.com/fabegalo/ps2-native) e [xone-native](https://github.com/fabegalo/xone-native). A meta é preservar o ciclo autêntico **sistema → jogo → sistema**; o gerenciador não imita a XMB.
 
@@ -653,7 +653,20 @@ publicação; a recriação retém a revisão anterior até o commit. Outros mod
 envelopes de erro de leitura e recuperação de transferências interrompidas continuam
 bloqueados. Gama identidade `1.0` usa o estado de vídeo existente; outros valores
 continuam bloqueados no D3D12. Criação, leitura segura e recriação foram validadas no
-título original; áudio decodificado e gameplay seguem sem verificação.
+título original. O despachante SPU compartilhado mantém código DMA relocável
+verificado em múltiplas posições da memória local; 37 imagens SPU originais
+executam no caminho do título e da carga da fase. PCM estéreo original não nulo
+chega à saída WASAPI existente, que confirma a retirada de frames submetidos.
+Audibilidade e fidelidade do áudio decodificado seguem sem verificação.
+A fase 1-1 agora mostra cenário e HUD e executa lançamentos, trajetórias, colisões
+com o terreno e a tela original de derrota por entrada LDD, incluindo quatro eixos
+analógicos. Conclusão da fase e compatibilidade geral de gameplay seguem sem verificação.
+O cenário preto vinha da confusão entre COLOR_FORMAT do NV308A e FORMAT do NV309E:
+POINT era perdido e parâmetros sobrescreviam instruções fragment. A rota estrita
+agora acompanha os objetos originais auditados e preserva os destinos. Uma regressão
+FIFO cobre rebinding, instruções ao redor e ciclo de vida; objetos/formatos desconhecidos param.
+O produtor independente do [PSL1GHT](https://github.com/ps3dev/PSL1GHT/blob/master/ppu/librsx/commands_impl.h)
+confirma o protocolo de destino alinhado mais deslocamento em pixels; não foi usado código do RPCS3.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
 descritores SPU imutáveis, mapeamentos RSX Audio, USB, memória e notificações
@@ -669,10 +682,10 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 129 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 138 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.
+Rede/TLS em uso, áudio decodificado e gameplay ainda não foram verificados.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
 12.884 funções do `GOW1.self` original. Caminho de boot, prioridade 1001 e pilha

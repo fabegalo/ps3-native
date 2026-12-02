@@ -1,4 +1,5 @@
 #include "native_sysutil.h"
+#include "native_rsxaudio.h"
 #include <cstdio>
 #include <cstring>
 #include "ppu_recomp.h"
@@ -636,6 +637,7 @@ struct RegisterAdapters {
 } registration;
 }
 extern "C" void ps3_load_prx_modules(void) {
+    ps3_native_rsxaudio_install(nullptr);
     const char* boot=getenv("PS3_BOOT_PATH");
     if(boot && strcmp(boot,"/dev_flash/vsh/module/vsh.self")) ps3_native_sysutil_start();
     extern const char* ppu_vfs_root;

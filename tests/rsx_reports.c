@@ -101,6 +101,111 @@ static DWORD WINAPI submit_from_worker(void* unused)
     (void)unused;
     return d3d12_submit(NULL) ? 0 : 1;
 }
+static int texture_pixel(u32 offset, u8 rgba[4])
+{
+    const int rt = off_rt_find(offset);
+    if (rt < 0) return 0;
+    ID3D12Resource* readback = NULL;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 256; rd.Height = 1;
+    rd.DepthOrArraySize = rd.MipLevels = rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE,
+        &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&readback))) return 0;
+    wait_for_gpu();
+    const u32 fi = s_d3d.frame_index;
+    if (FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
+        FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL))) return 0;
+    off_rt_transition(rt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+    dst.pResource = readback; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dst.PlacedFootprint.Footprint.Width = dst.PlacedFootprint.Footprint.Height = 1;
+    dst.PlacedFootprint.Footprint.Depth = 1; dst.PlacedFootprint.Footprint.RowPitch = 256;
+    src.pResource = s_d3d.off_rt[rt].res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const u32 center = s_d3d.off_rt[rt].w / 2;
+    D3D12_BOX box = {center, center, 0, center + 1, center + 1, 1};
+    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, &box);
+    for (int i = 0; i < MAX_OFF_RTS; ++i)
+        if (s_d3d.off_rt[i].res) off_rt_transition(i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 0;
+    ID3D12CommandList* lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
+    wait_for_gpu();
+    void* mapped = NULL; D3D12_RANGE range = {0, 4};
+    if (FAILED(readback->lpVtbl->Map(readback, 0, &range, &mapped)) || !mapped) return 0;
+    memcpy(rgba, mapped, 4);
+    D3D12_RANGE written = {0, 0}; readback->lpVtbl->Unmap(readback, 0, &written);
+    readback->lpVtbl->Release(readback); return 1;
+}
+static int texture_identity_probe(int wrong_oracle)
+{
+    if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 1;
+    method(NV4097_SET_DEPTH_TEST_ENABLE, 0); method(NV4097_SET_STENCIL_TEST_ENABLE, 0);
+    method(NV4097_SET_BLEND_ENABLE, 0);
+    /* Real GPU sources: red guest target, unrelated blue frame-sized target,
+     * and a yellow reduced-viewport candidate. They must remain distinct. */
+    const u32 offsets[] = {0x180000, 0x1A0000, 0x1C0000};
+    const u32 colors[] = {0xFFFF0000, 0xFF0000FF, 0xFFFFFF00};
+    for (u32 i = 0; i < 3; ++i) {
+        const u32 edge = i == 2 ? 32 : 64;
+        method(NV4097_SET_SURFACE_CLIP_HORIZONTAL, edge << 16);
+        method(NV4097_SET_SURFACE_CLIP_VERTICAL, edge << 16);
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET, offsets[i]);
+        method(NV4097_SET_COLOR_CLEAR_VALUE, colors[i]); method(NV4097_CLEAR_SURFACE, 0xF0);
+    }
+    if (!d3d12_submit(NULL)) return 2;
+    u8 pixel[4];
+    if (!texture_pixel(offsets[0], pixel)) return 3;
+    if (memcmp(pixel, "\xFF\0\0\xFF", 4)) {
+        fprintf(stderr, "texture source clear mismatch actual=%02X%02X%02X%02X\n", pixel[0], pixel[1], pixel[2], pixel[3]);
+        return 3;
+    }
+    const int blue = off_rt_find(offsets[1]), yellow = off_rt_find(offsets[2]);
+    if (blue < 0 || yellow < 0) return 4;
+    ID3D12Resource* saved_screen = s_screen_copy;
+    s_screen_copy = s_d3d.off_rt[blue].res;
+    s_subvp_n = 1; s_subvp[0].res = s_d3d.off_rt[yellow].res;
+    s_subvp[0].w = s_subvp[0].h = 32; s_subvp[0].x = s_subvp[0].y = 0;
+    u8 vp[32];
+    rsx_test_vp_mov_out(vp, 0, RSX_TEST_VP_SWZ_IDENT, 0, 0);
+    rsx_test_vp_mov_out(vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 7, 1);
+    method(NV4097_SET_TRANSFORM_PROGRAM_LOAD, 0);
+    for (u32 i = 0; i < sizeof vp; i += 4)
+        method(NV4097_SET_TRANSFORM_PROGRAM + i, (u32)vp[i] | (u32)vp[i+1] << 8 | (u32)vp[i+2] << 16 | (u32)vp[i+3] << 24);
+    rsx_test_fp_tex_r0_tc0(vm_base + 0xC0030000u, 0);
+    method(NV4097_SET_SHADER_PROGRAM, 0x30001);
+    for (u32 i = 0; i < 4; ++i) {
+        local_word(0x20010 + i*32, 0x3F000000); local_word(0x20014 + i*32, 0x3F000000);
+    }
+    method(NV4097_SET_SURFACE_CLIP_HORIZONTAL, 64u << 16);
+    method(NV4097_SET_SURFACE_CLIP_VERTICAL, 64u << 16);
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET, 0x190000);
+    method(NV4097_SET_TEXTURE_FORMAT, 1u | (2u << 4) | (0xA5u << 8) | (1u << 16));
+    method(NV4097_SET_TEXTURE_CONTROL0, 0x80000000u);
+    method(NV4097_SET_TEXTURE_CONTROL1, 0xAAE4);
+    method(NV4097_SET_TEXTURE_ADDRESS, 0x00030303);
+    method(NV4097_SET_TEXTURE_FILTER, 0x01010000);
+    int result = 0;
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 edge = i ? 32 : 64;
+        method(NV4097_SET_TEXTURE_OFFSET, i ? 0x1B0000 : offsets[0]);
+        method(NV4097_SET_TEXTURE_IMAGE_RECT, edge << 16 | edge);
+        method(NV4097_SET_TEXTURE_CONTROL3, edge * 4);
+        draw(); if (!d3d12_submit(NULL) || !texture_pixel(0x190000, pixel)) { result = 5; break; }
+        const u8 expected[4] = {i ? 0 : wrong_oracle ? 0 : 255, 0, wrong_oracle && !i ? 255 : 0, i ? 0 : 255};
+        if (memcmp(pixel, expected, 4)) {
+            fprintf(stderr, "texture identity mismatch stage=%u actual=%02X%02X%02X%02X expected=%02X%02X%02X%02X\n",
+                i, pixel[0], pixel[1], pixel[2], pixel[3], expected[0], expected[1], expected[2], expected[3]);
+            result = 7; break;
+        }
+    }
+    s_screen_copy = saved_screen; s_subvp[0].res = NULL; s_subvp_n = 0;
+    if (!result) puts("Verified real GPU guest target identity and zero-byte texture upload against unrelated frame/viewport resources");
+    return result;
+}
 static int depth_copy_probe(int wrong_oracle)
 {
     static const u32 depths[] = {0, 1, 0x123456, 0x7FFFFF, 0x800000, 0xABCDEF, 0xFFFFFE, 0xFFFFFF};
@@ -159,13 +264,122 @@ static int depth_copy_probe(int wrong_oracle)
     puts("Verified real GPU D24S8-to-RGBA bytes for eight depth/stencil patterns, completed fences and no present; no compressed-memory claim");
     return 0;
 }
+static int inline_constants_probe(const char* mode)
+{
+    if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
+        cellGcmInit(0x100000, 0x100000, 0x10000000) || cellGcm_syscall_bringup(0x200000) != 0xC0000000u) return 1;
+    /* Own instruction canaries surrounding two parameter destinations in the
+     * same 64-byte block. NV308A's 0x300 is COLOR_FORMAT, not NV309E FORMAT. */
+    for (u32 i = 0; i < 64; i += 4) local_word(0x30000 + i, 0xA5000000u + i);
+    fifo_emit(0x6188, 0xFEED0000u);
+    fifo_emit(0x6300, 0xBu); fifo_emit(0x6304, 0x10001000u); fifo_emit(0x630C, 0x30000);
+    if (strcmp(mode, "inline_constants_unbound")) {
+        fifo_emit(0x8000, 0x31337A73u);
+        fifo_emit(0xA000, !strcmp(mode, "inline_constants_object") ? 0xDEADBEEFu : 0x31337808u);
+    }
+    fifo_emit(0x8300, 0x0001000Au); fifo_emit(0x8304, 0x50000);
+    fifo_emit(0xA300, !strcmp(mode, "inline_constants_format") ? 5 : 4);
+    for (u32 pass = 0; pass < 2; ++pass) {
+        fifo_emit(0xA304, pass ? 12 : 4);
+        fifo_emit(0xA308, 0x10004); fifo_emit(0xA30C, 0x10004);
+        for (u32 i = 0; i < 4; ++i) fifo_emit(0xA400 + i * 4, 0xB6000000u + pass * 4 + i);
+    }
+    /* Rebind the same two objects to each other's slots. Their register
+     * meanings follow the objects, not the last FORMAT write or slot number. */
+    fifo_emit(0xA000, 0x31337A73u); fifo_emit(0x8000, 0x31337808u);
+    fifo_emit(0xA300, 0x0001000Au); fifo_emit(0xA304, 0x50000);
+    fifo_emit(0x8300, 4); fifo_emit(0x8304, 8);
+    fifo_emit(0x8308, 0x10004); fifo_emit(0x830C, 0x10004);
+    for (u32 i = 0; i < 4; ++i) fifo_emit(0x8400 + i * 4, 0xC7000000u + i);
+    cellGcm_syscall_set_fifo(fifo_size, 0); cellGcm_rsx_process_fifo();
+    for (u32 i = 0; i < 16; ++i) {
+        const u32 expected = i >= 12 ? 0xB6000004u + i - 12 : i >= 8 ? 0xC7000000u + i - 8 :
+                             i >= 4 && i < 8 ? 0xB6000000u + i - 4 : 0xA5000000u + i * 4;
+        if (guest_word(0xC0030000u + i * 4) != expected) {
+            fprintf(stderr, "inline parameter destination mismatch word=%u actual=%08X expected=%08X\n",
+                i, guest_word(0xC0030000u + i * 4), expected); return 2;
+        }
+    }
+    if (!strcmp(mode, "inline_constants_reinit") || !strcmp(mode, "inline_constants_reinit_format")) {
+        /* A new device lifetime must not inherit either a trusted object
+         * binding or its previously accepted inline COLOR_FORMAT. */
+        cellGcm_syscall_set_fifo(0, 0); /* The first stream is fully drained. */
+        cellGcmTerminate();
+        if (cellGcmInit(0x100000, 0x100000, 0x10000000) ||
+            cellGcm_syscall_bringup(0x200000) != 0xC0000000u) return 3;
+        fifo_size = 0;
+        fifo_emit(0x6188, 0xFEED0000u);
+        fifo_emit(0x6304, 0x10001000u); fifo_emit(0x630C, 0x30000);
+        if (!strcmp(mode, "inline_constants_reinit_format")) fifo_emit(0xA000, 0x31337808u);
+        fifo_emit(0xA304, 4);
+        fifo_emit(0xA400, 0xD8000000u);
+        cellGcm_syscall_set_fifo(fifo_size, 0); cellGcm_rsx_process_fifo();
+        fprintf(stderr, "reinitialized device accepted stale transfer trust\n");
+        return 4;
+    }
+    vm_shutdown();
+    puts("Verified FIFO inline parameter offsets, repeated POINT updates and preserved instruction canaries");
+    return 0;
+}
+static int inspect_fragment_program(int argc, char** argv)
+{
+    if (argc != 4 || !argv[2][0]) {
+        fprintf(stderr, "usage: fp_inspect <raw-file> <ctrl-hex>\n");
+        return 2;
+    }
+    const char* digits = argv[3];
+    if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) digits += 2;
+    u32 ctrl = 0, count = 0;
+    for (; *digits; ++digits) {
+        const unsigned char c = (unsigned char)*digits;
+        const u32 digit = c >= '0' && c <= '9' ? c - '0' :
+                          c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                          c >= 'A' && c <= 'F' ? c - 'A' + 10 : 16;
+        if (digit > 15 || ++count > 8) {
+            fprintf(stderr, "FP control must contain 1..8 hexadecimal digits\n");
+            return 2;
+        }
+        ctrl = (ctrl << 4) | digit;
+    }
+    if (!count) { fprintf(stderr, "FP control is empty\n"); return 2; }
+    FILE* input = fopen(argv[2], "rb");
+    if (!input) { fprintf(stderr, "cannot open FP input\n"); return 2; }
+    u8 bytes[4096];
+    const size_t length = fread(bytes, 1, sizeof bytes, input);
+    const int extra = fgetc(input), read_error = ferror(input);
+    const int close_error = fclose(input);
+    if (read_error || close_error || extra != EOF || length < 16 || length % 16) {
+        fprintf(stderr, "FP input must be a readable 16-byte-aligned payload of 16..4096 bytes\n");
+        return 2;
+    }
+    static char hlsl[RSX_FP_HLSL_BUFFER_SIZE];
+    const int decoded = rsx_fp_decompile(bytes, (u32)length, ctrl, hlsl, sizeof hlsl);
+    if (decoded <= 0) { fprintf(stderr, "FP decompiler rejected the bounded input\n"); return 3; }
+    printf("decoded=%d input_bytes=%zu program_bytes=%u ctrl=0x%08X\n%s", decoded, length,
+           rsx_fp_program_size(bytes, (u32)length), ctrl, hlsl);
+    return ferror(stdout) ? 4 : 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "fp_inspect")) return inspect_fragment_program(argc, argv);
+    if (argc == 2 && !strncmp(argv[1], "inline_constants", 16)) return inline_constants_probe(argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
     rsx_state_init(&state);
+    if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 110;
+    state.depth_dirty = 0;
+    method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 3);
+    scalar(NV4097_SET_DEPTH_BOUNDS_MIN, 0.25f);
+    scalar(NV4097_SET_DEPTH_BOUNDS_MAX, 0.75f);
+    if (!state.depth_bounds_test_enable || state.depth_bounds_min != 0.25f || state.depth_bounds_max != 0.75f ||
+        !state.depth_dirty) return 111;
+    method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 2);
+    if (state.depth_bounds_test_enable) return 112;
+    rsx_state_init(&state);
+    if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
     if (argc == 2 && (!strcmp(argv[1], "depth_copy") || !strcmp(argv[1], "depth_copy_wrong_oracle"))) {
         const int wrong = !strcmp(argv[1], "depth_copy_wrong_oracle");
         const int result = depth_copy_probe(wrong);
@@ -178,6 +392,18 @@ int main(int argc, char** argv)
     rsx_test_vp_mov_out(expected_vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 1, 1);
     rsx_test_fp_mov_r0_col0(expected_fp, RSX_TEST_FP_SWZ_IDENT);
     if (memcmp(scene_vp, expected_vp, 32) || memcmp(vm_base + 0xC0030000u, expected_fp, 16)) return 82;
+    if (argc == 2 && (!strcmp(argv[1], "texture_identity") || !strcmp(argv[1], "texture_identity_wrong_oracle"))) {
+        const int wrong = !strcmp(argv[1], "texture_identity_wrong_oracle");
+        const int result = texture_identity_probe(wrong);
+        rsx_d3d12_backend_shutdown(); vm_shutdown();
+        return wrong ? (result == 7 ? 1 : 2) : result;
+    }
+    if (argc == 2 && !strcmp(argv[1], "depth_bounds_no_depth")) {
+        method(NV4097_SET_DEPTH_TEST_ENABLE, 0);
+        method(NV4097_SET_STENCIL_TEST_ENABLE, 0);
+        method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 1);
+        draw(); return 114;
+    }
     if (argc == 2 && !strncmp(argv[1], "zcull_alias_", 12)) {
         CellGcmZcullInfo first_region = {0x100000,64,64,0,2,0,0,1,5,128,255,1};
         CellGcmZcullInfo second_region = first_region; second_region.offset = 0x110000;
@@ -188,6 +414,16 @@ int main(int argc, char** argv)
             if (rsx_zcull_set(1, &second_region, 0x200000)) return 99;
         }
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00); method(NV4097_CLEAR_SURFACE, 3);
+        const int color_only = !strcmp(argv[1], "zcull_alias_color_only");
+        if (color_only) {
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
+            method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 1);
+            method(NV4097_CLEAR_SURFACE, 0xF0);
+            const D3D12DrawRecord* clear = &s_d3d.draws[s_d3d.draw_count-1];
+            if (!clear->is_clear || clear->zeta_off || clear->zcull_region != -1) return 107;
+            method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 0);
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, first_region.offset);
+        }
         if (!strcmp(argv[1], "zcull_alias_pending")) {
             method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
             method(NV4097_CLEAR_SURFACE, 3); return 103;
@@ -195,12 +431,25 @@ int main(int argc, char** argv)
         u64 stamp; u32 samples;
         if (!d3d12_report(NULL, 0x17CC, 1, NULL, NULL)) return 100;
         draw(); if (!report(&stamp, &samples) || samples != 4096) return 101;
+        if (!strcmp(argv[1], "zcull_alias_no_depth")) {
+            if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 108;
+            method(NV4097_SET_DEPTH_TEST_ENABLE, 0);method(NV4097_SET_STENCIL_TEST_ENABLE, 0);
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);draw();
+            if (s_d3d.draws[s_d3d.draw_count-1].zeta_off || !report(&stamp, &samples) || samples != 4096) return 109;
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, first_region.offset);
+            method(NV4097_SET_DEPTH_TEST_ENABLE, 1);
+        }
         if (!strcmp(argv[1], "zcull_alias_live")) {
             method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
             method(NV4097_CLEAR_SURFACE, 3); return 104;
         }
         if (!strcmp(argv[1], "zcull_alias_dirty")) {
             second_region.bound = 1; rsx_zcull_set(1, &second_region, 0x200000); return 102;
+        }
+        if (color_only) {
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
+            method(NV4097_CLEAR_SURFACE, 0xF0);
+            method(NV4097_SET_SURFACE_ZETA_OFFSET, first_region.offset);
         }
         if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 105;
         draw(); if (!report(&stamp, &samples) || samples) return 106;
