@@ -74,6 +74,7 @@ extern "C" {
 uint8_t* vm_base = nullptr;
 void ppu_unlifted_stub(uint64_t, ppu_context*);
 uint32_t ppu_load_elf(const char*);
+int ppu_prx_resident_registered(const char*);
 void ps3_hle_call(uint32_t, ppu_context*);
 void ps3_hle_register(uint32_t, const char*, void*);
 int32_t sys_net_initialize_network_ex(void*);
@@ -3147,8 +3148,12 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("LV2 containers: reservation, quotas, page alignment, busy destroy, real backing, bounds and stale handles verified");
         return 0;
     }
-    if(argc==3 && !strcmp(argv[1],"prx_process")) {
+    if(argc==3 && (!strcmp(argv[1],"prx_process") || !strcmp(argv[1],"prx_process_empty"))) {
         if(vm_init() || vm_commit(0x30000,0x10000) || ppu_load_elf(argv[2])!=0x20000) return 1;
+        if (!strcmp(argv[1],"prx_process_empty")) {
+            if (ppu_prx_resident_registered("_sysProcessElf") || vm_read32(0x20000)!=0x10000) return 2;
+            vm_shutdown();puts("Empty PRX parameter segment: ELF loaded without a phantom process resident");return 0;
+        }
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();ppu_register_function(0x10000,+[](ppu_context*){});
         memcpy(vm_base+0x31100,"_sysProcessElf",15);
