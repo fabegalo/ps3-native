@@ -1,6 +1,8 @@
 import subprocess
 import sys
 import os
+import hashlib
+import stat
 from pathlib import Path
 import tempfile
 
@@ -163,6 +165,46 @@ if os.name=='nt':
         assets=state.parent/'resources.trp';assets.write_bytes(b'R'*8193)
         result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,env=env)
         if result.returncode!=86 or assets.read_bytes()!=b'R'*8193:raise AssertionError('Corrupt trophy assets were accepted/overwritten')
+    for mode,expected in (('trophy_unlock',0),('trophy_unlock_duplicate_field',86),('trophy_unlock_field_type',86),('trophy_unlock_attachment',86)):
+        with tempfile.TemporaryDirectory(prefix='ps3-trophy-unlock-wire-') as tmp:
+            root=Path(tmp);disc=root/'disco ação';hdd=root/'hdd';hdd.mkdir()
+            source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True);source.write_bytes(b'Q'*8193)
+            env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('Trophy unlock wire',mode,result.returncode,result.stderr[-2000:]))
+            if expected==86:
+                state=(hdd/'.native-trophies/00000001/NPWR00001_00/state.bin').read_bytes()
+                if len(state)!=88 or state[:8]!=b'PS3NTRP1' or any(state[64:]):
+                    raise AssertionError(('Malformed trophy request changed progress',mode))
+            else:
+                state=hdd/'.native-trophies/00000001/NPWR00001_00/state.bin';before=state.read_bytes()
+                result=subprocess.run([sys.argv[1],'sysutil_service','trophy_unlock_again'],capture_output=True,timeout=5,env=env)
+                if result.returncode or state.read_bytes()!=before:
+                    raise AssertionError(('Trophy duplicate wire/reload changed progress',result.returncode,result.stderr[-2000:]))
+                pending=state.with_name('state.pending');pending.write_bytes(b'owned interrupted trophy transaction')
+                result=subprocess.run([sys.argv[1],'trophy_unlock_direct','second'],capture_output=True,timeout=5,env=env)
+                if result.returncode!=86 or state.read_bytes()!=before or pending.read_bytes()!=b'owned interrupted trophy transaction':
+                    raise AssertionError(('Trophy pending state was overwritten',result.returncode,result.stderr[-2000:]))
+                pending.unlink()
+                os.chmod(state,stat.S_IREAD)
+                try:
+                    result=subprocess.run([sys.argv[1],'trophy_unlock_direct','second'],capture_output=True,timeout=5,env=env)
+                    if result.returncode!=86 or state.read_bytes()!=before or not pending.is_file():
+                        raise AssertionError(('Trophy failed publication lost state',result.returncode,result.stderr[-2000:]))
+                finally:os.chmod(state,stat.S_IREAD|stat.S_IWRITE)
+                pending.unlink()
+                for offset in (20,64,len(before)-1,60):
+                    corrupt=bytearray(before);corrupt[offset]^=1
+                    if offset==60:
+                        corrupt[60:64]=bytes(4);corrupt[-32:]=hashlib.sha256(corrupt[:-32]).digest()
+                    state.write_bytes(corrupt)
+                    result=subprocess.run([sys.argv[1],'trophy_unlock_direct','reload'],capture_output=True,timeout=5,env=env)
+                    if result.returncode!=86 or state.read_bytes()!=corrupt:
+                        raise AssertionError(('Trophy invalid native V2 state was accepted/overwritten',offset,result.returncode))
+                state.write_bytes(before)
+                result=subprocess.run([sys.argv[1],'trophy_unlock_direct','user'],capture_output=True,timeout=5,env=env)
+                if result.returncode!=86 or state.read_bytes()!=before:
+                    raise AssertionError(('Trophy unlock crossed its registered user',result.returncode,result.stderr[-2000:]))
 for language,expected in (('en',(1,1,1,1)),('ja',(0,0,0,0)),('pl',(16,1,16,16)),
                           ('pt-br',(17,7,7,17)),('en-gb',(18,1,1,18)),('tr',(19,1,1,18))):
     for parameter,value in zip(('111','2101','2102','2103'),expected):

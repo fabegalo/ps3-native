@@ -15,7 +15,7 @@
 
 </div>
 
-> **Experimental research with initial gameplay demonstrated locally.** The banner is concept art. Angry Birds Trilogy Classic 1-1 renders its world and responds to virtual input, with bird launches, trajectories, terrain collisions and the original failure screen. General compatibility, level completion and original VSH/XMB boot remain unverified.
+> **Experimental research with a commercial level completed locally.** The banner is concept art. Angry Birds Trilogy Classic 1-1 reached its original **LEVEL CLEARED** screen with **29,850 points**, virtual controller input, physics, saves and native trophy progress. General compatibility and original VSH/XMB boot remain unverified.
 
 Built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) by **Ned Heller / sp00nznet**, following the shared architecture of [x360-native](https://github.com/fabegalo/x360-native), [ps2-native](https://github.com/fabegalo/ps2-native) and [xone-native](https://github.com/fabegalo/xone-native). The goal is an authentic **system → game → system** lifecycle; the management launcher does not imitate the XMB.
 
@@ -629,9 +629,17 @@ The shared SPU dispatcher retains verified relocatable DMA code at multiple loca
 placements; 37 original SPU images run through the title and level-loading path.
 Original nonzero stereo PCM reaches the existing WASAPI output, whose endpoint
 dequeues submitted frames. Audibility and decoded-audio fidelity remain unverified.
-Phase 1-1 now renders its world and HUD and executes bird launches, trajectories,
-terrain collisions and the original failure screen through LDD input, including
-four analog axes. Level completion and general gameplay compatibility remain unverified.
+Classic 1-1 reached the original **LEVEL CLEARED** screen with **29,850 points**:
+LDD input drove aiming and launches, the tower collapsed and the pig was defeated.
+The original client published its three save files and unlocked trophies 1 and 47.
+Continue then loaded Classic 1-2 with its original world and HUD.
+The bounded LDD adapter supports four analog axes and queued button releases that
+preserve the held stick. This validates this local level, not general title compatibility.
+Offline NPTR operation `7` now commits native progress before returning the original
+nested platinum response. Native `PS3NTRP2` stores actual ordinary RTC ticks with
+integrity checks and atomic replacement; locked V1 states remain readable.
+Parent-specific automatic platinum and its audited one-second timestamp increment
+have synthetic regressions. No secure clock or original VSH trophy popup is claimed.
 The previous black world came from confusing NV308A COLOR_FORMAT with NV309E FORMAT:
 POINT was lost and parameter data overwrote fragment instructions. Strict routing
 now follows the audited original objects and preserves offsets. A FIFO regression
@@ -653,11 +661,11 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 138 CTests, including
+still stop explicitly. Windows x64 Release validation covers 139 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-No network/TLS exchange, decoded audio or gameplay has
-been verified.
+Network/TLS exchanges, decoded-audio fidelity and general gameplay compatibility
+remain unverified.
 
 A bounded child-start diagnostic also compiled all 12,884 functions of the
 original `GOW1.self`. Its boot path, priority 1001 and 32 KiB stack match the

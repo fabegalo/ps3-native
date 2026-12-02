@@ -329,7 +329,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "f1960515131eedc5b3c2f01c75a15940aa5f058102dfed2cdf15dc201f101905",
+        "sha256": "01d363f5ca3f6b9502fcabad3b36494ee3017e4496b4d7d6be66b650676ca294",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -362,11 +362,11 @@
           },
           "libs/network/sceNpTrophy.c": {
             "before": "fefdd352e21ff6d5e7a7e7a06717afb2fa9eceb854531edba04ac7f109fc9a12",
-            "after": "2cae56c409eaef6ed1c47e53b24753022445afd4f96e8e6eaad72fe66e569ec8"
+            "after": "fa01962b7c4886109b5754e861fa78d07524750fd5b0b6d056c866113434d3f8"
           },
           "libs/network/sceNpTrophy.h": {
             "before": "cdc179f4d520efa85e355038b2dd84288d3a6cbf9156a152838f1997be4b68ec",
-            "after": "e2c139c8b585bf222bfc3a14b776df9e17f0aebd6a3bd2a4e803f1ecf17855e3"
+            "after": "d58a6faf1be82a45155c6c4dc20671c41eac492d942abcfeb6ff21a6e78c3cdb"
           },
           "libs/filesystem/cellFs.c": {
             "before": "29e07e72d465c52df1e97deb64154c6a95b7c8519199e2606956e3e7bfc9201d",

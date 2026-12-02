@@ -952,11 +952,22 @@
   * Types
 --- a/libs/network/sceNpTrophy.c
 +++ b/libs/network/sceNpTrophy.c
-@@ -65,15 +65,31 @@
+@@ -9,6 +9,9 @@
+  */
+ 
+ #include "sceNpTrophy.h"
++#ifdef PS3_NATIVE_STRICT
++#include "../system/cellRtc.h"
++#endif
+ #include "../system/cellSysutil.h"
+ #include "ps3emu/guest_call.h"
+ #include <stdio.h>
+@@ -65,15 +68,32 @@
      u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
      u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
      u32                      total_trophies;
 +    u8                       communication_signature[160];
++    u32                      registered_user;
  } TrophyContext;
  
  typedef struct {
@@ -984,7 +995,7 @@
  
  /* ---------------------------------------------------------------------------
   * Persistent storage helpers
-@@ -212,6 +228,23 @@
+@@ -212,6 +232,23 @@
  
  s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
  {
@@ -1008,7 +1019,7 @@
      (void)poolPtr; (void)poolSize; (void)containerId; (void)options;
  
      printf("[sceNpTrophy] Init()\n");
-@@ -227,6 +260,22 @@
+@@ -227,6 +264,22 @@
  
  s32 sceNpTrophyTerm(void)
  {
@@ -1031,7 +1042,7 @@
      printf("[sceNpTrophy] Term()\n");
  
      if (!s_trophy_initialized)
-@@ -244,11 +293,42 @@
+@@ -244,11 +297,42 @@
      return CELL_OK;
  }
  
@@ -1074,7 +1085,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +371,98 @@
+@@ -291,8 +375,136 @@
      return CELL_OK;
  }
  
@@ -1161,7 +1172,45 @@
 +    }
 +    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",target->commId.data,(unsigned)target->commId.num);
 +    ps3_native_trophy_install(canonical,user,target->unlocked,target->unlock_time,&target->total_trophies,progress,argument);
-+    target->registered=1;manager_unlock();return CELL_OK;
++    target->registered_user=user;target->registered=1;manager_unlock();return CELL_OK;
++}
++/* The original client remains AOT; this host entry services its audited NPTR
++ * request using authenticated native storage, never the legacy JSON shortcut. */
++s32 ps3_native_trophy_unlock_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,
++    SceNpTrophyId id,SceNpTrophyId* platinum)
++{
++    extern uint32_t ps3_native_trophy_unlock(const char*,uint32_t,uint32_t,uint64_t,int32_t*,uint8_t*,uint64_t*,uint32_t*);
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    TrophyContext* target=&s_contexts[context];
++    if(s_handles[handle].aborted) { manager_unlock();return (s32)0x80022910; }
++    if(!target->registered) { manager_unlock();return (s32)0x8002290E; }
++    if((u32)id>127) { manager_unlock();return (s32)0x80022920; }
++    if(!platinum || !user || target->registered_user!=user) {
++        fprintf(stderr,"[native-blocked] trophy unlock lost its registered local user/output ownership\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",target->commId.data,(unsigned)target->commId.num);
++    /* The original service stores secure+ordinary ticks. The explicit native
++     * format records the actual ordinary RTC tick only; no secure clock is invented. */
++    CellRtcTick now;
++    if(cellRtcGetCurrentTick(&now) || !now.tick) {
++        fprintf(stderr,"[native-blocked] trophy unlock has no real ordinary RTC tick\n");fflush(stderr);ps3_native_stop();
++    }
++    int32_t awarded=-1;
++    const uint32_t result=ps3_native_trophy_unlock(canonical,user,(u32)id,now.tick,&awarded,
++        target->unlocked,target->unlock_time,&target->total_trophies);
++    if(!result) *platinum=awarded;
++    manager_unlock();
++    /* Private storage outcomes: success, duplicate, absent catalog ID, direct platinum. */
++    if(result==0) return CELL_OK;
++    if(result==1) return (s32)0x80022915;
++    if(result==2) return (s32)0x8002292C;
++    if(result==3) return (s32)0x80022914;
++    fprintf(stderr,"[native-blocked] unknown native trophy unlock outcome\n");fflush(stderr);ps3_native_stop();
 +}
 +#endif
  s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)
@@ -1187,7 +1236,7 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
  #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
-@@ -64,6 +65,12 @@
+@@ -64,6 +65,15 @@
  typedef s32 SceNpTrophyContext;
  typedef s32 SceNpTrophyHandle;
  typedef s32 SceNpTrophyId;
@@ -1196,6 +1245,9 @@
 +s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle*);
 +s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext,SceNpTrophyHandle,u32,u64*);
 +s32 ps3_native_trophy_status_host(SceNpTrophyContext,SceNpTrophyHandle,u32,u32*);
++s32 ps3_native_trophy_unlock_host(SceNpTrophyContext,SceNpTrophyHandle,u32,SceNpTrophyId,SceNpTrophyId*);
++s32 ps3_native_trophy_destroy_context_host(SceNpTrophyContext);
++s32 ps3_native_trophy_destroy_handle_host(SceNpTrophyHandle);
 +#endif
  
  typedef struct SceNpTrophyDetails {

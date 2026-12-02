@@ -15,6 +15,9 @@
 #include "native_rsxaudio.h"
 #ifdef _WIN32
 #include "sceNpTrophy.h"
+#include "native_trophy.h"
+#include "cellRtc.h"
+extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 #endif
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
@@ -402,6 +405,97 @@ extern void own_trophy_signature(uint8_t*);
 int main(int argc, char** argv) {
 #ifdef _WIN32
     if(argc==2 && !strcmp(argv[1],"trophy_authentication")) return own_trophy_test();
+    if((argc==2 || argc==3) && !strcmp(argv[1],"trophy_unlock_direct")) {
+        namespace fs=std::filesystem;
+        extern void own_trophy_unlock_package();
+        const bool external=argc==3;
+        fs::path scratch,disc,hdd;
+        if(!external) {
+            const auto temporary=fs::weakly_canonical(fs::temp_directory_path());
+            bool created=false;
+            for(unsigned i=0;i<64 && !created;++i) {
+                scratch=temporary/(L"ps3-native-trophy-unlock-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(i));
+                created=fs::create_directory(scratch);
+            }
+            if(!created || scratch.parent_path()!=temporary || !scratch.is_absolute()) return 1;
+            disc=scratch/"disc";hdd=scratch/"hdd";
+            const auto resources=disc/"PS3_GAME"/"TROPDIR"/"NPWR00001_00";
+            fs::create_directories(resources);fs::create_directory(hdd);
+            std::ofstream file(resources/"TROPHY.TRP",std::ios::binary);
+            const std::string bytes(8193,'Q');if(!file.write(bytes.data(),bytes.size())) return 2;file.close();
+            if(_wputenv_s(L"PS3_VFS_ROOT",disc.c_str()) || _wputenv_s(L"PS3_HDD0_ROOT",hdd.c_str()) ||
+               _putenv_s("PS3_VFS_DISC","present")) return 3;
+        }
+        if(vm_init()) return 4;
+        own_trophy_unlock_package();uint8_t signature[160];own_trophy_signature(signature);
+        SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
+        SceNpTrophyContext context=0;SceNpTrophyHandle handle=0;
+        if(sceNpTrophyCreateContextHost(&context,&identity,signature) || sceNpTrophyCreateHandleHost(&handle)) return 5;
+        int32_t platinum=0x12345678;
+        if(uint32_t(ps3_native_trophy_unlock_host(context,0,1,1,&platinum))!=0x80022906 ||
+           uint32_t(ps3_native_trophy_unlock_host(context,4,1,1,&platinum))!=0x80022911 ||
+           uint32_t(ps3_native_trophy_unlock_host(0,handle,1,1,&platinum))!=0x80022906 ||
+           uint32_t(ps3_native_trophy_unlock_host(4,handle,1,1,&platinum))!=0x8002290A ||
+           uint32_t(ps3_native_trophy_unlock_host(context,handle,1,1,&platinum))!=0x8002290E || platinum!=0x12345678) return 6;
+        auto progress=[](void*,uint32_t,uint32_t,uint32_t){};
+        if(ps3_native_trophy_register_host(context,handle,1,progress,nullptr)) return 7;
+        char host[32768];if(!ps3_native_storage_translate("/dev_hdd0/.native-trophies/00000001/NPWR00001_00/state.bin",host,sizeof host,nullptr)) return 8;
+        const auto state_path=fs::u8path(host);
+        auto read=[&]() { std::ifstream file(state_path,std::ios::binary);return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),{}); };
+        auto tick=[](const std::vector<uint8_t>& bytes,unsigned id) { uint64_t value=0;for(unsigned i=0;i<8;++i) value=value<<8|bytes[64+8*id+i];return value; };
+        if(external) {
+            if(!strcmp(argv[2],"reload")) {
+                std::array<uint8_t,128> unlocked{};std::array<uint64_t,128> times{};uint32_t count=0;
+                ps3_native_trophy_install("NPWR00001_00",1,unlocked.data(),times.data(),&count,progress,nullptr);
+                if(count!=3 || !unlocked[1] || !times[1]) return 9;
+                puts("Native trophy V2 restored an actual durable nonzero unlock");return 0;
+            }
+            const uint32_t id=!strcmp(argv[2],"second")?2:1;
+            if(!strcmp(argv[2],"user")) { ps3_native_trophy_unlock_host(context,handle,2,id,&platinum);return 10; }
+            if(ps3_native_trophy_unlock_host(context,handle,1,id,&platinum)) return 11;
+            puts("Native trophy direct unlock committed");return 0;
+        }
+        const auto initial=read();
+        if(initial.size()!=88 || memcmp(initial.data(),"PS3NTRP1",8)) return 12;
+        if(uint32_t(ps3_native_trophy_unlock_host(context,handle,1,-1,&platinum))!=0x80022920 ||
+           uint32_t(ps3_native_trophy_unlock_host(context,handle,1,128,&platinum))!=0x80022920 ||
+           uint32_t(ps3_native_trophy_unlock_host(context,handle,1,3,&platinum))!=0x8002292C ||
+           uint32_t(ps3_native_trophy_unlock_host(context,handle,1,0,&platinum))!=0x80022914 ||
+           read()!=initial || platinum!=0x12345678) return 13;
+        CellRtcTick before{},after{};cellRtcGetCurrentTick(&before);
+        if(ps3_native_trophy_unlock_host(context,handle,1,1,&platinum) || platinum!=-1) return 14;
+        cellRtcGetCurrentTick(&after);const auto first=read();
+        if(first.size()!=120 || memcmp(first.data(),"PS3NTRP2",8) || tick(first,0) || !tick(first,1) || tick(first,2) ||
+           tick(first,1)<before.tick || tick(first,1)>after.tick) return 15;
+        platinum=0x12345678;
+        if(uint32_t(ps3_native_trophy_unlock_host(context,handle,1,1,&platinum))!=0x80022915 ||
+           read()!=first || platinum!=0x12345678) return 16;
+        if(ps3_native_trophy_destroy_context_host(context) || sceNpTrophyCreateContextHost(&context,&identity,signature) ||
+           ps3_native_trophy_register_host(context,handle,1,progress,nullptr)) return 17;
+        platinum=0x12345678;
+        if(uint32_t(ps3_native_trophy_unlock_host(context,handle,1,1,&platinum))!=0x80022915 || read()!=first) return 18;
+        if(ps3_native_trophy_unlock_host(context,handle,1,2,&platinum) || platinum!=0) return 19;
+        const auto completed=read();
+        if(completed.size()!=120 || !tick(completed,1) || !tick(completed,2) || tick(completed,0)!=tick(completed,2)+1000000) return 20;
+        if(uint32_t(ps3_native_trophy_unlock_host(context,handle,1,0,&platinum))!=0x80022915 || read()!=completed) return 21;
+        std::array<uint8_t,128> unlocked{};std::array<uint64_t,128> times{};uint32_t count=0;
+        ps3_native_trophy_install("NPWR00001_00",2,unlocked.data(),times.data(),&count,progress,nullptr);
+        if(count!=3 || unlocked[0] || unlocked[1] || unlocked[2] || read()!=completed) return 22;
+        if(ps3_native_trophy_destroy_context_host(context) || ps3_native_trophy_destroy_handle_host(handle)) return 23;
+        vm_shutdown();
+        // Delete only the exact files/directories created under this fresh owned scratch.
+        for(const auto* user:{"00000001","00000002"}) {
+            const auto directory=hdd/".native-trophies"/user/"NPWR00001_00";
+            if(!fs::remove(directory/"state.bin") || !fs::remove(directory/"resources.trp") ||
+               !fs::remove(directory) || !fs::remove(directory.parent_path())) return 24;
+        }
+        if(!fs::remove(hdd/".native-trophies") || !fs::remove(hdd) ||
+           !fs::remove(disc/"PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP") ||
+           !fs::remove(disc/"PS3_GAME/TROPDIR/NPWR00001_00") || !fs::remove(disc/"PS3_GAME/TROPDIR") ||
+           !fs::remove(disc/"PS3_GAME") || !fs::remove(disc) || !fs::remove(scratch)) return 25;
+        puts("Native trophy unlock: ordinary RTC bounds, durable V2 reload, duplicate/error preservation, user isolation and parent-specific platinum +1s");return 0;
+    }
+
 #endif
     if(argc==2 && !strcmp(argv[1],"spu_stack_reset")) {
         spu_register_stack_reset_entry(0x808,720);
@@ -696,8 +790,9 @@ int main(int argc, char** argv) {
             const bool trophy_destroy_context=!strcmp(argv[2],"trophy_destroy_context");
             const bool trophy_destroy=!strcmp(argv[2],"trophy_destroy") || trophy_destroy_context;
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle") || trophy_destroy;
+            const bool trophy_unlock=!strncmp(argv[2],"trophy_unlock",13);
             const bool trophy_install=!strcmp(argv[2],"trophy_install");
-            const bool trophy_status=!strcmp(argv[2],"trophy_status") || trophy_install;
+            const bool trophy_status=!strcmp(argv[2],"trophy_status") || trophy_install || trophy_unlock;
             const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
             if(user_list || trophy || save_owner) mapped+=0x8000;
@@ -866,7 +961,10 @@ int main(int argc, char** argv) {
                 }
                 if(trophy_space) {
                     extern void own_trophy_package();
-                    if(strcmp(argv[2],"trophy_space_unprepared")) own_trophy_package();
+                    extern void own_trophy_unlock_package();
+                    if(strcmp(argv[2],"trophy_space_unprepared")) {
+                        if(trophy_unlock) own_trophy_unlock_package(); else own_trophy_package();
+                    }
                     SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
                     SceNpTrophyContext context=0;SceNpTrophyHandle handle=0;
                     if(sceNpTrophyCreateContextHost(&context,&identity,packet+304) || sceNpTrophyCreateHandleHost(&handle)) return 73;
@@ -882,6 +980,16 @@ int main(int argc, char** argv) {
                         if(trophy_install) {
                             packet[144]='i';
                             if(!sys_event_find_queue_by_key(UINT64_C(0x8006010000000100))) return 90;
+                        }
+                        if(trophy_unlock) {
+                            const char* selected=getenv("PS3_CURRENT_USER_ID");if(!selected) return 99;
+                            const auto user=uint32_t(strtoul(selected,nullptr,10));
+                            if(ps3_native_trophy_register_host(context,handle,user,[](void*,u32,u32,u32){},nullptr)) return 99;
+                            put(52,0);put(124,22);put(128,1);put(132,1);put(136,0);
+                            memcpy(packet+144,"7\0context\0mem_context\0flag_id",30);
+                            if(!strcmp(argv[2],"trophy_unlock_duplicate_field")) put(124,2);
+                            if(!strcmp(argv[2],"trophy_unlock_field_type")) put(128,6);
+                            if(!strcmp(argv[2],"trophy_unlock_attachment")) put(52,16);
                         }
                     }
                 }
@@ -899,7 +1007,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -1207,6 +1315,23 @@ int main(int argc, char** argv) {
                                 if(sceNpTrophyCreateContextHost(&handle,&identity,signature) || handle!=1) return 97;
                             } else if(sceNpTrophyCreateHandleHost(&handle) || handle!=1) return 97;
                             puts("NPTR handle release: actual manager slot is reusable");return 0;
+                        }
+                        if(trophy_unlock) {
+                            if(!strcmp(argv[2],"trophy_unlock_again")) {
+                                if(size!=128 || word(tree+4)!=1 || word(tree+36)!=0x80022915u ||
+                                   strcmp((char*)response+strings,"result") || word(52)) return 102;
+                                puts("NPTR duplicate: original error after durable progress reload");return 0;
+                            }
+                            if(size!=192 || word(12)!=88 || strings!=160 || word(tree+4)!=1 || word(tree+36) ||
+                               word(tree+20)!=44 || word(tree+24)!=44 || word(tree+44)!=7 || word(tree+48)!=1 ||
+                               word(tree+72)!=18 || word(tree+76)!=1 || word(tree+80)!=UINT32_MAX || word(52) ||
+                               strcmp((char*)response+strings+7,"platinumId") || strcmp((char*)response+strings+18,"flag_id")) return 100;
+                            uint8_t unlocked[128]{};u64 times[128]{};u32 count=0;
+                            const char* selected=getenv("PS3_CURRENT_USER_ID");if(!selected) return 101;
+                            const auto user=uint32_t(strtoul(selected,nullptr,10));
+                            ps3_native_trophy_install("NPWR00001_00",user,unlocked,times,&count,[](void*,u32,u32,u32){},nullptr);
+                            if(count!=3 || unlocked[0] || !unlocked[1] || unlocked[2] || times[0] || !times[1] || times[2]) return 101;
+                            puts("NPTR unlock: original scalar request, durable native progress and nested platinum response");return 0;
                         }
                         if(trophy_install) {
                             if(size!=192 || word(12)!=88 || strings!=160 || word(tree+4)!=1 || word(tree+36) ||

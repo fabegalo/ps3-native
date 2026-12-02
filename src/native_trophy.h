@@ -11,3 +11,12 @@ extern "C" uint64_t ps3_native_trophy_required_space(const char*, uint32_t);
 extern "C" uint32_t ps3_native_trophy_storage_status(const char*,uint32_t);
 using ps3_native_trophy_progress=void(*)(void*,uint32_t,uint32_t,uint32_t);
 extern "C" void ps3_native_trophy_install(const char*,uint32_t,uint8_t*,uint64_t*,uint32_t*,ps3_native_trophy_progress,void*);
+
+enum ps3_native_trophy_unlock_result : uint32_t {
+    PS3_NATIVE_TROPHY_UNLOCKED=0, PS3_NATIVE_TROPHY_ALREADY_UNLOCKED=1,
+    PS3_NATIVE_TROPHY_INVALID_ID=2, PS3_NATIVE_TROPHY_DIRECT_PLATINUM=3
+};
+// Private host outcomes, not guest error codes. Only the actual ordinary RTC tick
+// is stored in this native format; no secure-clock authentication is claimed.
+// Arrays change only after durable publication.
+extern "C" uint32_t ps3_native_trophy_unlock(const char*,uint32_t,uint32_t,uint64_t,int32_t*,uint8_t*,uint64_t*,uint32_t*);

@@ -35,6 +35,7 @@ extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void
 extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
 extern "C" int32_t ps3_native_trophy_destroy_context_host(int32_t);
 extern "C" int32_t ps3_native_trophy_term_host();
+extern "C" int32_t ps3_native_trophy_unlock_host(int32_t,int32_t,uint32_t,int32_t,int32_t*);
 
 namespace {
 struct Region { uint64_t key; uint32_t size, alignment, address=0; uint8_t* bytes=nullptr; };
@@ -263,6 +264,18 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             if(!text(word(tree+28),context?"context":"mem_context") || word(tree+32)!=1 || word(tree+40)) return false;
             result.id=context?'1':'9';result.handle=word(tree+36);return true;
+        }
+        if(tree_size==76 && text(word(tree),"7") && word(tree+4)==3 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto bit=text(word(tree+field),"context")?1u:text(word(tree+field),"mem_context")?2u:
+                    text(word(tree+field),"flag_id")?4u:0u;
+                if(!bit || (seen&bit) || word(tree+field+4)!=1 || word(tree+field+12)) return false;
+                seen|=bit;
+                (bit==1?result.payload:bit==2?result.handle:result.size)=word(tree+field+8);
+            }
+            result.id='7';return seen==7;
         }
         const bool install=tree_size==76 && text(word(tree),"i");
         const bool status=tree_size==76 && (install || text(word(tree),"h"));
@@ -693,10 +706,28 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
         unsigned(save_lease.active),save_lease.type,save_lease.option,status);return reply;
 } catch(...) { std::fputs("[native-blocked] SAVE backend initialization failed\n",stderr);ps3_native_stop(); }
 uint32_t current_user();
+std::vector<uint8_t> trophy_platinum_reply(int32_t platinum) {
+    // Original client 0x4E28 reads a child element, not a flat attribute.
+    std::vector<uint8_t> reply(192);
+    auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+    std::memcpy(reply.data(),"NPTR",4);put(4,0x110);put(8,64);put(12,88);
+    put(16,160);put(24,160);put(28,26);put(32,192);put(40,192);put(48,192);
+    std::memcpy(reply.data()+160,"result\0platinumId\0flag_id",26);
+    put(68,1);for(unsigned offset:{72u,76u,80u,120u,124u,128u,132u}) put(offset,UINT32_MAX);
+    put(84,44);put(88,44);put(96,1);put(108,7);put(112,1);
+    put(136,18);put(140,1);put(144,uint32_t(platinum));return reply;
+}
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
     if(call.id=='9') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_handle_host(int32_t(call.handle))));
     if(call.id=='1') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_context_host(int32_t(call.handle))));
     if(call.id=='T') return np_result("NPTR",uint32_t(ps3_native_trophy_term_host()));
+    if(call.id=='7') {
+        int32_t platinum=-1;
+        const auto status=ps3_native_trophy_unlock_host(int32_t(call.payload),int32_t(call.handle),current_user(),int32_t(call.size),&platinum);
+        if(status) return np_result("NPTR",uint32_t(status));
+        std::fprintf(stderr,"[sysutil-server] trophy unlock committed context=%u trophy=%u platinum=%d\n",call.payload,call.size,platinum);
+        return trophy_platinum_reply(platinum);
+    }
     if(call.id=='i') {
         // VSH 4.93 0x18F1EC and original client 0x5E4: event 299 carries
         // context/status and current/total. Use a real LV2 IPC port/queue.
@@ -710,14 +741,7 @@ std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Reque
         if(status) return np_result("NPTR",uint32_t(status));
         // VSH 0x19053C/0x191668: platinumId is a child element with a
         // flag_id attribute. A flat attribute makes the original client fail.
-        std::vector<uint8_t> reply(192);
-        auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
-        std::memcpy(reply.data(),"NPTR",4);put(4,0x110);put(8,64);put(12,88);
-        put(16,160);put(24,160);put(28,26);put(32,192);put(40,192);put(48,192);
-        std::memcpy(reply.data()+160,"result\0platinumId\0flag_id",26);
-        put(68,1);for(unsigned offset:{72u,76u,80u,120u,124u,128u,132u}) put(offset,UINT32_MAX);
-        put(84,44);put(88,44);put(96,1);put(108,7);put(112,1);
-        put(136,18);put(140,1);put(144,UINT32_MAX);return reply;
+        return trophy_platinum_reply(-1);
     }
     if(call.id=='h') {
         u32 state=0;const auto status=ps3_native_trophy_status_host(int32_t(call.payload),int32_t(call.handle),current_user(),&state);

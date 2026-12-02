@@ -15,7 +15,7 @@
 
 </div>
 
-> **Pesquisa experimental com gameplay inicial demonstrado localmente.** O banner é uma arte conceitual. Angry Birds Trilogy Classic 1-1 mostra o cenário e responde à entrada virtual, com lançamentos, trajetórias, colisões com o terreno e a tela original de derrota. Compatibilidade geral, conclusão da fase e boot da VSH/XMB original seguem sem verificação.
+> **Pesquisa experimental com uma fase comercial concluída localmente.** O banner é uma arte conceitual. Angry Birds Trilogy Classic 1-1 chegou à tela original **LEVEL CLEARED** com **29.850 pontos**, controle virtual, física, saves e progresso nativo de troféus. Compatibilidade geral e boot da VSH/XMB original seguem sem verificação.
 
 Baseado no [ps3recomp](https://github.com/sp00nznet/ps3recomp), de **Ned Heller / sp00nznet**, e na arquitetura compartilhada de [x360-native](https://github.com/fabegalo/x360-native), [ps2-native](https://github.com/fabegalo/ps2-native) e [xone-native](https://github.com/fabegalo/xone-native). A meta é preservar o ciclo autêntico **sistema → jogo → sistema**; o gerenciador não imita a XMB.
 
@@ -658,9 +658,17 @@ verificado em múltiplas posições da memória local; 37 imagens SPU originais
 executam no caminho do título e da carga da fase. PCM estéreo original não nulo
 chega à saída WASAPI existente, que confirma a retirada de frames submetidos.
 Audibilidade e fidelidade do áudio decodificado seguem sem verificação.
-A fase 1-1 agora mostra cenário e HUD e executa lançamentos, trajetórias, colisões
-com o terreno e a tela original de derrota por entrada LDD, incluindo quatro eixos
-analógicos. Conclusão da fase e compatibilidade geral de gameplay seguem sem verificação.
+Classic 1-1 chegou à tela original **LEVEL CLEARED** com **29.850 pontos**:
+a entrada LDD controlou mira e lançamentos, a torre caiu e o porco foi derrotado.
+O cliente original publicou seus três arquivos de save e desbloqueou os troféus 1 e 47.
+Continue então carregou Classic 1-2 com seu cenário e HUD originais.
+O adaptador LDD limitado aceita quatro eixos e sequências que soltam o botão mantendo
+o analógico. Isso valida esta fase local, sem certificar compatibilidade geral dos títulos.
+A operação NPTR `7` offline agora grava o progresso antes da resposta original de platina.
+O formato nativo `PS3NTRP2` mantém ticks reais do RTC comum, integridade e substituição
+atômica; estados V1 sem desbloqueios continuam legíveis. Platina automática por vínculo ao pai
+e seu incremento auditado de um segundo têm regressões sintéticas.
+Não se afirma relógio seguro nem exibição do pop-up original da VSH.
 O cenário preto vinha da confusão entre COLOR_FORMAT do NV308A e FORMAT do NV309E:
 POINT era perdido e parâmetros sobrescreviam instruções fragment. A rota estrita
 agora acompanha os objetos originais auditados e preserva os destinos. Uma regressão
@@ -682,10 +690,11 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 138 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 139 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
-Rede/TLS em uso, áudio decodificado e gameplay ainda não foram verificados.
+Trocas de rede/TLS, fidelidade do áudio decodificado e compatibilidade geral de gameplay
+seguem sem verificação.
 
 Um diagnóstico limitado de entrada do processo filho também compilou todas as
 12.884 funções do `GOW1.self` original. Caminho de boot, prioridade 1001 e pilha

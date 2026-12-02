@@ -39,12 +39,19 @@ void own_trophy_signature(uint8_t* signature) {
     require(BCryptSignHash(signing_key,&padding,digest,20,signature+32,128,&written,BCRYPT_PAD_PKCS1));
     if(written!=128) std::abort();
 }
-void own_trophy_package() {
+namespace {
+void own_package(const ps3_native_trophy_entry* entries,uint32_t count) {
     std::array<uint8_t,8193> bytes;bytes.fill(0x51);uint8_t digest[32];BCRYPT_ALG_HANDLE algorithm=nullptr;
     require(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0));
     require(BCryptHash(algorithm,nullptr,0,bytes.data(),ULONG(bytes.size()),digest,32));
-    const ps3_native_trophy_entry entries[]={{1,0,-1},{4,1,0}};
-    BCryptCloseAlgorithmProvider(algorithm,0);ps3_native_trophy_package_register("NPWR00001_00",bytes.size(),digest,entries,2);
+    BCryptCloseAlgorithmProvider(algorithm,0);ps3_native_trophy_package_register("NPWR00001_00",bytes.size(),digest,entries,count);
+}
+}
+void own_trophy_package() {
+    const ps3_native_trophy_entry entries[]={{1,0,-1},{4,1,0}};own_package(entries,2);
+}
+void own_trophy_unlock_package() {
+    const ps3_native_trophy_entry entries[]={{1,0,-1},{4,1,0},{4,0,0}};own_package(entries,3);
 }
 int own_trophy_test() {
     const auto* id=(const uint8_t*)"NPWR00001_00";std::array<uint8_t,160> signature{};

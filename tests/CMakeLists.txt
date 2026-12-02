@@ -162,6 +162,8 @@ if(WIN32)
     target_sources(ps3-native-contracts PRIVATE trophy_crypto.cpp)
     target_include_directories(ps3-native-contracts PRIVATE "${PS3RECOMP_DIR}/libs/network")
     add_test(NAME runtime.trophy.authentication COMMAND ps3-native-contracts trophy_authentication)
+    add_test(NAME runtime.trophy.unlock COMMAND ps3-native-contracts trophy_unlock_direct)
+    set_tests_properties(runtime.trophy.unlock PROPERTIES TIMEOUT 15)
     set_tests_properties(runtime.trophy.authentication PROPERTIES TIMEOUT 10)
 endif()
 add_test(NAME runtime.fail_closed COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_blocked.py"
