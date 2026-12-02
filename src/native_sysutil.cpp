@@ -11,6 +11,7 @@
 #include "../external/ps3recomp/libs/system/cellSysutil.h"
 #include "../external/ps3recomp/libs/network/sceNpTrophy.h"
 #include <atomic>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -47,7 +48,7 @@ std::condition_variable wake_cv;
 std::atomic<unsigned> pending_banks{0};
 bool started;
 bool np_manager_subscribed;
-struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction; };
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
@@ -63,6 +64,7 @@ struct Request {
     std::string directory;
     std::array<uint8_t,64> cancellation{};
     std::array<uint8_t,1552> save_metadata{};
+    std::array<uint8_t,48> file_set{};
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
@@ -112,6 +114,33 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         result.id=1;return seen==7;
     }
     if(result.save) {
+        if(tree_size==92 && text(word(tree),"writeData") && word(tree+4)==4) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto attr=tree+field;
+                const unsigned bit=text(word(attr),"elmDataFileSet")?1:text(word(attr),"elmFileType")?2:
+                    text(word(attr),"elmFileName")?4:text(word(attr),"elmProgress")?8:0;
+                if(!bit || (seen&bit)) return false;seen|=bit;
+                const auto offset=word(attr+8),length=word(attr+12);
+                if(bit==1) {
+                    if(word(attr+4)!=6 || length!=48 || offset>word(0x34) || length>word(0x34)-offset) return false;
+                    std::memcpy(result.file_set.data(),bytes.data()+word(0x30)+offset,48);
+                } else if(bit==4) {
+                    if(word(attr+4)!=3 || !length || length>12 || offset>=strings_size || length>=strings_size-offset ||
+                       bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
+                    result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
+                } else {
+                    if(word(attr+4)!=1 || length || (bit==8 && offset) || (bit==2 && offset>5)) return false;
+                    if(bit==2) result.payload=offset;
+                }
+            }
+            const auto* file=result.file_set.data();
+            if(seen!=15 || read32(file+4) || read32(file+8)!=result.payload ||
+               (read32(file)!=1 && read32(file)!=3) || read32(file+36)>read32(file+40) ||
+               (read32(file+36) && !read32(file+44)) || uint64_t(read32(file+32))+read32(file+36)>UINT32_MAX) return false;
+            result.id=5;return true;
+        }
         if(tree_size==156 && text(word(tree),"openSaveData") && word(tree+4)==8) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
@@ -466,7 +495,7 @@ void notify_callbacks(uint64_t type,uint64_t data1,uint64_t data2) {
     if(!delivered) { std::fputs("[native-blocked] Sysutil completion requires an original client connection\n",stderr);ps3_native_stop(); }
 }
 uint32_t current_user();
-std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& next) {
+std::vector<uint8_t> save_stat(const Request& call,std::deque<std::vector<uint8_t>>& next) {
     if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user() ||
        save_lease.type!=call.payload || save_lease.option!=call.size) {
         std::fputs("[native-blocked] SAVE stat requires an initialized matching user session\n",stderr);ps3_native_stop();
@@ -477,28 +506,75 @@ std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& nex
     if((error && error!=std::errc::no_such_file_or_directory) || std::filesystem::exists(state)) {
         std::fputs("[native-blocked] existing or unreadable save requires verified metadata handling\n",stderr);ps3_native_stop();
     }
+    const auto native=native_savedata::inspect(current_user(),call.directory);
     uint32_t unit;uint64_t blocks;
     if(ps3_native_storage_free_size("/dev_hdd0",&unit,&blocks) || blocks>UINT64_MAX/unit) ps3_native_stop();
     // Original game plugin 4.93 0x17C7C/0x18544: absent directory, zero timestamps,
     // empty metadata/list and 35 KiB software overhead. VSH 0x13794C sets sizeKB
     // to that overhead before subtracting it, yielding zero for a new save.
-    std::array<uint8_t,1704> stat{};write32(stat.data(),uint32_t((blocks*unit)>>10));write32(stat.data()+4,1);
+    std::array<uint8_t,1704> stat{};write32(stat.data(),uint32_t((blocks*unit)>>10));write32(stat.data()+4,!native.exists);
     std::memcpy(stat.data()+32,call.directory.c_str(),call.directory.size()+1);
     write32(stat.data()+0x658,35);
+    if(native.exists) {
+        for(unsigned i=0;i<3;++i) write64(stat.data()+8+8*i,native.times[i]);
+        std::copy(native.metadata.begin(),native.metadata.end(),stat.begin()+64);
+        uint32_t size_kb=(call.size&2)?35:0;
+        for(const auto& file:native.files) size_kb+=uint32_t((file.record.size+1023)/1024);
+        write32(stat.data()+0x654,size_kb);write32(stat.data()+0x65C,uint32_t(native.files.size()));
+        const auto count=(std::min)(native.files.size(),size_t(call.handle));
+        write32(stat.data()+0x660,uint32_t(count));
+        // VSH 131D78: list bytes precede the separate 1704-byte stat object.
+        if(call.handle) {
+            std::vector<uint8_t> list(count?56*count:4);
+            for(size_t i=0;i<count;++i) {
+                const auto& file=native.files[i];auto* row=list.data()+56*i;
+                write32(row,file.record.type);write64(row+8,file.record.size);
+                for(unsigned j=0;j<3;++j) write64(row+16+8*j,file.times[j]);
+                std::memcpy(row+40,file.record.name.c_str(),file.record.name.size()+1);
+            }
+            next.push_back(std::move(list));
+        }
+    }
     auto reply=np_result("SAVE",0,false,true);reply.resize(176);
     write32(reply.data()+28,42);std::memcpy(reply.data()+128,"resGetSaveDataStat\0elmResult\0elmIsNewData",42);
     for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,176);
-    write32(reply.data()+92,19);write32(reply.data()+108,29);write32(reply.data()+112,1);write32(reply.data()+116,1);
-    next=np_result("SAVE",0);next.resize(144+1712);
-    write32(next.data()+28,31);std::memcpy(next.data()+112,"resGetSaveDataStat\0elmDataStat",31);
-    for(unsigned field:{32u,40u,48u}) write32(next.data()+field,144);
-    write32(next.data()+52,1712);write32(next.data()+92,19);write32(next.data()+96,6);write32(next.data()+104,1704);
-    std::memcpy(next.data()+144,stat.data(),stat.size());
+    write32(reply.data()+92,19);write32(reply.data()+108,29);write32(reply.data()+112,1);write32(reply.data()+116,!native.exists);
+    auto blob=np_result("SAVE",0);blob.resize(144+1712);
+    write32(blob.data()+28,31);std::memcpy(blob.data()+112,"resGetSaveDataStat\0elmDataStat",31);
+    for(unsigned field:{32u,40u,48u}) write32(blob.data()+field,144);
+    write32(blob.data()+52,1712);write32(blob.data()+92,19);write32(blob.data()+96,6);write32(blob.data()+104,1704);
+    std::memcpy(blob.data()+144,stat.data(),stat.size());next.push_back(std::move(blob));
     save_lease.store->directory=call.directory;
-    std::fprintf(stderr,"[sysutil-server] SAVE absent directory verified, stat callback queued freeKB=%u\n",read32(stat.data()));return reply;
+    std::fprintf(stderr,"[sysutil-server] SAVE %s directory verified, stat callback queued freeKB=%u\n",native.exists?"native":"absent",read32(stat.data()));return reply;
 }
-std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) try {
-    if(call.id==2) return save_new_data(call,next);
+std::vector<uint8_t> save_write_result(uint32_t count) {
+    auto reply=np_result("SAVE",0,false,true);reply.resize(176);
+    write32(reply.data()+28,35);std::memcpy(reply.data()+128,"resWriteData\0elmResult\0elmDataSize",35);
+    for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,176);
+    write32(reply.data()+92,13);write32(reply.data()+108,23);write32(reply.data()+112,1);write32(reply.data()+116,count);
+    return reply;
+}
+std::vector<uint8_t> save_reply(const Request& call,std::deque<std::vector<uint8_t>>& next) try {
+    if(call.id==2) return save_stat(call,next);
+    if(call.id==5) {
+        if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user() ||
+           !save_lease.store->transaction || save_lease.store->write) {
+            std::fputs("[native-blocked] SAVE write has no matching open transaction\n",stderr);ps3_native_stop();
+        }
+        const auto* file=call.file_set.data();
+        std::fprintf(stderr,"[sysutil-server] SAVE write requested type=%u operation=%u offset=%u bytes=%u\n",
+            call.payload,read32(file),read32(file+32),read32(file+36));
+        save_lease.store->write=native_savedata::open_write(*save_lease.store->transaction,call.directory,call.payload,
+            read32(file),read32(file+32),read32(file+36),std::span<const uint8_t,16>(file+12,16));
+        auto reply=np_result("SAVE",0);reply.resize(144);
+        write32(reply.data()+28,26);std::memcpy(reply.data()+112,"resReceiveReady\0elmResult",26);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
+        write32(reply.data()+92,16);
+        if(!save_lease.store->write->expected) {
+            next.push_back(save_write_result(save_lease.store->write->finish()));save_lease.store->write.reset();
+        }
+        return reply;
+    }
     if(call.id==4) {
         if(!save_lease.active || save_lease.type || save_lease.option!=0x102 || !save_lease.store ||
            save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction) {
@@ -516,7 +592,10 @@ std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) 
             std::fputs("[native-blocked] SAVE abort has no matching active operation\n",stderr);ps3_native_stop();
         }
         if(save_lease.store->transaction) {
-            std::fputs("[native-blocked] SAVE completion requires verified transaction finalization; pending data preserved\n",stderr);ps3_native_stop();
+            if(save_lease.store->write || read32(call.cancellation.data()+8)) {
+                std::fputs("[native-blocked] SAVE error completion requires verified transaction recovery; pending data preserved\n",stderr);ps3_native_stop();
+            }
+            native_savedata::commit(*save_lease.store->transaction);
         }
         // VSH 4.93 138210..138328: types 0/1 bypass the error dialog;
         // discard the backend session, release class 4, preserve the client error.
@@ -942,6 +1021,26 @@ void receive(std::stop_token stop) {
                 auto reply=std::move(bank.outgoing.front());bank.outgoing.pop_front();
                 publish(bank,reply,offset,write,capacity,token);continue;
             }
+            if(i==1 && owner==1 && save_lease.store && save_lease.store->write && (size || end==2)) {
+                auto& transfer=save_lease.store->write;
+                const auto count=(std::min)(size,0x6000u);std::vector<uint8_t> bytes(count);
+                for(uint32_t j=0;j<count;++j) bytes[j]=bank.bytes[offset+(read+j)%capacity];
+                transfer->append(bytes);
+                const auto remaining=size-count;
+                write32(bank.bytes+12,(read+count)%capacity);write32(bank.bytes+16,remaining);
+                if(end==2 && !remaining) {
+                    const auto actual=transfer->finish();transfer.reset();
+                    std::fprintf(stderr,"[sysutil-server] SAVE data stream stored bytes=%u\n",actual);
+                    publish(bank,save_write_result(actual),offset,write,capacity,token);continue;
+                }
+                sys_mutex_service_unlock(token);
+                ppu_context signal{};
+                for(unsigned condition:{1u,0u}) {
+                    signal.gpr[3]=bank.conditions[condition];if(sys_cond_signal_all(&signal)) ps3_native_stop();
+                }
+                if(remaining) pending_banks.fetch_or(1u<<i,std::memory_order_release);
+                continue;
+            }
             if(owner==1 && (end==2 || size==capacity)) {
                 if(!bank.outgoing.empty()) {
                     std::fputs("[native-blocked] Sysutil request interrupted pending callback delivery\n",stderr);ps3_native_stop();
@@ -957,11 +1056,11 @@ void receive(std::stop_token stop) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    std::vector<uint8_t> following;
+                    std::deque<std::vector<uint8_t>> following;
                     const auto reply=call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : call.id==2 ? basic_event_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
-                    if(!following.empty()) bank.outgoing.push_back(std::move(following));
+                    for(auto& part:following) bank.outgoing.push_back(std::move(part));
                     publish(bank,reply,offset,write,capacity,token);
                     if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
                     else if(call.id==0x4C07) std::fputs("[sysutil-server] native audio state query completed\n",stderr);

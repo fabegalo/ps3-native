@@ -607,8 +607,14 @@ backpressure and waits for prior callbacks before changing their shared argument
 Physical Start and release reach the game through the original `sys_io` AOT client
 and its LV2 device bridge. The game consumes the original absent-NP-subject error,
 SAVE type 0/1 ownership, absent-save metadata and normal read-operation completion.
-The next real request is `openSaveData`; persistence, decoded audio, interactive
-menus and gameplay remain unverified.
+The last verified real request is `openSaveData`. Native SAVE fixtures now cover
+durable staging, opaque binary transfers with ring backpressure, exact byte counts,
+normal and authenticated secure records, atomic publication and metadata reload.
+This HLE format lives under the configured HDD’s `.native-savedata` directory;
+it does not impersonate PS3 SFO/PFD or device identity. Protected PS3 saves remain
+preserved. Data reads, existing-save updates and interrupted-transfer recovery
+remain gated. This new SAVE path still needs validation in the original title;
+decoded audio, interactive menus and gameplay remain unverified.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,
 immutable SPU descriptors, RSX Audio mappings, USB, memory and real IPC
@@ -624,7 +630,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 120 CTests, including
+still stop explicitly. Windows x64 Release validation covers 121 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has

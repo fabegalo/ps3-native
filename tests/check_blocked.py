@@ -55,6 +55,58 @@ if os.name=='nt':
             raise AssertionError('Native SAVE caller metadata changed')
         if (pending.parent.parent/'OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():
             raise AssertionError('Open prematurely published a save')
+    for mode,expected,length in (('save_owner_stat_open_write',0,51),('save_owner_stat_open_write_full',0,0x7C00+17),('save_owner_stat_open_write_zero',0,0),
+                                 ('save_owner_stat_open_write_short',86,27),('save_owner_stat_open_write_extra',86,17)):
+        with tempfile.TemporaryDirectory(prefix='ps3-save-stream-') as tmp:
+            root=Path(tmp)/'save ação';(root/'home/00000001').mkdir(parents=True)
+            env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('SAVE binary stream',mode,result.returncode,result.stderr[-2000:]))
+            data=root/'.native-savedata/00000001/.pending-OWN00002/data/file-DATA.BIN'
+            payload=b'SAVE'+bytes((i^0xA5)&255 for i in range(4,length)) if length else b''
+            if data.read_bytes()!=(bytes(2)+payload if length else b''):raise AssertionError(('SAVE stored bytes',mode))
+            if (data.parent.parent.parent/'OWN00002').exists():raise AssertionError('Unfinished write published a save')
+    with tempfile.TemporaryDirectory(prefix='ps3-save-commit-') as tmp:
+        root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_open_write_commit'],capture_output=True,timeout=5,env=env)
+        if result.returncode:raise AssertionError(('SAVE durable commit',result.returncode,result.stderr[-2000:]))
+        target=root/'.native-savedata/00000001/OWN00002';data=(target/'data/file-DATA.BIN').read_bytes();manifest=(target/'files.bin').read_bytes()
+        if len(manifest)!=104 or manifest[:12]!=b'PS3NFIL1\0\0\0\1' or manifest[12:21]!=b'DATA.BIN\0' or manifest[28:40]!=bytes.fromhex('000000010000000000000035'):
+            raise AssertionError('Native SAVE manifest fields differ')
+        if manifest[40:72]!=hashlib.sha256(data).digest() or manifest[72:]!=hashlib.sha256(manifest[:72]).digest():raise AssertionError('Native SAVE file integrity differs')
+        if (target.parent/'.pending-OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():raise AssertionError('Native SAVE publication touched wrong paths')
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
+        if result.returncode:raise AssertionError(('Native SAVE metadata reload',result.returncode,result.stderr[-2000:]))
+        for filename,offset in (('state.bin',8),('files.bin',28),('data/file-DATA.BIN',3)):
+            path=target/filename;original=path.read_bytes();altered=bytearray(original);altered[offset]^=1;path.write_bytes(altered)
+            result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
+            if result.returncode!=86 or path.read_bytes()!=altered:raise AssertionError(('Native SAVE corruption preservation',filename,result.returncode))
+            path.write_bytes(original)
+        (root/'home/00000002').mkdir()
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat'],capture_output=True,timeout=5,env={**env,'PS3_CURRENT_USER_ID':'00000002'})
+        if result.returncode or (target/'data/file-DATA.BIN').read_bytes()!=data:raise AssertionError('Native SAVE local user isolation failed')
+    for mode,expected in (('save_owner_stat_open_write_secure',0),('save_owner_stat_open_write_secure_zero',0),
+                          ('save_owner_stat_open_write_secure_commit',0),('save_owner_stat_open_write_secure_badkey',86),
+                          ('save_owner_stat_open_write_secure_short',86),('save_owner_stat_open_write_secure_extra',86)):
+        with tempfile.TemporaryDirectory(prefix='ps3-save-secure-') as tmp:
+            root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+            env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('SAVE secure native stream',mode,result.returncode,result.stderr[-2000:]))
+            base=root/'.native-savedata/00000001';target=base/('OWN00002' if '_commit' in mode else '.pending-OWN00002')
+            record=target/'data/secure-DATA.BIN'
+            if '_short' in mode or '_extra' in mode:
+                if record.exists() or (target/'data/secure-DATA.BIN.writing').read_bytes():raise AssertionError('Failed secure receive persisted plaintext')
+                continue
+            container=record.read_bytes()
+            if container[:8]!=b'PS3NSC01' or len(container)!=(56 if '_zero' in mode else 109):raise AssertionError('Secure native container differs')
+            if '_badkey' in mode and (root/'native-cipher-control.bin').read_bytes()!=container:raise AssertionError('Wrong ID changed the secure record')
+            if '_commit' in mode:
+                manifest=(target/'files.bin').read_bytes()
+                if manifest[28:40]!=bytes.fromhex('000000000000000000000035') or manifest[40:72]!=hashlib.sha256(container).digest():raise AssertionError('Secure native logical size differs')
+                result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_secure'],capture_output=True,timeout=5,env=env)
+                if result.returncode:raise AssertionError(('Secure native metadata reload',result.returncode,result.stderr[-2000:]))
     for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_destroy',0),('trophy_destroy_context',0),('trophy_term',0),('trophy_term_busy',86),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
         if result.returncode!=expected:raise AssertionError(('trophy IPC',mode,result.returncode,result.stderr[-2000:]))

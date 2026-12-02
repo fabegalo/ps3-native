@@ -636,8 +636,15 @@ e aguarda os callbacks anteriores antes de alterar seu argumento compartilhado.
 Start físico e sua liberação chegam ao jogo pelo cliente `sys_io` original AOT
 e pela ponte LV2 do dispositivo. O jogo consome o erro original de sujeito NP
 ausente, a reserva SAVE dos tipos 0/1, os metadados de save ausente e a finalização
-normal da operação de leitura. O próximo pedido real é `openSaveData`; persistência,
-áudio decodificado, menus interativos e gameplay seguem sem verificação.
+normal da operação de leitura. O último pedido real verificado é `openSaveData`.
+As fixtures SAVE nativas agora cobrem staging durável, transferência binária com
+espera por espaço no ring, contagem exata, arquivos normais e seguros autenticados,
+publicação atômica e recarga de metadados. Esse formato HLE fica em `.native-savedata`
+no HDD configurado, sem imitar SFO/PFD ou identidade de aparelho. Saves protegidos
+de PS3 são preservados. Leitura dos dados, atualização de saves existentes e
+recuperação de transferências interrompidas continuam bloqueadas. Esse novo caminho
+SAVE ainda precisa ser validado no título original; áudio decodificado, menus
+interativos e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
 descritores SPU imutáveis, mapeamentos RSX Audio, USB, memória e notificações
@@ -653,7 +660,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 120 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 121 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

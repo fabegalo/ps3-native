@@ -1,4 +1,6 @@
 #include "native_sysutil.h"
+#include "native_save_crypto.h"
+#include <fstream>
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "memory_recomp.h"
@@ -676,7 +678,15 @@ int main(int argc, char** argv) {
             const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
             const bool save_done=save_owner && std::strstr(argv[2],"_done");
             const bool save_open=save_owner && std::strstr(argv[2],"_open");
+            const bool save_write=save_open && std::strstr(argv[2],"_write");
+            const bool save_zero=save_write && std::strstr(argv[2],"_zero");
+            const bool save_full=save_write && std::strstr(argv[2],"_full");
+            const bool save_commit=save_write && std::strstr(argv[2],"_commit");
+            const bool save_secure=save_write && std::strstr(argv[2],"_secure");
+            const bool save_badkey=save_secure && std::strstr(argv[2],"_badkey");
+            const u32 save_bytes=save_zero?0:save_full?0x7C00+17:51;
             const bool save_stat=!strncmp(argv[2],"save_owner_stat",15);
+            const bool save_native=save_stat && std::strstr(argv[2],"_native");
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
             const bool trophy_term=!strncmp(argv[2],"trophy_term",11);
@@ -708,6 +718,13 @@ int main(int argc, char** argv) {
             c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
             if(sys_cond_create(&c)) return 17;
             const u32 condition=vm_read32(0x31104);
+            u32 read_condition=0;
+            if(save_write) {
+                vm_write64(0x31248,UINT64_C(0x8006010000000041));
+                c.gpr[3]=0x31108;c.gpr[4]=mutex;c.gpr[5]=0x31240;
+                if(sys_cond_create(&c)) return 112;
+                read_condition=vm_read32(0x31108);
+            }
             synthetic_video_ready=pending ? -1 : failed ? 0 : 1;
             c.thread_id=1;c.gpr[3]=mutex;c.gpr[4]=0;
             if(sys_mutex_lock(&c)) return 18;
@@ -894,15 +911,128 @@ int main(int argc, char** argv) {
                 }
                 if(owner==2) {
                     const auto read=vm_read32(mapped+12),size=vm_read32(mapped+16);
-                    u8 response[2048]{};if(size>sizeof response || size<64) return 24;
+                    u8 response[2048]{};if(size>sizeof response || (size<64 && !(save_native && np_step==3 && size==56))) return 24;
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
+                    if(save_native && np_step==3) {
+                        if(size!=56 || word(0)!=(std::strstr(argv[2],"_secure")?0u:1u) || word(4) || word(8) || word(12)!=53 ||
+                           !word(20) || !word(28) || !word(36) || strcmp((char*)response+40,"DATA.BIN")) return 122;
+                        const auto cursor=vm_read32(mapped+8);vm_write32(mapped+12,cursor);vm_write32(mapped+16,0);
+                        vm_write32(mapped+20,0);vm_write32(mapped+24,0);++np_step;
+                        c.gpr[3]=condition;if(sys_cond_signal(&c)) return 123;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 124;continue;
+                    }
                     const auto strings=word(24),file=word(48),tree=word(8);
                     if(save_owner) {
+                        if(save_native && np_step==4) {
+                            if(size!=1856 || word(tree+32)!=6 || word(tree+40)!=1704 || word(file+4) ||
+                               strcmp((char*)response+file+32,"OWN00002") || strcmp((char*)response+file+64,"Own Save") ||
+                               word(file+0x650) || word(file+0x654)!=36 || word(file+0x658)!=35 ||
+                               word(file+0x65C)!=1 || word(file+0x660)!=1 || word(file+0x664)) return 125;
+                            for(u32 i=0x668;i<1704;++i) if(response[file+i]) return 126;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 127;
+                            puts("SAVE native reload: real metadata, separate raw file list, logical lengths and measured timestamps");return 0;
+                        }
+                        if(save_write && np_step>=5) {
+                            if(np_step==7) {
+                                if(size!=144 || strcmp((char*)response+strings,"resAbort") || word(tree+36)) return 113;
+                                c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 114;
+                                puts("SAVE transaction: real stream, durable manifest and original completion before publication");return 0;
+                            }
+                            if(np_step==6) {
+                                if(size!=176 || word(tree+4)!=2 || word(tree+28)!=13 || word(tree+32)!=1 || word(tree+36) ||
+                                   word(tree+44)!=23 || word(tree+48)!=1 || word(tree+52)!=save_bytes ||
+                                   strcmp((char*)response+strings,"resWriteData")) return 102;
+                                if(save_secure) {
+                                    char host[32768];
+                                    if(!ps3_native_storage_translate("/dev_hdd0/.native-savedata/00000001/.pending-OWN00002/data/secure-DATA.BIN",host,sizeof host,nullptr)) return 117;
+                                    std::ifstream input(std::filesystem::u8path(host),std::ios::binary);
+                                    const std::vector<uint8_t> container{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+                                    native_save_crypto::Key key;for(unsigned i=0;i<16;++i) key[i]=uint8_t(i+1);
+                                    std::vector<uint8_t> decoded;
+                                    if(!native_save_crypto::open(1,"OWN00002","DATA.BIN",key,container,decoded) || decoded.size()!=(save_zero?0u:save_bytes+2)) return 118;
+                                    if(!save_zero) {
+                                        if(decoded[0] || decoded[1]) return 119;
+                                        for(u32 i=0;i<save_bytes;++i) if(decoded[i+2]!=u8(i==0?'S':i==1?'A':i==2?'V':i==3?'E':i^0xA5)) return 120;
+                                    }
+                                    key[0]^=1;if(native_save_crypto::open(1,"OWN00002","DATA.BIN",key,container,decoded) || !decoded.empty()) return 121;
+                                    if(save_badkey) {
+                                        if(!ps3_native_storage_translate("/dev_hdd0/native-cipher-control.bin",host,sizeof host,nullptr)) return 128;
+                                        std::ofstream control(std::filesystem::u8path(host),std::ios::binary);
+                                        if(!control.write((const char*)container.data(),container.size()) || !control.flush()) return 129;
+                                        control.close();
+                                        const u32 payload=u32(packet[48])<<24|u32(packet[49])<<16|u32(packet[50])<<8|packet[51];packet[payload+12]^=1;
+                                        const auto cursor=vm_read32(mapped+8);
+                                        for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                                        vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+                                        vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;
+                                        c.gpr[3]=condition;if(sys_cond_signal(&c)) return 130;
+                                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 131;continue;
+                                    }
+                                }
+                                if(save_commit) {
+                                    memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,60);
+                                    put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);
+                                    for(u32 p:{72u,76u,80u,84u,88u,108u}) put(p,UINT32_MAX);
+                                    put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
+                                    put(160,0x102);memcpy(packet+192,"OWN00002",9);
+                                    packet_size=224;const auto cursor=vm_read32(mapped+8);
+                                    for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                                    vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+                                    vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;
+                                    c.gpr[3]=condition;if(sys_cond_signal(&c)) return 115;
+                                    c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 116;continue;
+                                }
+                                c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 103;
+                                puts("SAVE stream: receive-ready precedes binary fragments, wrap and actual stored byte count");return 0;
+                            }
+                            if(size!=144 || strcmp((char*)response+strings,"resReceiveReady") || word(tree+36)) return 104;
+                            const auto cursor=vm_read32(mapped+8);vm_write32(mapped+12,cursor);vm_write32(mapped+16,0);
+                            vm_write32(mapped+20,0);vm_write32(mapped+24,0);++np_step;
+                            if(!save_zero) {
+                                const u32 start=0x7C00-8;
+                                const u32 first=save_full?0x7C00:17;
+                                auto byte=[](u32 i) { return u8(i==0?'S':i==1?'A':i==2?'V':i==3?'E':i^0xA5); };
+                                for(u32 i=0;i<first;++i) vm_write8(mapped+0x400+(start+i)%0x7C00,byte(i));
+                                vm_write32(mapped+12,start);vm_write32(mapped+8,(start+first)%0x7C00);vm_write32(mapped+16,first);vm_write32(mapped+24,1);
+                                c.gpr[3]=condition;if(sys_cond_signal(&c)) return 105;
+                                c.gpr[3]=read_condition;c.gpr[4]=1000000;
+                                if(sys_cond_wait(&c)) return 107;
+                                const auto remaining=vm_read32(mapped+16);
+                                if(remaining>=first || vm_read32(mapped+24)!=1 || vm_read32(mapped+20)) return 109;
+                                const u32 count=save_full?17:std::strstr(argv[2],"_short")?10:std::strstr(argv[2],"_extra")?35:34;
+                                const auto tail=vm_read32(mapped+8);
+                                for(u32 i=0;i<count;++i) vm_write8(mapped+0x400+(tail+i)%0x7C00,byte(first+i));
+                                vm_write32(mapped+8,(tail+count)%0x7C00);vm_write32(mapped+16,remaining+count);
+                                vm_write32(mapped+20,2);vm_write32(mapped+24,1);
+                            }
+                            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 110;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 111;continue;
+                        }
                         if(save_stat && np_step==4) {
                             if(save_open) {
                                 if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=16 || word(tree+32)!=1 || word(tree+36) ||
                                    strcmp((char*)response+strings,"resOpenSaveData") || strcmp((char*)response+strings+16,"elmResult")) return 97;
+                                if(save_write) {
+                                    memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,92);
+                                    std::string names="writeData";names.push_back(0);
+                                    auto name=[&](const char* value) { auto offset=u32(names.size());names+=value;names.push_back(0);return offset; };
+                                    const auto set=name("elmDataFileSet"),type=name("elmFileType"),filename=name("elmFileName"),value=name("DATA.BIN"),progress=name("elmProgress");
+                                    const u32 payload=(160+u32(names.size())+15)&~15u;
+                                    put(16,160);put(24,160);put(28,u32(names.size()));put(32,payload);put(40,payload);put(48,payload);put(52,48);put(68,4);
+                                    for(u32 p:{72u,76u,80u,84u,88u}) put(p,UINT32_MAX);
+                                    put(92,set);put(96,6);put(104,48);put(108,type);put(112,1);put(116,save_secure?0:1);
+                                    put(124,filename);put(128,3);put(132,value);put(136,8);put(140,progress);put(144,1);
+                                    memcpy(packet+160,names.data(),names.size());put(payload,1);put(payload+8,save_secure?0:1);put(payload+32,save_zero?0:2);
+                                    if(save_secure) for(unsigned i=0;i<16;++i) packet[payload+12+i]=uint8_t(i+1);
+                                    put(payload+36,save_bytes);put(payload+40,save_bytes);put(payload+44,0x12340);
+                                    packet_size=payload+48;const auto cursor=vm_read32(mapped+8);
+                                    for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                                    vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+                                    vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;
+                                    c.gpr[3]=condition;if(sys_cond_signal(&c)) return 99;
+                                    c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 100;continue;
+                                }
                                 c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 98;
                                 puts("SAVE native open: durable private staging, real caller metadata and no final save publication");return 0;
                             }
@@ -915,7 +1045,7 @@ int main(int argc, char** argv) {
                             if(memcmp(response,"SAVE",4) || strcmp((char*)response+strings,"resGetSaveDataStat")) return 83;
                             if(np_step==2) {
                                 if(size!=176 || word(tree+4)!=2 || word(52) || word(tree+28)!=19 || word(tree+32)!=1 || word(tree+36) ||
-                                   word(tree+44)!=29 || word(tree+48)!=1 || word(tree+52)!=1) return 84;
+                                   word(tree+44)!=29 || word(tree+48)!=1 || word(tree+52)!=(save_native?0u:1u)) return 84;
                                 c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 85;
                                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 86;
