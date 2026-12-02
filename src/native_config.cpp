@@ -16,6 +16,7 @@ extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" uint8_t* vm_base;
 extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" void ps3_native_input_start(void);
 
 namespace {
 struct Session { uint32_t queue; uint64_t generation,process; };
@@ -79,6 +80,24 @@ void notify_all(uint32_t id,const Service& service,bool registered) {
         if (matches(service.key,service.verbosity,listener) &&
             (registered || listener.delivered.count(id))) notify(listener_id,listener,id,service,registered);
 }
+}
+
+extern "C" void ps3_native_config_input_publish(uint32_t port,int registered) {
+    std::lock_guard lock(mutex);
+    constexpr uint64_t key=UINT64_C(0x8000000000000001);
+    auto found=services.end();
+    for (auto it=services.begin();it!=services.end();++it)
+        if (!it->second.config && it->second.key==key && it->second.user==port) { found=it;break; }
+    try {
+        if (registered) {
+            if (found!=services.end()) blocked("duplicate input device publication");
+            const auto id=identity();services.emplace(id,Service{0,key,port,1,{}});
+            notify_all(id,services.at(id),true);
+        } else {
+            if (found==services.end()) blocked("missing input device removal");
+            notify_all(found->first,found->second,false);services.erase(found);
+        }
+    } catch (const std::bad_alloc&) { blocked("input device notification allocation failed"); }
 }
 
 extern "C" void ps3_native_config_storage_publish(uint64_t device,int registered) {
@@ -148,6 +167,15 @@ extern "C" int32_t ps3_native_config_close(uint32_t id) {
 
 extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, uint64_t verbosity,
                                            uint64_t input, uint64_t size, uint32_t mode, uint64_t output) {
+    if (service==UINT64_C(0x8000000000000001)) {
+        {
+            std::lock_guard lock(mutex);
+            if (!owns(config)) return int32_t(CELL_ESRCH);
+            if (size || mode>1) blocked("input listener filter or mode requires audit");
+        }
+        // Poll outside Config's mutex; real device publication takes that lock.
+        ps3_native_input_start();
+    }
     std::lock_guard<std::mutex> lock(mutex);
     if (!owns(config)) return int32_t(CELL_ESRCH);
     if (!(service >> 63) || size || mode > 1) {

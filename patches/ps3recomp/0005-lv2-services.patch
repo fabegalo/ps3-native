@@ -2569,13 +2569,29 @@
  }
  
  /* sys_spu_image_open(*img, *path) — load an SPU ELF from the VFS, parse its
-@@ -2318,6 +3194,19 @@
+@@ -2318,6 +3194,35 @@
   * -----------------------------------------------------------------------*/
  extern void sys_process_exit(int32_t exitcode);   /* libs/system/sysPrxForUser.c */
  extern int32_t sys_process_getpid(void);
 +extern int32_t ps3_native_input_wrapper(uint32_t, uint32_t, uint64_t);
 +extern int32_t ps3_native_input_ownership(void);
 +extern int32_t ps3_native_input_query(uint32_t, uint64_t, uint64_t);
++extern int32_t ps3_native_hid_open(uint32_t, int32_t, uint64_t);
++extern int32_t ps3_native_hid_close(uint32_t);
++extern int32_t ps3_native_hid_read(uint32_t, uint32_t, uint64_t, uint32_t);
++extern int32_t ps3_native_hid_control(uint32_t, uint32_t, uint64_t, uint64_t);
++static int64_t hid_open(ppu_context* ctx) {
++    return ps3_native_hid_open((uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], ctx->gpr[5]);
++}
++static int64_t hid_close(ppu_context* ctx) {
++    return ps3_native_hid_close((uint32_t)ctx->gpr[3]);
++}
++static int64_t hid_read(ppu_context* ctx) {
++    return ps3_native_hid_read((uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], ctx->gpr[5], (uint32_t)ctx->gpr[6]);
++}
++static int64_t hid_control(ppu_context* ctx) {
++    return ps3_native_hid_control((uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
++}
 +static int64_t input_query(ppu_context* ctx) {
 +    return ps3_native_input_query((uint32_t)ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
 +}
@@ -2589,7 +2605,7 @@
  
  static int64_t sys_process_exit_handler(ppu_context* ctx)
  {
-@@ -2329,6 +3218,16 @@
+@@ -2329,6 +3234,16 @@
  {
      ctx->gpr[3] = (uint64_t)(uint32_t)sys_process_getpid();
      return (int64_t)(int32_t)ctx->gpr[3];
@@ -2606,7 +2622,7 @@
  }
  
  /* sys_process_get_sdk_version (25)
-@@ -2354,6 +3253,24 @@
+@@ -2354,6 +3269,24 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
      uint32_t version_ea = (uint32_t)ctx->gpr[4];
@@ -2631,7 +2647,7 @@
      if (!version_ea) {
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
          return (int64_t)(int32_t)CELL_EFAULT;
-@@ -2363,6 +3280,7 @@
+@@ -2363,6 +3296,7 @@
      vm_write_be32(version_ea, version);
      ctx->gpr[3] = 0;
      return 0;
@@ -2639,7 +2655,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2538,6 +3456,12 @@
+@@ -2538,6 +3472,12 @@
      return CELL_OK;
  }
  
@@ -2652,10 +2668,14 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +3469,34 @@
+@@ -2545,6 +3485,38 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
++    lv2_syscall_register(tbl, 500, hid_open);
++    lv2_syscall_register(tbl, 501, hid_close);
++    lv2_syscall_register(tbl, 502, hid_read);
++    lv2_syscall_register(tbl, 503, hid_control);
 +    lv2_syscall_register(tbl, 510, input_ownership);
 +    lv2_syscall_register(tbl, 512, process_io_privilege);
 +    lv2_syscall_register(tbl, 514, input_query);
@@ -2687,7 +2707,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2596,11 +3548,16 @@
+@@ -2596,11 +3568,16 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -2704,7 +2724,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +3570,18 @@
+@@ -2613,7 +3590,18 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -2723,7 +2743,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +3592,19 @@
+@@ -2624,6 +3612,19 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -2743,7 +2763,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +3617,10 @@
+@@ -2636,7 +3637,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -2755,7 +2775,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2651,6 +3635,7 @@
+@@ -2651,6 +3655,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_BIND_QUEUE,      sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
@@ -2763,7 +2783,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +3677,11 @@
+@@ -2692,7 +3697,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -3644,7 +3664,7 @@
  {
      if (key == 0) return 0;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -1222,9 +1447,55 @@
+@@ -1222,9 +1447,97 @@
      }
      return 0;
  }
@@ -3666,6 +3686,48 @@
 +        result = event_queue_push(&g_sys_event_queues[id - 1], &event) ? (int32_t)CELL_EBUSY : CELL_OK;
 +    }
 +    evt_table_unlock();
++    return result;
++}
++
++int32_t sys_event_queue_wait_generation(uint32_t id, uint64_t generation, int idle)
++{
++    if (!generation || (idle != 0 && idle != 1)) return (int32_t)CELL_EINVAL;
++    sys_event_queue_info* q;
++    if (!event_queue_begin(id, &q, 0)) return (int32_t)CELL_ESRCH;
++    evt_table_lock();
++    const int same = s_queue_generation[id - 1] == generation;
++    evt_table_unlock();
++    int32_t result = same ? CELL_OK : (int32_t)CELL_ESRCH;
++    int waited = 0;
++    while (!result) {
++#ifdef _WIN32
++        EnterCriticalSection(&q->lock);
++#else
++        pthread_mutex_lock(&q->lock);
++#endif
++        const int active = q->active;
++        const int cancelled = q->cancelled;
++        const int type = q->type;
++        const int ready = idle ? !q->count && q->waiters : q->count < q->capacity;
++#ifdef _WIN32
++        LeaveCriticalSection(&q->lock);
++#else
++        pthread_mutex_unlock(&q->lock);
++#endif
++        if (!active || cancelled) { result = (int32_t)(active ? CELL_ECANCELED : CELL_ESRCH); break; }
++        if (idle && type != SYS_PPU_QUEUE) { result = (int32_t)CELL_EINVAL; break; }
++        if (ready) break;
++        /* This host polling interval is not a guest timeout or timestamp.
++         * Release the PPE permit so the receiver can actually make progress. */
++        waited = 1;
++        ppu_context delay = {0}; delay.gpr[3] = 100;
++        result = (int32_t)sys_timer_usleep(&delay);
++    }
++    event_queue_end(id);
++#ifdef PS3_NATIVE_STRICT
++    /* Retiring queues must not wait for a pin held by a descheduled producer. */
++    if (waited) ppu_scheduler_yield_current();
++#endif
 +    return result;
 +}
  
@@ -3700,7 +3762,7 @@
      uint32_t port_id = LV2_ARG_U32(ctx, 0);
      uint64_t data1   = LV2_ARG_U64(ctx, 1);
      uint64_t data2   = LV2_ARG_U64(ctx, 2);
-@@ -1327,13 +1598,14 @@
+@@ -1327,13 +1640,14 @@
  
      event_queue_end((uint32_t)qidx);
      return CELL_OK;
@@ -3716,7 +3778,7 @@
  
  /* An event flag the runtime makes for a guest object (no attribute block),
   * its id stored big-endian at the guest address id_out. */
-@@ -1344,17 +1616,61 @@
+@@ -1344,17 +1658,61 @@
      c.gpr[3] = id_out;
      c.gpr[4] = 0;
      c.gpr[5] = init_pattern;
@@ -3782,7 +3844,7 @@
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_FLAG_MAX; i++) {
          if (!g_sys_event_flags[i].active) { slot = i; break; }
-@@ -1365,10 +1681,21 @@
+@@ -1365,10 +1723,21 @@
      }
  
      sys_event_flag_info* f = &g_sys_event_flags[slot];
@@ -3805,7 +3867,7 @@
      if (attr_addr != 0) {
          uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
          uint32_t proto_be, type_be;
-@@ -1384,6 +1711,7 @@
+@@ -1384,6 +1753,7 @@
          f->type     = type_be;
          memcpy(f->name, attr_raw + 8, 8);
      }
@@ -3813,7 +3875,7 @@
  
  #ifdef _WIN32
      InitializeCriticalSection(&f->lock);
-@@ -1406,20 +1734,32 @@
+@@ -1406,20 +1776,32 @@
      return CELL_OK;
  }
  
@@ -3848,7 +3910,7 @@
  
  #ifdef _WIN32
      DeleteCriticalSection(&f->lock);
-@@ -1429,6 +1769,12 @@
+@@ -1429,6 +1811,12 @@
  #endif
  
      f->active = 0;
@@ -3861,7 +3923,7 @@
      evt_table_unlock();
      return CELL_OK;
  }
-@@ -1548,6 +1894,7 @@
+@@ -1548,6 +1936,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -3869,7 +3931,7 @@
              SleepConditionVariableCS(&f->cv, &f->lock, INFINITE);
          }
      } else if (timeout_us < 1000) {
-@@ -1574,6 +1921,7 @@
+@@ -1574,6 +1963,7 @@
      } else {
          DWORD ms = (DWORD)(timeout_us / 1000);
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -3877,7 +3939,7 @@
              if (!SleepConditionVariableCS(&f->cv, &f->lock, ms)) {
                  if (GetLastError() == ERROR_TIMEOUT) {
                      /* Write current pattern even on timeout */
-@@ -1608,6 +1956,7 @@
+@@ -1608,6 +1998,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -3885,7 +3947,7 @@
              pthread_cond_wait(&f->cv, &f->lock);
          }
      } else {
-@@ -1620,6 +1969,7 @@
+@@ -1620,6 +2011,7 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -3893,7 +3955,7 @@
              int rc = pthread_cond_timedwait(&f->cv, &f->lock, &ts);
              if (rc == ETIMEDOUT) {
                  if (result_addr != 0) {
-@@ -1714,12 +2064,22 @@
+@@ -1714,12 +2106,22 @@
      { static int _n=0; if(PS3_LOG_FIRST(_n, 200)) fprintf(stderr,"[evt] flag_set(flag=%u bits=0x%llX)\n",
          flag_id,(unsigned long long)bitpat); }
  
@@ -3919,7 +3981,7 @@
  
  #ifdef _WIN32
      EnterCriticalSection(&f->lock);
-@@ -1733,6 +2093,7 @@
+@@ -1733,6 +2135,7 @@
      pthread_mutex_unlock(&f->lock);
  #endif
  
@@ -3927,7 +3989,7 @@
      return CELL_OK;
  }
  
-@@ -1765,12 +2126,15 @@
+@@ -1765,12 +2168,15 @@
      uint32_t flag_id = LV2_ARG_U32(ctx, 0);
      uint64_t bitpat  = LV2_ARG_U64(ctx, 1);
  
@@ -3948,7 +4010,7 @@
  
  #ifdef _WIN32
      EnterCriticalSection(&f->lock);
-@@ -1782,7 +2146,7 @@
+@@ -1782,7 +2188,7 @@
      pthread_mutex_unlock(&f->lock);
  #endif
  
@@ -3957,7 +4019,7 @@
  }
  
  int64_t sys_event_flag_get(ppu_context* ctx)
-@@ -1821,13 +2185,25 @@
+@@ -1821,13 +2227,25 @@
   * -----------------------------------------------------------------------*/
  void sys_event_init(lv2_syscall_table* tbl)
  {
@@ -3986,7 +4048,7 @@
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1840,6 +2216,7 @@
+@@ -1840,6 +2258,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);
@@ -6216,7 +6278,7 @@
  int64_t sys_event_port_disconnect(ppu_context* ctx);
  int64_t sys_event_port_send(ppu_context* ctx);
  
-@@ -170,6 +174,12 @@
+@@ -170,6 +174,15 @@
  
  /* Resolve an event queue by its ipc_key; returns queue_id (1-based) or 0. */
  uint32_t sys_event_find_queue_by_key(uint64_t key);
@@ -6226,10 +6288,13 @@
 +/* Internal producers must not deliver through a recycled guest queue ID. */
 +int32_t sys_event_queue_push_generation(uint32_t queue_id, uint64_t generation,
 +    uint64_t source, uint64_t data1, uint64_t data2, uint64_t data3);
++/* Internal device producers retain their pending event until capacity exists.
++ * idle also waits for the original receiver to finish its previous callback. */
++int32_t sys_event_queue_wait_generation(uint32_t queue_id, uint64_t generation, int idle);
  
  /* The periodic timer's send: pushes {source, data1, data2, *next_expire} and
   * advances *next_expire by period_usec, unless the queue is gone (returns 0,
-@@ -181,6 +191,7 @@
+@@ -181,6 +194,7 @@
  /* Create a queue without a guest context (for HLE libs that must hand the
   * game a queue id, e.g. cellAudioCreateNotifyEventQueue). 0 = table full. */
  uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);

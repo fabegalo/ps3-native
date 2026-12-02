@@ -1,55 +1,3 @@
---- a/tools/find_spu_functions.py
-+++ b/tools/find_spu_functions.py
-@@ -568,8 +568,8 @@
- LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
- 
- 
--def is_resuming_stop(ins):
--    return ins.mnemonic == "stop" and (ins.raw & 0x3FFF) in LV2_RESUMING_STOPS
-+def is_resuming_stop(ins, resuming_stops=LV2_RESUMING_STOPS):
-+    return ins.mnemonic == "stop" and (resuming_stops is None or (ins.raw & 0x3FFF) in resuming_stops)
- 
- 
- def is_return(ins):
-@@ -580,7 +580,7 @@
-     return ops == ["$r0"]
- 
- 
--def find_end(start, insns_by_addr, sorted_starts, code_end):
-+def find_end(start, insns_by_addr, sorted_starts, code_end, resuming_stops=LV2_RESUMING_STOPS):
-     """Walk forward from `start` until a terminator or the next function."""
-     # Index of next function start
-     i = 0
-@@ -595,7 +595,7 @@
-             break
-         if is_return(ins):
-             return pc + 4
--        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins):
-+        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins, resuming_stops):
-             # Unconditional control flow -- if the target is not within this
-             # range, the function ends here.
-             return pc + 4
-@@ -605,7 +605,9 @@
-     return min(next_start, code_end)
- 
- 
--def detect_functions(buf, base_override=None, verbose=True, raw=False):
-+def detect_functions(buf, base_override=None, verbose=True, raw=False, execution_domain="gameos"):
-+    if execution_domain not in ("gameos", "isolated"):
-+        raise ValueError("Unknown SPU execution domain")
-     if raw:
-         # A raw local-store image: a SPURS job binary, which the title loads
-         # from its own data files as a flat code+data blob rather than as an
-@@ -679,7 +681,8 @@
-         if start in sized_by_start:
-             end = sized_by_start[start]
-         else:
--            end = find_end(start, insns_by_addr, sorted_starts, code_end)
-+            end = find_end(start, insns_by_addr, sorted_starts, code_end,
-+                           None if execution_domain == "isolated" else LV2_RESUMING_STOPS)
-         if end > start:
-             funcs.append((start, end))
- 
 --- a/tools/test_spu_program_pipeline.py
 +++ b/tools/test_spu_program_pipeline.py
 @@ -1,6 +1,7 @@
@@ -1163,3 +1111,98 @@
  
      def parse_modinfo(self, img, base):
          """Exports/imports from the RELOCATED image (tables hold real EAs)."""
+--- a/tools/find_spu_functions.py
++++ b/tools/find_spu_functions.py
+@@ -518,7 +518,9 @@
+     above 0 so small counters/sizes/enums fall below code_start, real SPU
+     opcodes encode high bits far above code_end, and float/vector constants
+     almost never form a 3+ aligned-in-range sequence. A distinct-value guard
+-    stops a filled/repeated constant region from seeding.
++    stops a filled/repeated constant region from seeding. GNU constructor and
++    destructor lists can contain a single pointer; accept those only between
++    their explicit 0xFFFFFFFF prefix and zero terminator.
+     """
+     targets = set()
+     for ph in phs:
+@@ -528,20 +530,26 @@
+         seg = buf[off:off + fsz]
+         skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
+         run = []
+-        def _flush(r):
+-            if len(r) >= min_run and len(set(r)) >= 2:
++        run_start = -1
++        def _flush(r, end):
++            constructors = (r and run_start >= 4 and end + 4 <= len(seg) and
++                            seg[run_start - 4:run_start] == b'\xff' * 4 and
++                            seg[end:end + 4] == b'\0' * 4)
++            if constructors or (len(r) >= min_run and len(set(r)) >= 2):
+                 targets.update(r)
+         i = skew
+         while i + 4 <= len(seg):
+             w = int.from_bytes(seg[i:i + 4], "big")
+             if (w & 3) == 0 and code_start <= w < code_end and w in insns_by_addr:
++                if not run:
++                    run_start = i
+                 run.append(w)
+                 if len(run) >= max_run:
+-                    _flush(run); run = []
++                    _flush(run, i + 4); run = []
+             else:
+-                _flush(run); run = []
++                _flush(run, i); run = []
+             i += 4
+-        _flush(run)
++        _flush(run, i)
+     return targets
+ 
+ 
+@@ -568,8 +576,8 @@
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
+ 
+-def is_resuming_stop(ins):
+-    return ins.mnemonic == "stop" and (ins.raw & 0x3FFF) in LV2_RESUMING_STOPS
++def is_resuming_stop(ins, resuming_stops=LV2_RESUMING_STOPS):
++    return ins.mnemonic == "stop" and (resuming_stops is None or (ins.raw & 0x3FFF) in resuming_stops)
+ 
+ 
+ def is_return(ins):
+@@ -580,7 +588,7 @@
+     return ops == ["$r0"]
+ 
+ 
+-def find_end(start, insns_by_addr, sorted_starts, code_end):
++def find_end(start, insns_by_addr, sorted_starts, code_end, resuming_stops=LV2_RESUMING_STOPS):
+     """Walk forward from `start` until a terminator or the next function."""
+     # Index of next function start
+     i = 0
+@@ -595,7 +603,7 @@
+             break
+         if is_return(ins):
+             return pc + 4
+-        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins):
++        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins, resuming_stops):
+             # Unconditional control flow -- if the target is not within this
+             # range, the function ends here.
+             return pc + 4
+@@ -605,7 +613,9 @@
+     return min(next_start, code_end)
+ 
+ 
+-def detect_functions(buf, base_override=None, verbose=True, raw=False):
++def detect_functions(buf, base_override=None, verbose=True, raw=False, execution_domain="gameos"):
++    if execution_domain not in ("gameos", "isolated"):
++        raise ValueError("Unknown SPU execution domain")
+     if raw:
+         # A raw local-store image: a SPURS job binary, which the title loads
+         # from its own data files as a flat code+data blob rather than as an
+@@ -679,7 +689,8 @@
+         if start in sized_by_start:
+             end = sized_by_start[start]
+         else:
+-            end = find_end(start, insns_by_addr, sorted_starts, code_end)
++            end = find_end(start, insns_by_addr, sorted_starts, code_end,
++                           None if execution_domain == "isolated" else LV2_RESUMING_STOPS)
+         if end > start:
+             funcs.append((start, end))
+ 

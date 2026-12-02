@@ -1,107 +1,3 @@
---- a/runtime/platform/win32_dirent.h
-+++ b/runtime/platform/win32_dirent.h
-@@ -12,7 +12,7 @@
-  *
-  * Scope is deliberately the four names ppu_fs.cpp actually uses, with d_name
-  * as the only dirent field: no d_type, no rewinddir/seekdir/telldir, no
-- * wide-character variant. FindFirstFileA reports "." and ".." exactly as
-+ * wide-character variant. UTF-8 paths use FindFirstFileW, which reports "." and ".." as
-  * readdir does, so the caller's skip logic needs no special case.
-  */
- #ifndef PS3RECOMP_WIN32_DIRENT_H
-@@ -30,14 +30,16 @@
- #include <windows.h>
- #include <stdlib.h>
- #include <string.h>
-+#include <errno.h>
-+#include <wchar.h>
- 
- struct dirent {
--    char d_name[MAX_PATH];
-+    char d_name[4*MAX_PATH];
- };
- 
- typedef struct DIR {
-     HANDLE           h;
--    WIN32_FIND_DATAA fd;
-+    WIN32_FIND_DATAW fd;
-     int              pending;   /* FindFirstFile already produced an entry */
-     struct dirent    ent;
- } DIR;
-@@ -46,24 +48,39 @@
- {
-     if (!path || !*path) return NULL;
- 
--    size_t n = strlen(path);
--    char*  pattern = (char*)malloc(n + 3);   /* + "\*" + NUL */
--    if (!pattern) return NULL;
--    memcpy(pattern, path, n);
-+    int width=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,NULL,0);
-+    if (!width) { errno=EINVAL; return NULL; }
-+    wchar_t* pattern=(wchar_t*)malloc((width+2)*sizeof(wchar_t));
-+    if (!pattern) { errno=ENOMEM; return NULL; }
-+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,pattern,width);
-+    size_t n=width-1;
-     /* Tolerate a trailing separator: "dir/" and "dir" must both work. Appending
-      * blindly would produce a doubled separator before the wildcard, which
-      * matches nothing. */
--    if (n && (pattern[n - 1] == '/' || pattern[n - 1] == '\\')) n--;
--    pattern[n]     = '\\';
--    pattern[n + 1] = '*';
--    pattern[n + 2] = '\0';
-+    if (n && (pattern[n - 1] == L'/' || pattern[n - 1] == L'\\')) n--;
-+    pattern[n]     = L'\\';
-+    pattern[n + 1] = L'*';
-+    pattern[n + 2] = 0;
- 
-     DIR* d = (DIR*)calloc(1, sizeof(DIR));
--    if (!d) { free(pattern); return NULL; }
-+    if (!d) { free(pattern); errno=ENOMEM; return NULL; }
- 
--    d->h = FindFirstFileA(pattern, &d->fd);
-+    d->h = FindFirstFileW(pattern, &d->fd);
-+    DWORD error=d->h==INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
-     free(pattern);
--    if (d->h == INVALID_HANDLE_VALUE) { free(d); return NULL; }
-+    if (d->h == INVALID_HANDLE_VALUE) {
-+        free(d);
-+        switch (error) {
-+        case ERROR_ACCESS_DENIED: errno=EACCES; break;
-+        case ERROR_DIRECTORY: errno=ENOTDIR; break;
-+        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: errno=ENOENT; break;
-+        case ERROR_TOO_MANY_OPEN_FILES: errno=EMFILE; break;
-+        case ERROR_NOT_ENOUGH_MEMORY: case ERROR_OUTOFMEMORY: errno=ENOMEM; break;
-+        case ERROR_FILENAME_EXCED_RANGE: errno=ENAMETOOLONG; break;
-+        default: errno=EIO; break;
-+        }
-+        return NULL;
-+    }
- 
-     d->pending = 1;
-     return d;
-@@ -74,14 +91,15 @@
-     if (!d || d->h == INVALID_HANDLE_VALUE) return NULL;
- 
-     if (d->pending) d->pending = 0;
--    else if (!FindNextFileA(d->h, &d->fd)) return NULL;
-+    else if (!FindNextFileW(d->h, &d->fd)) {
-+        errno=GetLastError()==ERROR_NO_MORE_FILES ? 0 : EIO; return NULL;
-+    }
- 
--    /* memcpy rather than strncpy: both buffers are MAX_PATH and cFileName is
--     * already NUL-terminated, and strncpy is deprecated by the CRT. */
--    size_t n = strlen(d->fd.cFileName);
--    if (n >= sizeof d->ent.d_name) n = sizeof d->ent.d_name - 1;
--    memcpy(d->ent.d_name, d->fd.cFileName, n);
--    d->ent.d_name[n] = '\0';
-+    /* Preserve UTF-8 bytes; callers enforce their guest name-length limit. */
-+    if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,d->fd.cFileName,-1,
-+                            d->ent.d_name,sizeof d->ent.d_name,NULL,NULL)) {
-+        errno=EILSEQ; return NULL;
-+    }
-     return &d->ent;
- }
- 
 --- a/templates/project/main.cpp
 +++ b/templates/project/main.cpp
 @@ -45,6 +45,9 @@
@@ -138,16 +34,19 @@
  void     cellGcmTickFlip(void);
  int      cellGcm_take_flip_pending(void);
  void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
-@@ -183,6 +196,8 @@
+@@ -183,6 +196,11 @@
   * took. A hidden or occluded window makes present block hard, and pacing the
   * ticks behind it paces the whole game behind it. */
  static volatile LONG g_frames_presented = 0;
++#ifdef PS3_NATIVE_STRICT
++extern "C" void ps3_native_input_poll(void);
++#endif
 +static volatile int g_video_ready = -1;
 +extern "C" int ppu_host_video_state(void) { return __atomic_load_n(&g_video_ready, __ATOMIC_ACQUIRE); }
  
  /* Frames handed to the backend at a guest FLIP boundary -- one per frame the
   * guest actually finished. The presents made before the guest's first flip, so
-@@ -190,7 +205,11 @@
+@@ -190,7 +208,11 @@
   * and are deliberately not counted. */
  extern "C" unsigned ppu_boot_frames_presented(void)
  {
@@ -159,7 +58,7 @@
  }
  
  static void present_guest_frame(void)
-@@ -207,10 +226,10 @@
+@@ -207,10 +229,10 @@
      if (!title || !*title) title = "ps3recomp";
  
      int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
@@ -171,7 +70,7 @@
      ULONGLONG next_tick = GetTickCount64();
  
      for (;;) {
-@@ -222,9 +241,19 @@
+@@ -222,9 +244,20 @@
          ULONGLONG now = GetTickCount64();
  
          int fired = 0;
@@ -185,6 +84,7 @@
 +#endif
 +        ) {
 +#ifdef PS3_NATIVE_STRICT
++            ps3_native_input_poll();
 +            cellGcmVideoTick(edge_ticks);
 +#else
              cellGcmTickVBlank();
@@ -193,7 +93,7 @@
              /* Present a pending flip BEFORE draining any further. The flip
               * fires at a get==put frame boundary on the guest thread, so the
               * batch held right now is exactly the completed frame; presenting
-@@ -232,8 +261,8 @@
+@@ -232,8 +265,8 @@
               * mixed one. */
              if (rsx_ok && cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -203,7 +103,7 @@
              /* Drain the FIFO every tick. This is what writes the RSX sync-fence
               * labels the game's per-frame logic blocks on, so it has to keep
               * advancing at 60 Hz even while present() throttles. */
-@@ -241,8 +270,10 @@
+@@ -241,8 +274,10 @@
              next_tick += 16;             /* ~60 Hz */
              fired++;
          }
@@ -214,7 +114,7 @@
  
          /* Drain at the outer cadence too, not only on the 16 ms tick: titles
           * fence every render pass on a label the drain writes, and one wave of
-@@ -251,7 +282,6 @@
+@@ -251,7 +286,6 @@
          if (rsx_ok) {
              if (cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -222,7 +122,7 @@
              }
              cellGcm_rsx_process_fifo();
  
-@@ -262,16 +292,8 @@
+@@ -262,16 +296,8 @@
                  ps3_host_quit("window closed");
                  continue;
              }
@@ -241,7 +141,7 @@
          }
      }
      return 0;
-@@ -322,7 +344,10 @@
+@@ -322,7 +348,10 @@
  
  static bool alloc_guest_vm(void)
  {
@@ -253,7 +153,7 @@
      AddVectoredExceptionHandler(1, vm_commit_veh);
      vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
      ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
-@@ -439,9 +464,9 @@
+@@ -439,9 +468,9 @@
       * inflates every shorter wait the title makes and throttles the whole
       * thing. POSIX timers are already fine-grained. */
      timeBeginPeriod(1);
@@ -266,7 +166,7 @@
      printf("=== ps3recomp game runner ===\n");
  
      /* Build extensions (port_extension.h): null unless one is registered. */
-@@ -457,6 +482,45 @@
+@@ -457,6 +486,45 @@
          fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
          return 1;
      }
@@ -312,7 +212,7 @@
  
      derive_vfs_root(argv[1]);
      printf("[boot] VFS root: %s\n", ppu_vfs_root);
-@@ -476,15 +540,20 @@
+@@ -476,15 +544,20 @@
      if (port_extension()->stop) std::atexit(port_extension_stop_once);
      CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
  
@@ -472,3 +372,107 @@
 +int ps3_native_guest_range_backed(uint32_t addr, uint32_t size) { (void)addr; (void)size; return 0; }
 +#endif
 +
+--- a/runtime/platform/win32_dirent.h
++++ b/runtime/platform/win32_dirent.h
+@@ -12,7 +12,7 @@
+  *
+  * Scope is deliberately the four names ppu_fs.cpp actually uses, with d_name
+  * as the only dirent field: no d_type, no rewinddir/seekdir/telldir, no
+- * wide-character variant. FindFirstFileA reports "." and ".." exactly as
++ * wide-character variant. UTF-8 paths use FindFirstFileW, which reports "." and ".." as
+  * readdir does, so the caller's skip logic needs no special case.
+  */
+ #ifndef PS3RECOMP_WIN32_DIRENT_H
+@@ -30,14 +30,16 @@
+ #include <windows.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <errno.h>
++#include <wchar.h>
+ 
+ struct dirent {
+-    char d_name[MAX_PATH];
++    char d_name[4*MAX_PATH];
+ };
+ 
+ typedef struct DIR {
+     HANDLE           h;
+-    WIN32_FIND_DATAA fd;
++    WIN32_FIND_DATAW fd;
+     int              pending;   /* FindFirstFile already produced an entry */
+     struct dirent    ent;
+ } DIR;
+@@ -46,24 +48,39 @@
+ {
+     if (!path || !*path) return NULL;
+ 
+-    size_t n = strlen(path);
+-    char*  pattern = (char*)malloc(n + 3);   /* + "\*" + NUL */
+-    if (!pattern) return NULL;
+-    memcpy(pattern, path, n);
++    int width=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,NULL,0);
++    if (!width) { errno=EINVAL; return NULL; }
++    wchar_t* pattern=(wchar_t*)malloc((width+2)*sizeof(wchar_t));
++    if (!pattern) { errno=ENOMEM; return NULL; }
++    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,pattern,width);
++    size_t n=width-1;
+     /* Tolerate a trailing separator: "dir/" and "dir" must both work. Appending
+      * blindly would produce a doubled separator before the wildcard, which
+      * matches nothing. */
+-    if (n && (pattern[n - 1] == '/' || pattern[n - 1] == '\\')) n--;
+-    pattern[n]     = '\\';
+-    pattern[n + 1] = '*';
+-    pattern[n + 2] = '\0';
++    if (n && (pattern[n - 1] == L'/' || pattern[n - 1] == L'\\')) n--;
++    pattern[n]     = L'\\';
++    pattern[n + 1] = L'*';
++    pattern[n + 2] = 0;
+ 
+     DIR* d = (DIR*)calloc(1, sizeof(DIR));
+-    if (!d) { free(pattern); return NULL; }
++    if (!d) { free(pattern); errno=ENOMEM; return NULL; }
+ 
+-    d->h = FindFirstFileA(pattern, &d->fd);
++    d->h = FindFirstFileW(pattern, &d->fd);
++    DWORD error=d->h==INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+     free(pattern);
+-    if (d->h == INVALID_HANDLE_VALUE) { free(d); return NULL; }
++    if (d->h == INVALID_HANDLE_VALUE) {
++        free(d);
++        switch (error) {
++        case ERROR_ACCESS_DENIED: errno=EACCES; break;
++        case ERROR_DIRECTORY: errno=ENOTDIR; break;
++        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: errno=ENOENT; break;
++        case ERROR_TOO_MANY_OPEN_FILES: errno=EMFILE; break;
++        case ERROR_NOT_ENOUGH_MEMORY: case ERROR_OUTOFMEMORY: errno=ENOMEM; break;
++        case ERROR_FILENAME_EXCED_RANGE: errno=ENAMETOOLONG; break;
++        default: errno=EIO; break;
++        }
++        return NULL;
++    }
+ 
+     d->pending = 1;
+     return d;
+@@ -74,14 +91,15 @@
+     if (!d || d->h == INVALID_HANDLE_VALUE) return NULL;
+ 
+     if (d->pending) d->pending = 0;
+-    else if (!FindNextFileA(d->h, &d->fd)) return NULL;
++    else if (!FindNextFileW(d->h, &d->fd)) {
++        errno=GetLastError()==ERROR_NO_MORE_FILES ? 0 : EIO; return NULL;
++    }
+ 
+-    /* memcpy rather than strncpy: both buffers are MAX_PATH and cFileName is
+-     * already NUL-terminated, and strncpy is deprecated by the CRT. */
+-    size_t n = strlen(d->fd.cFileName);
+-    if (n >= sizeof d->ent.d_name) n = sizeof d->ent.d_name - 1;
+-    memcpy(d->ent.d_name, d->fd.cFileName, n);
+-    d->ent.d_name[n] = '\0';
++    /* Preserve UTF-8 bytes; callers enforce their guest name-length limit. */
++    if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,d->fd.cFileName,-1,
++                            d->ent.d_name,sizeof d->ent.d_name,NULL,NULL)) {
++        errno=EILSEQ; return NULL;
++    }
+     return &d->ent;
+ }
+ 

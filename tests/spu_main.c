@@ -14,6 +14,7 @@ uint8_t* vm_base;
 static spu_context ctx;
 extern uint64_t ppu_timebase_now(void);
 extern void spu_begin_image(int);
+extern void spu_register_function(uint32_t, void (*)(spu_context*));
 extern void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
 extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
 static int continued_after_stop;
@@ -71,6 +72,35 @@ int main(int argc, char** argv) {
     const uint8_t input[16] = {0,0,0,41, 0,0,0,9, 0,0,0,99, 0,0,0,0};
     const uint8_t expected[16] = {0,0,0,42, 0,0,0,10, 0,0,0,100, 0,0,0,1};
     memcpy(vm_base + 0x20000, input, 16);
+    if (argc > 1 && !strcmp(argv[1], "segmented_reload")) {
+        const uint8_t disposable[] = {0x40,0x80,0x03,0x83};
+        const spu_overlay_code_segment parts[] = {
+            {0, sizeof own_spu_bytes, own_spu_bytes}, {0x400, sizeof disposable, disposable}};
+        spu_context_init(&ctx, 0); ctx.image_id = 123;
+        memcpy(ctx.ls, own_spu_bytes, sizeof own_spu_bytes);
+        memcpy(ctx.ls + 0x400, disposable, sizeof disposable);
+        if (!spu_overlay_register_initial_image(125, parts, 2) ||
+            !spu_overlay_register_initial_payload(125, 0, 0x404, spu_workload_fingerprint(ctx.ls, 0x404))) return 30;
+        spu_begin_image(125); spu_recomp_register();
+        spu_register_function(0x400, terminal_leaf); spu_begin_image(0);
+        spu_overlay_note_get(&ctx, 0x30000, ctx.ls, 0x404);
+        if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000 ||
+            spu_lifted_lookup(&ctx, 0x400) != terminal_leaf) return 31;
+        spu_code_enter(&ctx, &parts[0], 0);
+        spu_ls_write32(&ctx, 0x400, 0);
+        if (spu_lifted_lookup(&ctx, 0x400)) return 32;
+        if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000) {
+            fputs("unchanged SPU code was rejected after reclaiming another segment\n", stderr); return 33;
+        }
+        ctx.status = SPU_STATUS_RUNNING;
+        spu_run_with_halt(spu_func_00000000, &ctx);
+        if (memcmp(vm_base + 0x20000, expected, sizeof expected) || ctx.status != SPU_STATUS_STOPPED_BY_STOP) return 34;
+        /* An unrelated DMA source still revokes the previous code owner. */
+        spu_overlay_note_get(&ctx, 0x90000, ctx.ls + 0x400, 4);
+        if (spu_lifted_lookup(&ctx, 0)) return 35;
+        vm_shutdown(); puts("SPU segment reclamation: unchanged lifted DMA/arithmetic executes, changed target and unrelated replacement reject");
+        return 0;
+    }
     if (argc > 1) vm_base[0x20003] = 40; /* Deliberate input fault for the negative control. */
     spu_context_init(&ctx, 0);
     if (argc > 1 && !strcmp(argv[1], "stop_unowned")) {

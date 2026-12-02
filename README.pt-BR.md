@@ -140,8 +140,8 @@ O submódulo preservado e `deps.lock.json` fixam o ps3recomp em
 posterior à versão v0.20.0.
 Nove patches com hashes fixos separam geração AOT, PPU, SPU, memória/processos,
 serviços LV2, RSX/D3D12, dispositivos host, clientes de firmware e sessão/host.
-Os arquivos fonte não se sobrepõem; cada patch e cada hash anterior/posterior está
-registrado no lock. As adaptações bloqueiam destinos PPU diretos/indiretos
+Os arquivos fonte de cada patch não se sobrepõem; o lock registra o hash de cada
+patch e os hashes anteriores/posteriores de cada arquivo. As adaptações bloqueiam destinos PPU diretos/indiretos
 ausentes, LV2 sem implementação e interpretação SPU; restringe HLE a serviços
 auditados e preserva callbacks registrados de saída/spawn; usa contabilidade
 real de memória e horário UTC correto no Windows. Não há runtime
@@ -492,9 +492,9 @@ constantes em quatro payloads; todos os dados carregados são preservados. Isso
 comprova preparação, sem certificar fluxo completo, ISA, frames ou gameplay.
 
 Um teste local de inicialização de **Angry Birds Trilogy (BLUS31054, 01.00)**
-compilou 15.735 funções PPU e registrou sete dos nove programas SPU descobertos,
-incluindo firmware. Duas imagens SPU sem seções permanecem sem validação e param
-se forem alcançadas. O EBOOT real imprimiu `Engine started`, inicializou o serviço
+compilou 15.735 funções PPU; o cache atual registra todos os onze programas SPU
+descobertos, incluindo firmware. A cobertura de preparação não certifica todos
+os caminhos em execução. O EBOOT real imprimiu `Engine started`, inicializou o serviço
 SPU e passou pelo módulo HTTP `0x0001` usando os vínculos AOT originais de
 `libhttp` (HTTP e HTTP Util na mesma imagem) e `libssl`. O cliente ATRAC3plus,
 ADEC comum e os provedores ATRAC3/ATRAC3plus originais concluíram sua inicialização.
@@ -624,10 +624,20 @@ principal usa a mesma VM gerenciada; segmentos ELF, TLS e pilhas têm alocação
 explícita. O boot real lê `audio.pck` pelo controle original de leitura por offset
 `0x8000000A`, preservando a posição e publicando a contagem real de bytes. Passa
 pela limpeza de event flags próprias e pelo pedido MUSC de política de música
-de fundo; reprodução de uma faixa de fundo continua sem suporte. O boot alcança
-29,9 segundos e para no construtor SPU `0x066E0`: o código original está numa imagem
-preparada, mas sua tabela de um único construtor não foi descoberta;
-áudio decodificado, menu e gameplay seguem sem verificação.
+de fundo; reprodução de uma faixa de fundo continua sem suporte. A descoberta offline
+agora preserva tabelas delimitadas de um único construtor/destrutor, incluindo o
+destino SPU `0x066E0`. Quando uma escrita Bink original reutiliza bytes inativos da
+seção `.reload`, o despacho preserva os outros segmentos verificados e compara todo
+o segmento de destino; código alterado e substituições DMA de origem desconhecida
+continuam rejeitados. O boot real na RTX 4070/D3D12 chega à tela de título animada
+original, **PRESS START BUTTON**, confirmada por leitura da GPU e pelo usuário.
+A fila compartilhada do RSX agora retém notificações pendentes quando fica cheia
+e aguarda os callbacks anteriores antes de alterar seu argumento compartilhado.
+Start físico e sua liberação chegam ao jogo pelo cliente `sys_io` original AOT
+e pela ponte LV2 do dispositivo. O jogo consome o erro original de sujeito NP
+ausente, a reserva SAVE dos tipos 0/1, os metadados de save ausente e a finalização
+normal da operação de leitura. O próximo pedido real é `openSaveData`; persistência,
+áudio decodificado, menus interativos e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
 descritores SPU imutáveis, mapeamentos RSX Audio, USB, memória e notificações
@@ -643,7 +653,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 111 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 120 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

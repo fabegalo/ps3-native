@@ -10,15 +10,43 @@
  
  /* PAD_CLOCK=flips: PAD_SCRIPT and PAD_STICK times count guest flips instead of
   * wall-clock seconds. A loaded machine runs a title at a third of its usual
-@@ -73,6 +76,7 @@
+@@ -71,32 +74,14 @@
  
- typedef struct {
-     int  connected;
-+    u32  capabilities;
-     u16  buttons;           /* CELL_PAD_CTRL_* bitmask */
-     u8   analog_lx;         /* 0-255, center=128 */
-     u8   analog_ly;
-@@ -148,7 +152,11 @@
+ #define PAD_MAX_HOST_PORTS  4  /* XInput supports max 4; SDL may support more */
+ 
+-typedef struct {
+-    int  connected;
+-    u16  buttons;           /* CELL_PAD_CTRL_* bitmask */
+-    u8   analog_lx;         /* 0-255, center=128 */
+-    u8   analog_ly;
+-    u8   analog_rx;
+-    u8   analog_ry;
+-    u8   trigger_l2;        /* 0-255 */
+-    u8   trigger_r2;        /* 0-255 */
+-    /* Pressure-sensitive face buttons (0-255) */
+-    u8   press_right;
+-    u8   press_left;
+-    u8   press_up;
+-    u8   press_down;
+-    u8   press_triangle;
+-    u8   press_circle;
+-    u8   press_cross;
+-    u8   press_square;
+-    u8   press_l1;
+-    u8   press_r1;
+-} PadHostState;
++typedef CellPadHostState PadHostState;
+ 
+ static int           s_pad_initialized = 0;
+ static u32           s_max_connect = 0;
+ static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
+ static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
++static u64 s_host_generation[PAD_MAX_HOST_PORTS];
++static unsigned s_backend_owners;
+ /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
+ static int s_data_fresh[PAD_MAX_HOST_PORTS];
+ 
+@@ -148,7 +133,11 @@
  static void pad_track_assign(void)
  {
      for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
@@ -31,7 +59,7 @@
          if (on != s_port_reported[i]) { s_port_reported[i] = on; s_port_changed[i] = 1; }
      }
  }
-@@ -365,8 +373,10 @@
+@@ -365,8 +354,20 @@
   * points, means every slot reads as unplugged. */
  typedef DWORD (WINAPI *pad_xi_get_state_fn)(DWORD, XINPUT_STATE*);
  typedef DWORD (WINAPI *pad_xi_set_state_fn)(DWORD, XINPUT_VIBRATION*);
@@ -39,10 +67,20 @@
  static pad_xi_get_state_fn p_xi_get_state;
  static pad_xi_set_state_fn p_xi_set_state;
 +static pad_xi_get_caps_fn p_xi_get_caps;
++/* XInput 1.4 ordinal 108 ABI is also used by SDL's Windows input adapter.
++ * Only measured VID/PID are consumed; no synthesized identity fixups. */
++typedef struct {
++    XINPUT_CAPABILITIES capabilities;
++    WORD vendor, product, version, reserved;
++    DWORD reserved2;
++} PadXInputIdentity;
++_Static_assert(sizeof(PadXInputIdentity) == 32, "XInput identity ABI");
++typedef DWORD (WINAPI *pad_xi_identity_fn)(DWORD, DWORD, DWORD, PadXInputIdentity*);
++static pad_xi_identity_fn p_xi_identity;
  static int s_xi_tried;
  
  static int pad_xinput_load(void)
-@@ -375,36 +385,39 @@
+@@ -375,36 +376,40 @@
      if (s_xi_tried) return p_xi_get_state != NULL;
      s_xi_tried = 1;
      for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
@@ -62,6 +100,7 @@
          p_xi_get_state = g;
          p_xi_set_state = st;
 +        p_xi_get_caps = caps;
++        if (k == 0) p_xi_identity = (pad_xi_identity_fn)(void (*)(void))GetProcAddress(m, (LPCSTR)(uintptr_t)108);
          printf("[cellPad] XInput from %ls\n", names[k]);
          return 1;
      }
@@ -95,7 +134,20 @@
      return (u8)val;
  }
  
-@@ -437,6 +450,25 @@
+@@ -431,12 +436,38 @@
+         DWORD result = p_xi_get_state ? p_xi_get_state((DWORD)i, &state)
+                                       : ERROR_DEVICE_NOT_CONNECTED;
+         if (result != ERROR_SUCCESS) {
++#ifdef PS3_NATIVE_STRICT
++            if (result != ERROR_DEVICE_NOT_CONNECTED) {
++                fprintf(stderr, "[native-blocked] XInput state query failed port=%d status=0x%08lX\n",
++                        i, (unsigned long)result);
++                fflush(stderr); ps3_native_stop();
++            }
++#endif
+             pad_host_release(&s_host_state[i]);
+             s_pad_empty_until[i] = now + PAD_EMPTY_RECHECK_MS
+                                  + (unsigned long long)i * (PAD_EMPTY_RECHECK_MS / PAD_MAX_HOST_PORTS);
              continue;
          }
          s_pad_empty_until[i] = 0;
@@ -116,12 +168,12 @@
 +        s_host_state[i].capabilities = CELL_PAD_CAPABILITY_PS3_CONFORMITY;
 +        if (caps.Gamepad.sThumbLX && caps.Gamepad.sThumbLY && caps.Gamepad.sThumbRX && caps.Gamepad.sThumbRY)
 +            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_HP_ANALOG_STICK;
-+        if (caps.Vibration.wLeftMotorSpeed && caps.Vibration.wRightMotorSpeed)
++        if (p_xi_set_state && caps.Vibration.wLeftMotorSpeed && caps.Vibration.wRightMotorSpeed)
 +            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_ACTUATOR;
  
          s_host_state[i].connected = 1;
          XINPUT_GAMEPAD* gp = &state.Gamepad;
-@@ -460,16 +492,18 @@
+@@ -460,16 +491,18 @@
          if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
          if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
  
@@ -144,7 +196,7 @@
  
          /* Triggers */
          s_host_state[i].trigger_l2 = gp->bLeftTrigger;
-@@ -511,7 +545,7 @@
+@@ -511,7 +544,7 @@
  static u8 pad_sdl_axis_to_u8(int raw)
  {
      /* SDL axis: -32768..32767 -> 0..255 with center at 128 */
@@ -153,7 +205,7 @@
      if (val < 0) val = 0;
      if (val > 255) val = 255;
      return (u8)val;
-@@ -659,6 +693,20 @@
+@@ -659,6 +692,20 @@
          s_host_state[i].connected = 1;
  
          /* Keep a rumble the title set going (see PAD_RUMBLE_HOLD_MS). */
@@ -174,7 +226,7 @@
          if (s_rumble[i].sent_ms && pad_now_ms() - s_rumble[i].sent_ms >= PAD_RUMBLE_RENEW_MS)
              pad_sdl_rumble_send(i);
  
-@@ -739,7 +787,15 @@
+@@ -739,7 +786,15 @@
               * cared. SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0 in the
               * environment still wins over this. */
              SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -191,7 +243,26 @@
          }
          s_sdl_inited = 1;
      }
-@@ -793,21 +849,31 @@
+@@ -777,6 +832,18 @@
+  * including one sampling for button-press edges. */
+ #define PAD_POLL_INTERVAL_MS 4
+ 
++/* Bit 1 is the HLE client, bit 2 the session's original-input host adapter. */
++static void pad_backend_acquire(unsigned owner)
++{
++    pad_lock();
++    if (!s_backend_owners) {
++        for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i) pad_host_release(&s_host_state[i]);
++        pad_init_backend();
++    }
++    s_backend_owners |= owner;
++    pad_unlock();
++}
++
+ static unsigned long long pad_now_ms(void)
+ {
+ #ifdef _WIN32
+@@ -793,21 +860,32 @@
  {
      static unsigned long long s_last_ms = 0;
      unsigned long long now = pad_now_ms();
@@ -202,9 +273,8 @@
      /* A real pad streams reports at roughly this rate whether or not anything
       * changed, and libpad buffers them; a fresh sweep is a fresh report for
       * every port. cellPadGetData hands each one out exactly once. */
-+#ifdef PS3_NATIVE_STRICT
 +    PadHostState before[PAD_MAX_HOST_PORTS]; memcpy(before, s_host_state, sizeof before);
-+#else
++#ifndef PS3_NATIVE_STRICT
      for (int _i = 0; _i < PAD_MAX_HOST_PORTS; _i++) s_data_fresh[_i] = 1;
 +#endif
  
@@ -217,6 +287,8 @@
      if (!s_host_state[0].connected) pad_poll_keyboard();
 +#endif
      pad_track_assign();
++    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
++        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) ++s_host_generation[i];
 +#ifdef PS3_NATIVE_STRICT
 +    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
 +        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) s_data_fresh[i] = 1;
@@ -224,7 +296,20 @@
      pad_unlock();
  }
  
-@@ -844,7 +910,11 @@
+@@ -832,19 +910,18 @@
+     s_pad_initialized = 1;
+     s_max_connect = max_connect > CELL_PAD_MAX_PORT_NUM ? CELL_PAD_MAX_PORT_NUM : max_connect;
+     memset(s_port_setting, 0, sizeof(s_port_setting));
+-    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++)
+-        pad_host_release(&s_host_state[i]);
+-
+-    pad_lock();
+-    pad_init_backend();
+-    pad_unlock();
++    pad_backend_acquire(1);
+ 
+     /* Do an initial poll to detect connected controllers */
+     pad_poll_backend();
      /* What is there at start is the baseline; only later changes are
       * flagged CELL_PAD_STATUS_ASSIGN_CHANGES. */
      for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
@@ -237,7 +322,99 @@
          s_port_changed[i] = 0;
      }
  
-@@ -882,6 +952,35 @@
+@@ -859,7 +936,8 @@
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+     pad_lock();
+-    pad_shutdown_backend();
++    s_backend_owners &= ~1u;
++    if (!s_backend_owners) pad_shutdown_backend();
+     pad_unlock();
+ 
+     s_pad_initialized = 0;
+@@ -872,6 +950,81 @@
+     if (s_pad_initialized) {
+         pad_poll_backend();
+     }
++}
++
++int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation)
++{
++    if (port >= PAD_MAX_HOST_PORTS || !state || !generation) return 0;
++    pad_backend_acquire(2);
++    pad_poll_backend();
++    pad_lock();
++    *state = s_host_state[port];
++    *generation = s_host_generation[port];
++    pad_unlock();
++    return 1;
++}
++
++int cellPadHostIdentity(u32 port, u16* vendor, u16* product)
++{
++    if (port >= PAD_MAX_HOST_PORTS || !vendor || !product) return -1;
++    pad_backend_acquire(2);
++    pad_lock();
++    int result = -1;
++#if PAD_BACKEND_XINPUT
++    if (p_xi_identity) {
++        PadXInputIdentity identity;
++        memset(&identity, 0, sizeof identity);
++        const DWORD status = p_xi_identity(1, port, 0, &identity);
++        if (status == ERROR_SUCCESS && identity.vendor && identity.product) {
++            *vendor = identity.vendor; *product = identity.product; result = 1;
++        } else if (status == ERROR_DEVICE_NOT_CONNECTED) result = 0;
++    }
++#elif PAD_BACKEND_SDL2
++    SDL_GameController* controller = s_sdl_controllers[port];
++    if (controller && SDL_GameControllerGetAttached(controller)) {
++        const u16 found_vendor = SDL_GameControllerGetVendor(controller);
++        const u16 found_product = SDL_GameControllerGetProduct(controller);
++        if (found_vendor && found_product) {
++            *vendor = found_vendor; *product = found_product; result = 1;
++        }
++    } else result = 0;
++#endif
++    pad_unlock();
++    return result;
++}
++
++/* Caller holds the device lock; both original-client and HLE requests use it. */
++static int pad_host_rumble_locked(u32 port, u8 small, u8 large)
++{
++    if (!s_host_state[port].connected) return 0;
++    if (!(s_host_state[port].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) return -1;
++    u16 lo, hi;
++    pad_rumble_levels(small, large, &lo, &hi);
++#if PAD_BACKEND_XINPUT
++    if (p_xi_set_state) {
++        XINPUT_VIBRATION vibration = {lo, hi};
++        const DWORD result = p_xi_set_state(port, &vibration);
++        if (result == ERROR_DEVICE_NOT_CONNECTED) return 0;
++        if (result != ERROR_SUCCESS) return -1;
++    } else return -1;
++#elif PAD_BACKEND_SDL2
++    if (!s_sdl_controllers[port] ||
++        SDL_GameControllerRumble(s_sdl_controllers[port], lo, hi, (lo || hi) ? PAD_RUMBLE_HOLD_MS : 0)) return -1;
++    s_rumble[port].sent_ms = (lo || hi) ? pad_now_ms() : 0;
++#endif
++    s_rumble[port].lo = lo; s_rumble[port].hi = hi;
++    return 1;
++}
++
++int cellPadHostRumble(u32 port, u8 small, u8 large)
++{
++    if (port >= PAD_MAX_HOST_PORTS) return -1;
++    pad_backend_acquire(2);
++    pad_poll_backend();
++    pad_lock();
++    const int result = pad_host_rumble_locked(port, small, large);
++    pad_unlock();
++    return result;
+ }
+ 
+ /* HLE args are GUEST effective addresses; guest structs are BIG-ENDIAN. The
+@@ -882,6 +1035,35 @@
  
  s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
  {
@@ -273,7 +450,7 @@
      { static int _once = 0;
        if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
      if (!s_pad_initialized)
-@@ -1228,6 +1327,7 @@
+@@ -1228,6 +1410,7 @@
              vm_write16((unsigned long long)ea + 4 + (unsigned int)_i * 2, data->button[_i]);
      }
      return CELL_OK;
@@ -281,7 +458,7 @@
  }
  
  /* cellPadGetInfo (v1 API, NID 0x3AAAD464) — used by PSL1GHT's ioPadGetInfo.
-@@ -1288,6 +1388,7 @@
+@@ -1288,6 +1471,7 @@
  
      /* Poll to get latest connection state */
      pad_poll_backend();
@@ -289,7 +466,7 @@
  
      /* Build in a local host struct, then copy to guest memory big-endian. */
      CellPadInfo2 _in; CellPadInfo2* info = &_in;
-@@ -1295,18 +1396,24 @@
+@@ -1295,18 +1479,24 @@
      info->max_connect = s_max_connect;
  
      u32 connected = 0;
@@ -320,7 +497,7 @@
              info->device_type[i]       = CELL_PAD_DEV_TYPE_STANDARD;
              connected++;
          } else {
-@@ -1314,6 +1421,7 @@
+@@ -1314,6 +1504,7 @@
          }
      }
      info->now_connect = connected;
@@ -328,7 +505,7 @@
  
      /* copy to guest big-endian (CellPadInfo2 is all u32 fields) */
      {
-@@ -1388,13 +1496,17 @@
+@@ -1388,13 +1579,17 @@
      printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
             port_no, port_setting);
  
@@ -353,7 +530,7 @@
      return CELL_OK;
  }
  
-@@ -1488,6 +1600,51 @@
+@@ -1488,6 +1683,35 @@
  
  s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
  {
@@ -380,32 +557,16 @@
 +    if (!(s_host_state[port_no].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) {
 +        pad_unlock(); return CELL_PAD_ERROR_UNSUPPORTED_GAMEPAD;
 +    }
-+    u16 lo, hi;
-+    pad_rumble_levels(param->motor[0], param->motor[1], &lo, &hi);
-+#if PAD_BACKEND_XINPUT
-+    if (p_xi_set_state) {
-+        XINPUT_VIBRATION vib = {lo, hi};
-+        const DWORD result = p_xi_set_state(port_no, &vib);
-+        if (result == ERROR_DEVICE_NOT_CONNECTED) { pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE; }
-+        if (result == ERROR_SUCCESS) {
-+            s_rumble[port_no].lo = lo; s_rumble[port_no].hi = hi;
-+            pad_unlock(); return CELL_OK;
-+        }
-+    }
-+#elif PAD_BACKEND_SDL2
-+    if (s_sdl_controllers[port_no] && SDL_GameControllerRumble(s_sdl_controllers[port_no], lo, hi, (lo || hi) ? PAD_RUMBLE_HOLD_MS : 0) == 0) {
-+        s_rumble[port_no].lo = lo; s_rumble[port_no].hi = hi;
-+        s_rumble[port_no].sent_ms = (lo || hi) ? pad_now_ms() : 0;
-+        pad_unlock(); return CELL_OK;
-+    }
-+#endif
++    const int result = pad_host_rumble_locked(port_no, param->motor[0], param->motor[1]);
++    if (result == 0) { pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE; }
++    if (result == 1) { pad_unlock(); return CELL_OK; }
 +    fprintf(stderr, "[native-blocked] controller actuator request did not reach the host device\n");
 +    fflush(stderr); ps3_native_stop();
 +#else
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
  
-@@ -1522,6 +1679,7 @@
+@@ -1522,6 +1746,7 @@
  #endif
  
      return CELL_OK;
@@ -1067,6 +1228,30 @@
  } CellPadActParam;
  
  /* ---------------------------------------------------------------------------
+@@ -204,6 +205,23 @@
+ /* Internal: call once per frame to update pad state from host input */
+ void cellPad_poll(void);
+ 
++/* Host adapters share the same device samples without consuming guest reports. */
++typedef struct CellPadHostState {
++    int connected;
++    u32 capabilities;
++    u16 buttons;
++    u8 analog_lx, analog_ly, analog_rx, analog_ry;
++    u8 trigger_l2, trigger_r2;
++    u8 press_right, press_left, press_up, press_down;
++    u8 press_triangle, press_circle, press_cross, press_square;
++    u8 press_l1, press_r1;
++} CellPadHostState;
++int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation);
++/* 1: measured identifiers; 0: disconnected; -1: identifiers unavailable. */
++int cellPadHostIdentity(u32 port, u16* vendor, u16* product);
++/* 1: host accepted; 0: disconnected; -1: unsupported or host error. */
++int cellPadHostRumble(u32 port, u8 small, u8 large);
++
+ #ifdef __cplusplus
+ }
+ #endif
 --- a/libs/misc/cellAvconfExt.h
 +++ b/libs/misc/cellAvconfExt.h
 @@ -79,6 +79,9 @@

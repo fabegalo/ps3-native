@@ -5,6 +5,7 @@ uint8_t* vm_base;
 extern u32 g_ppu_main_stack_addr, g_ppu_main_stack_size;
 extern u32 g_ps3_sdk_version;
 static unsigned attached;
+static DWORD state_result;
 static unsigned has_features = 1;
 static XINPUT_GAMEPAD own_gamepad;
 static unsigned rumble_calls;
@@ -17,6 +18,7 @@ static DWORD WINAPI own_rumble(DWORD port, XINPUT_VIBRATION* vibration)
 }
 static DWORD WINAPI own_state(DWORD port, XINPUT_STATE* state)
 {
+    if (state_result) return state_result;
     memset(state, 0, sizeof *state);
     state->Gamepad = own_gamepad;
     return attached & (1u << port) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
@@ -33,6 +35,14 @@ static DWORD WINAPI own_caps(DWORD port, DWORD flags, XINPUT_CAPABILITIES* caps)
     }
     return ERROR_SUCCESS;
 }
+static DWORD WINAPI own_identity(DWORD reserved, DWORD port, DWORD flags, PadXInputIdentity* identity)
+{
+    if (reserved != 1 || flags) return ERROR_BAD_ARGUMENTS;
+    if (!(attached & (1u << port))) return ERROR_DEVICE_NOT_CONNECTED;
+    memset(identity,0,sizeof *identity);
+    identity->vendor=0x1209; identity->product=0xB001;
+    return ERROR_SUCCESS;
+}
 static void refresh(void)
 {
     memset(s_pad_empty_until, 0, sizeof s_pad_empty_until);
@@ -46,6 +56,18 @@ int main(int argc, char** argv)
     g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
     s_xi_tried = 1; p_xi_get_state = own_state; p_xi_get_caps = own_caps;
     p_xi_set_state = own_rumble; g_ps3_sdk_version = 0x280001;
+    if (argc == 2 && (!strcmp(argv[1], "state_error") || !strcmp(argv[1], "state_denied"))) {
+        state_result = !strcmp(argv[1], "state_error") ? 0x800401F0u : ERROR_ACCESS_DENIED;
+        cellPadInit(7); return 31;
+    }
+    p_xi_identity=own_identity;
+    CellPadHostState sample;
+    u64 generation;
+    if (!cellPadHostSnapshot(0,&sample,&generation) || sample.connected || s_pad_initialized || s_max_connect) return 32;
+    u16 vendor=0xA5A5,product=0xA5A5;
+    if (cellPadHostIdentity(0,&vendor,&product) || vendor!=0xA5A5 || product!=0xA5A5 ||
+        cellPadHostRumble(0,1,255) || cellPadHostRumble(4,0,0)!=-1 || rumble_calls ||
+        cellPadHostSnapshot(4,&sample,&generation) || cellPadHostSnapshot(0,NULL,&generation)) return 33;
     if (cellPadInit(7) || cellPadSetPortSetting(6, CELL_PAD_SETTING_PRESS_ON) ||
         (u32)cellPadSetPortSetting(7, 0) != (u32)CELL_PAD_ERROR_INVALID_PARAMETER) return 2;
     const u32 out = 0x30104;
@@ -87,6 +109,11 @@ int main(int argc, char** argv)
     own_gamepad.sThumbLX = -32768; own_gamepad.sThumbLY = 32767;
     own_gamepad.sThumbRX = 32767; own_gamepad.sThumbRY = -32768;
     refresh();
+    if (!cellPadHostSnapshot(0,&sample,&generation) || !sample.connected ||
+        sample.buttons!=(CELL_PAD_CTRL_CROSS | CELL_PAD_CTRL_START | CELL_PAD_CTRL_UP | CELL_PAD_CTRL_L1 | CELL_PAD_CTRL_L2) ||
+        sample.analog_lx || sample.analog_ly || sample.analog_rx!=255 || sample.analog_ry!=255 ||
+        cellPadHostIdentity(0,&vendor,&product)!=1 || vendor!=0x1209 || product!=0xB001) return 34;
+    const u64 pressed_generation=generation;
     vm_write8(actuator, 1); vm_write8(actuator + 1, 128);
     if (cellPadSetActDirect(0, (void*)(uintptr_t)actuator) || rumble_calls != 1 ||
         own_vibration.wLeftMotorSpeed != 32896 || own_vibration.wRightMotorSpeed != 65535) return 27;
@@ -97,7 +124,7 @@ int main(int argc, char** argv)
     if (cellPadSetActDirect(0, (void*)(uintptr_t)actuator) || own_vibration.wLeftMotorSpeed || own_vibration.wRightMotorSpeed) return 29;
     if (argc == 2) {
         if (!strcmp(argv[1], "actuator")) {
-            p_xi_set_state = NULL; cellPadSetActDirect(0, (void*)(uintptr_t)actuator); return 30;
+            rumble_result = ERROR_ACCESS_DENIED; cellPadSetActDirect(0, (void*)(uintptr_t)actuator); return 30;
         }
         cellPadSetPortSetting(0, !strcmp(argv[1], "sensors") ? CELL_PAD_SETTING_SENSOR_ON : CELL_PAD_SETTING_PRESS_ON);
         cellPadGetData(0, (void*)(uintptr_t)data); return 23;
@@ -112,13 +139,25 @@ int main(int argc, char** argv)
     if (cellPadGetData(0, (void*)(uintptr_t)data) || vm_read32(data) || vm_read16(data + 10) != 0x45) return 16;
     refresh();
     if (cellPadGetData(0, (void*)(uintptr_t)data) || vm_read32(data)) return 17;
+    if (!cellPadHostSnapshot(0,&sample,&generation) || generation!=pressed_generation) return 35;
     memset(&own_gamepad, 0, sizeof own_gamepad); refresh();
     if (cellPadGetData(0, (void*)(uintptr_t)data) || vm_read32(data) != 8 || vm_read32(data + 8) ||
         vm_read16(data + 12) != 128 || vm_read16(data + 14) != 128 ||
         vm_read16(data + 16) != 128 || vm_read16(data + 18) != 128) return 18;
+    if (!cellPadHostSnapshot(0,&sample,&generation) || generation<=pressed_generation || sample.buttons) return 36;
     attached = 0; refresh(); vm_write32(data, 0xA5A5A5A5);
     if ((u32)cellPadGetData(0, (void*)(uintptr_t)data) != 0x80121107u || vm_read32(data) != 0xA5A5A5A5) return 19;
     if (cellPadEnd() || (u32)cellPadGetData(0, (void*)(uintptr_t)data) != (u32)CELL_PAD_ERROR_NOT_OPENED) return 9;
+    attached=1; refresh();
+    if (!cellPadHostSnapshot(0,&sample,&generation) || !sample.connected || s_pad_initialized || s_max_connect) return 37;
+    if (cellPadHostRumble(0,1,128)!=1 || own_vibration.wLeftMotorSpeed!=32896 ||
+        own_vibration.wRightMotorSpeed!=65535 || s_pad_initialized) return 38;
+    rumble_result=ERROR_ACCESS_DENIED;
+    if (cellPadHostRumble(0,0,0)!=-1 || !s_rumble[0].hi) return 39;
+    rumble_result=ERROR_SUCCESS;
+    if (cellPadHostRumble(0,0,0)!=1 || own_vibration.wLeftMotorSpeed || own_vibration.wRightMotorSpeed) return 40;
+    p_xi_identity=NULL;vendor=product=0xA5A5;
+    if (cellPadHostIdentity(0,&vendor,&product)!=-1 || vendor!=0xA5A5 || product!=0xA5A5) return 41;
     vm_shutdown();
     puts("Verified real-state pad packets, digital mapping, stick endpoints/neutral, change delivery, absent devices and BE guards");
     return 0;

@@ -117,13 +117,14 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             if(offset>word(0x34) || word(0x34)-offset<64) return false;
             std::memcpy(result.cancellation.data(),bytes.data()+word(0x30)+offset,64);
             const auto* parameter=result.cancellation.data();
-            if(read32(parameter)!=0x102 || read32(parameter+4) || read32(parameter+8)!=0x8002B401u ||
-               read32(parameter+12)!=UINT32_MAX || read32(parameter+16)>INT32_MAX) return false;
+            const bool completed=!read32(parameter+8) && !read32(parameter+12) && !read32(parameter+16);
+            const bool callback_error=read32(parameter+8)==0x8002B401u && read32(parameter+12)==UINT32_MAX && read32(parameter+16)<=INT32_MAX;
+            if(read32(parameter)!=0x102 || read32(parameter+4)>1 || (!completed && !callback_error)) return false;
             for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
             const auto* name=reinterpret_cast<const char*>(parameter+32);
             const auto* end=static_cast<const char*>(std::memchr(name,0,32));
             if(!end || end==name) return false;
-            result.directory.assign(name,end);result.id=3;return true;
+            result.directory.assign(name,end);result.id=3;result.payload=read32(parameter+4);result.size=read32(parameter);return true;
         }
         if(tree_size==108 && text(word(tree),"getSaveDataStat") && word(tree+4)==5 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -142,7 +143,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 } else {
                     if(word(attr+4)!=1 || word(attr+12)) return false;
                     const auto value=word(attr+8);
-                    if((bit==1 && value!=0x102) || ((bit==2 || bit==4) && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if((bit==1 && value!=0x102) || (bit==2 && value>1) || (bit==4 && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if(bit==2) result.payload=value;
                     if(bit==16) result.handle=value;
                 }
             }
@@ -168,9 +170,10 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 (bit==1?result.payload:result.size)=word(tree+field+8);
             }
         }
-        // Original 0x135124 maps type 0 to class 4 with zero utility side-effect flags.
+        // VSH 4.93 135124/1311E0 maps types 0/1 to class 4 with no side-effect flags.
+        // 133A44..133C60 also selects the same backend mode/container for both.
         result.id=load?1:0;
-        return seen==(load?7u:3u) && result.payload==0 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
+        return seen==(load?7u:3u) && result.payload<=1 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
         if(tree_size==28 && text(word(tree),"term") && !word(tree+4) && !word(0x34)) {
@@ -290,6 +293,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         if(result.np) {
             if(text(word(tree),"managerUnregisterCallbackExt")) result.id=1;
             else if(text(word(tree),"managerGetStatus")) result.id=2;
+            else if(text(word(tree),"managerGetSubjectStatus")) result.id=4;
             else if(!text(word(tree),"managerRegisterCallbackExt")) return false;
         } else {
             if(text(word(tree),"close")) result.id=1;
@@ -375,6 +379,13 @@ std::vector<uint8_t> np_result(const char* kind,uint32_t status,bool session=fal
 }
 std::vector<uint8_t> np_reply(uint32_t operation) {
     if(operation==2) return np_result("NPMG",0,true);
+    if(operation==4) {
+        // VSH 4.93 F58BC -> 1B6860/1B5FE8: an absent subject yields AA06;
+        // F58D4/F6F84 translates it to AA0C, with no subject/time attributes.
+        // This offline server has no subject-creation or authenticated-session producer.
+        std::fputs("[sysutil-server] NP subject is absent; original subject-status error\n",stderr);
+        return np_result("NPMG",0x8002AA0Cu,false,true);
+    }
     // VSH 4.93 0x1B5BAC/0x1B5C04 replaces one callback slot without an
     // immediate notification. State-changing NP services remain blocked.
     const bool previous=np_manager_subscribed;np_manager_subscribed=operation!=1;
@@ -422,7 +433,8 @@ void notify_callbacks(uint64_t type,uint64_t data1,uint64_t data2) {
 }
 uint32_t current_user();
 std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& next) {
-    if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user()) {
+    if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user() ||
+       save_lease.type!=call.payload || save_lease.option!=call.size) {
         std::fputs("[native-blocked] SAVE stat requires an initialized matching user session\n",stderr);ps3_native_stop();
     }
     char host[32768];const auto guest=save_lease.store->guest+'/'+call.directory;
@@ -454,10 +466,11 @@ std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& nex
 std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) try {
     if(call.id==2) return save_new_data(call,next);
     if(call.id==3) {
-        if(!save_lease.active || !save_lease.store || save_lease.store->directory!=call.directory) {
+        if(!save_lease.active || !save_lease.store || save_lease.store->directory!=call.directory ||
+           save_lease.type!=call.payload || save_lease.option!=call.size) {
             std::fputs("[native-blocked] SAVE abort has no matching active operation\n",stderr);ps3_native_stop();
         }
-        // VSH 4.93 0x1380BC/0x138328..0x138444: type 0 has no error dialog;
+        // VSH 4.93 138210..138328: types 0/1 bypass the error dialog;
         // discard the backend session, release class 4, preserve the client error.
         save_lease.last_abort=call.cancellation;save_lease.store.reset();save_lease.active=false;
         save_lease.type=save_lease.option=0;
@@ -465,7 +478,8 @@ std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) 
         write32(reply.data()+28,19);std::memcpy(reply.data()+112,"resAbort\0elmResult",19);
         for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
         write32(reply.data()+92,9);
-        std::fputs("[sysutil-server] SAVE canceled, backend and utility lease released; client callback error retained\n",stderr);return reply;
+        std::fprintf(stderr,"[sysutil-server] SAVE backend and utility lease released; client status=0x%08X retained\n",
+            read32(call.cancellation.data()+8));return reply;
     }
     // VSH 4.93 0x13BFC8/0x135124: a live lease rejects a second acquisition.
     uint32_t status=0;

@@ -659,6 +659,8 @@ int main(int argc, char** argv) {
             const bool game_close=!strncmp(argv[2],"game_close",10),game_unopened=!strcmp(argv[2],"game_close_unopened");
             const bool np=!strncmp(argv[2],"np_",3),np_cycle=!strcmp(argv[2],"np_cycle"),np_unknown=!strcmp(argv[2],"np_unknown");
             const bool np_status=!strcmp(argv[2],"np_status");
+            const bool np_subject=!strncmp(argv[2],"np_subject",10);
+            const bool np_subject_bad=!strcmp(argv[2],"np_subject_malformed");
             const bool np_cached=!strncmp(argv[2],"np_cached",9);
             const bool basic_full=!strcmp(argv[2],"basic_full");
             const bool username=!strncmp(argv[2],"username",8);
@@ -670,6 +672,9 @@ int main(int argc, char** argv) {
             const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
             const bool trophy=!strncmp(argv[2],"trophy",6);
             const bool save_owner=!strncmp(argv[2],"save_owner",10);
+            const bool save_type1=save_owner && std::strstr(argv[2],"_type1");
+            const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
+            const bool save_done=save_owner && std::strstr(argv[2],"_done");
             const bool save_stat=!strncmp(argv[2],"save_owner_stat",15);
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
@@ -752,8 +757,9 @@ int main(int argc, char** argv) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,28);
                 put(16,96);put(24,96);put(32,128);put(40,128);put(48,128);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
-                const char* command=np_unknown ? "managerUnknown" : np_status ? "managerGetStatus" : np_cycle ? "managerRegisterCallbackExt" : "managerUnregisterCallbackExt";
+                const char* command=np_unknown ? "managerUnknown" : np_subject ? "managerGetSubjectStatus" : np_status ? "managerGetStatus" : np_cycle ? "managerRegisterCallbackExt" : "managerUnregisterCallbackExt";
                 put(28,(u32)strlen(command)+1);memcpy(packet+96,command,strlen(command)+1);
+                if(np_subject_bad) put(84,0);
             }
             if(np_cached) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,44);
@@ -862,6 +868,7 @@ int main(int argc, char** argv) {
                 put(16,128);put(24,128);put(28,39);put(32,176);put(40,176);put(48,176);put(68,2);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 put(92,13);put(96,1);put(108,25);put(112,1);put(116,0x102);
+                put(100,save_type1?1:0);
                 memcpy(packet+128,"getOwnerShip\0elmUtilType\0elmUtilOption",39);
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
@@ -874,7 +881,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
             for(unsigned attempt=0;attempt<100;++attempt) {
@@ -895,7 +902,7 @@ int main(int argc, char** argv) {
                             if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=9 || word(tree+32)!=1 || word(tree+36) ||
                                strcmp((char*)response+strings,"resAbort") || strcmp((char*)response+strings+9,"elmResult")) return 93;
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 94;
-                            puts("SAVE cancellation: original completion after callback error, no save writes");return 0;
+                            puts("SAVE completion: original response, retained client status and no save writes");return 0;
                         }
                         if(save_stat && np_step>=2) {
                             if(memcmp(response,"SAVE",4) || strcmp((char*)response+strings,"resGetSaveDataStat")) return 83;
@@ -916,13 +923,15 @@ int main(int argc, char** argv) {
                                !word(file) || word(file+4)!=1 || strcmp((char*)response+file+32,"OWN00002") ||
                                word(file+0x654) || word(file+0x658)!=35) return 90;
                             for(u32 i=8;i<1712;++i) if((i<32 || i>=41) && (i<0x654 || i>=0x65C) && response[file+i]) return 91;
-                            if(!strcmp(argv[2],"save_owner_stat_abort") || !strcmp(argv[2],"save_owner_stat_abort_bad")) {
+                            if(save_abort || save_done) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,60);
                                 put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);
                                 for(u32 offset:{72u,76u,80u,84u,88u,108u}) put(offset,UINT32_MAX);
                                 put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
-                                put(160,0x102);put(168,0x8002B401);put(172,UINT32_MAX);put(176,100);memcpy(packet+192,"OWN00002",9);
-                                if(!strcmp(argv[2],"save_owner_stat_abort_bad")) packet[199]='3';
+                                put(160,0x102);put(168,save_done?0:0x8002B401);put(172,save_done?0:UINT32_MAX);put(176,save_done?0:100);memcpy(packet+192,"OWN00002",9);
+                                put(164,save_type1?1:0);
+                                if(std::strstr(argv[2],"_abort_bad")) packet[199]='3';
+                                if(std::strstr(argv[2],"_abort_type1_mismatch") || std::strstr(argv[2],"_done_type1_mismatch")) put(164,0);
                                 packet_size=224;const auto cursor=vm_read32(mapped+8);
                                 for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
                                 vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
@@ -944,6 +953,7 @@ int main(int argc, char** argv) {
                                 put(16,144);put(24,144);put(28,51);put(32,208);put(40,208);put(48,208);put(52,16);put(68,3);
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                                 put(92,12);put(96,1);put(108,24);put(112,1);put(116,0x102);
+                                put(100,save_type1?1:0);
                                 put(124,38);put(128,6);put(136,4);put(208,UINT32_MAX);
                                 memcpy(packet+144,"loadModules\0elmUtilType\0elmUtilOption\0elmContainer",51);packet_size=224;
                                 if(!strcmp(argv[2],"save_owner_load_bad")) put(132,16);
@@ -953,12 +963,15 @@ int main(int argc, char** argv) {
                                 put(16,176);put(24,176);put(28,90);put(32,272);put(40,272);put(48,272);put(68,5);
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                                 put(92,16);put(96,1);put(100,0x102);put(108,30);put(112,1);
+                                put(116,save_type1?1:0);
+                                if(!strcmp(argv[2],"save_owner_stat_type1_mismatch")) put(116,0);
                                 put(124,42);put(128,1);put(140,52);put(144,3);put(148,63);put(152,8);
                                 put(156,72);put(160,1);put(164,64);
                                 memcpy(packet+176,"getSaveDataStat\0elmUtilOption\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmFileListNumMax",90);
                                 if(!strcmp(argv[2],"save_owner_stat_existing")) memcpy(packet+239,"OWN00001",8);
                                 packet_size=272;
                             }
+                            if(save_type1 && !save_load) put(100,0); // Same class-4 lease rejects the other type too.
                             const auto cursor=save_stat && np_step==2?0x7C00-64:vm_read32(mapped+8);
                             for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
                             vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
@@ -1045,14 +1058,15 @@ int main(int argc, char** argv) {
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 69;
                         puts("Original GAME data open: shared transaction, measured space, RET_NONE sizes and path rejection");return 0;
                     }
-                    if(np_cached) {
-                        const u32 status=!strcmp(argv[2],"np_cached_invalid") ? 0x8002AA04u :
+                    if(np_cached || np_subject) {
+                        const u32 status=np_subject ? 0x8002AA0Cu : !strcmp(argv[2],"np_cached_invalid") ? 0x8002AA04u :
                             !strcmp(argv[2],"np_cached_unknown_user") ? 0x80031601u : 0x80010006u;
                         if(size!=144 || memcmp(response,"NPMG",4) || strings!=128 || word(12)!=60 || word(52) ||
                            strcmp((char*)response+strings,"result") || word(tree+4)!=2 || word(tree+28) ||
                            word(tree+32)!=1 || word(tree+36)!=status || word(tree+44)!=UINT32_MAX || word(tree+48) || word(tree+52) || word(tree+56)) return 62;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 63;
-                        puts("NP cached info: actual missing user/file and invalid size; no fabricated identity");return 0;
+                        puts(np_subject ? "NP subject status: original absent-subject error, unused slot and no subject/time payload" :
+                            "NP cached info: actual missing user/file and invalid size; no fabricated identity");return 0;
                     }
                     if(user_list) {
                         const u32 status=!strcmp(argv[2],"user_list") ? 0 : 0x8002C36Bu;
@@ -2087,6 +2101,8 @@ int main(int argc, char** argv) {
         if((u32)ps3_native_input_wrapper(3,0,0)!=(u32)CELL_EINVAL) return 11;
         if((u32)ps3_native_input_wrapper(2,0,0)!=(u32)CELL_EINVAL) return 16;
         for (unsigned type = 0; type < 5; ++type) {
+            // Pad presence uses a deterministic host source in input.hid.
+            if(type==1) continue;
             memset(vm_base + 0x31000, 0xA5, 3); vm_write8(0x31001, uint8_t(type));
             c.gpr[11] = 514; c.gpr[3] = 14; c.gpr[4] = 0x31001; c.gpr[5] = 1;
             lv2_syscall(&c);

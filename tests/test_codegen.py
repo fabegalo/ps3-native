@@ -11,6 +11,28 @@ from ps3native.boot_subset import pointer_table_seeds, select_boot
 
 
 class CodegenTests(unittest.TestCase):
+    def test_spu_single_constructor_and_destructor_tables(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from find_spu_functions import detect_functions
+        code=bytearray(64)
+        for offset,value in ((0,0x35000000),(32,0x40800383),(36,0x35000000),
+                             (48,0x40800483),(52,0x35000000)):
+            struct.pack_into('>I',code,offset,value)
+        def image(table):
+            raw=bytearray(256)+code+struct.pack('>6I',*table)
+            raw[:52]=struct.pack('>16sHHIIIIIHHHHHH',b'\x7fELF\x01\x02\x01'+bytes(9),
+                2,23,1,0x100,52,0,0,52,32,2,0,0,0)
+            struct.pack_into('>8I',raw,52,1,256,0x100,0x100,64,64,5,16)
+            struct.pack_into('>8I',raw,84,1,320,0x200,0x200,24,24,6,16)
+            return raw
+        def starts(table):
+            functions,_=detect_functions(image(table),verbose=False)
+            return {start for start,end in functions}
+        self.assertTrue({0x100,0x120,0x130}.issubset(starts([0xFFFFFFFF,0x120,0,0xFFFFFFFF,0x130,0])))
+        self.assertNotIn(0x120,starts([0,0x120,0,0xFFFFFFFF,0x130,0]))
+        self.assertNotIn(0x120,starts([0xFFFFFFFF,0x120,1,0xFFFFFFFF,0x130,0]))
+        self.assertNotIn(0x120,starts([0xFFFFFFFF,0x121,0,0xFFFFFFFF,0x130,0]))
+
     def test_scheduler_checkpoints_cover_entry_and_backward_branch(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
         from ppu_lifter import PPULifter

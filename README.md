@@ -136,10 +136,10 @@ host adapters. Their current ownership and approval rules are in [AGENTS.md](AGE
 
 The submodule base and `deps.lock.json` fix ps3recomp to
 **`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`** (upstream HEAD inspected on
-2026-11-29, after v0.20.0). Nine hash-locked subsystem patches separate AOT codegen, PPU, SPU, memory/processes,
-LV2 services, RSX/D3D12, host devices, firmware clients and session/host integration.
-Their source files do not overlap; every patch and before/after file hash is locked.
-These adaptations add strict stops for missing direct/
+2026-11-29, after v0.20.0). Nine hash-locked patches separate AOT codegen,
+PPU, SPU, memory/processes, LV2 services, RSX/D3D12, host devices, firmware clients
+and session/host integration. Their source files do not overlap; the lock records
+each patch and every file's before/after hashes. These adaptations add strict stops for missing direct/
 indirect PPU targets, unhandled LV2 and SPU interpretation, gates HLE dispatch
 to audited services, retains registered process-spawn callbacks, uses live
 memory accounting and correct UTC wall time on Windows. No runtime
@@ -470,9 +470,9 @@ payloads; all loaded data remains intact. This is preparation coverage, not comp
 control-flow, ISA, frame or gameplay certification.
 
 A local startup test of **Angry Birds Trilogy (BLUS31054, 01.00)** compiled
-15,735 PPU functions and registered seven of nine discovered SPU programs
-(including firmware); two stripped SPU images remain unverified and stop if
-reached. The real EBOOT printed `Engine started`, initialized the SPU service,
+15,735 PPU functions; the current cache registers all eleven discovered SPU programs
+(including firmware). Preparation coverage does not certify every runtime path.
+The real EBOOT printed `Engine started`, initialized the SPU service,
 and passed HTTP module `0x0001` using original `libhttp` (HTTP and HTTP Util share
 one image) and `libssl` AOT bindings. The original ATRAC3plus client, common ADEC,
 ATRAC3 and ATRAC3plus providers then completed their module-start paths. Shared
@@ -596,10 +596,19 @@ runner uses the same managed VM; ELF segments, TLS and stacks are committed
 explicitly. The real boot reads `audio.pck` through the original positional-read
 control `0x8000000A`, preserving its cursor and publishing actual byte counts.
 Owned event-flag clearing and the original MUSC background-policy request now
-pass; active background playback remains unsupported. The boot reaches 29.9
-seconds and stops at SPU constructor target `0x066E0`: its original code is present
-in a prepared image, but the single-entry constructor table was not discovered;
-decoded audio, menus and gameplay remain unverified.
+pass; active background playback remains unsupported. Offline discovery now retains
+anchored single-entry constructor/destructor tables, including SPU target `0x066E0`.
+After an original Bink store reclaims inactive `.reload` bytes, dispatch preserves
+other verified segments and compares the complete target segment; changed code and
+unrelated DMA replacements remain rejected. The real RTX 4070/D3D12 boot reaches
+the original animated title screen, **PRESS START BUTTON**, confirmed by GPU readback
+and the user. The shared RSX event queue now retains pending notifications under
+backpressure and waits for prior callbacks before changing their shared argument.
+Physical Start and release reach the game through the original `sys_io` AOT client
+and its LV2 device bridge. The game consumes the original absent-NP-subject error,
+SAVE type 0/1 ownership, absent-save metadata and normal read-operation completion.
+The next real request is `openSaveData`; persistence, decoded audio, interactive
+menus and gameplay remain unverified.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,
 immutable SPU descriptors, RSX Audio mappings, USB, memory and real IPC
@@ -615,7 +624,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 111 CTests, including
+still stop explicitly. Windows x64 Release validation covers 120 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has
