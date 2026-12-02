@@ -2633,7 +2633,11 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"memory_hierarchy_unbound")) { direct(352,0x31000); return 7; }
         if (sys_memory_bind_process(child,parent) || sys_memory_bind_process(UINT64_MAX,parent) ||
             !sys_memory_bind_process(0,parent) || sys_memory_bind_process(0,parent)) return 8;
-        if (foreign_shared) { direct(334,0x40000000,foreign_shared,0x4000F); return 27; }
+        if (foreign_shared) {
+            if(direct(334,0x40000000,foreign_shared,0x4000F)!=(u32)CELL_ESRCH ||
+               sys_memory_range_backed(0x40000000,4)) return 27;
+            puts("Unimported shared memory IDs rejected before mapping");return 0;
+        }
         if (!strcmp(argv[1],"memory_hierarchy_reset")) { sys_memory_init(nullptr); return 9; }
         if (!strcmp(argv[1],"memory_hierarchy_live_reset")) {
             if (!guest_process_bind(0)) return 10;
@@ -3620,6 +3624,101 @@ int main(int argc, char** argv) {
         c.gpr[11]=178;c.gpr[3]=id;c.gpr[4]=0x31028;c.gpr[5]=0x3102C;lv2_syscall(&c);
         if(c.gpr[3]||vm_read32(0x31028)!=2||vm_read32(0x3102C)) return 12;
         vm_shutdown();puts("Original system SPU: privilege, class reservation and descriptor without HLE parser executed through verified AOT and joined");return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"mapper_processes")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};const uint8_t control[32]{};
+        if(!ppu_process_set_control(control,sizeof control)) return 18;
+        ppu_process_set_authority(0x1003);
+        auto call=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 g=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=g;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(call(352,0x31030)) return 2;
+        const u32 before=vm_read32(0x31034);
+        const auto producer=guest_process_create(),consumer=guest_process_create();
+        u32 reservations[2]{},objects[2]{};
+        for(unsigned i=0;i<2;++i) {
+            if(!guest_process_bind(i?consumer:producer) || !guest_process_map_private(0x30000,0x10000) ||
+               !sys_memory_bind_process(0,UINT32_MAX) || !ppu_process_set_control(control,sizeof control)) return 3;
+            ppu_process_set_authority(i?0x1002:0x1001);
+            if(call(330,0x10000000,0,0,0x31000)) return 4;
+            reservations[i]=vm_read32(0x31000);
+        }
+        const u64 key=UINT64_C(0x80004F574E4D454D);
+        if(!guest_process_bind(producer) || call(332,key,0x10000,0xC200,0x31010)) return 5;
+        objects[0]=vm_read32(0x31010);
+        if(call(337,reservations[0],objects[0],0x40000,0x31020)) return 6;
+        const u32 source=vm_read32(0x31020);
+        vm_write32(source+16,0xA1B2C3D4);
+        if(!guest_process_bind(0) || call(330,0x10000000,0,0,0x31000)) return 7;
+        const u32 root_reservation=vm_read32(0x31000);
+        c.gpr[3]=key;c.gpr[4]=0x10000;c.gpr[5]=0x200;c.gpr[6]=UINT64_C(0x100031010);
+        if((u32)sys_mmapper_allocate_shared_memory(&c)!=(u32)CELL_EFAULT) return 17;
+        if(call(334,root_reservation,objects[0],0x40000)!=(u32)CELL_ESRCH ||
+           call(332,key,0x10000,0xC200,0x31010)!=(u32)CELL_EEXIST ||
+           call(332,key,0x20000,0x200,0x31010)!=(u32)CELL_EPERM ||
+           call(332,key,0x10000,0x200,0x31010)) return 8;
+        const u32 imported=vm_read32(0x31010);
+        if(imported==objects[0] || call(332,key,0x10000,0x200,0x31010)!=(u32)CELL_EEXIST ||
+           sys_mmapper_shared_size(imported)!=0x10000 || call(337,root_reservation,imported,0x40000,0x31020)) return 9;
+        const u32 root_view=vm_read32(0x31020);
+        if(vm_read32(root_view+16)!=0xA1B2C3D4 || call(334,root_view+0x20000,imported,0x40000) ||
+           call(334,root_view,imported,0x40000)!=(u32)CELL_EBUSY) return 10;
+        vm_write32(root_view+0x20014,0x11223344);
+        if(vm_read32(root_view+20)!=0x11223344 || call(352,0x31030) || vm_read32(0x31034)!=before-0x10000 ||
+           !guest_process_bind(producer) || vm_read32(source+20)!=0x11223344) return 11;
+        static ppu_context private_reservation{},root_reservation_context{};
+        const auto previous_context=g_active_ctx;
+        ppu_resv_register(&private_reservation);
+        private_reservation.reserve_addr=source+0x30;
+        if(!guest_process_bind(0)) return 19;
+        ppu_resv_register(&root_reservation_context);
+        root_reservation_context.reserve_addr=root_view+0x20030;g_active_ctx=&root_reservation_context;
+        if(!ppu_stwcx32(root_view+0x20030,0,0) || private_reservation.reserve_addr!=UINT64_C(0x100000000) ||
+           !guest_process_bind(producer)) return 20;
+        g_active_ctx=&private_reservation;
+        if(ppu_stwcx32(source+0x30,0,0xBAD)) return 21;
+        g_active_ctx=previous_context;private_reservation.reserve_addr=source+0x30;
+        static spu_context locked{};spu_context_init(&locked,0xF00D);
+        locked.resv_ea=source+0x50;locked.resv_valid=1;
+        unsigned wakes=0;spu_coh_watch watch{};
+        spu_lockline_lock();spu_coh_reserve(&locked,source+0x50);
+        spu_coh_watch_add(&watch,source+0x80,[](void* p){++*static_cast<unsigned*>(p);},&wakes);spu_lockline_unlock();
+        const auto losses=g_spu_lr_raise;
+        if(!guest_process_bind(0)) return 22;
+        const uint32_t zero=0;
+        // A same-value host copy cannot detect a guest reservation loss on its own.
+        memcpy(vm_base+root_view+0x20050,&zero,4);
+        if(!locked.resv_valid || locked.event_status || private_reservation.reserve_addr!=source+0x30) return 28;
+        ppu_write_coherent(root_view+0x20050,&zero,4);
+        if(locked.resv_valid || !(locked.event_status & SPU_EVENT_LR) || g_spu_lr_raise!=losses+1 || wakes ||
+           private_reservation.reserve_addr!=UINT64_C(0x100000000)) return 23;
+        ppu_write_coherent(root_view+0x20080,&zero,4);
+        if(wakes!=1 || !guest_process_bind(producer)) return 24;
+        locked.event_status=0;locked.resv_ea=0x31080;locked.resv_valid=1;
+        spu_lockline_lock();spu_coh_reserve(&locked,0x31080);spu_lockline_unlock();
+        if(!guest_process_bind(0)) return 25;
+        vm_write32(0x31080,0x1234);
+        if(!locked.resv_valid || locked.event_status) return 26;
+        spu_lockline_lock();spu_coh_watch_remove(&watch);spu_lockline_unlock();spu_coh_unregister(&locked);
+        if(!guest_process_bind(producer)) return 27;
+        vm_write64(0x31100,0x1002);vm_write64(0x31108,UINT64_MAX);vm_write64(0x31110,3);
+        if(call(339,key+1,0x10000,0x200,0x31100,1,0x31010)) return 12;
+        objects[1]=vm_read32(0x31010);
+        if(call(337,reservations[0],objects[1],0x40000,0x31020)) return 13;
+        const u32 restricted=vm_read32(0x31020);vm_write32(restricted,0x55667788);
+        if(!guest_process_bind(0) || call(332,key+1,0x10000,0x200,0x31010)) return 14;
+        const u32 denied=vm_read32(0x31010);
+        if(call(334,root_view+0x40000,denied,0x40000)!=(u32)CELL_EPERM ||
+           sys_memory_range_backed(root_view+0x40000,4) || !guest_process_bind(consumer) ||
+           call(334,reservations[1],imported,0x40000)!=(u32)CELL_ESRCH ||
+           call(332,key+1,0x10000,0x200,0x31010)) return 15;
+        if(call(337,reservations[1],vm_read32(0x31010),0x40000,0x31020) ||
+           vm_read32(vm_read32(0x31020))!=0x55667788 || !guest_process_bind(0) ||
+           guest_process_destroy(producer) || guest_process_destroy(consumer)) return 16;
+        puts("LV2 named memory: owned imports, real aliases, PPU/SPU granules and ABA rejection, scoped notifications, unchanged physical charge and masked ACLs; live references retain processes");return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "mapper_search")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -4987,7 +5086,10 @@ int main(int argc, char** argv) {
     auto gcm_context = vm_read32(0x36000);
     if (ctx.gpr[3] || !gcm_context || vm_read32(gcm_context) != 0x200000 ||
         vm_read32(gcm_context + 4) != 0x21FFFC || vm_read32(gcm_context + 8) != 0x200000 ||
-        vm_read32(vm_read32(gcm_context + 12)) != VM_HLE_INJECT_BASE + 0x2F00u) return 58;
+        vm_read32(vm_read32(gcm_context + 12)) != VM_HLE_INJECT_BASE + 0x2F00u) {
+        fprintf(stderr,"GCM fixture initialization failed: result=%llX context=%X injection=%X\n",
+            (unsigned long long)ctx.gpr[3],gcm_context,VM_HLE_INJECT_BASE);return 58;
+    }
     vm_write32(0x36004, 0xA5A5A5A5);
     ctx.gpr[4] = 0x20000; ctx.gpr[5] = 0x100000; ctx.gpr[6] = 0x200000;
     call(ctx, "_cellGcmInitBody", 0x36004);

@@ -335,8 +335,37 @@
          ppu_context* c = g_resv_ctxs[i];
          if (!c) continue;
          fprintf(stderr, "[WATCHDOG]   guest-tid %-3u lr=0x%08X  r3=0x%08X sp=0x%08X\n",
-@@ -1120,6 +1138,56 @@
- static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[((uint32_t)ea >> 4) & (PPU_RESV_LOCKS - 1)]; }
+@@ -1025,6 +1043,7 @@
+ static PPU_THREAD_LOCAL uint32_t     t_resv_open_line;
+ static inline int* ppu_resv_line_slot(uint32_t ea)
+ {
++    ea=guest_process_current_memory_key(ea);
+     return &s_resv_line_open[(ea >> 7) & (PPU_RESV_LINE_SLOTS - 1u)];
+ }
+ static int ppu_resv_open_resolve(void)
+@@ -1093,7 +1112,9 @@
+     long n = __atomic_load_n(&g_resv_ctx_n, __ATOMIC_ACQUIRE);
+     for (long i = 0; i < n; i++) {
+         ppu_context* c = g_resv_ctxs[i];
+-        if (c && c->reserve_addr < PPU_RESV_INVALID && ((uint32_t)c->reserve_addr & ~3u) == a)
++        if (c && c->reserve_addr < PPU_RESV_INVALID &&
++            guest_process_memory_overlaps(guest_process_current(),a,4,
++                __atomic_load_n(&g_resv_process[i],__ATOMIC_ACQUIRE),(uint32_t)c->reserve_addr & ~3u,4))
+             c->reserve_addr = PPU_RESV_INVALID;
+     }
+ }
+@@ -1113,24 +1134,79 @@
+     for (long i = 0; i < n; i++) {
+         ppu_context* c = g_resv_ctxs[i];
+         if (c && c != self && c->reserve_addr < PPU_RESV_INVALID &&
+-            ((uint32_t)c->reserve_addr & ~127u) == line)
++            guest_process_memory_overlaps(guest_process_current(),line,128,
++                __atomic_load_n(&g_resv_process[i],__ATOMIC_ACQUIRE),(uint32_t)c->reserve_addr & ~127u,128))
+             c->reserve_addr = PPU_RESV_INVALID;
+     }
+ }
+-static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[((uint32_t)ea >> 4) & (PPU_RESV_LOCKS - 1)]; }
++static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[(guest_process_current_memory_key((uint32_t)ea) >> 4) & (PPU_RESV_LOCKS - 1)]; }
  static inline void resv_lock(volatile LONG* L)   { while (_InterlockedExchange(L, 1)) { while (*L) YieldProcessor(); } }
  static inline void resv_unlock(volatile LONG* L) { _InterlockedExchange(L, 0); }
 +#ifdef PS3_NATIVE_STRICT
@@ -358,7 +387,7 @@
 +    }
 +    else for (uint64_t line = first; line <= last; line += 128)
 +        for (unsigned word = 0; word < 128; word += 16)
-+            shards[((line + word) >> 4) & (PPU_RESV_LOCKS - 1)] = true;
++            shards[(guest_process_current_memory_key((uint32_t)line+word) >> 4) & (PPU_RESV_LOCKS - 1)] = true;
 +    for (unsigned i = 0; i < PPU_RESV_LOCKS; ++i) if (shards[i]) resv_lock(g_resv_locks + i);
 +    spu_lockline_lock();
 +    if (host) memcpy(ppu_current_vm_base() + dst, host, size);
@@ -368,8 +397,9 @@
 +    for (long i = 0; i < n; ++i) {
 +        ppu_context* c = g_resv_ctxs[i];
 +        if (c && c->reserve_addr < PPU_RESV_INVALID) {
-+            const uint64_t line = (uint32_t)c->reserve_addr & ~127u;
-+            if (first <= line && line <= last) c->reserve_addr = PPU_RESV_INVALID;
++            if(guest_process_memory_overlaps(guest_process_current(),first,last-first+128,
++                __atomic_load_n(&g_resv_process[i],__ATOMIC_ACQUIRE),(uint32_t)c->reserve_addr & ~127u,128))
++                c->reserve_addr=PPU_RESV_INVALID;
 +        }
 +    }
 +    for (uint64_t line = first; line <= last; line += 128) spu_coh_notify_write((uint32_t)line);
@@ -392,7 +422,23 @@
  static inline void ppu_resv_break(uint64_t addr)   /* MUST hold g_resv_lock */
  {
      /* Opt-in skip (see ppu_resv_open_note). The caller's own reservation is the
-@@ -1179,7 +1247,7 @@
+      * one its store-conditional just consumed, so it is spared from the count. */
+     ppu_context* self = g_active_ctx;
+     if (ppu_resv_line_clear(self, (uint32_t)addr)) return;
+-    uint64_t a = (uint32_t)addr;   /* match the inline guard: reserve_addr holds (uint32_t)ea */
++    uint32_t a = (uint32_t)addr;
+     long n = __atomic_load_n(&g_resv_ctx_n, __ATOMIC_ACQUIRE);
+     for (long i = 0; i < n; i++) {
+         ppu_context* c = g_resv_ctxs[i];
+-        if (c && c->reserve_addr == a) c->reserve_addr = PPU_RESV_INVALID;
++        if (c && c->reserve_addr<PPU_RESV_INVALID &&
++            guest_process_memory_overlaps(guest_process_current(),a,1,
++                __atomic_load_n(&g_resv_process[i],__ATOMIC_ACQUIRE),(uint32_t)c->reserve_addr,1))
++            c->reserve_addr = PPU_RESV_INVALID;
+     }
+ }
+ /* RESV_DIAG: detect a stwcx whose ctx isn't in the registry -- if that fires,
+@@ -1179,7 +1255,7 @@
      uint32_t exp_raw = __builtin_bswap32(expected);
      uint32_t new_raw = __builtin_bswap32(val);
      if (resv_off())
@@ -401,7 +447,7 @@
                                             0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      ppu_context* self = g_active_ctx;
      if (resv_diag() && self) resv_check_reg(self);
-@@ -1208,7 +1276,7 @@
+@@ -1208,7 +1284,7 @@
      if (coh && self && self->reserve_addr != (uint32_t)ea) {
          spu_lockline_unlock(); resv_unlock(L); return 0;
      }
@@ -410,7 +456,7 @@
                                           0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      if (coh) {
          if (ok) spu_coh_notify_write((uint32_t)ea);
-@@ -1273,7 +1341,7 @@
+@@ -1273,7 +1349,7 @@
      uint64_t exp_raw = __builtin_bswap64(expected);
      uint64_t new_raw = __builtin_bswap64(val);
      if (resv_off())
@@ -419,7 +465,7 @@
                                             0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
      ppu_context* self = g_active_ctx;
      if (resv_diag() && self) resv_check_reg(self);
-@@ -1285,7 +1353,7 @@
+@@ -1285,7 +1361,7 @@
      if (coh && self && self->reserve_addr != (uint32_t)ea) {   /* as in ppu_stwcx32 */
          spu_lockline_unlock(); resv_unlock(L); return 0;
      }
@@ -428,7 +474,7 @@
      if (coh) {
          if (ok) spu_coh_notify_write((uint32_t)ea);
          spu_lockline_unlock();
-@@ -1333,7 +1401,7 @@
+@@ -1333,7 +1409,7 @@
          ep->ExceptionRecord->NumberParameters >= 2) {
          uintptr_t tgt = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
          if (tgt >= s_guard_page && tgt < s_guard_page + 0x1000) {
@@ -437,7 +483,7 @@
              char* mbase = (char*)GetModuleHandleA(NULL);
              { extern uint32_t ppu_prof_resolve_host(void*);
                uint32_t gfn = ppu_prof_resolve_host((void*)ep->ContextRecord->Rip);
-@@ -1387,14 +1455,14 @@
+@@ -1387,14 +1463,14 @@
              /* Remember the watched word before letting the write through, so the
               * single-step below can report a non-zero -> zero transition and name
               * exactly who cleared it. */
@@ -454,7 +500,7 @@
            if (s_guard_pre && !nowv) {
                static int _z = 0;
                if (PS3_LOG_FIRST(_z, 3)) {
-@@ -1427,9 +1495,9 @@
+@@ -1427,9 +1503,9 @@
       * watch firing first -- needed to probe a page the guest clears but never
       * meaningfully sets, e.g. to measure how far a block clear actually runs. */
  
@@ -466,7 +512,7 @@
      AddVectoredExceptionHandler(1, ppu_guard_veh);   /* runs before vm_commit_veh */
      /* Commit first: VirtualProtect fails silently on a reserved page, and a
       * page nothing has touched yet (VRAM, early in boot) is exactly that --
-@@ -1460,7 +1528,172 @@
+@@ -1460,7 +1536,172 @@
   * PPC64 ELF TLS: r13 (thread pointer) = image_base + 0x7000. The image sits in
   * the free window just below the mmapper region (0x11000000) and above any
   * game's high data segments, so it doesn't collide with the static image. */
@@ -640,7 +686,7 @@
  #define PPU_TLS_IMG   VM_PPU_TLS_BASE
  #define PPU_TLS_TP    (PPU_TLS_IMG + 0x7000u)
  
-@@ -1522,6 +1755,18 @@
+@@ -1522,6 +1763,18 @@
   * compare; POSIX keeps the real range check. */
  static inline int vm_oob(uint32_t a, uint32_t n)
  {
@@ -659,7 +705,7 @@
      if (__builtin_expect(ppu_vm_size == 0, 1)) return 0;
      if (__builtin_expect((uint64_t)a + n <= ppu_vm_size, 1)) return 0;
      return vm_oob_report(a, n);
-@@ -1720,11 +1965,11 @@
+@@ -1720,11 +1973,11 @@
      do {                                                                      \
          if (spu_coh_line_reserved((uint32_t)(a))) {                           \
              spu_lockline_lock();                                              \
@@ -673,7 +719,7 @@
          }                                                                     \
      } while (0)
  
-@@ -1760,7 +2005,7 @@
+@@ -1760,7 +2013,7 @@
           * wrong. */
          uint32_t v = 0;
          if (!vm_oob(a, (uint32_t)width)) {
@@ -682,7 +728,7 @@
              v = __builtin_bswap32(t) >> ((4 - width) * 8);
          }
          fprintf(stderr, "[rwatch] n=%lu read%d 0x%08X = 0x%X guest-fn=0x%08X\n",
-@@ -1869,12 +2114,12 @@
+@@ -1869,12 +2122,12 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) {
            fprintf(stderr, "[HOTREAD8] spinning on 0x%08X val=0x%02X tid=%lu guest-fn=0x%08X\n",
@@ -698,7 +744,7 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) { fprintf(stderr, "[HOTREAD16] spinning on 0x%08X\n", (uint32_t)a); n=0; } } else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap16(v); }
-@@ -1904,7 +2149,7 @@
+@@ -1904,7 +2157,7 @@
      if ((uint32_t)a == (VM_HLE_INJECT_BASE + 0x2008u)) { static int _rp=-1;
          if(_rp<0){ const char* e=getenv("GCM_REFPOLL"); _rp=(e&&*e=='0')?0:1; }
          if(_rp){ extern void cellGcm_ref_on_poll(void); cellGcm_ref_on_poll(); } }
@@ -707,7 +753,7 @@
      g_last_rd_addr = (uint32_t)a; g_last_rd_val = __builtin_bswap32(v);
  #ifdef _WIN32
      /* PT report: the hunted truncated value is being READ BACK from a slot we saw
-@@ -1963,10 +2208,10 @@
+@@ -1963,10 +2216,10 @@
                 * WHOLE block: put vs get says whether the RSX side is behind or
                 * whether the guest never submitted, which is the difference
                 * between a stalled pump and a command that never arrived. */
@@ -721,7 +767,7 @@
                    pu = ((uint32_t)c[0]<<24)|((uint32_t)c[1]<<16)|((uint32_t)c[2]<<8)|c[3];
                    ge = ((uint32_t)c[4]<<24)|((uint32_t)c[5]<<16)|((uint32_t)c[6]<<8)|c[7];
                    rf = ((uint32_t)c[8]<<24)|((uint32_t)c[9]<<16)|((uint32_t)c[10]<<8)|c[11];
-@@ -1992,7 +2237,7 @@
+@@ -1992,7 +2245,7 @@
        else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap32(v); }
  uint64_t vm_read64(uint64_t a) { if (vm_oob((uint32_t)a,8)) return 0; vm_hotmap((uint32_t)a,8);
@@ -730,7 +776,7 @@
  #ifdef VM_SAMPLE_READS
      { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read64 0x%08X\n", (uint32_t)a); }
  #endif
-@@ -2192,7 +2437,7 @@
+@@ -2192,7 +2445,7 @@
  #ifdef _WIN32
      /* PT detector: does this byte-write turn its word into the hunted truncated value? */
      { if(g_pt_val==-2){const char*e=getenv("PT"); g_pt_val=e?(int64_t)strtoul(e,0,16):-1;}
@@ -739,7 +785,7 @@
          uint32_t shift=(3-((uint32_t)a & 3))*8; uint32_t nw=(cur & ~(0xFFu<<shift))|((uint32_t)v<<shift);
          if(nw==(uint32_t)g_pt_val && cur!=(uint32_t)g_pt_val) pt_record(wa);
          else if(((uint32_t)a&3)==0 && v!=0) pt_restore(wa); /* MSB byte set non-zero = restored */ } }
-@@ -2230,6 +2475,42 @@
+@@ -2230,6 +2483,42 @@
      v = __builtin_bswap64(v); VM_WRITE_COH(a, &v, 8); }
  }
  
@@ -782,7 +828,7 @@
  /* ---- malloc allocation tracker (PS3_ALLOCTAG) -------------------------------
   * Records recent guest malloc results {ptr,size,lr,id} in a ring so we can ask,
   * for a garbage object, which allocation it belongs to and where it came from --
-@@ -2264,6 +2545,77 @@
+@@ -2264,6 +2553,77 @@
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
  extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx = nullptr;
@@ -860,7 +906,7 @@
  
  /* Caller LR of the guest function currently in an HLE call (for HLE-side
   * diagnostics: pin which lifted function invoked us). 0 if none. */
-@@ -2293,10 +2645,16 @@
+@@ -2293,10 +2653,16 @@
  static ppu_fn   g_fn[PPU_HASH_SIZE];
  static uint32_t g_fn_count = 0;
  static uint32_t g_fn_gen = 0;   /* bumped by every registration; see ppu_lookup_icall */
@@ -877,7 +923,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      /* Bounded probe: never loop past the whole table. A full table (function
       * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
-@@ -2323,6 +2681,8 @@
+@@ -2323,6 +2689,8 @@
  static uint32_t ppu_prof_resolve_host_slow(void* ra);
  extern "C" uint32_t ppu_prof_resolve_host(void* ra)
  {
@@ -886,7 +932,7 @@
      /* Every lv2 syscall and HLE call stamps its caller for the sampling
       * profiler, and the binary search below missed the cache on most of its
       * steps: in God of War HD gameplay it was a third of lv2_syscall. Call
-@@ -2367,18 +2727,21 @@
+@@ -2367,18 +2735,21 @@
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -912,7 +958,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
          if (g_fn[i] == nullptr) return nullptr;
-@@ -2388,7 +2751,210 @@
+@@ -2388,7 +2759,210 @@
      return nullptr;
  }
  
@@ -1124,7 +1170,7 @@
  
  /* Correct native memmove override for the game's hand-optimized memmove at
   * guest 0x0036FA74. The lifted 1306-instruction version is mis-lifted (flagged
-@@ -2406,14 +2972,14 @@
+@@ -2406,14 +2980,14 @@
      /* Diagnostic: if this copy covers 0x400240A8 (the clobbered vtable slot),
       * log dst/src/size + the source value landing there, so we can tell a
       * legitimate copy (src already holds 0x520BE4) from a size overrun. */
@@ -1142,7 +1188,7 @@
      /* r3 (dst) is preserved as the return value. */
  }
  
-@@ -2463,8 +3029,14 @@
+@@ -2463,8 +3037,14 @@
   * read into a commit; on POSIX it is a SIGSEGV, and the diagnostic takes the
   * title down with it. Off Windows, ask the kernel first: write() from an
   * unreadable page fails with EFAULT instead of faulting. */
@@ -1157,7 +1203,7 @@
      if (vm_oob(ea, n)) return false;
  #ifdef _WIN32
      return true;
-@@ -2473,8 +3045,8 @@
+@@ -2473,8 +3053,8 @@
      static const bool s_have_probe = pipe(s_probe) == 0;
      if (!s_have_probe) return true;           /* cannot probe: read as before */
      const uintptr_t pg    = (uintptr_t)vm_host_page_size();
@@ -1168,7 +1214,7 @@
      for (uintptr_t a = first; a <= last; a += pg) {
          char c;
          if (write(s_probe[1], (const void*)a, 1) != 1) return false;
-@@ -2486,7 +3058,7 @@
+@@ -2486,7 +3066,7 @@
  
  extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
  {
@@ -1177,7 +1223,7 @@
      uint32_t sp = (uint32_t)ctx->gpr[1];
      /* also show cia/lr and a few key regs (r3/r31 = likely 'this'/object) + raw stack */
      /* r13 too: it is the thread pointer, so it says WHICH TLS block this
-@@ -2514,7 +3086,7 @@
+@@ -2514,7 +3094,7 @@
            fprintf(stderr, "%s\n", gr);
        } }
      if (ppu_dump_readable(sp,4)) { char rw[600]; int rp=snprintf(rw,sizeof rw,"      rawstk:");
@@ -1186,7 +1232,7 @@
          fprintf(stderr,"%s\n",rw); }
      /* Identify the worker's dispatched method: func_000750A8 vcalls
       * [[arg+0xC]+0] (code) with toc [[arg+0xC]+4]. Dump for the known thread
-@@ -2524,11 +3096,11 @@
+@@ -2524,11 +3104,11 @@
        for (int j=0;j<2;j++){ uint32_t o=args[j];
          if (!ppu_dump_readable(o+0xC,8)) continue;
          uint32_t vt, code, toc; { uint32_t t;
@@ -1201,7 +1247,7 @@
            fprintf(stderr,"      ARG[0x%08X] vtbl=0x%08X -> method code=0x%08X toc=0x%08X (worker body?)\n", o, vt, code, toc); }
        } }
      /* The real frame chain FIRST, then the scan.
-@@ -2547,10 +3119,10 @@
+@@ -2547,10 +3127,10 @@
        uint32_t f = sp;
        for (int d = 0; d < 24 && bp < 820; d++) {
            if (!ppu_dump_readable(f, 8)) break;
@@ -1214,7 +1260,7 @@
            uint32_t ra = __builtin_bswap32(t);
            if (ra >= 0x10000 && ra < ppu_code_hi()) {
                uint32_t bg = 0;
-@@ -2566,7 +3138,7 @@
+@@ -2566,7 +3146,7 @@
      uint32_t last = 0;
      for (int i = 0; i < 700 && gp < 1100; i++) {
          uint32_t a = sp + i*4; if (!ppu_dump_readable(a,4)) break;
@@ -1223,7 +1269,7 @@
          if (w < 0x10000 || w >= ppu_code_hi()) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2593,14 +3165,14 @@
+@@ -2593,14 +3173,14 @@
      ppu_context* ctx = (ppu_context*)vctx;
      fprintf(stderr, "\n[ALLOCPROBE] size=0x%08X (%d) obj=0x%08X sp=0x%08X lr=0x%08X bswap(size)=0x%08X\n",
              size, (int)size, obj, sp, (uint32_t)ctx->lr, __builtin_bswap32(size));
@@ -1240,7 +1286,7 @@
          if (w < 0x10000 || w >= 0x900000) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2749,6 +3321,9 @@
+@@ -2749,6 +3329,9 @@
  static PPU_THREAD_LOCAL uint32_t g_icall_target;
  static PPU_THREAD_LOCAL int      g_icall_target_set;
  extern "C" void ps3_indirect_call(ppu_context* ctx);
@@ -1250,7 +1296,7 @@
  extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
  {
      g_icall_target = target;
-@@ -2758,6 +3333,12 @@
+@@ -2758,6 +3341,12 @@
  
  extern "C" void ps3_indirect_call(ppu_context* ctx)
  {
@@ -1263,7 +1309,7 @@
      static int on = -1;
      if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
      { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
-@@ -2785,7 +3366,7 @@
+@@ -2785,7 +3374,7 @@
  
  static void ps3_indirect_call_impl(ppu_context* ctx)
  {
@@ -1272,7 +1318,7 @@
      /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
       * anything that can name a moment dump them. A render path built out of
       * function pointers and vtables -- a scene graph -- cannot be mapped from
-@@ -2811,6 +3392,9 @@
+@@ -2811,6 +3400,9 @@
  #endif
      uint32_t addr = (uint32_t)ctx->ctr;
      if (g_icall_target_set) { addr = g_icall_target; g_icall_target_set = 0; }
@@ -1282,7 +1328,7 @@
      /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
       * generic visibility into vtable/callback dispatch (e.g. which job body a
       * JobManager worker runs). */
-@@ -2875,7 +3459,7 @@
+@@ -2875,7 +3467,7 @@
         * A probe, not a fix: pass the config the object already holds and see
         * whether the engine then binds a screen target and draws. Scoped to the
         * exact call (target + null arg) so nothing else can be affected. */
@@ -1291,7 +1337,7 @@
            static int _ff = -1;
            static uint32_t _fixed = 0;
            if (_ff < 0) { const char* e = getenv("FLOW_FORCE_RTCFG");
-@@ -2887,14 +3471,14 @@
+@@ -2887,14 +3479,14 @@
                               _fixed = (uint32_t)strtoul(e, 0, 16); }
            if (_ff) {
                uint32_t obj = (uint32_t)ctx->gpr[29];
@@ -1308,7 +1354,7 @@
                      m += snprintf(b+m, sizeof b-m, " %08X", w);
                  }
                  snprintf(b+m, sizeof b-m, "\n"); fputs(b, stderr); fflush(stderr); }
-@@ -2975,8 +3559,8 @@
+@@ -2975,8 +3567,8 @@
          {   static int _rec = -1;
              if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
              uint32_t _opd = (uint32_t)ctx->gpr[12];
@@ -1319,7 +1365,7 @@
                  if (_c && (_c & 3) == 0) {
                      static int _n2 = 0;
                      if (PS3_LOG_FIRST(_n2, 8))
-@@ -2998,7 +3582,7 @@
+@@ -2998,7 +3590,7 @@
               * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
               * import was never resolved or was resolved and later clobbered. */
              uint32_t opd = (uint32_t)ctx->gpr[12];
@@ -1328,7 +1374,7 @@
              fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
                      "(r3=0x%08X r4=0x%08X "
                      "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
-@@ -3037,6 +3621,27 @@
+@@ -3037,6 +3629,27 @@
      }
  
      ppu_fn fn = ppu_lookup_icall(addr);
@@ -1356,7 +1402,7 @@
      if (!fn) {
          /* OPD-swap clobber fixup: a malformed memcpy (game func_0036FA74) writes
           * some handler/vtable OPDs as {TOC, func} (code & toc SWAPPED), so lifted
-@@ -3065,6 +3670,12 @@
+@@ -3065,6 +3678,12 @@
                  fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
              return;
          }
@@ -1369,7 +1415,7 @@
          s_depth++;
          /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
           * called with. Tail-call trampoline links (`b target`) are intra-module, so
-@@ -3244,9 +3855,9 @@
+@@ -3244,9 +3863,9 @@
          /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
           * see where each link points (heap object vs game image vs garbage) and
           * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
@@ -1381,7 +1427,7 @@
              };
              uint32_t obj = (uint32_t)ctx->gpr[3];
              uint32_t vt  = g32(obj);
-@@ -3350,6 +3961,10 @@
+@@ -3350,6 +3969,10 @@
   * continue (the result is undefined, but it won't crash the link). */
  extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
  {
@@ -1392,7 +1438,7 @@
      (void)ctx;
      static int logged = 0;
      if (logged < 20) {
-@@ -3388,8 +4003,17 @@
+@@ -3388,8 +4011,17 @@
  /* GPIO device pin state (sys_gpio_set / sys_gpio_get). */
  static uint64_t s_gpio_dev[8] = { 0 };
  
@@ -1410,7 +1456,7 @@
      /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
       * waiting for a store watch to fire. Armed here because lv2_syscall runs
       * early and unconditionally; used to measure how far a guest block clear
-@@ -3407,7 +4031,9 @@
+@@ -3407,7 +4039,9 @@
       * writes it) and then spins in 0x13ACE8 on the ref register with
       * sys_timer_usleep only; it used to be rescued by another thread's HLE
       * call, and hung once that thread had nothing left to poll. */
@@ -1421,7 +1467,7 @@
      /* Milestone: which lv2 calls this title makes, in first-occurrence order.
       * Formatting the key each time is noise next to the profiler stamp below,
       * which resolves a host return address to a guest function. */
-@@ -3461,13 +4087,19 @@
+@@ -3461,13 +4095,19 @@
          fprintf(stderr,"[sc-caller] port_send(port=1) from func_%08X+0x%llX data=0x%08X/0x%08X/0x%08X\n",
                  bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
      switch (num) {
@@ -1446,7 +1492,7 @@
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
                     * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
-@@ -3481,6 +4113,11 @@
+@@ -3481,6 +4121,11 @@
                     * the allocate_memory bookkeeping (PSL1GHT maps its heap
                     * blocks this way; the old stub returned OK without writing
                     * alloc_addr -> the guest used a garbage pointer). */
@@ -1458,7 +1504,7 @@
          extern uint32_t ps3_mmapper_block_size(uint32_t mem_id);
          uint32_t start  = (uint32_t)ctx->gpr[3];
          uint32_t mem_id = (uint32_t)ctx->gpr[4];
-@@ -3500,6 +4137,11 @@
+@@ -3500,6 +4145,11 @@
      case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
                     * use this instead of 403. Same ABI. */
      case 403: {   /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
@@ -1470,7 +1516,7 @@
          uint32_t ch   = (uint32_t)ctx->gpr[3];
          uint32_t buf  = (uint32_t)ctx->gpr[4];
          uint32_t len  = (uint32_t)ctx->gpr[5];
-@@ -3523,7 +4165,7 @@
+@@ -3523,7 +4173,7 @@
          { static char last[128]; static unsigned long long run_len = 0;
            static int dedupe = -1;
            if (dedupe < 0) dedupe = getenv("TTY_NO_DEDUPE") ? 0 : 1;
@@ -1479,7 +1525,7 @@
                char cur[128]; uint32_t cn = wlen;
                for (uint32_t i = 0; i < cn; i++) cur[i] = (char)vm_read8(buf + i);
                cur[cn] = 0;
-@@ -3555,7 +4197,7 @@
+@@ -3555,7 +4205,7 @@
           *
           * The host chain is the useful half: link with /MAP and every RVA maps
           * straight back to a func_XXXXXXXX, i.e. a guest address. */
@@ -1488,7 +1534,7 @@
              static const char* pat = (const char*)1;
              if (pat == (const char*)1) pat = getenv("TTY_BT");
              if (pat && *pat) {
-@@ -3575,7 +4217,7 @@
+@@ -3575,7 +4225,7 @@
          /* POOL CORRUPTION TRACE: dump the host->guest call chain the first few
           * times the game's debug allocator reports a bad block / wrong pool /
           * zeroed sentinel, to locate who passed/corrupted the block. */
@@ -1497,7 +1543,7 @@
              char pt[260]; uint32_t pn = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < pn; i++) pt[i] = (char)vm_read8(buf + i);
              pt[pn] = 0;
-@@ -3590,7 +4232,7 @@
+@@ -3590,7 +4240,7 @@
           * PhyreEngine init-failure fragment, dump the HOST backtrace (RVAs vs
           * the exe base) so we can map the error-reporter's call chain through
           * build_boot/flow.map and locate the failing function. */
@@ -1506,7 +1552,7 @@
              char t[260]; uint32_t n = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < n; i++) t[i] = (char)vm_read8(buf + i);
              t[n] = 0;
-@@ -3694,6 +4336,10 @@
+@@ -3694,6 +4344,10 @@
                  return;
              }
          }
@@ -1517,7 +1563,7 @@
          static int logged = 0;
          if (logged < 30) {
              fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
-@@ -3723,32 +4369,97 @@
+@@ -3723,32 +4377,97 @@
  
  /* Loaded image ranges remain live during entry-stack construction and later
   * allocations. BSS is owned too, even though it has no file-backed bytes. */
@@ -1630,7 +1676,7 @@
      if (sz < 64 || memcmp(file, "\x7F""ELF", 4) != 0 || file[4] != 2 /*ELFCLASS64*/ || file[5] != 2 /*MSB*/) {
          fprintf(stderr, "[ppu] not a 64-bit big-endian ELF\n"); free(file); return 0;
      }
-@@ -3761,6 +4472,8 @@
+@@ -3761,6 +4480,8 @@
      g_ppu_image_ranges.clear();
      sys_memory_set_image_query(ppu_image_overlap_end);
      int loaded = 0;
@@ -1639,7 +1685,7 @@
      for (uint16_t i = 0; i < phnum; i++) {
          uint64_t ph_off = phoff + (uint64_t)i * phentsize;
          if (ph_off + 56 > fsz) break;   /* program header itself out of the file */
-@@ -3779,18 +4492,37 @@
+@@ -3779,18 +4500,37 @@
                      be32(param + 4) == 0x13BCC5F6u &&
                      priority >= 0 && priority <= 3071) {
                      g_ppu_primary_priority = priority;
@@ -1680,7 +1726,7 @@
              fprintf(stderr, "[ppu] PT_TLS template vaddr=0x%08X filesz=0x%X memsz=0x%X\n",
                      g_tls_vaddr, g_tls_filesz, g_tls_memsz);
              continue;
-@@ -3816,11 +4548,34 @@
+@@ -3816,11 +4556,42 @@
                      i, (unsigned long long)p_vaddr, (unsigned long long)p_memsz, ppu_vm_size);
              continue;
          }
@@ -1696,6 +1742,14 @@
 +                free(file); return 0;
 +            }
 +        }
++#ifdef PS3_NATIVE_STRICT
++        else if(p_filesz>p_memsz || p_vaddr<VM_MAIN_MEM_BASE || p_vaddr>UINT32_MAX ||
++                p_memsz>VM_TOTAL_SIZE-p_vaddr || p_memsz>UINT32_MAX ||
++                vm_commit((uint32_t)p_vaddr,(uint32_t)p_memsz)!=CELL_OK) {
++            fprintf(stderr,"[native-blocked] root ELF mapping failed segment=%u\n",i);
++            free(file);return 0;
++        }
++#endif
 +        memcpy(ppu_current_vm_base() + (uint32_t)p_vaddr, file + p_offset, (size_t)p_filesz);
          if (p_memsz > p_filesz)
 -            memset(vm_base + (uint32_t)p_vaddr + (uint32_t)p_filesz, 0, (size_t)(p_memsz - p_filesz));
@@ -1717,7 +1771,7 @@
      }
      free(file);
      fprintf(stderr, "[ppu] loaded %d PT_LOAD segments, entry OPD 0x%08X\n", loaded, entry);
-@@ -3851,7 +4606,7 @@
+@@ -3851,7 +4622,7 @@
       * gates behaviour on is often one byte inside a struct, and a 32-bit poke
       * would trample its neighbours. */
      { const char* pk8 = getenv("PPU_POKE8");
@@ -1726,7 +1780,7 @@
            static uint32_t ea8[8]; static uint8_t v8[8]; static int n8;
            const char* c = pk8;
            while (*c && n8 < 8) {
-@@ -3871,14 +4626,14 @@
+@@ -3871,14 +4642,14 @@
                  if (d && *d) Sleep((unsigned long)strtoul(d, 0, 0)); }
                for (;;) {
                    for (int i = 0; i < n8; i++)
@@ -1743,7 +1797,7 @@
            static uint32_t ea[8], val[8]; static int n;
            const char* c = pk;
            while (*c && n < 8) {
-@@ -3899,7 +4654,7 @@
+@@ -3899,7 +4670,7 @@
        } }
  
      { const char* ke = getenv("PPU_KEEP_EA");
@@ -1752,7 +1806,7 @@
            uint32_t kea = (uint32_t)strtoul(ke, 0, 16);
            const char* c = strchr(ke, ':');
            uint32_t klen = c ? (uint32_t)strtoul(c + 1, 0, 0) : 4096u;
-@@ -3907,14 +4662,14 @@
+@@ -3907,14 +4678,14 @@
                static uint8_t* keep; static uint32_t keep_ea, keep_len;
                keep = (uint8_t*)malloc(klen);
                if (keep) {
@@ -1770,7 +1824,7 @@
                                static int n = 0;
                                if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[keep] restored 0x%08X%c", keep_ea, 10);
                            }
-@@ -3925,6 +4680,27 @@
+@@ -3925,6 +4696,27 @@
            }
        } }
      return entry;
@@ -1798,7 +1852,7 @@
  }
  
  /* Resolve an OPD descriptor {u32 func, u32 toc}. */
-@@ -3969,6 +4745,31 @@
+@@ -3969,6 +4761,31 @@
   * exits, but the 1 MB window holds about 250 page-sized blocks (for a small
   * TLS image) and titles create their threads at boot and keep them. Reuse a
   * free list if a title ever churns threads. */
@@ -1819,7 +1873,7 @@
 +{
 +#ifdef PS3_NATIVE_STRICT
 +    if ((g_tls_filesz && !ps3_native_guest_range_backed(g_tls_vaddr,g_tls_filesz)) ||
-+        (guest_process_current() && !guest_process_map_private(base,total))) {
++        (guest_process_current() ? !guest_process_map_private(base,total) : vm_commit(base,total)!=CELL_OK)) {
 +        fprintf(stderr,"[native-blocked] PPU TLS template or private mapping is invalid\n");
 +        fflush(stderr);ps3_native_stop();
 +    }
@@ -1830,7 +1884,7 @@
  static uint32_t ppu_tls_new_block(void)
  {
      if (!g_tls_memsz) return 0;                 /* no PT_TLS: nothing to copy */
-@@ -3976,28 +4777,39 @@
+@@ -3976,28 +4793,39 @@
       * (the guest addresses TLS as r13 - 0x7000 + off with off < memsz), not
       * storage: counting the 0x7000 in the size made every block 0x8000, so the
       * 1 MB window held 31 threads and the 32nd onwards shared the main block. */
@@ -1877,7 +1931,7 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve((uint32_t)ctx->cia, &code, &toc);
      if (toc) ctx->gpr[2] = toc;
-@@ -4007,11 +4819,28 @@
+@@ -4007,11 +4835,28 @@
      if (!fn) {
          fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                  code, (uint32_t)ctx->cia);
@@ -1908,7 +1962,7 @@
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4027,6 +4856,9 @@
+@@ -4027,6 +4872,9 @@
  extern "C" void ppu_install_thread_trampoline(void)
  {
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -1918,7 +1972,7 @@
  }
  
  /* Call a guest function by OPD with up to 4 integer args, on a private scratch
-@@ -4071,11 +4903,24 @@
+@@ -4071,11 +4919,24 @@
   * several per movie -- never runs out: only more than 64 host threads making
   * callbacks AT ONCE share a slot. */
  static std::atomic<uint64_t> s_cb_slots_used{0};
@@ -1944,7 +1998,7 @@
      }
  };
  static thread_local cb_slot_owner t_cb_slot;
-@@ -4103,11 +4948,18 @@
+@@ -4103,11 +4964,18 @@
              s_hi = s_lo + VM_CB_STACK_SIZE;
          } else {
              /* Out of slots: share the last one, and say so. */
@@ -1963,7 +2017,7 @@
      }
      if (active) {
          uint32_t sp = (uint32_t)active->gpr[1];
-@@ -4126,6 +4978,12 @@
+@@ -4126,6 +4994,12 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve(opd_addr, &code, &toc);
      ppu_fn fn = ppu_lookup(code);
@@ -1976,7 +2030,7 @@
      if (!fn) {  /* OPD code clobbered? fall back to a captured fixup */
          for (int i = 0; i < s_opd_fixup_n; i++)
              if (s_opd_fixups[i].opd == opd_addr) {
-@@ -4148,7 +5006,13 @@
+@@ -4148,7 +5022,13 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1991,7 +2045,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4176,14 +5040,6 @@
+@@ -4176,14 +5056,6 @@
   * callbacks whose OPD is captured at registration time and may later be
   * clobbered in guest memory (e.g. the GCM flip/vblank handler OPDs). Same
   * scratch-stack + trampoline-drain behaviour as ppu_guest_call. */
@@ -2006,7 +2060,7 @@
  
  extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
                                        uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-@@ -4194,7 +5050,12 @@
+@@ -4194,7 +5066,12 @@
      *result = 0;
      if (!code) return 0;
      ppu_fn fn = ppu_lookup(code);
@@ -2020,7 +2074,7 @@
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
-@@ -4202,7 +5063,12 @@
+@@ -4202,7 +5079,12 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -2034,7 +2088,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4241,6 +5107,29 @@
+@@ -4241,6 +5123,29 @@
  }
  
  extern "C" ppu_context* volatile g_ppu_main_ctx = nullptr;
@@ -2064,7 +2118,7 @@
  
  extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
  {
-@@ -4256,12 +5145,23 @@
+@@ -4256,12 +5161,23 @@
      ps3_stdio_init();
  
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -2088,7 +2142,7 @@
      memset(&ctx, 0, sizeof(ctx));
      ctx.gpr[1] = stack_top;   /* stack pointer */
      ctx.gpr[2] = toc;         /* TOC base (r2) */
-@@ -4271,16 +5171,31 @@
+@@ -4271,16 +5187,31 @@
       * owner stamps (0 -> LWM_TID collided with tid 1) and read as "free" in
       * sys_mutex -- LBP's main + bringup threads both held the GCM lock at once
       * and concurrently-emitted fences vanished (the boot-loading stall). */
@@ -2126,7 +2180,7 @@
  
      /* PS3 process-entry ABI: the loader hands _start register state the CRT
       * (_initialize) consumes directly:
-@@ -4292,7 +5207,7 @@
+@@ -4292,7 +5223,7 @@
       *             (observed: cellmark's memalign returns NULL, no sys_memory
       *             call is ever made). Values come from the ELF PT_TLS captured
       *             by ppu_load_elf. */
@@ -2135,7 +2189,7 @@
      ctx.gpr[8]  = g_tls_vaddr;     /* TLS segment vaddr  */
      ctx.gpr[9]  = g_tls_filesz;    /* TLS segment filesz */
      ctx.gpr[10] = g_tls_memsz;     /* TLS segment memsz  */
-@@ -4301,10 +5216,8 @@
+@@ -4301,10 +5232,8 @@
      /* Main-thread TLS: copy the PT_TLS template into the TLS image (zeroing the
       * BSS tail) and point r13 at TP. The CRT accesses thread-locals relative to
       * r13; without this they hit address ~0 and corrupt the boot. */
@@ -2148,7 +2202,7 @@
          ctx.gpr[13] = PPU_TLS_TP;
          fprintf(stderr, "[ppu] TLS image 0x%08X (r13/TP=0x%08X)\n", PPU_TLS_IMG, PPU_TLS_TP);
      }
-@@ -4318,7 +5231,8 @@
+@@ -4318,7 +5247,8 @@
           * (disc vs hdd). RPCS3 oracle: real argv[0]=/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN.
           * The old /dev_hdd0/NPUA80001 (another game's id) failed the compare ->
           * wrong boot branch -> init divergence/deadlock. $PS3_BOOT_PATH overrides. */
@@ -2158,7 +2212,7 @@
          if (!boot_path || !*boot_path) boot_path = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
  
          /* PS3_ARGV=<arg1>;<arg2>;... -- the arguments AFTER argv[0].
-@@ -4331,10 +5245,10 @@
+@@ -4331,10 +5261,10 @@
           * slots, NULL-terminated, then a NULL envp, strings 16-byte aligned after
           * the slots), verified against RPCS3 ppu_load_exe. For a single argument it
           * is byte-identical to what this produced before, so no port moves. */
@@ -2171,7 +2225,7 @@
          if (extra && *extra) {
              snprintf(argbuf, sizeof argbuf, "%s", extra);
              char* s = argbuf;
-@@ -4401,19 +5315,40 @@
+@@ -4401,19 +5331,40 @@
          /* Read back: demand-committed pages can swallow a write, and a silently
           * empty argv is hard to recognise from the guest side. */
          for (uint32_t a = 0; a < argc_n; a++) {
@@ -6415,12 +6469,20 @@
  #include <string.h>
  #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
  
-@@ -30,18 +32,37 @@
+@@ -30,18 +32,45 @@
  #define SYS_MAPPER_BASE     0x40000000u
  #define SYS_MAPPER_END      0xC0000000u
  static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;
 +static const sys_mmapper_service* (*s_service_query)(uint64_t key);
 +static const sys_mmapper_service* s_mapper_services[SYS_MMAPPER_SHARED_MAX];
++#ifdef PS3_NATIVE_STRICT
++typedef struct mapper_import { uint32_t handle, object; uint64_t process; } mapper_import;
++typedef struct mapper_mapping { uint32_t object, address; uint64_t process; } mapper_mapping;
++static mapper_import s_mapper_imports[SYS_MMAPPER_SHARED_MAX];
++static mapper_mapping s_mapper_mappings[SYS_MMAPPER_SHARED_MAX];
++static uint32_t s_mapper_import_serial, s_mapper_mapping_end;
++static uint64_t s_mapper_backing[SYS_MMAPPER_SHARED_MAX];
++#endif
 +void sys_memory_set_service_query(const sys_mmapper_service* (*query)(uint64_t key)) { s_service_query=query; }
 +
  typedef struct mapper_reservation {
@@ -6455,7 +6517,7 @@
  }
  
  /* Guest threads are real host threads; serialize the bump allocator. */
-@@ -56,14 +77,176 @@
+@@ -56,14 +85,200 @@
  static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
  #endif
  
@@ -6476,6 +6538,26 @@
 +    return 0;
 +#endif
 +}
++#ifdef PS3_NATIVE_STRICT
++/* Caller holds the existing memory ledger lock. */
++static uint32_t mapper_object(uint32_t handle) {
++    if(handle && handle<=SYS_MMAPPER_SHARED_MAX)
++        return g_sys_mmapper_shared[handle-1].active && g_sys_mmapper_shared[handle-1].process==memory_process() ? handle : 0;
++    for(unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
++        if(handle && s_mapper_imports[i].handle==handle && s_mapper_imports[i].process==memory_process()) return s_mapper_imports[i].object;
++    return 0;
++}
++static uint64_t mapper_overlap_end(uint32_t address,uint64_t end) {
++    uint64_t next=address;
++    for(unsigned i=0;i<s_mapper_mapping_end;++i) {
++        const mapper_mapping* map=&s_mapper_mappings[i];
++        if(!map->object || map->process!=memory_process()) continue;
++        const uint64_t limit=(uint64_t)map->address+g_sys_mmapper_shared[map->object-1].size;
++        if(address<limit && map->address<end && limit>next) next=limit;
++    }
++    return next;
++}
++#endif
 +static uint8_t* memory_base(void) {
 +#ifdef PS3_NATIVE_STRICT
 +    if (memory_process()) return guest_process_base();
@@ -6564,6 +6646,10 @@
 +        if (g_sys_mem_containers[i].active && g_sys_mem_containers[i].process == process) { bump_unlock(); return 0; }
 +    for (int i=0; i<SYS_MMAPPER_SHARED_MAX; ++i)
 +        if (g_sys_mmapper_shared[i].active && g_sys_mmapper_shared[i].process == process) { bump_unlock(); return 0; }
++#ifdef PS3_NATIVE_STRICT
++    for (unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
++        if(s_mapper_imports[i].handle && s_mapper_imports[i].process==process) { bump_unlock();return 0; }
++#endif
 +    for (unsigned i=0; i<64; ++i) if (s_process_memory[i].process == process) {
 +        if (s_process_memory[i].spu_reserved) { bump_unlock(); return 0; }
 +        sys_mem_container_info* ct = s_process_memory[i].container ?
@@ -6638,7 +6724,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -83,7 +266,7 @@
+@@ -83,7 +298,7 @@
      for (;;) {
          candidate = (candidate + alignment - 1u) & ~(uint64_t)(alignment - 1u);
          if (candidate + size > SYS_MEM_ALLOC_END) return 0;
@@ -6647,7 +6733,7 @@
          uint64_t injected = VM_HLE_INJECT_BASE;
          if (candidate < injected + VM_HLE_INJECT_SIZE && injected < candidate + size &&
              injected + VM_HLE_INJECT_SIZE > next)
-@@ -94,7 +277,7 @@
+@@ -94,7 +309,7 @@
          for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
              const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
              uint64_t end = (uint64_t)a->addr + a->size;
@@ -6656,7 +6742,7 @@
                  next = end;
          }
          if (next == candidate) return (uint32_t)candidate;
-@@ -106,42 +289,45 @@
+@@ -106,42 +321,45 @@
   * is the process's main pool. A container's memory already came out of that
   * pool when it was created, so its allocations are charged to the container
   * alone (its used_size), checked against its total. */
@@ -6721,7 +6807,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -158,10 +344,9 @@
+@@ -158,10 +376,9 @@
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -6735,7 +6821,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -174,14 +359,18 @@
+@@ -174,14 +391,18 @@
      uint32_t addr = LV2_ARG_U32(ctx, 0);
      bump_lock();
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -6759,7 +6845,7 @@
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -197,16 +386,13 @@
+@@ -197,16 +418,13 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -6783,7 +6869,7 @@
      return CELL_OK;
  }
  
-@@ -234,7 +420,7 @@
+@@ -234,7 +452,7 @@
      /* Report the page size of the allocation containing addr. */
      uint32_t page_size = 0x10000;  /* default 64K */
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -6792,7 +6878,7 @@
              addr >= g_sys_mem_allocs[i].addr &&
              addr <  g_sys_mem_allocs[i].addr + g_sys_mem_allocs[i].size) {
              page_size = g_sys_mem_allocs[i].page_size ? g_sys_mem_allocs[i].page_size : 0x10000;
-@@ -265,106 +451,76 @@
+@@ -265,106 +483,76 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
@@ -6845,18 +6931,6 @@
 -        write_be32(id_out_addr, container_id);
 -    }
 -
--    return CELL_OK;
--}
--
--/* ---------------------------------------------------------------------------
-- * sys_memory_container_destroy
-- *
-- * r3 = container_id
-- *
-- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
-- * reused, and freeing that allocation later would charge the new container.
-- * Otherwise its memory goes back to the default pool.
-- * -----------------------------------------------------------------------*/
 +    for (unsigned i=0; i<15; ++i) {
 +        const unsigned candidate = (s_next_container_id-1+i)%15;
 +        if (!g_sys_mem_containers[candidate].active) { slot = (int)candidate; break; }
@@ -6872,9 +6946,18 @@
 +    parent->used_size += (uint32_t)size; parent->reserved_size += (uint32_t)size;
 +    write_be32((uint32_t)out, ct->id);
 +    bump_unlock();
-+    return CELL_OK;
-+}
-+
+     return CELL_OK;
+ }
+ 
+-/* ---------------------------------------------------------------------------
+- * sys_memory_container_destroy
+- *
+- * r3 = container_id
+- *
+- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
+- * reused, and freeing that allocation later would charge the new container.
+- * Otherwise its memory goes back to the default pool.
+- * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_destroy(ppu_context* ctx)
  {
 -    uint32_t container_id = LV2_ARG_U32(ctx, 0);
@@ -6899,10 +6982,12 @@
 -
 -    c->active = 0;
 -    s_total_allocated -= c->total_size;
--    bump_unlock();
--    return CELL_OK;
--}
--
++    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
++    ct->active = 0;
+     bump_unlock();
+     return CELL_OK;
+ }
+ 
 -/* ---------------------------------------------------------------------------
 - * sys_memory_container_get_size
 - *
@@ -6915,12 +7000,6 @@
 - * title carving a container out of the default one ("get the size, destroy,
 - * recreate smaller, create mine") got ESRCH, then a container id of 0.
 - * -----------------------------------------------------------------------*/
-+    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
-+    ct->active = 0;
-+    bump_unlock();
-+    return CELL_OK;
-+}
-+
  int64_t sys_memory_container_get_size(ppu_context* ctx)
  {
 -    uint32_t out_addr     = LV2_ARG_PTR(ctx, 0);
@@ -6962,7 +7041,7 @@
      return CELL_OK;
  }
  
-@@ -382,26 +538,36 @@
+@@ -382,26 +570,36 @@
  {
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
@@ -7003,7 +7082,7 @@
      s_mapper_bump_ptr = (uint32_t)(addr + size);
      return (uint32_t)addr;
  }
-@@ -411,9 +577,14 @@
+@@ -411,9 +609,14 @@
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -7021,7 +7100,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -422,6 +593,7 @@
+@@ -422,6 +625,7 @@
      if (addr) {
          mapper_reservation* r = &s_mapper_reservations[slot];
          r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -7029,7 +7108,7 @@
      }
      bump_unlock();
      if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
-@@ -439,7 +611,7 @@
+@@ -439,7 +643,7 @@
      mapper_reservation* found = NULL;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
          mapper_reservation* r = &s_mapper_reservations[i];
@@ -7038,7 +7117,7 @@
              found = r; if (start) break;
          }
      }
-@@ -450,7 +622,7 @@
+@@ -450,7 +654,7 @@
      if (start > addr) addr = start;
      addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
      uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
@@ -7047,7 +7126,7 @@
          bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
      }
      found->next = (uint32_t)end;
-@@ -465,10 +637,32 @@
+@@ -465,10 +669,37 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mmapper_free_address(ppu_context* ctx)
  {
@@ -7063,6 +7142,11 @@
 +            const sys_mmapper_shared_info* s = &g_sys_mmapper_shared[j];
 +            mapped |= s->active && s->process == memory_process() && s->addr >= r->start && s->addr < r->end;
 +        }
++#ifdef PS3_NATIVE_STRICT
++        for (unsigned j=0;j<s_mapper_mapping_end;++j)
++            mapped |= s_mapper_mappings[j].object && s_mapper_mappings[j].process==memory_process() &&
++                s_mapper_mappings[j].address>=r->start && s_mapper_mappings[j].address<r->end;
++#endif
 +        if (mapped) {
 +            bump_unlock();
 +            fprintf(stderr,"[native-blocked] mapper reservation release requires verified unmap of live backing\n");
@@ -7080,7 +7164,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +673,77 @@
+@@ -479,25 +710,101 @@
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
@@ -7100,6 +7184,9 @@
      uint32_t id_out   = LV2_ARG_PTR(ctx, 3);
 -
 +    if (!id_out || id_out > UINT32_MAX - 3u) return (int64_t)(int32_t)CELL_EFAULT;
++#ifdef PS3_NATIVE_STRICT
++    if(!memory_output_valid(ctx->gpr[6],4)) return (int32_t)CELL_EFAULT;
++#endif
 +    uint32_t page = (flags & 0xF00u) == 0x200 ? 0x10000u : 0x100000u;
 +    if ((flags & ~0xCF0Full) || ((flags & 0xF00u) != 0 && (flags & 0xF00u) != 0x200 && (flags & 0xF00u) != 0x400))
 +        return (int64_t)(int32_t)CELL_EINVAL;
@@ -7125,8 +7212,24 @@
 +                }
 +                bump_unlock();write_be32(id_out,(uint32_t)i+1);return CELL_OK;
 +            }
-+            /* LV2 rejects exclusive creation first, then checks the existing
-+             * object's geometry. This process already holds its public ID. */
++            /* Retail 4.93 0x7AFF4..0x7B17C: open registers a process-local
++             * reference; a process already holding that object gets EEXIST. */
++#ifdef PS3_NATIVE_STRICT
++            if ((flags & 0xC000u)!=0xC000u && old->size==size && old->alignment==page && old->process!=memory_process()) {
++                int empty=-1;
++                for(unsigned alias=0;alias<SYS_MMAPPER_SHARED_MAX;++alias) {
++                    const mapper_import* ref=&s_mapper_imports[alias];
++                    if(ref->handle && ref->process==memory_process() && ref->object==(uint32_t)i+1) {
++                        bump_unlock();return (int32_t)CELL_EEXIST;
++                    }
++                    if(!ref->handle && empty<0) empty=(int)alias;
++                }
++                if(empty<0 || s_mapper_import_serial==0xFFFFFF) { bump_unlock();return (int32_t)CELL_EAGAIN; }
++                const uint32_t handle=0x35000000u|++s_mapper_import_serial;
++                s_mapper_imports[empty]=(mapper_import){handle,(uint32_t)i+1,memory_process()};
++                bump_unlock();write_be32(id_out,handle);return CELL_OK;
++            }
++#endif
 +            int64_t result = (flags & 0xC000u) == 0xC000u ? (int32_t)CELL_EEXIST :
 +                old->size != size || old->alignment != page ? (int32_t)CELL_EPERM : (int32_t)CELL_EEXIST;
 +            bump_unlock(); return result;
@@ -7146,8 +7249,14 @@
 +    if (slot < 0) {
 +        bump_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
+-
 +    }
- 
++
++#ifdef PS3_NATIVE_STRICT
++    const uint64_t backing=service ? 0 : guest_shared_create(size);
++    if(!service && !backing) { bump_unlock();return (int32_t)CELL_ENOMEM; }
++    s_mapper_backing[slot]=backing;
++#endif
      sys_mmapper_shared_info* s = &g_sys_mmapper_shared[slot];
 +    s_mapper_services[slot]=service;
      s->active = 1;
@@ -7165,7 +7274,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +751,72 @@
+@@ -505,6 +812,84 @@
      }
  
      return CELL_OK;
@@ -7207,6 +7316,9 @@
 +uint32_t sys_mmapper_shared_size(uint32_t id)
 +{
 +    bump_lock();
++#ifdef PS3_NATIVE_STRICT
++    id=mapper_object(id);
++#endif
 +    uint32_t size = id && id <= SYS_MMAPPER_SHARED_MAX && g_sys_mmapper_shared[id - 1].active
 +        ? g_sys_mmapper_shared[id - 1].size : 0;
 +    bump_unlock();
@@ -7226,11 +7338,20 @@
 +            uint64_t limit = (uint64_t)a->addr + a->size;
 +            if (a->active && a->process == process && a->addr <= cursor && cursor < limit && limit > covered) covered = limit;
 +        }
++#ifdef PS3_NATIVE_STRICT
++        for (unsigned i=0;i<s_mapper_mapping_end && covered<end;++i) {
++            const mapper_mapping* map=&s_mapper_mappings[i];
++            if(!map->object || map->process!=process) continue;
++            const uint64_t limit=(uint64_t)map->address+g_sys_mmapper_shared[map->object-1].size;
++            if(map->address<=cursor && cursor<limit && limit>covered) covered=limit;
++        }
++#else
 +        for (int i = 0; i < SYS_MMAPPER_SHARED_MAX && covered < end; ++i) {
 +            const sys_mmapper_shared_info* a = &g_sys_mmapper_shared[i];
 +            uint64_t limit = (uint64_t)a->addr + a->size;
 +            if (a->active && a->process == process && a->addr && a->addr <= cursor && cursor < limit && limit > covered) covered = limit;
 +        }
++#endif
 +        if (covered <= cursor) { bump_unlock(); return 0; }
 +        cursor = covered;
 +    }
@@ -7238,7 +7359,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,41 +884,174 @@
+@@ -572,41 +957,211 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -7262,39 +7383,51 @@
 +#endif
 +
 +    bump_lock();
++#ifdef PS3_NATIVE_STRICT
++    shm_id=mapper_object(shm_id);
++#endif
 +    if (shm_id == 0 || shm_id > SYS_MMAPPER_SHARED_MAX) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
      sys_mmapper_shared_info* s = &g_sys_mmapper_shared[shm_id - 1];
 -    if (!s->active)
 -        return (int64_t)(int32_t)CELL_ESRCH;
 +    if (!s->active) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
-+    if (s->process != memory_process()) {
++    if (s->process != memory_process()
++#ifdef PS3_NATIVE_STRICT
++        && s_mapper_services[shm_id-1]
++#endif
++    ) {
 +        bump_unlock();
 +        fprintf(stderr, "[native-blocked] cross-process shared-memory mapping requires verified references and backing\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
 +    // 0x780DC: the creator bypasses the ACL only when it has no exact entry.
 +    // Otherwise 0x3374/0x3080 use the first masked authority match and require
-+    // all requested rights (read/write = 3). Other process references stay blocked.
++    // all requested rights (read/write = 3), using the importing authority.
 +    int check_access = 0;
++#ifdef PS3_NATIVE_STRICT
++    check_access=s->process!=memory_process() && s->access_count!=0;
++    const uint64_t caller_authority=s->process==memory_process() ? s->creator_authority :
++        s->access_count ? ppu_process_own_authority() : 0;
++#else
++    const uint64_t caller_authority=s->creator_authority;
++#endif
 +    for (uint32_t i=0; i<s->access_count; ++i)
 +        check_access |= s->access[i].authority == s->creator_authority;
 +    if (check_access) {
 +        int allowed = 0;
 +        for (uint32_t i=0; i<s->access_count; ++i) {
 +            const sys_mmapper_access* a = &s->access[i];
-+            if ((s->creator_authority & a->mask) != (a->authority & a->mask)) continue;
++            if ((caller_authority & a->mask) != (a->authority & a->mask)) continue;
 +            allowed = (a->rights & 3) == 3; break;
 +        }
 +        if (!allowed) { bump_unlock(); return (int32_t)CELL_EPERM; }
 +    }
++#ifndef PS3_NATIVE_STRICT
 +    if (s->addr) {
 +        bump_unlock();
-+#ifdef PS3_NATIVE_STRICT
-+        fprintf(stderr, "[native-blocked] shared-memory aliases need shared backing\n"); fflush(stderr); ps3_native_stop();
-+#else
 +        return (int64_t)(int32_t)CELL_EBUSY;
-+#endif
 +    }
++#endif
 +    int reserved = 0;
 +    for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
 +        mapper_reservation* r = &s_mapper_reservations[i];
@@ -7307,12 +7440,16 @@
 +            for (;;) {
 +                candidate = (candidate + s->alignment - 1u) & ~(uint64_t)(s->alignment - 1u);
 +                uint64_t next = candidate;
++#ifdef PS3_NATIVE_STRICT
++                next=mapper_overlap_end((uint32_t)candidate,candidate+s->size);
++#else
 +                for (int j = 0; j < SYS_MMAPPER_SHARED_MAX; ++j) {
 +                    const sys_mmapper_shared_info* other = &g_sys_mmapper_shared[j];
 +                    if (other->active && other->process == memory_process() && other->addr &&
 +                        candidate < (uint64_t)other->addr + other->size && other->addr < candidate + s->size &&
 +                        (uint64_t)other->addr + other->size > next) next = (uint64_t)other->addr + other->size;
 +                }
++#endif
 +                if (next == candidate) break;
 +                candidate = next;
 +            }
@@ -7324,18 +7461,28 @@
 +    }
 +    if (!reserved) { bump_unlock(); return (int64_t)(int32_t)CELL_EINVAL; }
 +    if (addr % s->alignment) { bump_unlock(); return (int64_t)(int32_t)CELL_EALIGN; }
++#ifdef PS3_NATIVE_STRICT
++    if(mapper_overlap_end(addr,(uint64_t)addr+s->size)!=addr) { bump_unlock();return (int32_t)CELL_EBUSY; }
++    unsigned mapping=0;
++    while(mapping<s_mapper_mapping_end && s_mapper_mappings[mapping].object) ++mapping;
++    if(mapping==SYS_MMAPPER_SHARED_MAX) { bump_unlock();return (int32_t)CELL_EAGAIN; }
++#else
 +    for (int i = 0; i < SYS_MMAPPER_SHARED_MAX; ++i) {
 +        sys_mmapper_shared_info* other = &g_sys_mmapper_shared[i];
 +        if (other->active && other->process == memory_process() && other->addr && addr < (uint64_t)other->addr + other->size && other->addr < (uint64_t)addr + s->size) {
 +            bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
 +        }
 +    }
++#endif
  
      /* Commit the memory at the specified address */
 -    int32_t rc = vm_commit(addr, s->size);
 -    if (rc != CELL_OK)
 +    int32_t rc;
 +#ifdef PS3_NATIVE_STRICT
++    if(s_mapper_backing[shm_id-1])
++        rc=guest_process_map_shared(s_mapper_backing[shm_id-1],addr,0,s->size) ? CELL_OK : (int32_t)CELL_ENOMEM;
++    else
 +    // search_map may already have committed this process's claimed block.
 +    if (memory_process() && guest_process_range_backed(addr, s->size)) rc = CELL_OK;
 +    else
@@ -7345,15 +7492,19 @@
 +        bump_unlock();
          return (int64_t)(int32_t)rc;
 -
+-    s->addr = addr;
+-    memset(vm_to_host(addr), 0, s->size);
 +    }
 +
-+    memset(memory_base() + addr, 0, s->size);
 +    const sys_mmapper_service* service=s_mapper_services[shm_id-1];
-     s->addr = addr;
--    memset(vm_to_host(addr), 0, s->size);
--
--    return CELL_OK;
--}
++#ifdef PS3_NATIVE_STRICT
++    if(!s_mapper_backing[shm_id-1]) memset(memory_base()+addr,0,s->size);
++    s_mapper_mappings[mapping]=(mapper_mapping){shm_id,addr,memory_process()};
++    if(mapping==s_mapper_mapping_end) ++s_mapper_mapping_end;
++    if(s->process==memory_process() && !s->addr) s->addr=addr;
++#else
++    memset(memory_base()+addr,0,s->size);s->addr=addr;
++#endif
 +    const uint64_t key=s->key;
 +    const uint32_t mapped_size=s->size;
 +    uint8_t* const bytes=memory_base()+addr;
@@ -7364,13 +7515,13 @@
 +        fprintf(stderr,"[native-blocked] shared service rejected its guest view\n");fflush(stderr);ps3_native_stop();
 +    }
 +    if (search) write_be32((uint32_t)output, addr);
-+
-+    return CELL_OK;
-+}
-+
+ 
+     return CELL_OK;
+ }
+ 
 +int64_t sys_mmapper_map_shared_memory(ppu_context* ctx) { return mapper_map_shared(ctx, 0); }
 +int64_t sys_mmapper_search_and_map(ppu_context* ctx) { return mapper_map_shared(ctx, 1); }
- 
++
  /* ---------------------------------------------------------------------------
   * Registration
   * -----------------------------------------------------------------------*/
@@ -7400,6 +7551,11 @@
      memset(g_sys_mem_containers, 0, sizeof(g_sys_mem_containers));
      memset(g_sys_mmapper_shared, 0, sizeof(g_sys_mmapper_shared));
 +    memset(s_mapper_services,0,sizeof(s_mapper_services));
++#ifdef PS3_NATIVE_STRICT
++    memset(s_mapper_imports,0,sizeof s_mapper_imports);
++    memset(s_mapper_mappings,0,sizeof s_mapper_mappings);
++    memset(s_mapper_backing,0,sizeof s_mapper_backing);s_mapper_mapping_end=0;
++#endif
      g_sys_mem_bump_ptr = 0;
 -    s_total_allocated  = 0;
 +    memset(&s_root_budget,0,sizeof(s_root_budget));
@@ -7429,7 +7585,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1068,8 @@
+@@ -623,6 +1178,8 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
@@ -9080,7 +9236,17 @@
  }
 --- a/templates/project/main.cpp
 +++ b/templates/project/main.cpp
-@@ -75,6 +75,12 @@
+@@ -45,6 +45,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef PS3_NATIVE_STRICT
++#include "guest_process.h"
++#endif
+ 
+ #ifndef _WIN32
+ #include "guest_arena.h"   /* the 4 GB aligned guest arena, see alloc_guest_vm */
+@@ -75,6 +78,12 @@
  void     ppu_fs_register(void);               /* cellFs over the real game directory */
  void     lv2_init_syscalls(void);             /* the lv2 syscall table */
  int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
@@ -9093,7 +9259,7 @@
  
  /* This project's own: load whatever real system PRX modules the title needs
   * into guest RAM and register their exports. stubs.cpp has the empty version
-@@ -110,6 +116,10 @@
+@@ -110,6 +119,10 @@
  
  /* The GCM half of the frame clock. */
  void     cellGcmTickVBlank(void);
@@ -9104,7 +9270,7 @@
  void     cellGcmTickFlip(void);
  int      cellGcm_take_flip_pending(void);
  void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
-@@ -183,6 +193,8 @@
+@@ -183,6 +196,8 @@
   * took. A hidden or occluded window makes present block hard, and pacing the
   * ticks behind it paces the whole game behind it. */
  static volatile LONG g_frames_presented = 0;
@@ -9113,7 +9279,7 @@
  
  /* Frames handed to the backend at a guest FLIP boundary -- one per frame the
   * guest actually finished. The presents made before the guest's first flip, so
-@@ -190,7 +202,11 @@
+@@ -190,7 +205,11 @@
   * and are deliberately not counted. */
  extern "C" unsigned ppu_boot_frames_presented(void)
  {
@@ -9125,7 +9291,7 @@
  }
  
  static void present_guest_frame(void)
-@@ -207,10 +223,10 @@
+@@ -207,10 +226,10 @@
      if (!title || !*title) title = "ps3recomp";
  
      int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
@@ -9137,7 +9303,7 @@
      ULONGLONG next_tick = GetTickCount64();
  
      for (;;) {
-@@ -222,9 +238,19 @@
+@@ -222,9 +241,19 @@
          ULONGLONG now = GetTickCount64();
  
          int fired = 0;
@@ -9159,7 +9325,7 @@
              /* Present a pending flip BEFORE draining any further. The flip
               * fires at a get==put frame boundary on the guest thread, so the
               * batch held right now is exactly the completed frame; presenting
-@@ -232,8 +258,8 @@
+@@ -232,8 +261,8 @@
               * mixed one. */
              if (rsx_ok && cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -9169,7 +9335,7 @@
              /* Drain the FIFO every tick. This is what writes the RSX sync-fence
               * labels the game's per-frame logic blocks on, so it has to keep
               * advancing at 60 Hz even while present() throttles. */
-@@ -241,8 +267,10 @@
+@@ -241,8 +270,10 @@
              next_tick += 16;             /* ~60 Hz */
              fired++;
          }
@@ -9180,7 +9346,7 @@
  
          /* Drain at the outer cadence too, not only on the 16 ms tick: titles
           * fence every render pass on a label the drain writes, and one wave of
-@@ -251,7 +279,6 @@
+@@ -251,7 +282,6 @@
          if (rsx_ok) {
              if (cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -9188,7 +9354,7 @@
              }
              cellGcm_rsx_process_fifo();
  
-@@ -262,16 +289,8 @@
+@@ -262,16 +292,8 @@
                  ps3_host_quit("window closed");
                  continue;
              }
@@ -9207,7 +9373,19 @@
          }
      }
      return 0;
-@@ -439,9 +458,9 @@
+@@ -322,7 +344,10 @@
+ 
+ static bool alloc_guest_vm(void)
+ {
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    vm_base=guest_process_root_reserve(0x40000000u,UINT64_C(0xC0000000));
++    ppu_vm_size=0;
++#elif defined(_WIN32)
+     AddVectoredExceptionHandler(1, vm_commit_veh);
+     vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
+     ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
+@@ -439,9 +464,9 @@
       * inflates every shorter wait the title makes and throttles the whole
       * thing. POSIX timers are already fine-grained. */
      timeBeginPeriod(1);
@@ -9220,7 +9398,7 @@
      printf("=== ps3recomp game runner ===\n");
  
      /* Build extensions (port_extension.h): null unless one is registered. */
-@@ -457,6 +476,45 @@
+@@ -457,6 +482,45 @@
          fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
          return 1;
      }
@@ -9266,7 +9444,7 @@
  
      derive_vfs_root(argv[1]);
      printf("[boot] VFS root: %s\n", ppu_vfs_root);
-@@ -476,15 +534,20 @@
+@@ -476,15 +540,20 @@
      if (port_extension()->stop) std::atexit(port_extension_stop_once);
      CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
  
@@ -18182,7 +18360,17 @@
      u32  trophyId;
 --- a/runtime/memory/vm.h
 +++ b/runtime/memory/vm.h
-@@ -68,6 +68,11 @@
+@@ -22,6 +22,9 @@
+ #include <string.h>
+ #include <assert.h>
+ #include "vm_watch_hooks.h"
++#ifdef PS3_NATIVE_STRICT
++#include "guest_process.h"
++#endif
+ 
+ #ifdef _WIN32
+   #define WIN32_LEAN_AND_MEAN
+@@ -68,6 +71,11 @@
  #define VM_AUDIO_BASE       0x58000000u
  #define VM_AUDIO_PORT_SIZE  0x00200000u
  #define VM_AUDIO_SIZE       0x01000000u
@@ -18194,6 +18382,73 @@
  #define VM_SYS_VM_BASE      0x60000000u
  #define VM_SYS_VM_SIZE      0x10000000u
  
+@@ -187,7 +195,14 @@
+ {
+     if (vm_base != NULL) return CELL_OK; /* already initialized */
+ 
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    vm_base=guest_process_root_reserve(0x40000000u,0xC0000000u);
++    if(!vm_base) return CELL_ENOMEM;
++    if(!guest_process_root_commit(vm_base,VM_MAIN_MEM_BASE,VM_MAIN_MEM_SIZE) ||
++       !guest_process_root_commit(vm_base,VM_STACK_BASE,VM_STACK_REGION)) {
++        guest_process_root_release(vm_base);vm_base=NULL;return CELL_ENOMEM;
++    }
++#elif defined(_WIN32)
+     /*
+      * Reserve a contiguous 4 GB region.  We only commit pages as needed.
+      * MEM_RESERVE just reserves address space without backing pages.
+@@ -287,7 +302,9 @@
+     if (!vm_base) return;
+     vm_watch_forget(0, UINT32_MAX, 1);
+ 
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    guest_process_root_release(vm_base);
++#elif defined(_WIN32)
+     VirtualFree(vm_base, 0, MEM_RELEASE);
+ #else
+     munmap(vm_base, (size_t)VM_TOTAL_SIZE);
+@@ -306,7 +323,9 @@
+     size = VM_ALIGN_UP(size, VM_PAGE_SIZE);
+     vm_watch_forget(addr, size, 1);
+ 
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    if(!guest_process_root_commit(vm_base,addr,size)) return CELL_ENOMEM;
++#elif defined(_WIN32)
+     if (!VirtualAlloc(vm_base + addr, size, MEM_COMMIT, PAGE_READWRITE))
+         return CELL_ENOMEM;
+ #else
+@@ -323,7 +342,9 @@
+     size = VM_ALIGN_UP(size, VM_PAGE_SIZE);
+     vm_watch_forget(addr, size, read && write);
+ 
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    if(!guest_process_root_protect(vm_base,addr,size,read,write,exec)) return CELL_EFAULT;
++#elif defined(_WIN32)
+     DWORD prot = PAGE_NOACCESS;
+     if (read && write && exec) prot = PAGE_EXECUTE_READWRITE;
+     else if (read && write)    prot = PAGE_READWRITE;
+@@ -385,10 +406,14 @@
+         return 0; /* out of stack space */
+ 
+     uint32_t base = sa->next_addr;
++
++    /* Guard page at the bottom (no access) */
++#ifdef PS3_NATIVE_STRICT
++    if(vm_commit(base,total)!=CELL_OK || vm_protect(base,pg,0,0,0)!=CELL_OK) return 0;
++#else
++    vm_protect(base, pg, 0, 0, 0);
++#endif
+     sa->next_addr += total;
+-
+-    /* Guard page at the bottom (no access) */
+-    vm_protect(base, pg, 0, 0, 0);
+ 
+     return base + pg; /* skip the guard page */
+ }
 --- a/libs/video/sys_rsx.c
 +++ b/libs/video/sys_rsx.c
 @@ -59,8 +59,37 @@
@@ -19023,7 +19278,7 @@
                  _dbg(all_insns[i].addr, f"r_base={r_base} cand_toc=0x{cand:X} table_base={None if table_base is None else hex(table_base)} count={count} is_offset={is_offset} text=[0x{text_lo:X},0x{text_hi:X})")
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,60 @@
 +/* ps3recomp - isolated guest address spaces in the existing host runtime. */
 +#ifndef PS3RECOMP_GUEST_PROCESS_H
 +#define PS3RECOMP_GUEST_PROCESS_H
@@ -19045,6 +19300,22 @@
 +uint32_t guest_process_pid(void);
 +uint8_t* guest_process_base(void);
 +uint8_t* guest_process_image_base(void);
++/* Root VM uses the same placeholder/section machinery in its LV2 mapper window. */
++uint8_t* guest_process_root_reserve(uint32_t shared_begin, uint64_t shared_end);
++void guest_process_root_release(uint8_t* base);
++int guest_process_root_commit(uint8_t* base, uint32_t address, uint64_t size);
++int guest_process_root_protect(uint8_t* base, uint32_t address, uint64_t size, int read, int write, int exec);
++/* Derived reservation keys identify the same backing bytes across guest views. */
++extern uint32_t guest_memory_alias_low;
++extern uint64_t guest_memory_alias_high;
++uint32_t guest_process_memory_key(guest_process_id process, uint32_t address);
++int guest_process_memory_overlaps(guest_process_id a_process, uint32_t a, uint64_t a_size,
++    guest_process_id b_process, uint32_t b, uint64_t b_size);
++static inline uint32_t guest_process_current_memory_key(uint32_t address) {
++    if(address<__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED) ||
++       (uint64_t)address>=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED)) return address;
++    return guest_process_memory_key(guest_process_current(),address);
++}
 +enum guest_process_state_slot { GUEST_PROCESS_PPU_STATE, GUEST_PROCESS_LLE_STATE, GUEST_PROCESS_SPU_IMAGE_STATE, GUEST_PROCESS_STATE_COUNT };
 +void* guest_process_runtime_state(enum guest_process_state_slot slot, void* (*create)(void), void (*destroy)(void*));
 +int guest_process_map_private(uint32_t address, uint64_t size);
@@ -19070,7 +19341,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,539 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -19094,6 +19365,11 @@
 +#include <fcntl.h>
 +#endif
 +
++extern "C" {
++uint32_t guest_memory_alias_low=UINT32_MAX;
++uint64_t guest_memory_alias_high=0;
++void spu_coh_mark_shared_range(uint32_t,uint64_t);
++}
 +namespace {
 +constexpr uint64_t space_size = UINT64_C(0x100000000);
 +struct Backing {
@@ -19105,7 +19381,18 @@
 +    ~Backing() { if (handle >= 0) close(handle); }
 +#endif
 +    uint64_t size = 0;
++    uint32_t reservation_base=0;
++    bool reservation_assigned=false;
 +};
++struct Alias { uint64_t size; uint32_t key; guest_shared_id backing; uint64_t offset; };
++std::shared_mutex alias_mutex;
++std::map<std::pair<guest_process_id,uint32_t>,Alias> aliases;
++void forget_aliases(guest_process_id process) {
++    std::unique_lock lock(alias_mutex);
++    auto first=aliases.lower_bound({process,0}),last=first;
++    while(last!=aliases.end() && last->first.first==process) ++last;
++    aliases.erase(first,last);
++}
 +struct Region {
 +    uint64_t size;
 +    bool mapped = false;
@@ -19126,8 +19413,9 @@
 +    std::vector<std::pair<uintptr_t, uint32_t>> inverse;
 +    std::mutex state_mutex;
 +    std::shared_ptr<void> states[GUEST_PROCESS_STATE_COUNT];
-+    ~Process() {
++    void release_memory() {
 +        if (!base) return;
++        forget_aliases(id);
 +#ifdef _WIN32
 +        for (const auto& [start, r] : regions) {
 +            if (r.shared) UnmapViewOfFile(base + start);
@@ -19136,9 +19424,12 @@
 +#else
 +        munmap(base, space_size);
 +#endif
++        base=nullptr;regions.clear();
 +    }
++    ~Process() { release_memory(); }
 +};
 +std::mutex objects_mutex;
++std::mutex backings_mutex;
 +std::map<guest_process_id, std::shared_ptr<Process>> processes;
 +std::map<guest_shared_id, std::shared_ptr<Backing>> backings;
 +uint64_t next_process = 1, next_shared = 1;
@@ -19225,8 +19516,9 @@
 +}
 +}
 +
-+extern "C" guest_process_id guest_process_create(void) {
-+    auto p = std::make_shared<Process>();
++namespace {
++bool reserve_memory(Process& allocation) {
++    auto* p=&allocation;
 +#ifdef _WIN32
 +    if (!alloc2() || !map3() || !unmap2()) return 0;
 +    /* Trim an aligned placeholder without releasing the selected address. */
@@ -19258,6 +19550,13 @@
 +    p->base = reinterpret_cast<uint8_t*>(aligned);
 +#endif
 +    p->regions.emplace(0, Region{space_size});
++    return true;
++}
++}
++
++extern "C" guest_process_id guest_process_create(void) {
++    auto p = std::make_shared<Process>();
++    if (!reserve_memory(*p)) return 0;
 +    std::lock_guard lock(objects_mutex);
 +    if (next_pid == root_pid()) ++next_pid;
 +    if (!next_process || !next_pid || next_pid > INT32_MAX) return 0;
@@ -19265,6 +19564,96 @@
 +    p->pid = next_pid++;
 +    processes.emplace(p->id, p);
 +    return p->id;
++}
++extern "C" uint8_t* guest_process_root_reserve(uint32_t shared_begin,uint64_t shared_end) {
++    std::lock_guard lock(root.memory_mutex);
++    if(root.base || !shared_begin || shared_end>=space_size || shared_begin>=shared_end ||
++       !valid_range(shared_begin,shared_end-shared_begin) || !reserve_memory(root)) return nullptr;
++    for(const auto range:{std::pair<uint64_t,uint64_t>{0,shared_begin},{shared_end,space_size-shared_end}}) {
++        if(!placeholder(root,range.first,range.second)) { root.release_memory();return nullptr; }
++#ifdef _WIN32
++        if(!alloc2()(nullptr,root.base+range.first,range.second,MEM_RESERVE|MEM_REPLACE_PLACEHOLDER,PAGE_NOACCESS,nullptr,0)) {
++            root.release_memory();return nullptr;
++        }
++#endif
++        root.regions.at(range.first).mapped=true;
++    }
++    return root.base;
++}
++extern "C" void guest_process_root_release(uint8_t* base) {
++    std::lock_guard lock(root.memory_mutex);
++    if(base==root.base) { root.release_memory();return; }
++    // Upstream test hosts can supply a legacy reservation without calling vm_init.
++    if(root.base || !base) std::abort();
++#ifdef _WIN32
++    VirtualFree(base,0,MEM_RELEASE);
++#else
++    munmap(base,space_size);
++#endif
++}
++extern "C" int guest_process_root_commit(uint8_t* base,uint32_t address,uint64_t size) {
++    if(!base || !size || size>space_size-address) return 0;
++    const uint64_t page=page_size(),last=(uint64_t(address)+size+page-1)/page*page;
++    address=uint32_t(address/page*page);size=last-address;
++    std::lock_guard lock(root.memory_mutex);
++    if(!root.base) {
++#ifdef _WIN32
++        return VirtualAlloc(base+address,size,MEM_COMMIT,PAGE_READWRITE)!=nullptr;
++#else
++        return mprotect(base+address,size,PROT_READ|PROT_WRITE)==0;
++#endif
++    }
++    if(base!=root.base) return 0;
++    uint64_t cursor=address,end=cursor+size;
++    while(cursor<end) {
++        auto it=std::prev(root.regions.upper_bound(cursor));
++        const uint64_t last=(std::min)(end,it->first+it->second.size),count=last-cursor;
++        if(!it->second.mapped) {
++            if(!placeholder(root,cursor,count)) return 0;
++#ifdef _WIN32
++            if(!alloc2()(nullptr,base+cursor,count,MEM_RESERVE|MEM_COMMIT|MEM_REPLACE_PLACEHOLDER,PAGE_READWRITE,nullptr,0)) return 0;
++#else
++            if(mprotect(base+cursor,count,PROT_READ|PROT_WRITE)) return 0;
++#endif
++            root.regions.at(cursor).mapped=true;
++        } else {
++#ifdef _WIN32
++            DWORD old;
++            if(it->second.shared) {
++                if(!VirtualProtect(base+cursor,count,PAGE_READWRITE,&old)) return 0;
++            } else if(!VirtualAlloc(base+cursor,count,MEM_COMMIT,PAGE_READWRITE)) return 0;
++#else
++            if(mprotect(base+cursor,count,PROT_READ|PROT_WRITE)) return 0;
++#endif
++        }
++        cursor=last;
++    }
++    return 1;
++}
++extern "C" int guest_process_root_protect(uint8_t* base,uint32_t address,uint64_t size,int read,int write,int exec) {
++    if(!base || !size || size>space_size-address) return 0;
++    const uint64_t page=page_size(),last_page=(uint64_t(address)+size+page-1)/page*page;
++    address=uint32_t(address/page*page);size=last_page-address;
++#ifdef _WIN32
++    const DWORD protection=read&&write ? (exec?PAGE_EXECUTE_READWRITE:PAGE_READWRITE) :
++        read ? (exec?PAGE_EXECUTE_READ:PAGE_READONLY) : exec?PAGE_EXECUTE:PAGE_NOACCESS;
++#else
++    const int protection=(read?PROT_READ:0)|(write?PROT_WRITE:0)|(exec?PROT_EXEC:0);
++#endif
++    std::lock_guard lock(root.memory_mutex);
++    if(root.base && base!=root.base) return 0;
++    uint64_t cursor=address,end=cursor+size;
++    while(cursor<end) {
++        const uint64_t last=root.base ? (std::min)(end,std::prev(root.regions.upper_bound(cursor))->first+
++            std::prev(root.regions.upper_bound(cursor))->second.size) : end;
++#ifdef _WIN32
++        DWORD old;if(!VirtualProtect(base+cursor,last-cursor,protection,&old)) return 0;
++#else
++        if(mprotect(base+cursor,last-cursor,protection)) return 0;
++#endif
++        cursor=last;
++    }
++    return 1;
 +}
 +extern "C" int guest_process_destroy(guest_process_id id) {
 +    std::lock_guard lock(objects_mutex);
@@ -19340,6 +19729,8 @@
 +}
 +extern "C" int guest_process_range_backed(uint32_t address, uint64_t size) {
 +    auto& p = current();
++    // Root backing permissions remain with the existing VM/LV2 validators.
++    if (!p.id) return 0;
 +    if (!p.base || !size || size > space_size - address) return 0;
 +    std::lock_guard lock(p.memory_mutex);
 +    auto it = p.regions.upper_bound(address);
@@ -19351,6 +19742,48 @@
 +        cursor = it->first + it->second.size;
 +    }
 +    return cursor >= uint64_t(address) + size;
++}
++extern "C" uint32_t guest_process_memory_key(guest_process_id process,uint32_t address) {
++    if(address<__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED) ||
++       (uint64_t)address>=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED)) return address;
++    std::shared_lock lock(alias_mutex);
++    auto it=aliases.upper_bound({process,address});
++    if(it!=aliases.begin()) {
++        --it;
++        if(it->first.first==process && uint64_t(address)-it->first.second<it->second.size)
++            return it->second.key+address-it->first.second;
++    }
++    return address;
++}
++extern "C" int guest_process_memory_overlaps(guest_process_id a_process,uint32_t a,uint64_t a_size,
++    guest_process_id b_process,uint32_t b,uint64_t b_size) {
++    if(!a_size || !b_size || a_size>space_size-a || b_size>space_size-b) return 0;
++    const uint64_t a_end=uint64_t(a)+a_size,b_end=uint64_t(b)+b_size;
++    const auto low=__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED);
++    const auto high=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED);
++    if((a_end<=low || a>=high) && (b_end<=low || b>=high))
++        return a_process==b_process && a<b_end && b<a_end;
++    std::shared_lock lock(alias_mutex);
++    struct Span { uint64_t id,offset,size;bool shared; };
++    auto span=[&](guest_process_id process,uint64_t cursor,uint64_t end)->Span {
++        auto next=aliases.upper_bound({process,uint32_t(cursor)}),it=next;
++        if(it!=aliases.begin() && (--it)->first.first==process && cursor-it->first.second<it->second.size) {
++            return {it->second.backing,it->second.offset+cursor-it->first.second,
++                (std::min)(end,uint64_t(it->first.second)+it->second.size)-cursor,true};
++        }
++        const uint64_t last=next!=aliases.end() && next->first.first==process ? (std::min)(end,uint64_t(next->first.second)) : end;
++        return {process,cursor,last-cursor,false};
++    };
++    for(uint64_t ac=a;ac<a_end;) {
++        const auto av=span(a_process,ac,a_end);
++        for(uint64_t bc=b;bc<b_end;) {
++            const auto bv=span(b_process,bc,b_end);
++            if(av.shared==bv.shared && av.id==bv.id && av.offset<bv.offset+bv.size && bv.offset<av.offset+av.size) return 1;
++            bc+=bv.size;
++        }
++        ac+=av.size;
++    }
++    return 0;
 +}
 +extern "C" int guest_process_unmap(uint32_t address, uint64_t size) {
 +    auto& p = current();
@@ -19365,6 +19798,7 @@
 +#else
 +    if (mmap(p.base + address, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return 0;
 +#endif
++    { std::unique_lock lock(alias_mutex);aliases.erase({p.id,address}); }
 +    it->second = Region{size}; return 1;
 +}
 +extern "C" guest_shared_id guest_shared_create(uint64_t size) {
@@ -19381,29 +19815,46 @@
 +    unlink(path);
 +    if (ftruncate(backing->handle, off_t(size))) return 0;
 +#endif
-+    std::lock_guard lock(objects_mutex);
++    std::lock_guard lock(backings_mutex);
 +    if (!next_shared) return 0;
 +    const auto id = next_shared++; backings.emplace(id, backing); return id;
 +}
 +extern "C" int guest_shared_close(guest_shared_id id) {
-+    std::lock_guard lock(objects_mutex); return int(backings.erase(id));
++    std::lock_guard lock(backings_mutex); return int(backings.erase(id));
 +}
 +extern "C" int guest_process_map_shared(guest_shared_id id, uint32_t address, uint64_t offset, uint64_t size) {
 +    auto& p = current();
 +    if (!p.base || !valid_range(address, size) || offset % page_size()) return 0;
 +    std::shared_ptr<Backing> backing;
-+    { std::lock_guard lock(objects_mutex);
++    { std::lock_guard lock(backings_mutex);
 +      auto it = backings.find(id); if (it == backings.end()) return 0; backing = it->second; }
 +    if (offset > backing->size || size > backing->size - offset) return 0;
 +    std::lock_guard lock(p.memory_mutex);
-+    if (!placeholder(p, address, size)) return 0;
++    if (!placeholder(p, address, size)) {
++        std::fprintf(stderr,"[vm] shared view conflicts with reserved mapping process=%llu address=%08X bytes=%llu\n",
++            (unsigned long long)p.id,address,(unsigned long long)size);return 0;
++    }
 +#ifdef _WIN32
 +    if (!map3()(backing->handle, GetCurrentProcess(), p.base + address, offset, SIZE_T(size),
-+        MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) return 0;
++        MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) {
++        std::fprintf(stderr,"[vm] shared view failed process=%llu address=%08X bytes=%llu host_error=%lu\n",
++            (unsigned long long)p.id,address,(unsigned long long)size,GetLastError());return 0;
++    }
 +#else
 +    if (mmap(p.base + address, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
 +        backing->handle, off_t(offset)) == MAP_FAILED) return 0;
 +#endif
++    uint32_t key;
++    { std::lock_guard lock(backings_mutex);
++      if(!backing->reservation_assigned) {
++          backing->reservation_base=address-uint32_t(offset);backing->reservation_assigned=true;
++      }
++      key=backing->reservation_base+uint32_t(offset); }
++    { std::unique_lock lock(alias_mutex);
++      aliases.emplace(std::make_pair(p.id,address),Alias{size,key,id,offset});
++      if(address<guest_memory_alias_low) __atomic_store_n(&guest_memory_alias_low,address,__ATOMIC_RELEASE);
++      if(uint64_t(address)+size>guest_memory_alias_high) __atomic_store_n(&guest_memory_alias_high,uint64_t(address)+size,__ATOMIC_RELEASE); }
++    spu_coh_mark_shared_range(key,size);
 +    p.regions.at(address) = Region{size, true, std::move(backing)}; return 1;
 +}
 +extern "C" int guest_process_register_function(uint32_t address, guest_ppu_function fn) {
@@ -19623,3 +20074,251 @@
  } spu_lifted_thread_desc;
  
  /* How the thread stopped, in the terms the group state machine needs. */
+--- a/runtime/spu/spu_coherency.c
++++ b/runtime/spu/spu_coherency.c
+@@ -18,6 +18,13 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include "ps3emu/log_first.h"
++#ifdef PS3_NATIVE_STRICT
++#define COH_KEY(ea) guest_process_current_memory_key(ea)
++#define COH_PROCESS() guest_process_current()
++#else
++#define COH_KEY(ea) (ea)
++#define COH_PROCESS() 0
++#endif
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -149,12 +156,13 @@
+  * the line held, and a list's scattered nodes were a cache miss per holder on
+  * top of the one on each holder's resv_valid, which the walk now prefetches a
+  * few entries ahead. */
+-static spu_context** s_coh_ctxs;
++typedef struct coh_holder { spu_context* context; uint64_t process; } coh_holder;
++static coh_holder* s_coh_ctxs;
+ static unsigned s_coh_n, s_coh_cap;
+ #define SPU_COH_PREFETCH 4
+ static inline void spu_coh_prefetch_holder(unsigned i)
+ {
+-    if (i < s_coh_n) __builtin_prefetch(&s_coh_ctxs[i]->resv_valid);
++    if (i < s_coh_n) __builtin_prefetch(&s_coh_ctxs[i].context->resv_valid);
+ }
+ static spu_coh_watch* s_coh_watches;
+ 
+@@ -225,7 +233,7 @@
+ static void spu_coh_live_begin(spu_context* c, uint32_t ea)
+ {
+     if (!c || spu_coh_live_enabled() <= 0) return;
+-    const uint32_t line = ea & ~127u;
++    const uint32_t line = COH_KEY(ea) & ~127u;
+     if (c->coh_live_counted && c->coh_live_line == line) return;
+     spu_coh_live_end(c);
+     __atomic_fetch_add(spu_coh_live_slot(line), 1u, __ATOMIC_SEQ_CST);
+@@ -242,26 +250,38 @@
+     return 1;
+ }
+ 
+-void spu_coh_reserve(spu_context* ctx, uint32_t ea)
++static void spu_coh_mark_key(uint32_t key)
+ {
+     /* Read before writing. The kernel reserves the same few lines over and
+      * over, and a store of the same value still takes the cache line away
+      * from every other core: each PPU store then missed on the pointer and on
+      * the bitmap byte. */
+-    uint32_t line = ea >> SPU_COH_LINE_SHIFT;
++    uint32_t line = key >> SPU_COH_LINE_SHIFT;
+     const unsigned char bit = (unsigned char)(1u << (line & 7));
+     if (!(s_coh_bitmap[line >> 3] & bit))
+         s_coh_bitmap[line >> 3] |= bit;
+     if (!g_spu_coh_bits)
+         g_spu_coh_bits = s_coh_bitmap;
++}
++void spu_coh_mark_shared_range(uint32_t key,uint64_t size)
++{
++    spu_lockline_lock();
++    for(uint64_t offset=0;offset<size;offset+=128) spu_coh_mark_key(key+(uint32_t)offset);
++    spu_lockline_unlock();
++}
++void spu_coh_reserve(spu_context* ctx, uint32_t ea)
++{
++    spu_coh_mark_key(COH_KEY(ea));
+ 
+     if (!ctx) return;
+     spu_coh_live_begin(ctx, ea);   /* counted before the caller reads the line */
+     for (unsigned i = 0; i < s_coh_n; i++)
+-        if (s_coh_ctxs[i] == ctx) { __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED); return; }
++        if (s_coh_ctxs[i].context == ctx) {
++            s_coh_ctxs[i].process=COH_PROCESS();__atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED); return;
++        }
+     if (s_coh_n == s_coh_cap) {
+         unsigned cap = s_coh_cap ? s_coh_cap * 2u : 64u;
+-        spu_context** grown = (spu_context**)realloc(s_coh_ctxs, cap * sizeof(*grown));
++        coh_holder* grown = (coh_holder*)realloc(s_coh_ctxs, cap * sizeof(*grown));
+         if (!grown) {
+             fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
+             fflush(stderr);
+@@ -270,7 +290,7 @@
+         s_coh_ctxs = grown;
+         s_coh_cap = cap;
+     }
+-    s_coh_ctxs[s_coh_n++] = ctx;
++    s_coh_ctxs[s_coh_n++] = (coh_holder){ctx,COH_PROCESS()};
+     __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
+ }
+ 
+@@ -281,6 +301,7 @@
+      * the same serialized commit/notify path as SPU reservations. */
+     spu_coh_reserve(NULL, ea);
+     watch->line = ea & ~127u;
++    watch->process = COH_PROCESS();
+     watch->wake = wake;
+     watch->opaque = opaque;
+     watch->next = s_coh_watches;
+@@ -297,10 +318,14 @@
+     }
+ }
+ 
+-static void spu_coh_wake_watches(uint32_t line)
++static void spu_coh_wake_watches(uint32_t ea)
+ {
+     for (spu_coh_watch* w = s_coh_watches; w; w = w->next)
+-        if (w->line == line) w->wake(w->opaque);
++#ifdef PS3_NATIVE_STRICT
++        if (guest_process_memory_overlaps(COH_PROCESS(),ea & ~127u,128,w->process,w->line,128)) w->wake(w->opaque);
++#else
++        if (w->line == (ea & ~127u)) w->wake(w->opaque);
++#endif
+ }
+ 
+ /* Drop a context from the reserving set.
+@@ -323,7 +348,7 @@
+      * spu_coh_notify_write, reading a freed thread stack. */
+     spu_lockline_lock();
+     for (unsigned i = 0; i < s_coh_n; i++) {
+-        if (s_coh_ctxs[i] != ctx) continue;
++        if (s_coh_ctxs[i].context != ctx) continue;
+         s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* order does not matter */
+         break;
+     }
+@@ -342,12 +367,12 @@
+ {
+     spu_lockline_lock();
+     for (unsigned i = 0; i < s_coh_n;) {
+-        uintptr_t c = (uintptr_t)s_coh_ctxs[i];
++        uintptr_t c = (uintptr_t)s_coh_ctxs[i].context;
+         if (c >= lo && c < hi) {
+             static int _n = 0;
+             if (PS3_LOG_FIRST(_n, 16))
+                 fprintf(stderr, "[spu-coh] leaked ctx %p (img=%d) dropped at thread exit\n",
+-                        (void*)c, s_coh_ctxs[i]->image_id);
++                        (void*)c, s_coh_ctxs[i].context->image_id);
+             s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
+         } else {
+             i++;
+@@ -429,10 +454,16 @@
+  * ===========================================================================*/
+ static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+ 
+-static inline int spu_coh_holds(const spu_context* c, uint32_t line)
+-{
+-    return __atomic_load_n(&c->resv_valid, __ATOMIC_RELAXED) &&
+-           (__atomic_load_n(&c->resv_ea, __ATOMIC_RELAXED) & ~127u) == line;
++static inline int spu_coh_holds(const coh_holder* holder, uint32_t ea)
++{
++    const spu_context* c=holder->context;
++    uint32_t address=__atomic_load_n(&c->resv_ea,__ATOMIC_RELAXED);
++    if(!__atomic_load_n(&c->resv_valid,__ATOMIC_RELAXED)) return 0;
++#ifdef PS3_NATIVE_STRICT
++    return guest_process_memory_overlaps(COH_PROCESS(),ea & ~127u,128,holder->process,address & ~127u,128);
++#else
++    return (address & ~127u)==(ea & ~127u);
++#endif
+ }
+ 
+ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
+@@ -453,17 +484,17 @@
+ 
+ void spu_coh_notify_write_except(uint32_t ea, const void* self)
+ {
+-    uint32_t line = ea & ~127u;
++    uint32_t line = COH_KEY(ea) & ~127u;
+     ppu_resv_break_line(ea);
+     spu_coh_writer_fence();
+-    spu_coh_wake_watches(line);
++    spu_coh_wake_watches(ea);
+     if (spu_coh_live_idle(line)) return;   /* no SPU can hold this line now */
+     for (unsigned i = 0; i < SPU_COH_PREFETCH; i++) spu_coh_prefetch_holder(i);
+     for (unsigned i = 0; i < s_coh_n; i++) {
+         spu_coh_prefetch_holder(i + SPU_COH_PREFETCH);
+-        spu_context* c = s_coh_ctxs[i];
++        spu_context* c = s_coh_ctxs[i].context;
+         if (!c || (const void*)c == self) continue;
+-        if (spu_coh_holds(c, line)) {
++        if (spu_coh_holds(&s_coh_ctxs[i], ea)) {
+             SPU_EVENT_SET(c, SPU_EVENT_LR);
+             __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);
+             g_spu_lr_raise++;
+@@ -474,17 +505,17 @@
+ 
+ void spu_coh_notify_write(uint32_t ea)
+ {
+-    uint32_t line = ea & ~127u;
++    uint32_t line = COH_KEY(ea) & ~127u;
+     ppu_resv_break_line(ea);
+     spu_coh_writer_fence();
+-    spu_coh_wake_watches(line);
++    spu_coh_wake_watches(ea);
+     if (spu_coh_live_idle(line)) return;   /* no SPU can hold this line now */
+     for (unsigned i = 0; i < SPU_COH_PREFETCH; i++) spu_coh_prefetch_holder(i);
+     for (unsigned i = 0; i < s_coh_n; i++) {
+         spu_coh_prefetch_holder(i + SPU_COH_PREFETCH);
+-        spu_context* c = s_coh_ctxs[i];
++        spu_context* c = s_coh_ctxs[i].context;
+         if (!c) continue;
+-        if (spu_coh_holds(c, line)) {
++        if (spu_coh_holds(&s_coh_ctxs[i], ea)) {
+             SPU_EVENT_SET(c, SPU_EVENT_LR);
+             __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);   /* reservation lost, PUTLLC must fail */
+             /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
+--- a/runtime/spu/spu_coherency.h
++++ b/runtime/spu/spu_coherency.h
+@@ -50,6 +50,8 @@
+  * reserved again microseconds later, so unmarking would buy nothing; a stale
+  * mark costs one locked PPU store to a line the kernel owns anyway. */
+ void spu_coh_reserve(spu_context* ctx, uint32_t ea);
++/* Shared views use the serialized path even before their first reservation. */
++void spu_coh_mark_shared_range(uint32_t key, uint64_t size);
+ 
+ /* GETLLAR fast path: publish ctx's reservation of ea WITHOUT the lock-line
+  * lock, when ctx is already a registered holder and ea's line already marked.
+@@ -95,6 +97,7 @@
+     void (*wake)(void* opaque);
+     void* opaque;
+     struct spu_coh_watch* next;
++    uint64_t process;
+ } spu_coh_watch;
+ void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
+                        void (*wake)(void*), void* opaque);
+--- a/runtime/spu/spu_coh_bitmap.h
++++ b/runtime/spu/spu_coh_bitmap.h
+@@ -16,6 +16,9 @@
+ #define SPU_COH_BITMAP_H
+ 
+ #include <stdint.h>
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++#endif
+ 
+ /* selectany (a COMDAT "any": one definition kept, every object sees the same
+  * variable) under MSVC and MinGW. MinGW's weak definition is a PE weak external
+@@ -42,6 +45,9 @@
+ {
+     const unsigned char* bits = g_spu_coh_bits;
+     if (!bits) return 0;
++#ifdef PS3_NATIVE_STRICT
++    addr=guest_process_current_memory_key(addr);
++#endif
+     const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
+     return (bits[line >> 3] >> (line & 7)) & 1;
+ }

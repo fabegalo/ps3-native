@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "aabd9ad6f82fe009e0c1a6c356b5d93d3c122001926c1a6e7fb2268f32ec13e1",
+        "sha256": "85c727a5023d0ba7aca4cb0b7cd1fd3f3b1526efc003e1cebaca16170bac9cc5",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "10cf0805aef123df4df70838e26fd469b0e94a54c92cef05cbfa6f612f63e921"
+            "after": "57da09039b2083096469726c755455dcf503d93486271b17c528c75f5684ab40"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -69,7 +69,7 @@
           },
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "10c710bb8ee9717555bd1db56019731c17006dc92a1638c112c5a0c8b15fb531"
+            "after": "96f71d1392ed78301d4d87fa49788e4bb7eb66695d989776fa61b1fa56d84f80"
           },
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
@@ -89,7 +89,7 @@
           },
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
-            "after": "9f7b66a123b4c87f5ea470b7caa3ddfa68461097f946a045df69740628eff6a9"
+            "after": "0b3a21fb372190d69c6bd84555fa948b226536452c091b48c9a386ce276e7e7f"
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",
@@ -245,7 +245,7 @@
           },
           "runtime/memory/vm.h": {
             "before": "b6b9bc0ad4b5211324ade84a94a51e668aef0b7ce0bb8aea185eef45f38976ae",
-            "after": "283e008eebd72ca0e5e255701b23dd8752ceee86b14ccc9bc86d9d0200bfc4dc"
+            "after": "2543ab716809f49519e8ec62e5a8b784709535501eea43091c2feb93c890231a"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
@@ -269,11 +269,11 @@
           },
           "runtime/memory/guest_process.h": {
             "before": null,
-            "after": "4fdd6fb8b16759978541fe341bd7640f92ecd300971000baf8f276dc751d0cb9"
+            "after": "baad98429129ead181ef139f75d3ac67f5bd0acd053973256253c283f25ec5eb"
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
-            "after": "9914580bba5d78bfc025ce2a8331d8752083946b510f93b750d02a7bc14112aa"
+            "after": "d55b5f235b75c963c72957e95393e3eeae1ae6fc61f65bc8f78531b94a379c75"
           },
           "tools/lift_prx.py": {
             "before": "39b66d5bd5c08a8720d6839f483aecc7586f18ad8c1bd3a79dbe39e827a44bc5",
@@ -310,6 +310,18 @@
           "runtime/spu/spu_lifted_thread.h": {
             "before": "0eb3567c04728a106a7655c412299f792e9df7cfc5bc897fc4c648a03e548da4",
             "after": "30b94840c6a23ae813c209a018c97bfea43a70fc4bf84c88e8d67cbca2f65d7d"
+          },
+          "runtime/spu/spu_coherency.c": {
+            "before": "ea2346e1007ec0e56fd6395a6970e94b9e0cc82f378e425d2177fd7f0ea385bf",
+            "after": "662aa78a09286a362dd5b25684a073dfc14b8cc236eeb7dabda67f5dcb204b71"
+          },
+          "runtime/spu/spu_coherency.h": {
+            "before": "19766226d5c6cc106dd045d69cb19a544255f74d84c1367dc095b5c512c3acdd",
+            "after": "e1dedc04b1db0b02e7516445550437a8d68017e917144e70d580596daeea3195"
+          },
+          "runtime/spu/spu_coh_bitmap.h": {
+            "before": "9013ffe7f4ab297caeff6ca0690320503523babb012a24aebb97eb8c955a069b",
+            "after": "7c3f478f9db169fcfe989f3e140e13265f3906c29b53790718f1f72da2b1120f"
           }
         }
       }

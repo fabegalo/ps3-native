@@ -614,9 +614,12 @@ do `sys_audio` originais num processo guest isolado. O código original cria MIO
 suas workers, inicialização USB e reserva de buffers executam no mesmo LV2.
 A inicialização original agora termina: cria e configura o grupo SPU de sistema
 `0x20A`, inicializa o mapeamento RSX Audio por processo e recebe a notificação
-original de preenchimento. O jogo abre a event flag MIOS2 nomeada, mas seu cliente
-encerra após o LV2 rejeitar a abertura da memória compartilhada como duplicada.
-As referências e o backing real dessa memória entre processos continuam pendentes;
+original de preenchimento. O jogo abre a event flag MIOS2 nomeada e o backing real
+do serviço por referências próprias do processo. As visões preservam dados,
+permissões, uma única cobrança e a invalidação de reservas PPU/SPU. O executável
+principal usa a mesma VM gerenciada; segmentos ELF, TLS e pilhas têm alocação
+explícita. O boot real agora abre `audio.pck` e para no controle de filesystem
+`0x8000000A`, cujo protocolo está em auditoria;
 áudio decodificado, menu e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
@@ -633,7 +636,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 104 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 111 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

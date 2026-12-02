@@ -40,6 +40,11 @@ static const char* entry_mode="";
     std::fprintf(stderr, "process check failed: %s at %d\n", #expression, __LINE__); ++failures; } } while (0)
 static void first(ppu_context* ctx) { ctx->gpr[3] = vm_read32(0x10000) + 1; }
 static void second(ppu_context* ctx) { ctx->gpr[3] = vm_read32(0x10000) + 2; }
+static void root_entry(ppu_context* ctx) {
+    CHECK(!guest_process_current() && ctx->gpr[13]==VM_PPU_TLS_BASE+0x7000 &&
+        vm_read32(VM_PPU_TLS_BASE)==0x11223344 && vm_read32(VM_PPU_TLS_BASE+4)==0);
+    func_00010000(ctx);CHECK(vm_read32(0x20010)==42);
+}
 static void process_crt_start(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);
     CHECK(ctx->gpr[11]==0x20000 && ctx->gpr[7]==ctx->thread_id && ctx->thread_id!=1);
@@ -87,6 +92,60 @@ static void run(unsigned expected) {
     CHECK(g_active_ctx == previous);
 }
 int main(int argc, char** argv) {
+    if(argc==3 && !std::strcmp(argv[1],"root_entry")) {
+        vm_base=guest_process_root_reserve(0x40000000u,UINT64_C(0xC0000000));
+        if(!vm_base || ppu_load_elf(argv[2])!=0x20000) return 1;
+        lv2_init_syscalls();ppu_register_function(0x10000,root_entry);
+        const auto top=ppu_thread_allocate_main_stack(ppu_primary_stack_size());
+        CHECK(top && ppu_run(0x20000,top)==0);
+        vm_shutdown();return failures ? 1 : 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"root_alias")) {
+        if(vm_init()) return 1;
+        const auto child=guest_process_create(),shared=guest_shared_create(0x10000);
+        CHECK(child && shared && ((uintptr_t)vm_base & 0xFFFFFFFFu)==0);
+        CHECK(vm_commit(0x3FFFF000,0x2000)==CELL_OK);
+        CHECK(vm_commit(0x40001000,0x1000)==CELL_OK);
+        CHECK(vm_commit(0x40000000,0x3000)==CELL_OK);
+        vm_base[0x40001000]=0x7B;
+        CHECK(vm_commit(0x40001000,0x1000)==CELL_OK && vm_base[0x40001000]==0x7B);
+        CHECK(vm_commit(0x40003010,24)==CELL_OK);
+        vm_base[0x40003010]=0x6C;
+        CHECK(vm_commit(0x40003020,24)==CELL_OK && vm_base[0x40003010]==0x6C);
+        CHECK(guest_process_bind(child) && guest_process_map_shared(shared,0x50000000,0,0x10000));
+        auto* private_bytes=guest_process_base()+0x50000000;
+        private_bytes[0]=0xA5;private_bytes[0xFFFF]=0xC3;
+        CHECK(guest_process_bind(0) && guest_process_map_shared(shared,0x41000000,0,0x10000));
+        CHECK(guest_process_map_shared(shared,0x42000000,0,0x10000));
+        CHECK(vm_base[0x41000000]==0xA5 && vm_base[0x4200FFFF]==0xC3);
+        CHECK(!guest_process_map_shared(shared,0x41000000,0,0x10000));
+        CHECK(vm_commit(0x41000000,0x10000)==CELL_OK && vm_base[0x41000000]==0xA5);
+        CHECK(vm_protect(0x41000000,0x1000,0,0,0)==CELL_OK);
+        CHECK(vm_protect(0x41000000,0x1000,1,1,0)==CELL_OK);
+        vm_base[0x42000001]=0x9D;
+        CHECK(private_bytes[1]==0x9D && vm_base[0x41000001]==0x9D);
+        CHECK(guest_shared_close(shared) && !guest_process_map_shared(shared,0x43000000,0,0x10000));
+        CHECK(guest_process_unmap(0x41000000,0x10000));
+        CHECK(vm_base[0x42000000]==0xA5 && !guest_process_unmap(0x41000000,0x10000));
+        vm_shutdown();
+        CHECK(private_bytes[1]==0x9D && vm_init()==CELL_OK);
+        CHECK(guest_process_bind(child) && guest_process_unmap(0x50000000,0x10000));
+        CHECK(guest_process_bind(0) && guest_process_destroy(child));
+        uint8_t elf[144]={0x7F,'E','L','F',2,2};
+        auto be=[&](unsigned at,uint64_t value,unsigned count) {
+            for(unsigned i=0;i<count;++i) elf[at+i]=uint8_t(value>>(8*(count-1-i)));
+        };
+        be(24,0x22000000,8);be(32,64,8);be(54,56,2);be(56,1,2);
+        be(64,1,4);be(72,128,8);be(80,0x22000000,8);be(96,4,8);be(104,0x10000,8);
+        be(128,0x12345678,4);
+        CHECK(ppu_load_elf_memory(elf,sizeof elf)==0x22000000 && vm_read32(0x22000000)==0x12345678 &&
+            vm_read32(0x2200FFFC)==0);
+        be(96,8,8);be(104,4,8);
+        CHECK(ppu_load_elf_memory(elf,sizeof elf)==0);
+        vm_shutdown();
+        std::printf("Root VM aliases: %u failures; preserved bytes, protections, overlap rejection, commit boundaries and independent view lifetime\n",failures.load());
+        return failures ? 1 : 0;
+    }
     if((argc==3 || argc==4) && !std::strcmp(argv[1],"entry")) {
         if(argc==4) entry_mode=argv[3];
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;

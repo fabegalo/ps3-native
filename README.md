@@ -290,8 +290,9 @@ LV2 now accounts for parent/child reservations and process-bound quotas in one
 ledger, with private allocation ownership, inherited quotas and busy teardown.
 Synthetic regressions verify exhaustion, release, isolation and exact capacity
 return; they do not certify simultaneous VSH/game execution. Empty mapper address
-reservations no longer commit RAM. Cross-process shared backing, release of live
-mapped reservations and unverified container privilege policy stop explicitly.
+reservations no longer commit RAM. Named memory opens have process-owned references
+to one shared backing; live mapped-reservation teardown and unverified container
+privilege policy still stop explicitly.
 The original initial VSH quota is still unverified and has not been increased.
 The repeated experimental boot now stops at that explicit boundary (exit 86 after
 0.570 seconds), without publishing the legacy game quota or fabricating ENOMEM.
@@ -585,9 +586,12 @@ was absent. The supervised audio path now runs the original CRT, `sys_io` and
 its workers, USB initialization and buffer reservation execute through the same
 LV2. Original startup now completes: it creates and configures system SPU group
 `0x20A`, initializes the process-owned RSX Audio mapping and receives the original
-prefill notification. The game opens the named MIOS2 event flag, then its client
-tears down after LV2 rejects opening the service's shared memory as a duplicate.
-Shared-memory references and actual cross-process backing remain pending;
+prefill notification. The game opens the named MIOS2 event flag and the service's
+actual shared backing through process-owned references. Aliases preserve bytes,
+permissions, one allocation charge and PPU/SPU reservation invalidation. The main
+runner uses the same managed VM; ELF segments, TLS and stacks are committed
+explicitly. The real boot now opens `audio.pck` and stops on filesystem control
+`0x8000000A`, whose protocol is being audited;
 decoded audio, menus and gameplay remain unverified.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,
@@ -604,7 +608,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 104 CTests, including
+still stop explicitly. Windows x64 Release validation covers 111 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has
