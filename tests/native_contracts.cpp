@@ -82,6 +82,7 @@ void lv2_syscall(ppu_context*);
 void ppu_sysprx_register(void);
 void lv2_init_syscalls(void);
 int32_t sys_process_getpid(void);
+float cellAvconfExt_display_gamma(void);
 int ppu_process_set_paramsfo(const void*, uint32_t);
 int ps3_native_lv2dbg_cex(ppu_context*);
 void sys_memory_set_image_query(uint64_t (*)(uint64_t, uint64_t));
@@ -653,6 +654,7 @@ int main(int argc, char** argv) {
             const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
             const bool configure=!strncmp(argv[2],"configure",9),wrong_verb=!strcmp(argv[2],"wrong_verb");
+            const bool gamma=!strncmp(argv[2],"gamma",5);
             const bool unsupported=configure && strcmp(argv[2],"configure");
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
             const bool game_data=!strncmp(argv[2],"game_data",9),game_data_busy=!strcmp(argv[2],"game_data_busy");
@@ -674,13 +676,14 @@ int main(int argc, char** argv) {
             const bool user_list=!strncmp(argv[2],"user_list",9),user_list_bad=!strcmp(argv[2],"user_list_unknown");
             const bool trophy=!strncmp(argv[2],"trophy",6);
             const bool save_owner=!strncmp(argv[2],"save_owner",10);
+            const bool save_read=save_owner && std::strstr(argv[2],"_read");
             const bool save_type1=save_owner && std::strstr(argv[2],"_type1");
             const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
             const bool save_done=save_owner && std::strstr(argv[2],"_done");
             const bool save_open=save_owner && std::strstr(argv[2],"_open");
             const bool save_write=save_open && std::strstr(argv[2],"_write");
             const bool save_zero=save_write && std::strstr(argv[2],"_zero");
-            const bool save_full=save_write && std::strstr(argv[2],"_full");
+            const bool save_full=(save_write || save_read) && std::strstr(argv[2],"_full");
             const bool save_commit=save_write && std::strstr(argv[2],"_commit");
             const bool save_secure=save_write && std::strstr(argv[2],"_secure");
             const bool save_badkey=save_secure && std::strstr(argv[2],"_badkey");
@@ -703,7 +706,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? callback_queue : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !device && !bad_payload && !configure && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && strcmp(argv[2],"video")) return 15;
             if(game) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
@@ -751,6 +754,11 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"configure_mode")) packet[196]=1;
                 if(!strcmp(argv[2],"configure_option")) put(212,1);
                 if(!strcmp(argv[2],"configure_wait")) put(216,1);
+            }
+            if(gamma) {
+                memcpy(packet+160,"set",3);put(100,0x4B0B);
+                put(192,!strcmp(argv[2],"gamma_bad_output")?1:0);
+                put(196,!strcmp(argv[2],"gamma_nonidentity")?0x3F99999Au:0x3F800000u);
             }
             if(bad_payload) put(148,UINT32_MAX);
             if(state_error) put(196,1);
@@ -902,6 +910,15 @@ int main(int argc, char** argv) {
             if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
+            u32 save_read_total=0;
+            auto send_save_request=[&](u32 length) {
+                const auto cursor=vm_read32(mapped+8);
+                for(u32 i=0;i<length;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+length)%0x7C00);vm_write32(mapped+16,length);
+                vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;
+                c.gpr[3]=condition;if(sys_cond_signal(&c)) return false;
+                c.gpr[3]=mutex;return sys_mutex_unlock(&c)==0;
+            };
             for(unsigned attempt=0;attempt<100;++attempt) {
                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
                 const auto owner=vm_read32(mapped+24);
@@ -911,11 +928,28 @@ int main(int argc, char** argv) {
                 }
                 if(owner==2) {
                     const auto read=vm_read32(mapped+12),size=vm_read32(mapped+16);
+                    if(save_read && np_step==7) {
+                        const auto end=vm_read32(mapped+20);
+                        if(size>0x6000 || size>save_bytes-save_read_total || (end!=0 && end!=2)) return 132;
+                        if(!size && !end) { c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 133;std::this_thread::sleep_for(std::chrono::milliseconds(1));continue; }
+                        for(u32 i=0;i<size;++i) {
+                            const auto at=save_read_total+i;
+                            const u8 expected=at==0?'S':at==1?'A':at==2?'V':at==3?'E':u8(at^0xA5);
+                            if(vm_read8(mapped+0x400+(read+i)%0x7C00)!=expected) return 134;
+                        }
+                        save_read_total+=size;
+                        vm_write32(mapped+12,(read+size)%0x7C00);vm_write32(mapped+16,0);
+                        if(end==2) { if(save_read_total!=save_bytes) return 135;vm_write32(mapped+20,0);vm_write32(mapped+24,0); }
+                        c.gpr[3]=condition;if(sys_cond_signal(&c)) return 136;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 137;
+                        if(end==2) { puts("SAVE read: authenticated bytes, metadata before raw stream, wrap, nonterminal ownership and exact terminal count");return 0; }
+                        continue;
+                    }
                     u8 response[2048]{};if(size>sizeof response || (size<64 && !(save_native && np_step==3 && size==56))) return 24;
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
                     if(save_native && np_step==3) {
-                        if(size!=56 || word(0)!=(std::strstr(argv[2],"_secure")?0u:1u) || word(4) || word(8) || word(12)!=53 ||
+                        if(size!=56 || word(0)!=(std::strstr(argv[2],"_secure")?0u:1u) || word(4) || word(8) || word(12)!=save_bytes+2 ||
                            !word(20) || !word(28) || !word(36) || strcmp((char*)response+40,"DATA.BIN")) return 122;
                         const auto cursor=vm_read32(mapped+8);vm_write32(mapped+12,cursor);vm_write32(mapped+16,0);
                         vm_write32(mapped+20,0);vm_write32(mapped+24,0);++np_step;
@@ -927,11 +961,38 @@ int main(int argc, char** argv) {
                         if(save_native && np_step==4) {
                             if(size!=1856 || word(tree+32)!=6 || word(tree+40)!=1704 || word(file+4) ||
                                strcmp((char*)response+file+32,"OWN00002") || strcmp((char*)response+file+64,"Own Save") ||
-                               word(file+0x650) || word(file+0x654)!=36 || word(file+0x658)!=35 ||
+                               word(file+0x650) || word(file+0x654)!=35+(save_bytes+2+1023)/1024 || word(file+0x658)!=35 ||
                                word(file+0x65C)!=1 || word(file+0x660)!=1 || word(file+0x664)) return 125;
                             for(u32 i=0x668;i<1704;++i) if(response[file+i]) return 126;
+                            if(save_read) {
+                                memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,156);
+                                const char names[]="openSaveData\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmDataStat\0elmProgress";
+                                put(16,224);put(24,224);put(28,sizeof names);put(32,304);put(40,304);put(48,304);put(52,12);put(68,8);
+                                for(u32 off:{72u,76u,80u,84u,88u,172u,188u,204u}) put(off,UINT32_MAX);
+                                put(92,13);put(96,1);put(100,1);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
+                                put(140,55);put(144,6);put(152,12);put(156,67);put(160,1);memcpy(packet+224,names,sizeof names);
+                                if(!send_save_request(320)) return 138;continue;
+                            }
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 127;
                             puts("SAVE native reload: real metadata, separate raw file list, logical lengths and measured timestamps");return 0;
+                        }
+                        if(save_read && np_step==5) {
+                            if(size!=144 || strcmp((char*)response+strings,"resOpenSaveData") || word(tree+36)) return 139;
+                            memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,92);put(68,4);
+                            const char names[]="readData\0elmDataFileSet\0elmFileType\0elmFileName\0DATA.BIN\0elmProgress";
+                            put(16,160);put(24,160);put(28,sizeof names);put(32,240);put(40,240);put(48,240);put(52,48);
+                            for(u32 off:{72u,76u,80u,84u,88u}) put(off,UINT32_MAX);
+                            put(92,9);put(96,6);put(104,48);put(108,24);put(112,1);put(116,std::strstr(argv[2],"_secure")?0:1);
+                            put(124,36);put(128,3);put(132,48);put(136,8);put(140,57);put(144,1);memcpy(packet+160,names,sizeof names);
+                            put(248,std::strstr(argv[2],"_secure")?0:1);for(unsigned i=0;i<16;++i) packet[252+i]=std::strstr(argv[2],"_secure")?uint8_t(i+1):0;
+                            put(272,2);put(276,save_bytes);put(280,save_bytes);put(284,0x40000);
+                            if(!send_save_request(288)) return 140;continue;
+                        }
+                        if(save_read && np_step==6) {
+                            if(size!=176 || strcmp((char*)response+strings,"resReadData") || word(tree+36) || word(tree+52)!=save_bytes) return 141;
+                            const auto cursor=vm_read32(mapped+8);vm_write32(mapped+12,cursor);vm_write32(mapped+16,0);vm_write32(mapped+20,0);vm_write32(mapped+24,0);++np_step;
+                            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 142;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 143;continue;
                         }
                         if(save_write && np_step>=5) {
                             if(np_step==7) {
@@ -1345,6 +1406,13 @@ int main(int argc, char** argv) {
                         puts("Sysutil GAME bootCheck: original GAME layout, measured storage and shared content session");return 0;
                     }
                     if(strings>size-7 || tree>size-44 || memcmp(response+strings,"result",7) || vm_read32(mapped+20)!=2) return 25;
+                    if(gamma) {
+                        if(strcmp(argv[2],"gamma") || word(tree+36) || file>size-8 ||
+                           memcmp(response+file,packet+192,8) || word(file) || word(file+4)!=0x3F800000u ||
+                           cellAvconfExt_display_gamma()!=1.0f) return 158;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 159;
+                        puts("Sysutil identity gamma: primary output and exact IEEE payload preserved in the existing shared state");return 0;
+                    }
                     if(audio_state) {
                         if(strcmp(argv[2],"audio_state")) {
                             if(word(tree+36)!=0x8002B244u || word(12)!=44 || word(52)) return 150;

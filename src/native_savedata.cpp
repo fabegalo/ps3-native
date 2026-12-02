@@ -104,29 +104,26 @@ void write_new(const std::filesystem::path& path,std::span<const uint8_t> bytes)
 }
 #endif
 }
-Snapshot inspect(uint32_t user,const std::string& name) try {
-    if(!user || name.empty() || name.size()>=32 || name=="." || name==".." ||
-       name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)
-        blocked("invalid native save identity");
-    char translated[32768];
-    if(!ps3_native_storage_translate("/dev_hdd0",translated,sizeof translated,nullptr)) blocked("missing mounted storage");
-    const auto root=std::filesystem::canonical(std::filesystem::u8path(translated));
-    char selected[16];std::snprintf(selected,sizeof selected,"%08u",user);
-    const auto original=root/"home"/selected/"savedata"/name;
-    check_path(root,original);
-    if(std::filesystem::exists(original)) blocked("original PS3 saves require their verified protected format");
-    const auto target=root/".native-savedata"/selected/name;
+static Snapshot inspect_directory(const std::filesystem::path& root,const std::filesystem::path& target,
+    uint32_t user,const std::string& name,const std::vector<uint8_t>* recovered_state=nullptr,
+    const std::vector<uint8_t>* recovered_index=nullptr) try {
     check_path(root,target);
     Snapshot snapshot;
-    if(!std::filesystem::exists(target)) return snapshot;
+    const bool present=std::filesystem::exists(target),cleaning=recovered_state && recovered_index;
+    if(!present && !cleaning) return snapshot;
 #ifdef _WIN32
-    Directory directory(target);snapshot.times=timestamps(check_handle(directory.handle,target,true));
-    for(const auto& entry:std::filesystem::directory_iterator(target)) {
-        const auto leaf=entry.path().filename();
-        if(leaf!="state.bin" && leaf!="files.bin" && leaf!="data") blocked("unknown native save entry");
-        check_path(root,entry.path());
+    std::unique_ptr<Directory> directory;
+    if(present) {
+        directory=std::make_unique<Directory>(target);snapshot.times=timestamps(check_handle(directory->handle,target,true));
+        for(const auto& entry:std::filesystem::directory_iterator(target)) {
+            const auto leaf=entry.path().filename();
+            if(leaf!="state.bin" && leaf!="files.bin" && leaf!="data") blocked("unknown native save entry");
+            check_path(root,entry.path());
+        }
     }
-    const auto state=read_file(target/"state.bin",1636);
+    const auto state=cleaning?*recovered_state:read_file(target/"state.bin",1636);
+    if(cleaning && std::filesystem::exists(target/"state.bin") && read_file(target/"state.bin",1636)!=state)
+        blocked("previous metadata differs from its recovery record");
     if(state.size()!=1636 || std::memcmp(state.data(),"PS3NSAV1",8) || get32(state.data()+8)!=user ||
        get32(state.data()+12)!=1552 || get32(state.data()+16)!=1 ||
        std::memcmp(state.data()+20,name.c_str(),name.size()+1) ||
@@ -137,7 +134,9 @@ Snapshot inspect(uint32_t user,const std::string& name) try {
     std::copy_n(state.data()+52,snapshot.metadata.size(),snapshot.metadata.data());
     for(const auto& field:std::array<std::pair<size_t,size_t>,4>{{{0,128},{128,128},{256,1024},{1288,8}}})
         if(!std::memchr(snapshot.metadata.data()+field.first,0,field.second)) blocked("native save metadata string is unterminated");
-    const auto index=read_file(target/"files.bin",12+128*60+32);
+    const auto index=cleaning?*recovered_index:read_file(target/"files.bin",12+128*60+32);
+    if(cleaning && std::filesystem::exists(target/"files.bin") && read_file(target/"files.bin",12+128*60+32)!=index)
+        blocked("previous catalog differs from its recovery record");
     if(index.size()<44 || std::memcmp(index.data(),"PS3NFIL1",8)) blocked("invalid native save file catalog");
     const uint32_t count=get32(index.data()+8);
     if(count>128 || index.size()!=12+size_t(count)*60+32) blocked("native save file catalog length differs");
@@ -186,29 +185,140 @@ Snapshot inspect(uint32_t user,const std::string& name) try {
                 blocked("native secure save header or logical length differs");
             // The original secure ID is required only for the authenticated read, never to list stored metadata.
         }
-        if(actual_count!=snapshot.files.size()) blocked("native save data catalog is incomplete");
-    } else if(count) blocked("native save data directory is missing");
+        if(!cleaning && actual_count!=snapshot.files.size()) blocked("native save data catalog is incomplete");
+    } else if(count && !cleaning) blocked("native save data directory is missing");
     snapshot.exists=true;return snapshot;
 #else
     blocked("native save inspection is not implemented on this platform");
 #endif
 } catch(...) { blocked("host failure while inspecting native save; files preserved"); }
-std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const uint8_t* metadata) try {
+namespace {
+void identity(uint32_t user,const std::string& name) {
+    if(!user || name.empty() || name.size()>=32 || name=="." || name==".." ||
+       name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)
+        blocked("invalid native save identity");
+}
+std::filesystem::path storage_root() {
+    char translated[32768];
+    if(!ps3_native_storage_translate("/dev_hdd0",translated,sizeof translated,nullptr)) blocked("missing mounted storage");
+    return std::filesystem::canonical(std::filesystem::u8path(translated));
+}
+std::filesystem::path save_parent(const std::filesystem::path& root,uint32_t user) {
+    char selected[16];std::snprintf(selected,sizeof selected,"%08u",user);
+    return root/".native-savedata"/selected;
+}
+void preserve_original(const std::filesystem::path& root,uint32_t user,const std::string& name) {
+    char selected[16];std::snprintf(selected,sizeof selected,"%08u",user);
+    const auto original=root/"home"/selected/"savedata"/name;check_path(root,original);
+    if(std::filesystem::exists(original)) blocked("original PS3 saves require their verified protected format");
+}
+#ifdef _WIN32
+struct Recovery { std::vector<uint8_t> bytes,state,index;Snapshot snapshot; };
+Recovery recovery_record(const std::filesystem::path& root,const std::filesystem::path& marker,
+    const std::filesystem::path& previous,uint32_t user,const std::string& name) {
+    check_path(root,marker);Recovery record;record.bytes=read_file(marker,12+1636+12+128*60+32+32);
+    if(record.bytes.size()<12+1636+44+32 || std::memcmp(record.bytes.data(),"PS3NREC1",8))
+        blocked("invalid native recovery record");
+    const auto size=get32(record.bytes.data()+8);
+    if(size>12+128*60+32 || record.bytes.size()!=12+1636+size_t(size)+32)
+        blocked("native recovery record length differs");
+    const auto hash=digest(std::span(record.bytes).first(record.bytes.size()-32));
+    if(!std::equal(hash.begin(),hash.end(),record.bytes.end()-32)) blocked("native recovery record digest differs");
+    record.state.assign(record.bytes.begin()+12,record.bytes.begin()+12+1636);
+    record.index.assign(record.bytes.begin()+12+1636,record.bytes.end()-32);
+    // The same native identity/catalog validator also accepts only missing
+    // entries during resumed cleanup; every remaining byte is still checked.
+    record.snapshot=inspect_directory(root,previous,user,name,&record.state,&record.index);
+    return record;
+}
+void delete_verified(const std::filesystem::path& root,const std::filesystem::path& path,const std::array<uint8_t,32>& expected) {
+    check_path(root,path);
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ|DELETE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file==INVALID_HANDLE_VALUE) blocked("cannot exclusively validate native recovery cleanup");
+    check_handle(file,path);LARGE_INTEGER size{};
+    if(!GetFileSizeEx(file,&size) || size.QuadPart<0 || uint64_t(size.QuadPart)>native_save_crypto::max_plaintext_size+native_save_crypto::header_size) {
+        CloseHandle(file);blocked("native recovery cleanup extent differs");
+    }
+    std::vector<uint8_t> bytes(size_t(size.QuadPart));DWORD count=0;
+    if((!bytes.empty() && (!ReadFile(file,bytes.data(),DWORD(bytes.size()),&count,nullptr) || count!=bytes.size())) || digest(bytes)!=expected) {
+        CloseHandle(file);blocked("native recovery cleanup bytes differ; preserved");
+    }
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    if(!SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof disposition)) {
+        CloseHandle(file);blocked("native recovery cleanup could not delete verified file");
+    }
+    if(!CloseHandle(file)) blocked("native recovery cleanup close failed");
+}
+void clean_previous(const std::filesystem::path& root,const std::filesystem::path& previous,
+    const std::filesystem::path& marker,uint32_t user,const std::string& name) {
+    const auto record=recovery_record(root,marker,previous,user,name);
+    if(std::filesystem::exists(previous)) {
+        const auto data=previous/"data";
+        if(std::filesystem::exists(data)) {
+            for(const auto& file:record.snapshot.files) {
+                const auto path=data/((file.record.type?"file-":"secure-")+file.record.name);
+                if(std::filesystem::exists(path)) delete_verified(root,path,file.record.digest);
+            }
+            check_path(root,data);if(!RemoveDirectoryW(data.c_str())) blocked("previous data directory is not safely empty");
+        }
+        if(std::filesystem::exists(previous/"files.bin")) delete_verified(root,previous/"files.bin",digest(record.index));
+        if(std::filesystem::exists(previous/"state.bin")) delete_verified(root,previous/"state.bin",digest(record.state));
+        check_path(root,previous);if(!RemoveDirectoryW(previous.c_str())) blocked("previous native directory is not safely empty");
+    }
+    delete_verified(root,marker,digest(record.bytes));
+}
+void recover(const std::filesystem::path& root,const std::filesystem::path& parent,uint32_t user,const std::string& name) {
+    const auto target=parent/name,previous=parent/(".previous-"+name),pending=parent/(".pending-"+name);
+    const auto marker=parent/(".recovery-"+name);check_path(root,previous);check_path(root,marker);check_path(root,target);check_path(root,pending);
+    const bool has_previous=std::filesystem::exists(previous),has_marker=std::filesystem::exists(marker);
+    if(!has_marker) {
+        if(has_previous) blocked("previous native generation has no verified recovery record");
+        return;
+    }
+    const auto record=recovery_record(root,marker,previous,user,name);
+    if(!std::filesystem::exists(target)) {
+        if(!has_previous) blocked("native recovery has no complete generation to restore");
+        inspect_directory(root,previous,user,name);
+        if(!MoveFileExW(previous.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)) blocked("cannot restore previous native generation");
+        delete_verified(root,marker,digest(record.bytes));
+        std::fputs("[sysutil-server] native SAVE interrupted replacement restored; pending bytes preserved\n",stderr);
+        return;
+    }
+    inspect_directory(root,target,user,name);
+    if(has_previous && std::filesystem::exists(pending)) blocked("ambiguous three-generation native recovery; preserved");
+    clean_previous(root,previous,marker,user,name);
+}
+#else
+void recover(const std::filesystem::path&,const std::filesystem::path&,uint32_t,const std::string&) {
+    blocked("native save recovery is not implemented on this platform");
+}
+#endif
+}
+Snapshot inspect(uint32_t user,const std::string& name) try {
+    identity(user,name);const auto root=storage_root();preserve_original(root,user,name);
+    const auto parent=save_parent(root,user);recover(root,parent,user,name);
+    return inspect_directory(root,parent/name,user,name);
+} catch(...) { blocked("host failure while inspecting native save; files preserved"); }
+std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const uint8_t* metadata,uint32_t recreate) try {
     if(!user || !metadata || name.empty() || name.size()>=32 || name=="." || name==".." ||
        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)
         blocked("invalid transaction identity");
-    char translated[32768];
-    if(!ps3_native_storage_translate("/dev_hdd0",translated,sizeof translated,nullptr)) blocked("missing mounted storage");
-    const auto root=std::filesystem::canonical(std::filesystem::u8path(translated));
-    char selected[16];std::snprintf(selected,sizeof selected,"%08u",user);
+    if(recreate>2) blocked("unverified native recreation mode");
+    const auto root=storage_root();const auto parent=save_parent(root,user);
+    preserve_original(root,user,name);recover(root,parent,user,name);
+    const auto previous=inspect_directory(root,parent/name,user,name);
     auto transaction=std::make_unique<Transaction>();transaction->user=user;transaction->name=name;transaction->root=root;
-    const auto parent=root/".native-savedata"/selected;
-    const auto original=root/"home"/selected/"savedata"/name;
-    check_path(root,original);
-    if(std::filesystem::exists(original)) blocked("original save appeared after stat; preserved unchanged");
     transaction->pending=parent/(".pending-"+name);transaction->target=parent/name;
+    transaction->previous=parent/(".previous-"+name);transaction->recovery=parent/(".recovery-"+name);
     check_path(root,transaction->pending);check_path(root,transaction->target);
-    if(std::filesystem::exists(transaction->target)) blocked("existing native save requires verified load/update handling");
+    if(previous.exists && recreate!=2) blocked("existing native save requires verified load/update handling");
+    transaction->replace=previous.exists;
+#ifdef _WIN32
+    if(transaction->replace) {
+        transaction->previous_state=digest(read_file(transaction->target/"state.bin",1636));
+        transaction->previous_index=digest(read_file(transaction->target/"files.bin",12+128*60+32));
+    }
+#endif
     std::filesystem::create_directories(parent);
     check_path(root,transaction->pending);
     if(!std::filesystem::create_directory(transaction->pending)) blocked("pending transaction needs recovery; files preserved");
@@ -248,7 +358,13 @@ void commit(Transaction& transaction) try {
     char selected[16];std::snprintf(selected,sizeof selected,"%08u",transaction.user);
     const auto original=transaction.root/"home"/selected/"savedata"/transaction.name;
     check_path(transaction.root,original);
-    if(std::filesystem::exists(original) || std::filesystem::exists(transaction.target)) blocked("save destination appeared before commit; preserved");
+    if(std::filesystem::exists(original)) blocked("original save appeared before commit; preserved");
+    if(transaction.replace) {
+        if(!inspect_directory(transaction.root,transaction.target,transaction.user,transaction.name).exists ||
+           digest(read_file(transaction.target/"state.bin",1636))!=transaction.previous_state ||
+           digest(read_file(transaction.target/"files.bin",12+128*60+32))!=transaction.previous_index)
+            blocked("previous native generation changed before replacement; preserved");
+    } else if(std::filesystem::exists(transaction.target)) blocked("save destination appeared before commit; preserved");
     std::vector<std::filesystem::path> files;
     for(const auto& entry:std::filesystem::directory_iterator(transaction.pending))
         if(entry.path().filename()!="state.bin" && entry.path().filename()!="data") blocked("unknown transaction entry before publication");
@@ -276,13 +392,78 @@ void commit(Transaction& transaction) try {
     }
     const auto hash=digest(index);index.insert(index.end(),hash.begin(),hash.end());
     const auto manifest=transaction.pending/"files.bin";check_path(transaction.root,manifest);write_new(manifest,index);
-    if(!MoveFileExW(transaction.pending.c_str(),transaction.target.c_str(),MOVEFILE_WRITE_THROUGH))
+    inspect_directory(transaction.root,transaction.pending,transaction.user,transaction.name);
+    if(transaction.replace) {
+        check_path(transaction.root,transaction.previous);check_path(transaction.root,transaction.recovery);
+        if(std::filesystem::exists(transaction.previous) || std::filesystem::exists(transaction.recovery))
+            blocked("native replacement has an unresolved previous generation");
+        const auto old_state=read_file(transaction.target/"state.bin",1636);
+        const auto old_index=read_file(transaction.target/"files.bin",12+128*60+32);
+        if(digest(old_state)!=transaction.previous_state || digest(old_index)!=transaction.previous_index)
+            blocked("previous native metadata changed before replacement; preserved");
+        std::vector<uint8_t> record(12);std::memcpy(record.data(),"PS3NREC1",8);put32(record.data()+8,uint32_t(old_index.size()));
+        record.insert(record.end(),old_state.begin(),old_state.end());record.insert(record.end(),old_index.begin(),old_index.end());
+        const auto record_hash=digest(record);record.insert(record.end(),record_hash.begin(),record_hash.end());
+        write_new(transaction.recovery,record);
+        if(!MoveFileExW(transaction.target.c_str(),transaction.previous.c_str(),MOVEFILE_WRITE_THROUGH))
+            blocked("cannot retain previous native generation; target and pending preserved");
+        if(!MoveFileExW(transaction.pending.c_str(),transaction.target.c_str(),MOVEFILE_WRITE_THROUGH)) {
+            if(!MoveFileExW(transaction.previous.c_str(),transaction.target.c_str(),MOVEFILE_WRITE_THROUGH))
+                blocked("native replacement rollback needs recovery; all generations preserved");
+            delete_verified(transaction.root,transaction.recovery,digest(record));
+            blocked("native replacement failed; previous generation restored and pending bytes preserved");
+        }
+        inspect_directory(transaction.root,transaction.target,transaction.user,transaction.name);
+        clean_previous(transaction.root,transaction.previous,transaction.recovery,transaction.user,transaction.name);
+    } else if(!MoveFileExW(transaction.pending.c_str(),transaction.target.c_str(),MOVEFILE_WRITE_THROUGH))
         blocked("atomic save publication failed; pending data preserved");
     std::fprintf(stderr,"[sysutil-server] native SAVE committed user=%08u files=%zu\n",transaction.user,files.size());
 #else
     blocked("native save publication is not implemented on this platform");
 #endif
 } catch(...) { blocked("host failure during publication; pending data preserved"); }
+ReadResult read(uint32_t user,const std::string& save,const std::string& name,uint32_t type,
+    uint32_t offset,uint32_t size,std::span<const uint8_t,16> key) try {
+    if(type>5 || uint64_t(offset)+size>UINT32_MAX || name.empty() || name.size()>12 ||
+       name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=name.npos)
+        blocked("unverified read file identity or extent");
+    const auto dot=name.find('.');
+    if((dot==name.npos && name.size()>8) || (dot!=name.npos &&
+       (!dot || dot>8 || name.size()-dot-1<1 || name.size()-dot-1>3 || name.find('.',dot+1)!=name.npos)))
+        blocked("read filename is outside the original 8.3 contract");
+    const auto snapshot=inspect(user,save);
+    const auto found=std::find_if(snapshot.files.begin(),snapshot.files.end(),[&](const auto& file) { return file.record.name==name; });
+    if(!snapshot.exists || found==snapshot.files.end()) return {0x8002911Au,{}};
+    const auto& record=found->record;
+    if(!type && record.type) return {0x8002920Cu,{}};
+    if(type && !record.type) return {0x8002920Du,{}};
+    if(type!=record.type) blocked("read content type differs from the native record");
+    // VSH 132EC8 checks EOF before opening with the secure ID.
+    if(record.size<=offset) return {0x8002920Eu,{}};
+#ifdef _WIN32
+    const auto root=storage_root();const auto target=save_parent(root,user)/save;
+    const auto path=target/"data"/((type?"file-":"secure-")+name);check_path(root,path);
+    const auto stored=read_file(path);
+    if(digest(stored)!=record.digest) blocked("native read bytes changed after catalog validation");
+    struct Clear {
+        native_save_crypto::Key key{};std::vector<uint8_t> bytes;
+        ~Clear() {
+            volatile uint8_t* secret=key.data();for(size_t i=0;i<key.size();++i) secret[i]=0;
+            volatile uint8_t* data=bytes.data();for(size_t i=0;i<bytes.size();++i) data[i]=0;
+        }
+    } plain;
+    if(!type) {
+        std::copy(key.begin(),key.end(),plain.key.begin());
+        if(!native_save_crypto::open(user,save,name,plain.key,stored,plain.bytes))
+            blocked("native read authentication failed; guest error classification requires verification");
+    } else plain.bytes=stored;
+    if(plain.bytes.size()!=record.size) blocked("authenticated read length differs from the native catalog");
+    const auto count=size_t((std::min)(uint64_t(size),record.size-offset));
+    ReadResult result;result.bytes.assign(plain.bytes.begin()+offset,plain.bytes.begin()+offset+count);return result;
+#else
+    blocked("native save reads are not implemented on this platform");
+#endif
+} catch(...) { blocked("host failure while reading native save; files preserved"); }
 Write::~Write() {
 #ifdef _WIN32
     if(handle) CloseHandle(handle);

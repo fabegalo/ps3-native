@@ -86,6 +86,8 @@ if os.name=='nt':
         if (target.parent/'.pending-OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():raise AssertionError('Native SAVE publication touched wrong paths')
         result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
         if result.returncode:raise AssertionError(('Native SAVE metadata reload',result.returncode,result.stderr[-2000:]))
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read'],capture_output=True,timeout=5,env=env)
+        if result.returncode:raise AssertionError(('Native SAVE read stream',result.returncode,result.stderr[-2000:]))
         for filename,offset in (('state.bin',8),('files.bin',28),('data/file-DATA.BIN',3)):
             path=target/filename;original=path.read_bytes();altered=bytearray(original);altered[offset]^=1;path.write_bytes(altered)
             result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
@@ -115,6 +117,14 @@ if os.name=='nt':
                 if manifest[28:40]!=bytes.fromhex('000000000000000000000035') or manifest[40:72]!=hashlib.sha256(container).digest():raise AssertionError('Secure native logical size differs')
                 result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_secure'],capture_output=True,timeout=5,env=env)
                 if result.returncode:raise AssertionError(('Secure native metadata reload',result.returncode,result.stderr[-2000:]))
+                result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read_secure'],capture_output=True,timeout=5,env=env)
+                if result.returncode:raise AssertionError(('Secure native authenticated read',result.returncode,result.stderr[-2000:]))
+    with tempfile.TemporaryDirectory(prefix='ps3-save-read-chunks-') as tmp:
+        root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        for mode in ('save_owner_stat_open_write_full_commit','save_owner_stat_native_type1_read_full'):
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode:raise AssertionError(('Native SAVE multichunk read ownership',mode,result.returncode,result.stderr[-2000:]))
     for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_destroy',0),('trophy_destroy_context',0),('trophy_term',0),('trophy_term_busy',86),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
         if result.returncode!=expected:raise AssertionError(('trophy IPC',mode,result.returncode,result.stderr[-2000:]))
@@ -171,7 +181,7 @@ for mode,variable in (('rumble','PS3_PAD_RUMBLE'),('magnetometer','PS3_MAGNETOME
         if result.returncode!=(0 if preference in ('on','off') else 86):
             raise AssertionError(('input preference',mode,preference,result.returncode,result.stderr[-2000:]))
 
-for mode in ('video','failed','pending','state','state_error','audio_state','audio_state_absent','audio_state_index','device','device_request_wrap','device_reply_wrap','configure','game','game_error','game_busy','game_close','game_close_unopened','np_cycle','np_unregister','np_status','basic_cycle','basic_empty'):
+for mode in ('video','failed','pending','state','state_error','audio_state','audio_state_absent','audio_state_index','device','device_request_wrap','device_reply_wrap','configure','gamma','game','game_error','game_busy','game_close','game_close_unopened','np_cycle','np_unregister','np_status','basic_cycle','basic_empty'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode:
         raise AssertionError(('offline Sysutil video reply',mode,result.returncode,result.stderr[-2000:]))
@@ -182,7 +192,7 @@ for mode in ('video','failed','pending','state','state_error','audio_state','aud
                                 (b'registered=1 active=1 status=0x00000000',b'registered=1 active=0 status=0x8002A6A2',b'registered=2 active=1 status=0x00000000')):
         raise AssertionError(('NP Basic context lifetime',result.stderr[-2000:]))
 
-for mode in ('configure_mode','configure_option','configure_wait','wrong_verb','game_malformed','np_unknown','np_subject_malformed','basic_malformed','basic_overlap','basic_legacy','basic_full'):
+for mode in ('configure_mode','configure_option','configure_wait','gamma_nonidentity','gamma_bad_output','wrong_verb','game_malformed','np_unknown','np_subject_malformed','basic_malformed','basic_overlap','basic_legacy','basic_full'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=86 or b'[native-blocked]' not in result.stderr or b'video query completed' in result.stderr:
         raise AssertionError(('offline Sysutil unsupported configuration',mode,result.returncode,result.stderr[-2000:]))

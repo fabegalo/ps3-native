@@ -19,14 +19,19 @@ struct Snapshot {
 };
 Snapshot inspect(uint32_t user,const std::string& name);
 struct Transaction {
-    std::filesystem::path root,pending,target;
+    std::filesystem::path root,pending,target,previous,recovery;
     uint32_t user;
     std::string name;
     std::array<uint8_t,1636> state{};
     std::vector<FileRecord> records;
+    bool replace=false;
+    std::array<uint8_t,32> previous_state{},previous_index{};
 };
-std::unique_ptr<Transaction> begin(uint32_t user, const std::string& name, const uint8_t* metadata);
+std::unique_ptr<Transaction> begin(uint32_t user, const std::string& name, const uint8_t* metadata,uint32_t recreate=1);
 void commit(Transaction& transaction);
+struct ReadResult { uint32_t status=0;std::vector<uint8_t> bytes; };
+ReadResult read(uint32_t user,const std::string& save,const std::string& name,uint32_t type,
+                uint32_t offset,uint32_t size,std::span<const uint8_t,16> key);
 struct Write {
     void* handle=nullptr;
     uint32_t expected=0,received=0,operation=0;

@@ -642,14 +642,18 @@ lógica quando a XMB está inativa. Comandos limitados passam pelo registro, ins
 e leitura originais AOT sem exigir um controle físico. O Start real completou três
 transferências SAVE e sua publicação atômica, incluindo a opção original `0x112`.
 Os menus originais de jogo, episódio e fase respondem ao X; a introdução da fase 1-1 roda.
-O próximo pedido real recria o save existente com `reCreateMode=2` e continua bloqueado.
+O cliente original carregou 53.749 bytes autenticados do save e depois recriou os
+dados com `reCreateMode=2`, concluindo a substituição antes de carregar a fase 1-1.
 As fixtures SAVE nativas cobrem staging durável, transferência binária com
 espera por espaço no ring, contagem exata, arquivos normais e seguros autenticados,
 publicação atômica e recarga de metadados. Esse formato HLE fica em `.native-savedata`
 no HDD configurado, sem imitar SFO/PFD ou identidade de aparelho. Saves protegidos
-de PS3 são preservados. Leitura dos dados, atualização de saves existentes e
-recuperação de transferências interrompidas continuam bloqueadas. A criação do primeiro
-SAVE foi validada no título original; áudio decodificado e gameplay seguem sem verificação.
+de PS3 são preservados. Leituras nativas seguras/normais autenticam os dados antes da
+publicação; a recriação retém a revisão anterior até o commit. Outros modos de atualização,
+envelopes de erro de leitura e recuperação de transferências interrompidas continuam
+bloqueados. Gama identidade `1.0` usa o estado de vídeo existente; outros valores
+continuam bloqueados no D3D12. Criação, leitura segura e recriação foram validadas no
+título original; áudio decodificado e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
 descritores SPU imutáveis, mapeamentos RSX Audio, USB, memória e notificações
@@ -665,7 +669,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Repetições de carga, remoção de dados, rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release cobre 128 CTests,
+continuam parando explicitamente. A validação Windows x64 Release cobre 129 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

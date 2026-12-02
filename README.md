@@ -613,14 +613,18 @@ Bounded button commands pass through original AOT registration, insertion and re
 without requiring a physical controller. Real Start completed three SAVE transfers
 and atomic publication, including original completion option `0x112`. The original
 game, episode and level menus respond to Cross; the phase 1-1 opening cinematic runs.
-The next real request recreates the existing save with `reCreateMode=2` and remains gated.
+The original client loaded 53,749 authenticated save bytes, then recreated the save
+with `reCreateMode=2` and completed replacement before loading phase 1-1.
 Native SAVE fixtures cover
 durable staging, opaque binary transfers with ring backpressure, exact byte counts,
 normal and authenticated secure records, atomic publication and metadata reload.
 This HLE format lives under the configured HDD’s `.native-savedata` directory;
 it does not impersonate PS3 SFO/PFD or device identity. Protected PS3 saves remain
-preserved. Data reads, existing-save updates and interrupted-transfer recovery
-remain gated. Fresh SAVE creation is validated in the original title;
+preserved. Native secure/normal reads authenticate before publication, and recreation
+retains the previous revision until commit. Other update modes, early read-error
+envelopes and interrupted-transfer recovery remain gated. Identity gamma `1.0` uses
+the existing video state; other gamma values remain gated on D3D12.
+Fresh creation, secure loading and recreation are validated in the original title;
 decoded audio and gameplay remain unverified.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,
@@ -637,7 +641,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Unsupported repeated loads, data teardown, rollback and start options
-still stop explicitly. Windows x64 Release validation covers 128 CTests, including
+still stop explicitly. Windows x64 Release validation covers 129 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has

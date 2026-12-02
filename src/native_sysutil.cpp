@@ -40,7 +40,11 @@ namespace {
 struct Region { uint64_t key; uint32_t size, alignment, address=0; uint8_t* bytes=nullptr; };
 Region regions[]={{UINT64_C(0x8006040000000401),0x10000,0x10000},
                   {UINT64_C(0x8006010000000010),0x10000,0x10000}};
-struct Bank { uint8_t* bytes=nullptr; uint32_t mutex=0, conditions[4]{};std::deque<std::vector<uint8_t>> outgoing; } banks[2];
+struct Output {
+    std::vector<uint8_t> bytes;bool stream=false;size_t offset=0;
+    Output(std::vector<uint8_t> bytes,bool stream=false):bytes(std::move(bytes)),stream(stream) {}
+};
+struct Bank { uint8_t* bytes=nullptr; uint32_t mutex=0, conditions[4]{};std::deque<Output> outgoing; } banks[2];
 uint32_t callback_ports[4]{};
 bool command_banks[2]{};
 std::mutex wake_mutex;
@@ -48,7 +52,7 @@ std::condition_variable wake_cv;
 std::atomic<unsigned> pending_banks{0};
 bool started;
 bool np_manager_subscribed;
-struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write; };
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
@@ -114,7 +118,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         result.id=1;return seen==7;
     }
     if(result.save) {
-        if(tree_size==92 && text(word(tree),"writeData") && word(tree+4)==4) {
+        const bool reading=tree_size==92 && text(word(tree),"readData");
+        if(tree_size==92 && (reading || text(word(tree),"writeData")) && word(tree+4)==4) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
             for(unsigned field=28;field<tree_size;field+=16) {
@@ -137,9 +142,9 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             }
             const auto* file=result.file_set.data();
             if(seen!=15 || read32(file+4) || read32(file+8)!=result.payload ||
-               (read32(file)!=1 && read32(file)!=3) || read32(file+36)>read32(file+40) ||
+               (reading?read32(file)!=0:(read32(file)!=1 && read32(file)!=3)) || read32(file+36)>read32(file+40) ||
                (read32(file+36) && !read32(file+44)) || uint64_t(read32(file+32))+read32(file+36)>UINT32_MAX) return false;
-            result.id=5;return true;
+            result.id=reading?6:5;return true;
         }
         if(tree_size==156 && text(word(tree),"openSaveData") && word(tree+4)==8) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -163,11 +168,18 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 } else if(bit==8 || bit==16) {
                     if(word(attr+4)!=6 || length!=(bit==8?12u:1552u) || offset>word(0x34) || length>word(0x34)-offset) return false;
                     const auto* data=bytes.data()+word(0x30)+offset;
-                    if(bit==8) { if(!read32(data) || read32(data+4)!=1 || read32(data+8)) return false; }
+                    if(bit==8) { result.set=read32(data)!=0;result.handle=read32(data+4);if(read32(data+8)) return false; }
                     else std::memcpy(result.save_metadata.data(),data,1552);
-                } else if(word(attr+4)!=1 || offset || length) return false;
+                } else {
+                    if(word(attr+4)!=1 || length || (bit==1?offset>1:offset!=0)) return false;
+                    if(bit==1) result.payload=offset;
+                }
             }
-            if(seen!=63) return false;
+            if(result.payload==1) {
+                if(seen!=47 || result.set || result.handle) return false;
+                result.id=4;return true;
+            }
+            if(seen!=63 || !result.set || (result.handle!=1 && result.handle!=2)) return false;
             for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u}})
                 if(!std::memchr(result.save_metadata.data()+field.first,0,field.second)) return false;
             for(unsigned i=1280;i<1552;++i) if(result.save_metadata[i]) return false;
@@ -498,7 +510,7 @@ void notify_callbacks(uint64_t type,uint64_t data1,uint64_t data2) {
     if(!delivered) { std::fputs("[native-blocked] Sysutil completion requires an original client connection\n",stderr);ps3_native_stop(); }
 }
 uint32_t current_user();
-std::vector<uint8_t> save_stat(const Request& call,std::deque<std::vector<uint8_t>>& next) {
+std::vector<uint8_t> save_stat(const Request& call,std::deque<Output>& next) {
     if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user() ||
        save_lease.type!=call.payload || save_lease.option!=call.size) {
         std::fputs("[native-blocked] SAVE stat requires an initialized matching user session\n",stderr);ps3_native_stop();
@@ -557,8 +569,27 @@ std::vector<uint8_t> save_write_result(uint32_t count) {
     write32(reply.data()+92,13);write32(reply.data()+108,23);write32(reply.data()+112,1);write32(reply.data()+116,count);
     return reply;
 }
-std::vector<uint8_t> save_reply(const Request& call,std::deque<std::vector<uint8_t>>& next) try {
+std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) try {
     if(call.id==2) return save_stat(call,next);
+    if(call.id==6) {
+        if(!save_lease.active || !save_lease.store || !save_lease.store->reading ||
+           save_lease.store->user!=current_user() || save_lease.store->transaction || save_lease.store->write) {
+            std::fputs("[native-blocked] SAVE read requires a matching open read session\n",stderr);ps3_native_stop();
+        }
+        const auto* file=call.file_set.data();
+        auto data=native_savedata::read(current_user(),save_lease.store->directory,call.directory,call.payload,
+            read32(file+32),read32(file+36),std::span<const uint8_t,16>(file+12,16));
+        if(data.status) {
+            std::fprintf(stderr,"[native-blocked] SAVE read error response requires audit status=0x%08X\n",data.status);ps3_native_stop();
+        }
+        auto reply=np_result("SAVE",0,false,true);reply.resize(176);
+        write32(reply.data()+28,34);std::memcpy(reply.data()+128,"resReadData\0elmResult\0elmDataSize",34);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,176);
+        write32(reply.data()+92,12);write32(reply.data()+108,22);write32(reply.data()+112,1);write32(reply.data()+116,uint32_t(data.bytes.size()));
+        std::fprintf(stderr,"[sysutil-server] SAVE read authenticated type=%u bytes=%zu\n",call.payload,data.bytes.size());
+        if(!data.bytes.empty()) next.emplace_back(std::move(data.bytes),true);
+        return reply;
+    }
     if(call.id==5) {
         if(!save_lease.active || !save_lease.store || save_lease.store->user!=current_user() ||
            !save_lease.store->transaction || save_lease.store->write) {
@@ -579,11 +610,16 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<std::vector<uint8
         return reply;
     }
     if(call.id==4) {
-        if(!save_lease.active || save_lease.type || save_lease.option!=0x102 || !save_lease.store ||
-           save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction) {
-            std::fputs("[native-blocked] SAVE open requires a matching fresh save operation\n",stderr);ps3_native_stop();
+        if(!save_lease.active || save_lease.type!=call.payload || save_lease.option!=0x102 || !save_lease.store ||
+           save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction || save_lease.store->reading) {
+            std::fputs("[native-blocked] SAVE open requires a matching user operation\n",stderr);ps3_native_stop();
         }
-        save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data());
+        if(call.payload==1) {
+            if(!native_savedata::inspect(current_user(),call.directory).exists) {
+                std::fputs("[native-blocked] SAVE load target changed after stat\n",stderr);ps3_native_stop();
+            }
+            save_lease.store->reading=true;
+        } else save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data(),call.handle);
         auto reply=np_result("SAVE",0);reply.resize(144);
         write32(reply.data()+28,26);std::memcpy(reply.data()+112,"resOpenSaveData\0elmResult",26);
         for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
@@ -916,6 +952,12 @@ std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request
         std::memcpy(&config,payload.data()+4,sizeof config);
         status=ready ? cellVideoOutConfigureHost(output,&config,read32(payload.data()+20),read32(payload.data()+24)) :
             CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND;
+    } else if(request.id==0x4B0B) {
+        // Original avconf 216C/222C: output followed by IEEE gamma. D3D12 currently presents identity only.
+        if(!ready || output || read32(payload.data()+4)!=0x3F800000u || cellAvconfExt_display_gamma()!=1.0f) {
+            std::fputs("[native-blocked] identity gamma requires primary output and existing identity state\n",stderr);ps3_native_stop();
+        }
+        status=cellVideoOutSetGamma(output,1.0f);
     } else {
         static_assert(sizeof(CellVideoOutDeviceInfo)==456);
         CellVideoOutDeviceInfo info{};
@@ -989,11 +1031,11 @@ void notify(uint64_t key) {
     if((key&~UINT64_C(1))!=UINT64_C(0x8006010000000030)) return;
     pending_banks.fetch_or(1u<<unsigned(key&1),std::memory_order_release);wake_cv.notify_one();
 }
-void publish(Bank& bank,const std::vector<uint8_t>& reply,uint32_t offset,uint32_t cursor,uint32_t capacity,void* token) {
+void publish(Bank& bank,const std::vector<uint8_t>& reply,uint32_t offset,uint32_t cursor,uint32_t capacity,void* token,bool terminal=true) {
     if(reply.size()>capacity) { std::fputs("[native-blocked] Sysutil response exceeds ring capacity\n",stderr);ps3_native_stop(); }
     for(uint32_t j=0;j<reply.size();++j) bank.bytes[offset+(cursor+j)%capacity]=reply[j];
     write32(bank.bytes+12,cursor);write32(bank.bytes+8,(cursor+uint32_t(reply.size()))%capacity);
-    write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,2);write32(bank.bytes+24,2);
+    write32(bank.bytes+16,uint32_t(reply.size()));write32(bank.bytes+20,terminal?2:0);write32(bank.bytes+24,2);
     sys_mutex_service_unlock(token);
     ppu_context ctx{};
     for(unsigned condition:{1u,0u}) {
@@ -1020,9 +1062,16 @@ void receive(std::stop_token stop) {
                 sys_mutex_service_unlock(token);
                 std::fputs("[native-blocked] invalid Sysutil ring state\n",stderr);ps3_native_stop();
             }
-            if(!owner && !bank.outgoing.empty()) {
-                auto reply=std::move(bank.outgoing.front());bank.outgoing.pop_front();
-                publish(bank,reply,offset,write,capacity,token);continue;
+            if(!bank.outgoing.empty() && (!owner || (owner==2 && !size && !end && bank.outgoing.front().stream))) {
+                auto& part=bank.outgoing.front();
+                if(part.offset && !owner) {
+                    std::fputs("[native-blocked] Sysutil raw response lost its stream owner\n",stderr);ps3_native_stop();
+                }
+                const auto count=part.stream?(std::min)(part.bytes.size()-part.offset,size_t(0x6000)):part.bytes.size();
+                std::vector<uint8_t> reply(part.bytes.begin()+part.offset,part.bytes.begin()+part.offset+count);
+                part.offset+=count;const bool terminal=part.offset==part.bytes.size();
+                if(terminal) bank.outgoing.pop_front();
+                publish(bank,reply,offset,write,capacity,token,terminal);continue;
             }
             if(i==1 && owner==1 && save_lease.store && save_lease.store->write && (size || end==2)) {
                 auto& transfer=save_lease.store->write;
@@ -1053,13 +1102,13 @@ void receive(std::stop_token stop) {
                 Request call;
                 if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save) && i==1) || ((call.np || call.basic || call.music) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464) || (call.id==0x4C07 && call.size==28))) ||
-                   (call.set && call.id==0x4B07 && call.size==28))) {
+                   (call.set && ((call.id==0x4B07 && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
                     const int ready=ppu_host_video_state();
                     if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && call.id!=0x4C07 && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
-                    std::deque<std::vector<uint8_t>> following;
+                    std::deque<Output> following;
                     const auto reply=call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : call.id==2 ? basic_event_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
