@@ -52,6 +52,7 @@ static_assert(CELL_SYSUTIL_ERROR_TYPE==0x8002B101u && CELL_SYSUTIL_ERROR_VALUE==
 #include <cstdio>
 #include <cstring>
 #include <thread>
+extern "C" int64_t ps3_native_fs_dispatch(uint32_t,ppu_context*);
 #include <chrono>
 #include <string>
 #include <cstdlib>
@@ -598,6 +599,49 @@ int main(int argc, char** argv) {
         if(!attached) return 148;
         if(!strcmp(connection_mode,"command_repeat")) { connect_bank(0);return 149; }
         if(!strcmp(connection_mode,"command_connect")) return 0;
+        if(!strncmp(connection_mode,"music_",6)) {
+            synthetic_video_ready=-1;
+            const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") ? 1 : 0;
+            const u32 address=mapped+bank*0x8000;
+            vm_write32(0x31400,2);vm_write32(0x31404,0x20);vm_write32(0x31408,0x100);vm_write32(0x3140C,0x2000);
+            vm_write64(0x31410,UINT64_C(0x8006010000000020)|bank);vm_write32(0x31418,2);
+            if(invoke(100,0x31500,0x31400,0,0)) return 150;
+            const auto mutex=vm_read32(0x31500);
+            vm_write32(0x31440,0x100);vm_write32(0x31444,2);vm_write64(0x31448,UINT64_C(0x8006010000000030)|bank);
+            if(invoke(105,0x31504,mutex,0x31440,0)) return 151;
+            const auto condition=vm_read32(0x31504);
+            for(bool enabled:{false,true,true}) {
+                u8 packet[128]{};
+                auto put=[&](u32 offset,u32 value) { for(unsigned j=0;j<4;++j) packet[offset+j]=u8(value>>(24-j*8)); };
+                const char* verb=!strcmp(connection_mode,"music_unknown") ? "BgmPlaybackEnableX" :
+                    enabled ? "BgmPlaybackEnable" : "BgmPlaybackDisable";
+                memcpy(packet,"MUSC",4);put(4,0x110);put(8,64);put(12,28);put(16,96);put(24,96);put(28,u32(strlen(verb)+1));
+                for(u32 offset:{32u,40u,48u}) put(offset,128);
+                for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                strcpy((char*)packet+96,verb);
+                if(invoke(102,mutex,0,0,0)) return 152;
+                memcpy(vm_base+address+0x400,packet,sizeof packet);
+                vm_write32(address+8,128);vm_write32(address+12,0);vm_write32(address+16,128);
+                vm_write32(address+20,2);vm_write32(address+24,1);
+                if(invoke(108,condition,0,0,0) || invoke(104,mutex,0,0,0)) return 153;
+                bool received=false;
+                for(unsigned retry=0;retry<2000;++retry) {
+                    if(invoke(102,mutex,0,0,0)) return 154;
+                    if(vm_read32(address+24)==2) {
+                        const auto offset=vm_read32(address+12);
+                        received=vm_read32(address+16)==128 && vm_read32(address+0x400+offset)==0x4D555343 &&
+                            vm_read32(address+0x400+offset+100)==0 && cellSysutilGetBgmPlaybackPolicyHost()==unsigned(enabled);
+                        for(u32 field=8;field<=24;field+=4) vm_write32(address+field,0);
+                    }
+                    if(invoke(104,mutex,0,0,0)) return 155;
+                    if(received) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if(!received) return 156;
+            }
+            if(invoke(106,condition,0,0,0) || invoke(101,mutex,0,0,0)) return 157;
+            puts("MUSC policy: disable/enable/idempotence, shared state, bounded original reply and no video dependency");return 0;
+        }
         if(argc==3) {
             const bool unknown=!strcmp(argv[2],"request"),pending=!strcmp(argv[2],"pending");
             const bool failed=!strcmp(argv[2],"failed");
@@ -3445,9 +3489,11 @@ int main(int argc, char** argv) {
         if(!guest_process_bind(a) || call(82,UINT64_C(0x100031000),0x31100,1)!=(u32)CELL_EFAULT ||
            call(82,0x31000,UINT64_C(0x100031100),1)!=(u32)CELL_EFAULT || call(82,0x31000,0x31100,1)) return 3;
         const u32 id=vm_read32(0x31000);
-        if(!id || memcmp(g_sys_event_flags[id-1].name,"OwnFlag!",8) || call(87,id,2) ||
+        if(!id || call(118,id,0) || g_sys_event_flags[id-1].pattern || call(87,id,1) ||
+           call(118,id,UINT64_MAX) || g_sys_event_flags[id-1].pattern!=1) return 12;
+        if(memcmp(g_sys_event_flags[id-1].name,"OwnFlag!",8) || call(87,id,2) ||
            g_sys_event_flags[id-1].pattern!=3 || !guest_process_bind(b) ||
-           call(87,id,4)!=(u32)CELL_ESRCH || call(83,id)!=(u32)CELL_ESRCH) return 4;
+           call(87,id,4)!=(u32)CELL_ESRCH || call(118,id,0)!=(u32)CELL_ESRCH || call(83,id)!=(u32)CELL_ESRCH) return 4;
         vm_write32(0x31110,2);vm_write64(0x31108,UINT64_C(0x80004F776E466C68));
         vm_write32(0x31000,0xA5A5A5A5);
         if(call(82,0x31000,0x31100,UINT64_MAX)!=(u32)CELL_ESRCH || vm_read32(0x31000)!=0xA5A5A5A5) return 6;
@@ -3457,6 +3503,8 @@ int main(int argc, char** argv) {
         vm_write32(0x31110,3);
         if(!imported || imported==id || call(82,0x31000,0x31100,UINT64_MAX)) return 8;
         const u32 second=vm_read32(0x31000);
+        if(call(118,imported,~UINT64_C(1)) || g_sys_event_flags[id-1].pattern!=2 ||
+           call(87,second,1) || g_sys_event_flags[id-1].pattern!=3) return 13;
         if(second==imported || g_sys_event_flags[id-1].pattern!=3) return 9;
         if(!guest_process_bind(0) || guest_process_destroy(a) || vm_read32(0x31000)!=0xDEADBEEF ||
            call(87,id,8)!=(u32)CELL_ESRCH || call(83,imported)!=(u32)CELL_ESRCH || !guest_process_bind(a) ||
@@ -4509,6 +4557,40 @@ int main(int argc, char** argv) {
         if (strcmp(argv[1], "fs") != 0 && !raw_fs) return 1;
         if (ctx.gpr[3]) return 21;
         auto fd = vm_read32(0x31000);
+        auto offset_read=[&](u32 a,u64 offset,u32 buffer,u64 size) {
+            std::memset(vm_base+a,0xA5,56);vm_write32(a+0x10,fd);vm_write32(a+0x14,buffer);
+            vm_write64(a+0x18,offset);vm_write64(a+0x20,size);
+            ppu_context request{};request.gpr[3]=fd;request.gpr[4]=UINT64_C(0xFFFFFFFF8000000A);
+            request.gpr[5]=a;request.gpr[6]=56;
+            return ps3_native_fs_dispatch(817,&request);
+        };
+        for(const u64 offset:{0ull,11ull,32ull}) {
+            std::memset(vm_base+0x32500,0xA5,16);
+            const auto count=offset==0 ? 8u : offset==11 ? 2u : 0u;
+            if(offset_read(0x32400,offset,0x32500,8) || vm_read32(0x32428) || vm_read64(0x32430)!=count ||
+               vm_read32(0x32400)!=0xA5A5A5A5 || vm_read32(0x3242C)!=0xA5A5A5A5 ||
+               vm_read8(0x32500+count)!=0xA5 ||
+               (count && std::memcmp(vm_base+0x32500,"own-fixture\0!"+offset,count))) return 98;
+        }
+        if(offset_read(0x32400,0,0,0) || vm_read64(0x32430) ||
+           (u32)offset_read(0x32400,0,0xFFFFFFFC,8)!=(u32)CELL_EFAULT ||
+           vm_read32(0x32428)!=(u32)CELL_EFAULT || vm_read64(0x32430)) return 99;
+        ppu_context invalid{};invalid.gpr[3]=fd;invalid.gpr[4]=0x8000000Au;
+        invalid.gpr[5]=0x32400;invalid.gpr[6]=55;
+        vm_write32(0x32428,0xA5A5A5A5);
+        if((u32)ps3_native_fs_dispatch(817,&invalid)!=(u32)CELL_EINVAL || vm_read32(0x32428)!=0xA5A5A5A5) return 100;
+        invalid.gpr[5]=UINT64_C(0x100032400);invalid.gpr[6]=56;
+        if((u32)ps3_native_fs_dispatch(817,&invalid)!=(u32)CELL_EFAULT || vm_read32(0x32428)!=0xA5A5A5A5) return 101;
+        std::atomic<unsigned> offset_failures{0};std::thread readers[4];
+        for(unsigned i=0;i<4;++i) readers[i]=std::thread([&,i] {
+            const u32 a=0x34000+i*0x1000,buffer=a+0x100;
+            for(unsigned n=0;n<8;++n)
+                if(offset_read(a,i,buffer,3) || vm_read64(a+0x30)!=3 ||
+                    std::memcmp(vm_base+buffer,"own-fixture"+i,3)) ++offset_failures;
+        });
+        for(auto& reader:readers) reader.join();
+        ctx.gpr[4]=0;ctx.gpr[5]=1;ctx.gpr[6]=0x31020;file_call("cellFsLseek",fd);
+        if(offset_failures || ctx.gpr[3] || vm_read64(0x31020)) return 102;
         std::memset(vm_base + 0x32100, 0xA5, 60);
         ctx.gpr[4] = 0x32104; file_call("cellFsFstat", fd);
         if (ctx.gpr[3] || vm_read64(0x32128) != 13 || vm_read64(0x32130) != 2048 ||

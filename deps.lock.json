@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "85c727a5023d0ba7aca4cb0b7cd1fd3f3b1526efc003e1cebaca16170bac9cc5",
+        "sha256": "5240632fa110edf1b259c5db46225f0c333d51fea0a278a172a0639c27f5d0e6",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -41,7 +41,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "400b01e327058f169723db2179de728ae1a61e34b09ca3c5310990f61a638e1d"
+            "after": "02fade2857ea87b926bb49191bfddd19efd3936fbe3a57c5dd626ef4cafe1662"
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
@@ -109,7 +109,7 @@
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
-            "after": "abaf7d4cb269bd27eb02bcacefea3dd06be21ab626a0671865a058bfcd5340ca"
+            "after": "36a698850b9fa4fcd7c18626a9e83360a3be0125b68df523543e9d64ce533f2c"
           },
           "runtime/spu/spu_helpers.h": {
             "before": "9ddb25db73ac1b941f0a9994fc158b7956901d665e98046e84616eec668b3bff",
@@ -201,7 +201,7 @@
           },
           "libs/system/cellSysutil.c": {
             "before": "3594e90f00d57961f64dfca38c24211b5d9772ba77e0b37eeb7f532f97468969",
-            "after": "d7dc6d5546102618c4400f4a3a5170ccee8ffcb6a84399347fd1512b7e3a1f30"
+            "after": "109d6428a158ccc8176f2bc52625c5f4fa9e0f43010fee5c4e656dbec8bd527e"
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",
@@ -301,7 +301,7 @@
           },
           "libs/system/cellSysutil.h": {
             "before": "5d2b7dcfb1114f3d0b2ec7cd41bc3847473d4a11a9c3b82e7c14630062a1a617",
-            "after": "8baa2cca544d2fafb799890e572ddc796679d790c65c7a73a40d008f86ff6a86"
+            "after": "f68058ae847b490b141414266ac3fb0c630946c7c09dc7939b05a9a95759a813"
           },
           "libs/misc/cellAvconfExt.h": {
             "before": "21c4511006ae8a6315ab880a88c96e732ee76555cba2a84cf2aad95d2138ebff",

@@ -5,6 +5,9 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode,expected in (('music_cycle',0),('music_unknown',86),('music_wrong_bank',86)):
+    result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+    if result.returncode!=expected:raise AssertionError(('MUSC background policy',mode,result.returncode,result.stderr[-2000:]))
 service_exe=Path(sys.argv[1]).with_name('ps3-native-service-test'+('.exe' if os.name=='nt' else ''))
 result=subprocess.run([str(service_exe),str(Path(sys.argv[4]).with_name('service.elf')),'failure'],capture_output=True,timeout=10)
 if result.returncode!=86 or b'original module start failed' not in result.stderr:

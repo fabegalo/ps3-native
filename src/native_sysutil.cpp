@@ -57,7 +57,7 @@ uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
 struct Request {
-    uint32_t id=0,payload=0,size=0,handle=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false,save=false,command=false;
+    uint32_t id=0,payload=0,size=0,handle=0; bool set=false,game=false,np=false,basic=false,sysparam=false,user=false,trophy=false,save=false,command=false,music=false;
     BasicContext context{};
     std::string directory;
     std::array<uint8_t,64> cancellation{};
@@ -71,7 +71,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
     result.trophy=!std::memcmp(bytes.data(),"NPTR",4);
     result.save=!std::memcmp(bytes.data(),"SAVE",4);
     result.command=!std::memcmp(bytes.data(),"CMND",4);
-    if(!result.game && !result.np && !result.basic && !result.user && !result.trophy && !result.save && !result.command && std::memcmp(bytes.data(),"PARA",4)) return false;
+    result.music=!std::memcmp(bytes.data(),"MUSC",4);
+    if(!result.game && !result.np && !result.basic && !result.user && !result.trophy && !result.save && !result.command && !result.music && std::memcmp(bytes.data(),"PARA",4)) return false;
     auto word=[&](size_t offset) { return read32(bytes.data()+offset); };
     uint32_t previous=64;
     for(unsigned field=8;field<=0x30;field+=8) {
@@ -85,6 +86,12 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         const size_t size=std::strlen(value)+1;
         return offset<=strings_size && size<=strings_size-offset && !std::memcmp(bytes.data()+strings+offset,value,size);
     };
+    if(result.music) {
+        if(tree_size!=28 || word(tree+4) || word(0x34)) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        result.id=text(word(tree),"BgmPlaybackEnable") ? 1 : text(word(tree),"BgmPlaybackDisable") ? 2 : 0;
+        return result.id!=0;
+    }
     if(result.command) {
         if((tree_size!=28 && tree_size!=76) || !text(word(tree),"connect") || word(0x34)) return false;
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -373,6 +380,14 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
     const bool previous=np_manager_subscribed;np_manager_subscribed=operation!=1;
     std::fprintf(stderr,"[sysutil-server] NP manager subscription %u -> %u\n",unsigned(previous),unsigned(np_manager_subscribed));
     return np_result("NPMG",0);
+}
+std::vector<uint8_t> music_reply(uint32_t operation) {
+    // VSH 4.93 0x17BDE0/0x17BE78: policy change, then MUSC result without a payload.
+    // No selected background track exists; active player transitions remain gated.
+    const auto status=cellSysutilSetBgmPlaybackPolicyHost(operation==1);
+    std::fprintf(stderr,"[sysutil-server] background music policy enabled=%u, no selected background track\n",
+        cellSysutilGetBgmPlaybackPolicyHost());
+    return np_result("MUSC",uint32_t(status));
 }
 std::vector<uint8_t> command_reply(unsigned bank,const Request& call) {
     // VSH 4.93 0x16FAD4/0x1715B8 attaches the selected notification
@@ -872,23 +887,23 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save) && i==1) || ((call.np || call.basic) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save) && i==1) || ((call.np || call.basic || call.music) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464) || (call.id==0x4C07 && call.size==28))) ||
                    (call.set && call.id==0x4B07 && call.size==28))) {
                     const int ready=ppu_host_video_state();
-                    if(!call.command && !call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && !call.save && call.id!=0x4C07 && ready<0) {
+                    if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && call.id!=0x4C07 && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
                     std::vector<uint8_t> following;
-                    const auto reply=call.command ? command_reply(i,call) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                    const auto reply=call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : call.id==2 ? basic_event_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     if(!following.empty()) bank.outgoing.push_back(std::move(following));
                     publish(bank,reply,offset,write,capacity,token);
                     if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
                     else if(call.id==0x4C07) std::fputs("[sysutil-server] native audio state query completed\n",stderr);
-                    else if(!call.command && !call.game && !call.np && !call.basic && !call.sysparam && !call.user && !call.trophy && !call.save) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
+                    else if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");
                     continue;
                 }

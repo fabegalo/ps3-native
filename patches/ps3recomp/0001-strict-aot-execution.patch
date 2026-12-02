@@ -4564,8 +4564,30 @@
  }
  
  /* Pre-fault a guest range so the kernel can write into it.
-@@ -528,6 +717,50 @@
+@@ -526,8 +715,52 @@
+     p[len - 1] = p[len - 1];
+ }
  
++#ifdef PS3_NATIVE_STRICT
++/* Caller holds g_fd_lock, has validated the guest destination and owns the stream. */
++static int32_t fs_read_bytes_locked(int descriptor,FILE* stream,uint32_t buffer,uint64_t requested,uint64_t& total)
++{
++    uint8_t chunk[65536];total=0;
++    if(!g_file_volume[descriptor]) clearerr(stream);
++    while(total<requested) {
++        const auto length=(uint32_t)std::min<uint64_t>(requested-total,sizeof chunk);
++        uint32_t read=0;int32_t result=0;
++        if(g_file_volume[descriptor]) result=ps3_native_storage_volume_read(stream,chunk,length,&read);
++        else read=(uint32_t)fread(chunk,1,length,stream);
++        if(read) ppu_write_coherent(buffer+(uint32_t)total,chunk,read);
++        total+=read;
++        if(result) return result;
++        if(read<length) break;
++    }
++    return !g_file_volume[descriptor] && ferror(stream) ? (int32_t)CELL_FS_EIO : CELL_OK;
++}
++#endif
++
  static void cellFsRead(ppu_context* ctx)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -4583,33 +4605,13 @@
 +        if (count) fs_guest_count((uint32_t)count, 0, 8);
 +        ctx->gpr[3] = (int64_t)CELL_FS_EBADF; return;
 +    }
-+    if(g_file_volume[descriptor]) {
-+        uint8_t chunk[65536];uint64_t total=0;int32_t result=0;
-+        while(total<requested) {
-+            uint32_t read=0;const auto length=(uint32_t)std::min<uint64_t>(requested-total,sizeof chunk);
-+            result=ps3_native_storage_volume_read(stream,chunk,length,&read);
-+            if(read) ppu_write_coherent((uint32_t)(buffer+total),chunk,read);
-+            total+=read;if(result || read<length) break;
-+        }
-+        if(count) fs_guest_count((uint32_t)count,total,8);ctx->gpr[3]=(int64_t)result;return;
++    if (!g_file_volume[descriptor] && fs_set_dir(descriptor, stream, 1)) {
++        ctx->gpr[3] = (int64_t)CELL_FS_EIO; return;
 +    }
-+    if (fs_set_dir(descriptor, stream, 1)) { ctx->gpr[3] = (int64_t)CELL_FS_EIO; return; }
-+    clearerr(stream);
-+    uint8_t chunk[65536];
-+    uint64_t total = 0;
-+    while (total < requested) {
-+        const size_t length = (size_t)((requested - total) < sizeof chunk ? requested - total : sizeof chunk);
-+        const size_t read = fread(chunk, 1, length, stream);
-+        if (read) ppu_write_coherent((uint32_t)(buffer + total), chunk, (uint32_t)read);
-+        total += read;
-+        if (read < length) break;
-+    }
-+    if (count) {
-+        uint8_t bytes[8];
-+        for (unsigned i = 0; i < 8; ++i) bytes[i] = (uint8_t)(total >> (56 - i * 8));
-+        ppu_write_coherent((uint32_t)count, bytes, 8);
-+    }
-+    ctx->gpr[3] = ferror(stream) ? (int64_t)CELL_FS_EIO : CELL_OK;
++    uint64_t total=0;
++    const auto result=fs_read_bytes_locked(descriptor,stream,(uint32_t)buffer,requested,total);
++    if(count) fs_guest_count((uint32_t)count,total,8);
++    ctx->gpr[3]=(int64_t)result;
 +    return;
 +#endif
      int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -4946,7 +4948,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1664,121 @@
+@@ -1217,6 +1664,163 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -4954,6 +4956,48 @@
 +static int64_t fs_fcntl(ppu_context* ctx) {
 +    const uint32_t op = (uint32_t)ctx->gpr[4];
 +    const uint64_t argument = ctx->gpr[5], length = ctx->gpr[6];
++    if(op==0x8000000Au) {
++        std::lock_guard<std::mutex> hold(g_fd_lock);
++        const int descriptor=(int32_t)ctx->gpr[3];
++        FILE* stream=fd_file(descriptor,true);
++        if(!stream) return (int32_t)CELL_FS_EBADF;
++        if(length!=0x38) return (int32_t)CELL_FS_EINVAL;
++        if(!argument || argument>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)argument,0x38))
++            return (int32_t)CELL_FS_EFAULT;
++        const auto a=(uint32_t)argument;
++        const auto buffer=vm_read32(a+0x14);
++        const auto offset=vm_read64(a+0x18),requested=vm_read64(a+0x20);
++        if(vm_read32(a+0x10)!=(uint32_t)descriptor || offset>INT64_MAX) {
++            fprintf(stderr,"[native-blocked] positional file read needs verified split descriptor or unsigned offset semantics\n");
++            fflush(stderr);ps3_native_stop();
++        }
++        // Retail 4.93 0x186D7C/0x1870A4: preserve the cursor, publish status@28 and count@30.
++        uint64_t total=0,before=0;int32_t result=CELL_OK;
++        if(requested>UINT32_MAX || (requested && !ps3_native_guest_range_backed(buffer,(uint32_t)requested)))
++            result=(int32_t)CELL_FS_EFAULT;
++        else if(g_fd_access[descriptor]==1) result=(int32_t)CELL_FS_EBADF;
++        else if(g_file_volume[descriptor]) {
++            result=ps3_native_storage_volume_seek(stream,0,CELL_FS_SEEK_CUR,&before);
++            if(!result) {
++                uint64_t position=0;
++                result=ps3_native_storage_volume_seek(stream,(int64_t)offset,CELL_FS_SEEK_SET,&position);
++                if(!result) result=fs_read_bytes_locked(descriptor,stream,buffer,requested,total);
++                const auto restore=ps3_native_storage_volume_seek(stream,(int64_t)before,CELL_FS_SEEK_SET,&position);
++                if(restore) result=restore;
++            }
++        } else {
++            const auto position=FS_TELL64(stream);
++            if(position<0) result=(int32_t)CELL_FS_EIO;
++            else {
++                if(FS_SEEK64(stream,(int64_t)offset,SEEK_SET)) result=(int32_t)CELL_FS_EIO;
++                else result=fs_read_bytes_locked(descriptor,stream,buffer,requested,total);
++                if(FS_SEEK64(stream,position,SEEK_SET)) result=(int32_t)CELL_FS_EIO;
++                g_fd_dir[descriptor]=0;
++            }
++        }
++        fs_guest_count(a+0x28,(uint32_t)result,4);fs_guest_count(a+0x30,total,8);
++        return result;
++    }
 +    if (op != 0xC0000006u || length != 0x20) {
 +        fprintf(stderr, "[native-blocked] filesystem control requires audit op=0x%08X bytes=%llu\n", op, (unsigned long long)length);
 +        fflush(stderr); ps3_native_stop();
@@ -12268,7 +12312,37 @@
      return CELL_OK;
  }
  
-@@ -1821,13 +2182,25 @@
+@@ -1765,12 +2126,15 @@
+     uint32_t flag_id = LV2_ARG_U32(ctx, 0);
+     uint64_t bitpat  = LV2_ARG_U64(ctx, 1);
+ 
+-    if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
++    evt_table_lock();
++#ifdef PS3_NATIVE_STRICT
++    flag_id=flag_object_locked(flag_id);
++#endif
++    if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX) {
++        evt_table_unlock();return (int64_t)(int32_t)CELL_ESRCH;
++    }
+     sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
+-    if (!f->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
++    if (!f->active) { evt_table_unlock();return (int64_t)(int32_t)CELL_ESRCH; }
+ 
+ #ifdef _WIN32
+     EnterCriticalSection(&f->lock);
+@@ -1782,7 +2146,7 @@
+     pthread_mutex_unlock(&f->lock);
+ #endif
+ 
+-    return CELL_OK;
++    evt_table_unlock();return CELL_OK;
+ }
+ 
+ int64_t sys_event_flag_get(ppu_context* ctx)
+@@ -1821,13 +2185,25 @@
   * -----------------------------------------------------------------------*/
  void sys_event_init(lv2_syscall_table* tbl)
  {
@@ -12297,7 +12371,7 @@
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1840,6 +2213,7 @@
+@@ -1840,6 +2216,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);
@@ -16518,6 +16592,65 @@
 +#endif
      return CELL_OK;
  }
+@@ -498,9 +599,22 @@
+  * -----------------------------------------------------------------------*/
+ 
++s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled)
++{
++    if(enabled>1) return CELL_SYSUTIL_ERROR_VALUE;
++#ifdef PS3_NATIVE_STRICT
++    if(__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music policy with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++#endif
++    __atomic_store_n(&s_bgm_enabled,(s32)enabled,__ATOMIC_RELEASE);
++    return CELL_OK;
++}
++u32 cellSysutilGetBgmPlaybackPolicyHost(void) { return (u32)__atomic_load_n(&s_bgm_enabled,__ATOMIC_ACQUIRE); }
+ s32 cellSysutilEnableBgmPlayback(void)
+ {
+     printf("[cellSysutil] EnableBgmPlayback()\n");
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+@@ -508,7 +622,11 @@
+ {
+     printf("[cellSysutil] DisableBgmPlayback()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
+@@ -546,6 +664,5 @@
+     (void)param;
+     printf("[cellSysutil] EnableBgmPlaybackEx(%d)\n", param);
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+@@ -553,7 +670,11 @@
+ {
+     printf("[cellSysutil] DisableBgmPlaybackEx()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
 @@ -151,10 +151,15 @@
@@ -20042,7 +20175,16 @@
  
  /* System parameter string IDs (cellSysutilGetSystemParamString) */
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
-@@ -189,6 +190,8 @@
+@@ -153,6 +154,8 @@
+  * -----------------------------------------------------------------------*/
+ 
+ s32 cellSysutilEnableBgmPlayback(void);
++s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled);
++u32 cellSysutilGetBgmPlaybackPolicyHost(void);
+ s32 cellSysutilDisableBgmPlayback(void);
+ s32 cellSysutilGetBgmPlaybackStatus(s32* status);
+ s32 cellSysutilSetBgmPlaybackExtraParam(void* param);
+@@ -189,6 +192,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilGetLicenseArea(void);

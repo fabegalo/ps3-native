@@ -618,8 +618,12 @@ original de preenchimento. O jogo abre a event flag MIOS2 nomeada e o backing re
 do serviço por referências próprias do processo. As visões preservam dados,
 permissões, uma única cobrança e a invalidação de reservas PPU/SPU. O executável
 principal usa a mesma VM gerenciada; segmentos ELF, TLS e pilhas têm alocação
-explícita. O boot real agora abre `audio.pck` e para no controle de filesystem
-`0x8000000A`, cujo protocolo está em auditoria;
+explícita. O boot real lê `audio.pck` pelo controle original de leitura por offset
+`0x8000000A`, preservando a posição e publicando a contagem real de bytes. Passa
+pela limpeza de event flags próprias e pelo pedido MUSC de política de música
+de fundo; reprodução de uma faixa de fundo continua sem suporte. O boot alcança
+29,9 segundos e para no construtor SPU `0x066E0`: o código original está numa imagem
+preparada, mas sua tabela de um único construtor não foi descoberta;
 áudio decodificado, menu e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
 handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,

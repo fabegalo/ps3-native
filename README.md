@@ -590,8 +590,12 @@ prefill notification. The game opens the named MIOS2 event flag and the service'
 actual shared backing through process-owned references. Aliases preserve bytes,
 permissions, one allocation charge and PPU/SPU reservation invalidation. The main
 runner uses the same managed VM; ELF segments, TLS and stacks are committed
-explicitly. The real boot now opens `audio.pck` and stops on filesystem control
-`0x8000000A`, whose protocol is being audited;
+explicitly. The real boot reads `audio.pck` through the original positional-read
+control `0x8000000A`, preserving its cursor and publishing actual byte counts.
+Owned event-flag clearing and the original MUSC background-policy request now
+pass; active background playback remains unsupported. The boot reaches 29.9
+seconds and stops at SPU constructor target `0x066E0`: its original code is present
+in a prepared image, but the single-entry constructor table was not discovered;
 decoded audio, menus and gameplay remain unverified.
 Regressions cover private PPU entries/TLS, PRX nonresident start and revocation,
 process-owned event/mutex/condition/semaphore handles, named flag references,

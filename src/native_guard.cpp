@@ -420,7 +420,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
         if(n==170 || n==171 || n==172 || n==248) return;
-        if(n==82 || n==83 || n==87) return;
+        if(n==82 || n==83 || n==87 || n==118) return;
         if(n>=650 && n<=658) return;
         if(n==579) return;
         if(n==105 || n==106 || n==107 || n==108 || n==462) return;
@@ -474,7 +474,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 173) return;
     if (number == 171) return;
     if (number == 248) return;
-    if (number == 82 || number == 83 || number == 87) return;
+    if (number == 82 || number == 83 || number == 87 || number == 118) return;
     if (number >=650 && number<=658) return;
     if (number == 579) return;
     if (number == 178 && guest_backed((u32)ctx->gpr[4], 4) && guest_backed((u32)ctx->gpr[5], 4)) return;
