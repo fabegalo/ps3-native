@@ -74,6 +74,9 @@ extern "C" {
 uint8_t* vm_base = nullptr;
 void ppu_unlifted_stub(uint64_t, ppu_context*);
 uint32_t ppu_load_elf(const char*);
+uint32_t ppu_load_elf_memory(const void*,uint32_t);
+int ppu_register_image_region(uint32_t,uint32_t);
+int ppu_unregister_image_region(uint32_t,uint32_t);
 int ppu_prx_resident_registered(const char*);
 void ps3_hle_call(uint32_t, ppu_context*);
 void ps3_hle_register(uint32_t, const char*, void*);
@@ -406,8 +409,32 @@ extern void own_trophy_signature(uint8_t*);
 #endif
 int main(int argc, char** argv) {
     if (argc==3 && !strcmp(argv[1],"memory_validation")) {
-        if (vm_init() || ppu_load_elf(argv[2])!=0x20000) return 1;
+        if (vm_init()) return 1;
+        uint8_t elf[232]={0x7F,'E','L','F',2,2};
+        auto be=[&](unsigned at,uint64_t value,unsigned count) {
+            for(unsigned i=0;i<count;++i) elf[at+i]=uint8_t(value>>(8*(count-1-i)));
+        };
+        be(24,0x80000,8);be(32,64,8);be(54,56,2);be(56,3,2);
+        const uint32_t starts[]={0x80010,0x60000,0x80000},sizes[]={0x20,0x10,0x18};
+        for(unsigned i=0;i<3;++i) {
+            const unsigned ph=64+56*i;
+            be(ph,1,4);be(ph+8,sizeof elf,8);be(ph+16,starts[i],8);be(ph+40,sizes[i],8);
+        }
+        if (ppu_load_elf_memory(elf,sizeof elf)!=0x80000) return 7;
+        for(uint32_t start:{0x5FFFFu,0x60000u,0x6000Fu,0x60010u,0x7FFFFu,0x80000u,0x80017u,0x8002Fu,0x80030u})
+            for(uint32_t size:{1u,2u,0x10u,0x20u,0x20010u}) {
+                const uint64_t end=uint64_t(start)+size;
+                const bool expected=(start>=0x60000 && end<=0x60010) || (start>=0x80000 && end<=0x80030);
+                if (bool(sys_memory_range_backed(start,size))!=expected) return 8;
+            }
+        if (ppu_load_elf(argv[2])!=0x20000 || sys_memory_range_backed(0x80000,1)) return 9;
         lv2_init_syscalls();ppu_thread_register_main();
+        if (!ppu_register_image_region(0x70000,0x10) || !ppu_register_image_region(0x50000,0x20) ||
+            !ppu_register_image_region(0x60000,0x10) || !sys_memory_range_backed(0x70000,0x10) ||
+            sys_memory_range_backed(0x5001F,2) || !ppu_unregister_image_region(0x60000,0x10) ||
+            sys_memory_range_backed(0x60000,1) || !ppu_unregister_image_region(0x70000,0x10) ||
+            sys_memory_range_backed(0x70000,1) || !sys_memory_range_backed(0x50000,0x20) ||
+            !ppu_unregister_image_region(0x50000,0x20) || sys_memory_range_backed(0x50000,1)) return 10;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         if (!ps3_native_guest_range_backed(0x20010,4) ||
             !ps3_native_guest_range_backed(0x3FFF0,16) ||

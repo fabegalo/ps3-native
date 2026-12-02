@@ -361,7 +361,7 @@
   * the free window just below the mmapper region (0x11000000) and above any
   * game's high data segments, so it doesn't collide with the static image. */
 -static uint32_t g_tls_vaddr = 0, g_tls_filesz = 0, g_tls_memsz = 0;
-+struct ppu_image_range { uint64_t begin, end; };
++struct ppu_image_range { uint64_t begin, end, coverage_end = 0; };
 +struct PpuPrxImport {
 +    std::string name;
 +    uint16_t version, attributes;
@@ -1407,13 +1407,20 @@
          static int logged = 0;
          if (logged < 30) {
              fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
-@@ -3723,32 +4377,98 @@
+@@ -3723,32 +4377,105 @@
  
  /* Loaded image ranges remain live during entry-stack construction and later
   * allocations. BSS is owned too, even though it has no file-backed bytes. */
 -struct ppu_image_range { uint64_t begin, end; };
 -static std::vector<ppu_image_range> g_ppu_image_ranges;
 +#define g_ppu_image_ranges (ppu_process_state().images)
++static void ppu_index_image_ranges()
++{
++    auto& ranges = g_ppu_image_ranges;
++    std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
++    uint64_t end = 0;
++    for (auto& range : ranges) range.coverage_end = end = (std::max)(end, range.end);
++}
 +extern "C" int ppu_register_image_region(uint32_t address, uint32_t size)
 +{
 +    std::lock_guard lock(ppu_process_state().images_mutex);
@@ -1429,6 +1436,7 @@
 +        if (!guest_process_map_private(begin, mapped_end - begin)) return 0;
 +    } else if (vm_commit(address, size) != 0 || vm_protect(address,size,1,1,0)!=0) return 0;
 +    g_ppu_image_ranges.push_back({address, end});
++    ppu_index_image_ranges();
 +    return 1;
 +}
 +extern "C" int ppu_unregister_image_region(uint32_t address,uint32_t size) {
@@ -1445,19 +1453,21 @@
 +    if (guest_process_current()) {
 +        if (!guest_process_unmap(begin,mapped_end-begin)) return 0;
 +    } else if (vm_protect(begin,(uint32_t)(mapped_end-begin),0,0,0)!=0) return 0;
-+    g_ppu_image_ranges.erase(found); return 1;
++    g_ppu_image_ranges.erase(found); ppu_index_image_ranges(); return 1;
 +}
  extern "C" void sys_memory_set_image_query(uint64_t (*query)(uint64_t, uint64_t));
  
  static uint64_t ppu_image_overlap_end(uint64_t addr, uint64_t end)
  {
+-    uint64_t next = addr;
+-    for (const auto& r : g_ppu_image_ranges)
+-        if (addr < r.end && r.begin < end && r.end > next) next = r.end;
+-    return next;
 +    auto& state = ppu_process_state();
 +    std::lock_guard lock(state.images_mutex);
-     uint64_t next = addr;
--    for (const auto& r : g_ppu_image_ranges)
-+    for (const auto& r : state.images)
-         if (addr < r.end && r.begin < end && r.end > next) next = r.end;
-     return next;
++    const auto last = std::lower_bound(state.images.begin(), state.images.end(), end,
++        [](const ppu_image_range& range, uint64_t limit) { return range.begin < limit; });
++    return last == state.images.begin() ? addr : (std::max)(addr, std::prev(last)->coverage_end);
  }
  /* Default used by the PS3 executable entry path when PROC_PARAM is absent. */
 -static int32_t g_ppu_primary_priority = 1001;
@@ -1522,7 +1532,7 @@
      if (sz < 64 || memcmp(file, "\x7F""ELF", 4) != 0 || file[4] != 2 /*ELFCLASS64*/ || file[5] != 2 /*MSB*/) {
          fprintf(stderr, "[ppu] not a 64-bit big-endian ELF\n"); free(file); return 0;
      }
-@@ -3761,6 +4481,8 @@
+@@ -3761,6 +4488,8 @@
      g_ppu_image_ranges.clear();
      sys_memory_set_image_query(ppu_image_overlap_end);
      int loaded = 0;
@@ -1531,7 +1541,7 @@
      for (uint16_t i = 0; i < phnum; i++) {
          uint64_t ph_off = phoff + (uint64_t)i * phentsize;
          if (ph_off + 56 > fsz) break;   /* program header itself out of the file */
-@@ -3779,18 +4501,39 @@
+@@ -3779,18 +4508,39 @@
                      be32(param + 4) == 0x13BCC5F6u &&
                      priority >= 0 && priority <= 3071) {
                      g_ppu_primary_priority = priority;
@@ -1574,7 +1584,7 @@
              fprintf(stderr, "[ppu] PT_TLS template vaddr=0x%08X filesz=0x%X memsz=0x%X\n",
                      g_tls_vaddr, g_tls_filesz, g_tls_memsz);
              continue;
-@@ -3816,11 +4559,42 @@
+@@ -3816,11 +4566,43 @@
                      i, (unsigned long long)p_vaddr, (unsigned long long)p_memsz, ppu_vm_size);
              continue;
          }
@@ -1603,6 +1613,7 @@
 -            memset(vm_base + (uint32_t)p_vaddr + (uint32_t)p_filesz, 0, (size_t)(p_memsz - p_filesz));
 +            memset(ppu_current_vm_base() + (uint32_t)p_vaddr + (uint32_t)p_filesz, 0, (size_t)(p_memsz - p_filesz));
          g_ppu_image_ranges.push_back({p_vaddr, p_vaddr + (p_memsz > p_filesz ? p_memsz : p_filesz)});
++        ppu_index_image_ranges();
          loaded++;
 +    }
 +    if (has_prx_param) {
@@ -1619,7 +1630,7 @@
      }
      free(file);
      fprintf(stderr, "[ppu] loaded %d PT_LOAD segments, entry OPD 0x%08X\n", loaded, entry);
-@@ -3851,7 +4625,7 @@
+@@ -3851,7 +4633,7 @@
       * gates behaviour on is often one byte inside a struct, and a 32-bit poke
       * would trample its neighbours. */
      { const char* pk8 = getenv("PPU_POKE8");
@@ -1628,7 +1639,7 @@
            static uint32_t ea8[8]; static uint8_t v8[8]; static int n8;
            const char* c = pk8;
            while (*c && n8 < 8) {
-@@ -3871,14 +4645,14 @@
+@@ -3871,14 +4653,14 @@
                  if (d && *d) Sleep((unsigned long)strtoul(d, 0, 0)); }
                for (;;) {
                    for (int i = 0; i < n8; i++)
@@ -1645,7 +1656,7 @@
            static uint32_t ea[8], val[8]; static int n;
            const char* c = pk;
            while (*c && n < 8) {
-@@ -3899,7 +4673,7 @@
+@@ -3899,7 +4681,7 @@
        } }
  
      { const char* ke = getenv("PPU_KEEP_EA");
@@ -1654,7 +1665,7 @@
            uint32_t kea = (uint32_t)strtoul(ke, 0, 16);
            const char* c = strchr(ke, ':');
            uint32_t klen = c ? (uint32_t)strtoul(c + 1, 0, 0) : 4096u;
-@@ -3907,14 +4681,14 @@
+@@ -3907,14 +4689,14 @@
                static uint8_t* keep; static uint32_t keep_ea, keep_len;
                keep = (uint8_t*)malloc(klen);
                if (keep) {
@@ -1672,7 +1683,7 @@
                                static int n = 0;
                                if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[keep] restored 0x%08X%c", keep_ea, 10);
                            }
-@@ -3925,6 +4699,27 @@
+@@ -3925,6 +4707,27 @@
            }
        } }
      return entry;
@@ -1700,7 +1711,7 @@
  }
  
  /* Resolve an OPD descriptor {u32 func, u32 toc}. */
-@@ -3969,6 +4764,31 @@
+@@ -3969,6 +4772,31 @@
   * exits, but the 1 MB window holds about 250 page-sized blocks (for a small
   * TLS image) and titles create their threads at boot and keep them. Reuse a
   * free list if a title ever churns threads. */
@@ -1732,7 +1743,7 @@
  static uint32_t ppu_tls_new_block(void)
  {
      if (!g_tls_memsz) return 0;                 /* no PT_TLS: nothing to copy */
-@@ -3976,28 +4796,39 @@
+@@ -3976,28 +4804,39 @@
       * (the guest addresses TLS as r13 - 0x7000 + off with off < memsz), not
       * storage: counting the 0x7000 in the size made every block 0x8000, so the
       * 1 MB window held 31 threads and the 32nd onwards shared the main block. */
@@ -1779,7 +1790,7 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve((uint32_t)ctx->cia, &code, &toc);
      if (toc) ctx->gpr[2] = toc;
-@@ -4007,11 +4838,28 @@
+@@ -4007,11 +4846,28 @@
      if (!fn) {
          fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                  code, (uint32_t)ctx->cia);
@@ -1810,7 +1821,7 @@
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4027,6 +4875,9 @@
+@@ -4027,6 +4883,9 @@
  extern "C" void ppu_install_thread_trampoline(void)
  {
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -1820,7 +1831,7 @@
  }
  
  /* Call a guest function by OPD with up to 4 integer args, on a private scratch
-@@ -4071,11 +4922,24 @@
+@@ -4071,11 +4930,24 @@
   * several per movie -- never runs out: only more than 64 host threads making
   * callbacks AT ONCE share a slot. */
  static std::atomic<uint64_t> s_cb_slots_used{0};
@@ -1846,7 +1857,7 @@
      }
  };
  static thread_local cb_slot_owner t_cb_slot;
-@@ -4103,11 +4967,18 @@
+@@ -4103,11 +4975,18 @@
              s_hi = s_lo + VM_CB_STACK_SIZE;
          } else {
              /* Out of slots: share the last one, and say so. */
@@ -1865,7 +1876,7 @@
      }
      if (active) {
          uint32_t sp = (uint32_t)active->gpr[1];
-@@ -4126,6 +4997,12 @@
+@@ -4126,6 +5005,12 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve(opd_addr, &code, &toc);
      ppu_fn fn = ppu_lookup(code);
@@ -1878,7 +1889,7 @@
      if (!fn) {  /* OPD code clobbered? fall back to a captured fixup */
          for (int i = 0; i < s_opd_fixup_n; i++)
              if (s_opd_fixups[i].opd == opd_addr) {
-@@ -4148,7 +5025,13 @@
+@@ -4148,7 +5033,13 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1893,7 +1904,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4176,14 +5059,6 @@
+@@ -4176,14 +5067,6 @@
   * callbacks whose OPD is captured at registration time and may later be
   * clobbered in guest memory (e.g. the GCM flip/vblank handler OPDs). Same
   * scratch-stack + trampoline-drain behaviour as ppu_guest_call. */
@@ -1908,7 +1919,7 @@
  
  extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
                                        uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-@@ -4194,7 +5069,12 @@
+@@ -4194,7 +5077,12 @@
      *result = 0;
      if (!code) return 0;
      ppu_fn fn = ppu_lookup(code);
@@ -1922,7 +1933,7 @@
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
-@@ -4202,7 +5082,12 @@
+@@ -4202,7 +5090,12 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1936,7 +1947,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4241,6 +5126,29 @@
+@@ -4241,6 +5134,29 @@
  }
  
  extern "C" ppu_context* volatile g_ppu_main_ctx = nullptr;
@@ -1966,7 +1977,7 @@
  
  extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
  {
-@@ -4256,12 +5164,23 @@
+@@ -4256,12 +5172,23 @@
      ps3_stdio_init();
  
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -1990,7 +2001,7 @@
      memset(&ctx, 0, sizeof(ctx));
      ctx.gpr[1] = stack_top;   /* stack pointer */
      ctx.gpr[2] = toc;         /* TOC base (r2) */
-@@ -4271,16 +5190,31 @@
+@@ -4271,16 +5198,31 @@
       * owner stamps (0 -> LWM_TID collided with tid 1) and read as "free" in
       * sys_mutex -- LBP's main + bringup threads both held the GCM lock at once
       * and concurrently-emitted fences vanished (the boot-loading stall). */
@@ -2028,7 +2039,7 @@
  
      /* PS3 process-entry ABI: the loader hands _start register state the CRT
       * (_initialize) consumes directly:
-@@ -4292,7 +5226,7 @@
+@@ -4292,7 +5234,7 @@
       *             (observed: cellmark's memalign returns NULL, no sys_memory
       *             call is ever made). Values come from the ELF PT_TLS captured
       *             by ppu_load_elf. */
@@ -2037,7 +2048,7 @@
      ctx.gpr[8]  = g_tls_vaddr;     /* TLS segment vaddr  */
      ctx.gpr[9]  = g_tls_filesz;    /* TLS segment filesz */
      ctx.gpr[10] = g_tls_memsz;     /* TLS segment memsz  */
-@@ -4301,10 +5235,8 @@
+@@ -4301,10 +5243,8 @@
      /* Main-thread TLS: copy the PT_TLS template into the TLS image (zeroing the
       * BSS tail) and point r13 at TP. The CRT accesses thread-locals relative to
       * r13; without this they hit address ~0 and corrupt the boot. */
@@ -2050,7 +2061,7 @@
          ctx.gpr[13] = PPU_TLS_TP;
          fprintf(stderr, "[ppu] TLS image 0x%08X (r13/TP=0x%08X)\n", PPU_TLS_IMG, PPU_TLS_TP);
      }
-@@ -4318,7 +5250,8 @@
+@@ -4318,7 +5258,8 @@
           * (disc vs hdd). RPCS3 oracle: real argv[0]=/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN.
           * The old /dev_hdd0/NPUA80001 (another game's id) failed the compare ->
           * wrong boot branch -> init divergence/deadlock. $PS3_BOOT_PATH overrides. */
@@ -2060,7 +2071,7 @@
          if (!boot_path || !*boot_path) boot_path = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
  
          /* PS3_ARGV=<arg1>;<arg2>;... -- the arguments AFTER argv[0].
-@@ -4331,10 +5264,10 @@
+@@ -4331,10 +5272,10 @@
           * slots, NULL-terminated, then a NULL envp, strings 16-byte aligned after
           * the slots), verified against RPCS3 ppu_load_exe. For a single argument it
           * is byte-identical to what this produced before, so no port moves. */
@@ -2073,7 +2084,7 @@
          if (extra && *extra) {
              snprintf(argbuf, sizeof argbuf, "%s", extra);
              char* s = argbuf;
-@@ -4401,19 +5334,40 @@
+@@ -4401,19 +5342,40 @@
          /* Read back: demand-committed pages can swallow a write, and a silently
           * empty argv is hard to recognise from the guest side. */
          for (uint32_t a = 0; a < argc_n; a++) {
