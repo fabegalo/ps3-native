@@ -50,6 +50,11 @@ uint64_t generation=0;
 fs::path base;
 std::map<uint32_t,uint64_t> medium_queues;
 uint32_t medium_source=0;
+std::vector<uint64_t> devices_locked() {
+    std::set<uint64_t> devices;
+    for(const auto& mount:mounts) if(mount.device) devices.insert(mount.device);
+    return {devices.begin(),devices.end()};
+}
 [[noreturn]] void blocked(const char* reason) {
     std::fprintf(stderr,"[native-blocked] storage device: %s\n",reason);
     std::fflush(stderr);ps3_native_stop();
@@ -276,6 +281,45 @@ extern "C" int32_t ps3_native_storage_medium(uint32_t device,uint32_t queue,uint
     ppu_write_coherent(uint32_t(output),bytes,4);
     return CELL_OK;
 } catch(const std::bad_alloc&) { storage::blocked("medium context allocation failed"); }
+extern "C" int32_t ps3_native_storage_configuration(uint64_t revision_output,uint64_t count_output) try {
+    // LV2 4.93 0x27BA40: root check, locked snapshot, then two ordered copyouts.
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
+    storage::refresh(nullptr);
+    uint32_t revision,count;
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        if(storage::generation>UINT32_MAX) storage::blocked("device list revision exhausted");
+        revision=uint32_t(storage::generation);count=uint32_t(storage::devices_locked().size());
+    }
+    const auto copy=[&](uint64_t address,uint32_t value) {
+        if(address>UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(address),4)) return false;
+        const uint8_t bytes[]={uint8_t(value>>24),uint8_t(value>>16),uint8_t(value>>8),uint8_t(value)};
+        ppu_write_coherent(uint32_t(address),bytes,4);return true;
+    };
+    if(!copy(revision_output,revision) || !copy(count_output,count)) return int32_t(CELL_EFAULT);
+    return CELL_OK;
+} catch(const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
+extern "C" int32_t ps3_native_storage_device_list(uint32_t revision,uint32_t first,uint32_t count,uint64_t output) try {
+    // 0x27B8DC -> 0x278D5C: root, allocation, revision/range, then copyout.
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
+    // shortcut: lists above 4096 IDs stop until kernel allocation accounting is modeled.
+    if(count>4096) storage::blocked("device list allocation requires modeled kernel capacity");
+    std::vector<uint8_t> bytes(size_t(count)*8);
+    storage::refresh(nullptr);
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        if(storage::generation>UINT32_MAX) storage::blocked("device list revision exhausted");
+        const auto devices=storage::devices_locked();
+        if(revision!=uint32_t(storage::generation) || !count || uint64_t(first)+count>devices.size())
+            return int32_t(CELL_EINVAL); // 0x27CFE8 maps both -5 and -2 to EINVAL.
+        // Only publish actual catalog identities; directory names do not imply partitions.
+        for(uint32_t i=0;i<count;++i) for(unsigned b=0;b<8;++b)
+            bytes[size_t(i)*8+b]=uint8_t(devices[first+i]>>(56-b*8));
+    }
+    if(output>UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(output),uint32_t(bytes.size())))
+        return int32_t(CELL_EFAULT);
+    ppu_write_coherent(uint32_t(output),bytes.data(),uint32_t(bytes.size()));return CELL_OK;
+} catch(const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
 extern "C" int32_t ps3_native_storage_info(uint64_t device,uint64_t output) {
     // 4.93 0x27B6A8 checks root before lookup, and copies 64 bytes only on success.
     if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
