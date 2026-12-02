@@ -24,6 +24,7 @@ std::mutex mutex;
 std::once_flag guard;
 std::atomic<bool> imported{false};
 std::atomic<uint64_t> owner{UINT64_MAX};
+std::atomic<uintptr_t> mapping{0};
 uint32_t handle=0, serial=0x60000000;
 struct Queue { uint32_t id; uint64_t generation; };
 std::array<Queue,3> queues{};
@@ -37,10 +38,10 @@ std::unique_ptr<std::array<uint8_t,size>> storage;
 }
 LONG WINAPI mapping_fault(EXCEPTION_POINTERS* ep) {
     const auto* record=ep->ExceptionRecord;
-    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION || record->NumberParameters<2 || !vm_base)
+    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION || record->NumberParameters<2)
         return EXCEPTION_CONTINUE_SEARCH;
-    const uintptr_t host=record->ExceptionInformation[1],base=(uintptr_t)vm_base;
-    if(host>=base+view && host<base+view+size)
+    const uintptr_t host=record->ExceptionInformation[1],base=mapping.load();
+    if(base && host>=base && host<base+size)
         stop("access to an unimported device mapping");
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -53,6 +54,7 @@ void publish(uint32_t address,uint64_t value,unsigned count) {
     ppu_write_coherent(address,bytes,count);
 }
 bool owns(uint32_t id) { return handle && id==handle && owner.load()==guest_process_current(); }
+uint8_t* device_memory() { return guest_process_current() ? guest_process_base() : vm_base; }
 void reset_ring(unsigned port) {
     const uint32_t ring=view+control+port*0x230;
     publish(ring+4,100,4);publish(ring+8,0,4);publish(ring+0xC,0,4);
@@ -66,9 +68,11 @@ void revoke() {
     if (!imported.load()) return;
     // While unmapped, this storage is the sole backing. No audio consumer is
     // running yet; active DMA start remains gated in this implementation.
-    std::memcpy(storage->data(),vm_base+view,size);
+    std::memcpy(storage->data(),device_memory()+view,size);
     imported.store(false,std::memory_order_release);
-    if (vm_protect(view,size,0,0,0)!=CELL_OK) stop("cannot revoke shared-memory mapping");
+    if (guest_process_current()) {
+        if (!guest_process_unmap(view,size)) stop("cannot revoke process device mapping");
+    } else if (vm_protect(view,size,0,0,0)!=CELL_OK) stop("cannot revoke shared-memory mapping");
 }
 }
 extern "C" int ps3_native_rsxaudio_range_backed(uint32_t address,uint32_t count) {
@@ -80,7 +84,6 @@ extern "C" int32_t ps3_native_rsxaudio_initialize(uint64_t output) {
     // Retail 4.93 0x119F34 rejects a second initialized hardware context.
     if (handle) return int32_t(CELL_EINVAL);
     if (!output_valid(output,4)) return int32_t(CELL_EFAULT);
-    if (guest_process_current()) stop("isolated-process device mapping requires integration");
     auto next=std::unique_ptr<std::array<uint8_t,size>>(new(std::nothrow) std::array<uint8_t,size>{});
     if (!next) return int32_t(CELL_ENOMEM);
     if (serial==UINT32_MAX) stop("handle namespace exhausted");
@@ -90,8 +93,10 @@ extern "C" int32_t ps3_native_rsxaudio_initialize(uint64_t output) {
     });
     // Page protection covers inline PPU accesses, SPU DMA and direct host
     // pointers without turning a backing query into a guest memory access.
-    if(vm_commit(view,size)!=CELL_OK || vm_protect(view,size,0,0,0)!=CELL_OK)
+    if(!guest_process_current() && (vm_commit(view,size)!=CELL_OK || vm_protect(view,size,0,0,0)!=CELL_OK))
         stop("cannot protect the unimported device mapping");
+    if(!guest_process_retain(guest_process_current())) stop("device owner is unavailable");
+    mapping.store((uintptr_t)device_memory()+view);
     // Retail 4.93 0xED514..0xED568: the control block is cleared, then
     // +0x6CC = 0x8000 and +0x6D0 = 0xDEADBEEF. These are initialization
     // fields, not fabricated sample counters or completion timestamps.
@@ -107,9 +112,11 @@ extern "C" int32_t ps3_native_rsxaudio_import(uint32_t id,uint64_t output) {
     if (!owns(id)) return int32_t(CELL_ESRCH);
     if (!output_valid(output,8)) return int32_t(CELL_EFAULT);
     if (imported.load()) stop("repeated import needs verified alias/reference semantics");
-    if (vm_commit(view,size)!=CELL_OK || vm_protect(view,size,1,1,0)!=CELL_OK)
+    if (guest_process_current()) {
+        if (!guest_process_map_private(view,size)) return int32_t(CELL_ENOMEM);
+    } else if (vm_commit(view,size)!=CELL_OK || vm_protect(view,size,1,1,0)!=CELL_OK)
         return int32_t(CELL_ENOMEM);
-    std::memcpy(vm_base+view,storage->data(),size);
+    std::memcpy(device_memory()+view,storage->data(),size);
     imported.store(true,std::memory_order_release);
     // 0xED700 maps the actual backing with read/write flags and copies a u64.
     publish((uint32_t)output,view,8);return CELL_OK;
@@ -128,7 +135,9 @@ extern "C" int32_t ps3_native_rsxaudio_finalize(uint32_t id) {
     std::lock_guard lock(mutex);
     if (!owns(id)) return int32_t(CELL_ESRCH);
     if (connected) stop("finalize requires closing the active device connection");
-    revoke();handle=0;owner.store(UINT64_MAX);storage.reset();
+    revoke();handle=0;
+    if(!guest_process_release(owner.load())) stop("device owner lifetime mismatch");
+    owner.store(UINT64_MAX);mapping.store(0);storage.reset();
     ps3_audio_output_release_original();return CELL_OK;
 }
 extern "C" int32_t ps3_native_rsxaudio_connect(uint32_t id) {
@@ -140,7 +149,7 @@ extern "C" int32_t ps3_native_rsxaudio_connect(uint32_t id) {
     std::array<Queue,3> next{};
     for(unsigned i=0;i<3;++i) {
         next[i].id=vm_read32(view+control+0x694+i*0x14);
-        next[i].generation=sys_event_queue_generation(next[i].id);
+        next[i].generation=sys_event_queue_owned_generation(next[i].id);
         if(!next[i].generation) return int32_t(CELL_ESRCH);
     }
     // 0xED218..0xED2AC and 0x1051D0 initialize DMA addresses, not read
@@ -170,7 +179,7 @@ extern "C" int32_t ps3_native_rsxaudio_prepare(uint32_t id) {
     if(!connected || !imported.load()) stop("prepare requires a connected device");
     if(notifications_prepared) stop("repeated preparation requires verified interrupt-thread semantics");
     for(const auto& queue:queues)
-        if(sys_event_queue_generation(queue.id)!=queue.generation)
+        if(sys_event_queue_owned_generation(queue.id)!=queue.generation)
             stop("notification queue was destroyed or replaced");
     // 0xED138 -> 0x119604 prepares interrupt delivery. Retain its queue
     // identities without launching a dummy task. Arming DMA emits its original
@@ -184,7 +193,7 @@ extern "C" int32_t ps3_native_rsxaudio_start(uint32_t id) {
     if(!notifications_prepared || !imported.load()) stop("start requires prepared interrupt delivery");
     uint32_t next_armed=0;
     for(unsigned port=0;port<3;++port) {
-        if(sys_event_queue_generation(queues[port].id)!=queues[port].generation)
+        if(sys_event_queue_owned_generation(queues[port].id)!=queues[port].generation)
             stop("notification queue was destroyed or replaced");
         if(vm_read32(view+control+port*0x230)) next_armed|=1u<<port;
     }

@@ -2226,7 +2226,7 @@
  /*
   * ps3recomp - sysPrxForUser CRT (boot-critical HLE)
   *
-@@ -17,6 +22,10 @@
+@@ -17,10 +22,17 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
@@ -2237,7 +2237,14 @@
  /* win32_compat.h is <windows.h> on Windows (CRITICAL_SECTION for the real
   * lwmutex exclusion) and the POSIX shims elsewhere -- Sleep, DWORD, QPC. */
  #include "../platform/win32_compat.h"
-@@ -110,6 +119,10 @@
+ #include "../memory/vm.h"   /* VM_HLE_INJECT_BASE -- not platform-specific */
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++#endif
+ /* sys_timer.h: not included, its lv2 headers redefine ppu_context. */
+ extern "C" uint64_t ps3_system_time_us(void);
+ #include "ps3emu/log_first.h"
+@@ -110,6 +122,10 @@
  static void lwm_release(struct LwmSlot* sl);
  static void sys_lwmutex_create(ppu_context* ctx)
  {
@@ -2248,7 +2255,7 @@
      uint32_t lwm  = (uint32_t)ctx->gpr[3];
      uint32_t attr = (uint32_t)ctx->gpr[4];
      { static long long _n=0; _n++;
-@@ -153,6 +166,7 @@
+@@ -153,6 +169,7 @@
  struct LwmWaiter { struct LwmWaiter* next; HANDLE ev; volatile long granted; };
  static struct LwmSlot { volatile long addr; volatile long state;
      volatile long qlock; struct LwmWaiter* qhead; struct LwmWaiter* qtail;   /* waiters, FIFO */
@@ -2256,7 +2263,7 @@
      volatile long holder; volatile long long acq_us; volatile long long acq_fences;
      volatile unsigned long long acq_cpu_us; } g_lwm[LWM_HASH];
  extern "C" { extern volatile long long g_gcm_ref_pub_count;    /* cellGcmSys.c */
-@@ -196,6 +210,7 @@
+@@ -196,6 +213,7 @@
              if (g_lwm[idx].addr == 0) {
                  g_lwm[idx].state = 0;                                   /* free */
                  g_lwm[idx].addr = (long)addr;   /* publish AFTER init (x86 TSO: readers see init) */
@@ -2264,7 +2271,7 @@
                  r = &g_lwm[idx];
              } else if ((uint32_t)g_lwm[idx].addr == addr) {
                  r = &g_lwm[idx];
-@@ -207,6 +222,45 @@
+@@ -207,6 +225,45 @@
      }
      return nullptr;   /* table full (raise LWM_HASH) */
  }
@@ -2310,7 +2317,7 @@
  /* The lock itself is the slot's state word: 0 free, 1 held, 2 held with
   * threads queued. Taking a free lock and releasing one nobody waits for are
   * one atomic operation each. Every lock and unlock used to go through a
-@@ -280,6 +334,7 @@
+@@ -280,6 +337,7 @@
              const unsigned long long m = ((unsigned long long)left + 999) / 1000;
              ms = m > 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)m;
          }
@@ -2318,7 +2325,7 @@
          WaitForSingleObject(w.ev, ms);          /* a stale signal just loops */
      }
      return 1;
-@@ -309,6 +364,10 @@
+@@ -309,6 +367,10 @@
  extern "C" void ppu_thread_note_block(uint64_t tid);
  static void sys_lwmutex_lock(ppu_context* ctx)
  {
@@ -2329,7 +2336,7 @@
      uint32_t lwm = (uint32_t)ctx->gpr[3];
      uint32_t self = LWM_SELF(ctx);
      /* lv2 ABI: r4 = timeout in microseconds, 0 = infinite. The real kernel
-@@ -322,6 +381,10 @@
+@@ -322,6 +384,10 @@
          /* Recursive re-lock by the current holder: bump the count, no wait.
           * Only the holder ever stamps owner=self, so this check is race-free. */
          if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
@@ -2340,7 +2347,7 @@
              vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
              ctx->gpr[3] = 0;
              return;
-@@ -339,6 +402,7 @@
+@@ -339,6 +405,7 @@
                  fprintf(stderr, "[LWM-CONVOY] tid=%llu BLOCKs lwm=0x%08X -> held-by-tid=%ld for %lldus (guest-owner=%u)\n",
                      (unsigned long long)ctx->thread_id, lwm, h, held, vm_read32(lwm + LWM_OWNER)); fflush(stderr); }
              ppu_thread_note_block(ctx->thread_id);
@@ -2348,7 +2355,7 @@
              long long _blk_start = lwm_trace() ? lwm_now_us() : 0;
              if (!lwm_acquire(sl0, timeout_us)) {   /* honor the timeout: ETIMEDOUT, no acquire */
                  if (lwm_trace()) fprintf(stderr, "[LWM-CONVOY] tid=%llu TIMED-OUT on lwm=0x%08X after %lldus (ETIMEDOUT, retry)\n",
-@@ -361,6 +425,9 @@
+@@ -361,6 +428,9 @@
   * call while PS3_LWMUTEX_TRACE is on, take the full handler. */
  static int sys_lwmutex_lock_fast(ppu_context* ctx)
  {
@@ -2358,7 +2365,7 @@
      const uint32_t lwm = (uint32_t)ctx->gpr[3];
      struct LwmSlot* sl = lwm_slot(lwm);
      if (!sl || lwm_trace()) return 0;
-@@ -384,11 +451,19 @@
+@@ -384,11 +454,19 @@
  }
  static void sys_lwmutex_trylock(ppu_context* ctx)
  {
@@ -2378,7 +2385,7 @@
              vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
              ctx->gpr[3] = 0;
              return;
-@@ -405,8 +480,17 @@
+@@ -405,8 +483,17 @@
  }
  static void sys_lwmutex_unlock(ppu_context* ctx)
  {
@@ -2396,7 +2403,7 @@
      if (rc > 1) {                       /* recursive hold: count down, keep the lock */
          vm_write32(lwm + LWM_RECUR, rc - 1);
          ctx->gpr[3] = 0;
-@@ -448,6 +532,128 @@
+@@ -448,6 +535,128 @@
      ctx->gpr[3] = 0;
  }
  
@@ -2525,7 +2532,7 @@
  /* sys_lwcond (sysPrxForUser) — guest-side condition variable, paired with an
   * lwmutex. The CRT and (newly) libsre's cellSpurs create/wait/signal these. Like
   * sys_lwmutex above, model it directly in guest memory so the args stay GUEST
-@@ -494,6 +700,8 @@
+@@ -494,6 +703,8 @@
      ctx->gpr[3] = 0;
  }
  
@@ -2534,7 +2541,7 @@
  /* sys_ppu_thread_get_id(vm::ptr<u64> id) -> *id = calling thread's real id.
   * The old fixed "1" broke every am-I-the-designated-thread check in
   * multithreaded titles (LBP's job system routes work by thread identity, so
-@@ -513,10 +721,14 @@
+@@ -513,10 +724,14 @@
   * search_and_map just needs a non-zero id to track. */
  /* id -> size so sys_mmapper_search_and_map (lv2 337) can lay blocks out
   * without overlap. Ids are dense from 0x1000. */
@@ -2549,7 +2556,7 @@
      uint32_t i = mem_id - 0x1000u;
      return (i < 256) ? s_mm_sizes[i] : 0;
  }
-@@ -530,14 +742,13 @@
+@@ -530,14 +745,13 @@
  
  static void sys_mmapper_allocate_memory(ppu_context* ctx)
  {
@@ -2571,7 +2578,7 @@
  }
  /* sys_mmapper_allocate_memory_from_container(u32 size, u32 container, u64 flags,
   * vm::ptr<u32> mem_id) -> id in *r6. flОw's CRT uses this for its heap/mutex pool;
-@@ -556,8 +767,38 @@
+@@ -556,8 +770,38 @@
  
  /* A handful of CRT helpers the early boot tends to hit; accept and continue. */
  static void crt_ok(ppu_context* ctx) { ctx->gpr[3] = 0; }
@@ -2610,7 +2617,7 @@
      { static long long _n=0; _n++;
        if (getenv("LWM_COUNT") && (_n<=24 || (_n%50000)==0))
          fprintf(stderr, "[LWM] destroy #%lld lwm=0x%08X r4=0x%08X r5=0x%08X\n", _n,
-@@ -582,7 +823,50 @@
+@@ -582,7 +826,50 @@
   * sub_52613C does `v6 = (ret==0); return v6 ? tid : 0`, so a nonzero ret makes it
   * hand back 0 and the caller's init (sub_C1484 / KdConvert) bails. */
  static void hle_ppu_thread_create(ppu_context* ctx) { ctx->gpr[3] = sys_ppu_thread_create(ctx); }
@@ -2662,7 +2669,7 @@
  
  /* _cellGcmInitBody (NID 0x15BAE46B) -- the GCM init every PS3 game calls via the
   * cellGcmInit() SDK macro. cellGcmSys.c provides the layout-correct core
-@@ -595,16 +879,11 @@
+@@ -595,16 +882,11 @@
      unsigned int cmdSize, unsigned int ioSize, unsigned int ioAddress,
      CellGcmGuestAlloc galloc, CellGcmGuestWrite32 gwrite32);
  
@@ -2682,7 +2689,7 @@
  }
  static void gcm_guest_write32(unsigned int addr, unsigned int val) { vm_write32(addr, val); }
  
-@@ -636,8 +915,8 @@
+@@ -636,8 +918,8 @@
      uint32_t ioAddr  = (uint32_t)ctx->gpr[6];
      fprintf(stderr, "[HLE] _cellGcmInitBody(ctx_out=0x%08X, cmdSize=0x%X, ioSize=0x%X, ioAddr=0x%X)\n",
              ctx_out, cmdSize, ioSize, ioAddr);
@@ -2693,10 +2700,11 @@
  }
  
  /* --- sys_net offline model ---------------------------------------------
-@@ -731,18 +1010,32 @@
+@@ -730,19 +1012,51 @@
+  * has a handful of images, and a repeat import of the same descriptor replaces
   * its entry. */
  #define SPU_IMG_SRC_MAX 32
- static struct { uint32_t img, src; } s_spu_img_src[SPU_IMG_SRC_MAX];
+-static struct { uint32_t img, src; } s_spu_img_src[SPU_IMG_SRC_MAX];
 -
 -extern "C" void ps3_spu_image_record(uint32_t img_ea, uint32_t src_ea)
 -{
@@ -2704,12 +2712,27 @@
 -    for (int i = 0; i < SPU_IMG_SRC_MAX; i++)
 -        if (s_spu_img_src[i].img == img_ea || s_spu_img_src[i].img == 0) {
 -            s_spu_img_src[i].img = img_ea; s_spu_img_src[i].src = src_ea; return;
-+static std::mutex s_spu_img_lock;
++struct SpuImageSources {
++    struct { uint32_t img, src; } entries[SPU_IMG_SRC_MAX]{};
++    std::mutex mutex;
++};
++static SpuImageSources& spu_image_sources()
++{
++#ifdef PS3_NATIVE_STRICT
++    return *static_cast<SpuImageSources*>(guest_process_runtime_state(GUEST_PROCESS_SPU_IMAGE_STATE,
++        []()->void* { return new SpuImageSources; }, [](void* p) { delete static_cast<SpuImageSources*>(p); }));
++#else
++    static SpuImageSources state;
++    return state;
++#endif
++}
 +
 +extern "C" int ps3_spu_image_record(uint32_t img_ea, uint32_t src_ea)
 +{
 +    if (!img_ea || !src_ea) return 0;
-+    std::lock_guard<std::mutex> lock(s_spu_img_lock);
++    auto& state = spu_image_sources();
++    auto& s_spu_img_src = state.entries;
++    std::lock_guard<std::mutex> lock(state.mutex);
 +    int empty = -1;
 +    for (int i = 0; i < SPU_IMG_SRC_MAX; i++) {
 +        if (s_spu_img_src[i].img == img_ea) {
@@ -2722,18 +2745,22 @@
 +}
 +extern "C" void ps3_spu_image_forget(uint32_t img_ea)
 +{
-+    std::lock_guard<std::mutex> lock(s_spu_img_lock);
++    auto& state = spu_image_sources();
++    auto& s_spu_img_src = state.entries;
++    std::lock_guard<std::mutex> lock(state.mutex);
 +    for (int i = 0; i < SPU_IMG_SRC_MAX; ++i)
 +        if (s_spu_img_src[i].img == img_ea) s_spu_img_src[i] = {};
  }
  
  extern "C" uint32_t ps3_spu_image_source_ea(uint32_t img_ea)
  {
-+    std::lock_guard<std::mutex> lock(s_spu_img_lock);
++    auto& state = spu_image_sources();
++    auto& s_spu_img_src = state.entries;
++    std::lock_guard<std::mutex> lock(state.mutex);
      for (int i = 0; i < SPU_IMG_SRC_MAX; i++)
          if (s_spu_img_src[i].img == img_ea) return s_spu_img_src[i].src;
      return 0;
-@@ -976,7 +1269,9 @@
+@@ -976,7 +1290,9 @@
  extern "C" void ppu_sysprx_register(void)
  {
      ps3_hle_register_ctx(0x15BAE46Bu, "_cellGcmInitBody", hle_cellGcmInitBody);
@@ -2743,7 +2770,7 @@
  
      /* PS3_NET_ONLINE: real host sockets (libs/network/sysNet.c). Registered
       * first because the first registration of a NID wins, so these shadow the
-@@ -1017,8 +1312,8 @@
+@@ -1017,8 +1333,8 @@
      ps3_hle_register_ctx(ps3_compute_nid("sys_time_get_system_time"), "sys_time_get_system_time", sys_time_get_system_time);
      ps3_hle_register_ctx(ps3_compute_nid("sys_process_is_stack"),     "sys_process_is_stack",     sys_process_is_stack);
      /* Atexit registration: nothing to do at boot, just succeed. */
@@ -2754,7 +2781,7 @@
  
      /* Lightweight mutex family (guards global/singleton init in the CRT). */
      ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_create"),  "sys_lwmutex_create",  sys_lwmutex_create);
-@@ -1047,9 +1342,13 @@
+@@ -1047,9 +1363,13 @@
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_get_id"),      "sys_ppu_thread_get_id",      sys_ppu_thread_get_id);
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_create"),      "sys_ppu_thread_create",      hle_ppu_thread_create);
      ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_exit"),        "sys_ppu_thread_exit",        hle_ppu_thread_exit);
@@ -9514,10 +9541,14 @@
  
  #include "../platform/win32_compat.h"   /* QueryPerformanceCounter shim for the SPU_SPEED timing */
  #include "ps3emu/log_first.h"
-@@ -60,6 +115,102 @@
+@@ -60,6 +115,106 @@
   * -----------------------------------------------------------------------*/
  
  extern uint8_t* vm_base;
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++extern uint32_t vm_read32(uint64_t);
++#endif
 +extern int32_t ppu_process_get_paramsfo(uint64_t);
 +extern int32_t ppu_process_debug_cleanup(uint32_t, uint32_t);
 +extern int32_t ppu_process_access_control(uint64_t, uint64_t, uint64_t);
@@ -9617,7 +9648,7 @@
  
  static int64_t sys_tty_write(ppu_context* ctx)
  {
-@@ -68,6 +219,35 @@
+@@ -68,6 +223,35 @@
      uint32_t buf_ea = (uint32_t)ctx->gpr[4];
      uint32_t len    = (uint32_t)ctx->gpr[5];
      uint32_t pwr_ea = (uint32_t)ctx->gpr[6];
@@ -9653,17 +9684,23 @@
  
      (void)ch; /* channel number, ignored */
  
-@@ -298,6 +478,9 @@
+@@ -298,6 +482,15 @@
       * it lazily hands every thread the last thread's values. */
      uint64_t args[4];
      uint32_t img_ea;         /* sys_spu_image descriptor EA (for LS segment load) */
 +    uint32_t owned_image;
++#ifdef PS3_NATIVE_STRICT
++    uint64_t process;
++    uint32_t image_segments[32][6];
++    uint32_t image_segment_count;
++    uint32_t source_elf;
++#endif
 +    char name[128];
 +    uint32_t option;
      /* Real SPU execution: the architectural context a thread running its own
       * lifted image owns, allocated at group_start and holding that thread's
       * local store. NULL for fallback and interpreter threads. */
-@@ -311,6 +494,8 @@
+@@ -311,6 +504,8 @@
      spu_thread_handle_t host_thread;
      spu_thread_event_t  finish_event;
      int                 running;
@@ -9672,7 +9709,7 @@
      spu_ppu_fallback_fn fb_handler;
      void*               fb_user;
      /* Live spu_context while a lifted worker is running on its host thread
-@@ -347,7 +532,9 @@
+@@ -347,7 +542,9 @@
      int      state;
      uint32_t num_threads;
      uint32_t thread_indices[8];  /* table index into s_spu_threads */
@@ -9683,7 +9720,7 @@
      int32_t  exit_status;        /* final ppu-side status the group reports */
      uint32_t cause;              /* how the group ended */
      /* Event queue connected via sys_spu_thread_group_connect_event[_all_threads].
-@@ -355,7 +542,11 @@
+@@ -355,7 +552,14 @@
       * into this queue with source = SYS_SPU_THREAD_GROUP_EVENT (0x100..) so
       * PPU code blocked on sys_event_queue_receive wakes up. */
      uint32_t event_queue_id;
@@ -9692,10 +9729,13 @@
      uint32_t user_event_ports[64];
 +    int switch_configured;
 +    uint32_t switch_parameters[4];
++#ifdef PS3_NATIVE_STRICT
++    uint64_t process;
++#endif
  } spu_group_t;
  
  static spu_group_t  s_spu_groups[MAX_SPU_GROUPS];
-@@ -363,6 +554,31 @@
+@@ -363,11 +567,40 @@
  static uint32_t     s_spu_next_group_id  = 0x1000;
  static uint32_t     s_spu_next_thread_id = 0x2000;
  static int          s_spu_initialized    = 0;
@@ -9727,7 +9767,25 @@
  
  static spu_group_t* spu_find_group(uint32_t id)
  {
-@@ -382,7 +598,11 @@
+     for (int i = 0; i < MAX_SPU_GROUPS; i++) {
+-        if (s_spu_groups[i].in_use && s_spu_groups[i].id == id)
++        if (s_spu_groups[i].in_use && s_spu_groups[i].id == id
++#ifdef PS3_NATIVE_STRICT
++            && s_spu_groups[i].process==guest_process_current()
++#endif
++            )
+             return &s_spu_groups[i];
+     }
+     return NULL;
+@@ -378,11 +611,19 @@
+     for (int i = 0; i < MAX_SPU_GROUPS; i++) {
+         if (!s_spu_groups[i].in_use) {
+             memset(&s_spu_groups[i], 0, sizeof(s_spu_groups[i]));
++#ifdef PS3_NATIVE_STRICT
++            s_spu_groups[i].process=guest_process_current();
++            if(!guest_process_retain(s_spu_groups[i].process)) return NULL;
++#endif
+             s_spu_groups[i].in_use = 1;
              s_spu_groups[i].id     = s_spu_next_group_id++;
              s_spu_groups[i].state  = SPU_GROUP_STATE_INITIALIZED;
              s_spu_groups[i].exit_status = 0;
@@ -9739,7 +9797,62 @@
              /* A slot that has not been given a thread by sys_spu_thread_initialize
               * must not read as index 0: every per-group loop would then start,
               * join or free s_spu_threads[0], which belongs to another group. */
-@@ -494,7 +714,31 @@
+@@ -397,7 +638,11 @@
+ static spu_thread_t* spu_find_thread(uint32_t tid)
+ {
+     for (int i = 0; i < MAX_SPU_THREADS; i++) {
+-        if (s_spu_threads[i].in_use && s_spu_threads[i].tid == tid)
++        if (s_spu_threads[i].in_use && s_spu_threads[i].tid == tid
++#ifdef PS3_NATIVE_STRICT
++            && s_spu_threads[i].process == guest_process_current()
++#endif
++        )
+             return &s_spu_threads[i];
+     }
+     return NULL;
+@@ -410,6 +655,9 @@
+             memset(&s_spu_threads[i], 0, sizeof(s_spu_threads[i]));
+             s_spu_threads[i].in_use = 1;
+             s_spu_threads[i].tid    = s_spu_next_thread_id++;
++#ifdef PS3_NATIVE_STRICT
++            s_spu_threads[i].process = guest_process_current();
++#endif
+             return &s_spu_threads[i];
+         }
+     }
+@@ -418,6 +666,10 @@
+ 
+ static void vm_write_be32(uint32_t guest_addr, uint32_t val)
+ {
++#ifdef PS3_NATIVE_STRICT
++    const uint8_t bytes[]={(uint8_t)(val>>24),(uint8_t)(val>>16),(uint8_t)(val>>8),(uint8_t)val};
++    ppu_write_coherent(guest_addr,bytes,4);
++#else
+     extern uint8_t* vm_base;
+     if (!vm_base || !guest_addr) return;
+     uint8_t* p = vm_base + guest_addr;
+@@ -425,15 +677,20 @@
+     p[1] = (uint8_t)(val >> 16);
+     p[2] = (uint8_t)(val >>  8);
+     p[3] = (uint8_t)(val);
++#endif
+ }
+ 
+ static uint32_t vm_read_be32(uint32_t guest_addr)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return vm_read32(guest_addr);
++#else
+     extern uint8_t* vm_base;
+     if (!vm_base || !guest_addr) return 0;
+     const uint8_t* p = vm_base + guest_addr;
+     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+            ((uint32_t)p[2] <<  8) | (uint32_t)p[3];
++#endif
+ }
+ 
+ /* syscall 872: sys_ss_get_open_psid(CellSsOpenPSID* psid { u64 high; u64 low })
+@@ -494,7 +751,31 @@
      uint32_t nrawspu = (uint32_t)ctx->gpr[4];
      fprintf(stderr, "[SPU] initialize(nspu=%u, nrawspu=%u)\n", nspu, nrawspu);
      fflush(stderr);
@@ -9771,7 +9884,7 @@
      ctx->gpr[3] = 0;
      return 0;
  }
-@@ -516,6 +760,57 @@
+@@ -516,6 +797,58 @@
      int32_t  prio     = (int32_t)ctx->gpr[5];
      uint32_t attr_ea  = (uint32_t)ctx->gpr[6];
      fprintf(stderr, "[SPU] thread_group_create(num=%u prio=%d)\n", num, prio);
@@ -9781,7 +9894,8 @@
 +    if (!num || num > s_spu_managed_limit) return (int64_t)(int32_t)CELL_EINVAL;
 +
 +#ifdef PS3_NATIVE_STRICT
-+    if (!ps3_native_guest_range_backed(out_ea, 4) || !ps3_native_guest_range_backed(attr_ea, 12))
++    if (ctx->gpr[3]>UINT32_MAX || ctx->gpr[6]>UINT32_MAX ||
++        !ps3_native_guest_range_backed(out_ea, 4) || !ps3_native_guest_range_backed(attr_ea, 12))
 +        return (int64_t)(int32_t)CELL_EFAULT;
 +    const uint32_t nsize = vm_read_be32(attr_ea), name = vm_read_be32(attr_ea + 4);
 +    const uint32_t type = vm_read_be32(attr_ea + 8);
@@ -9817,10 +9931,10 @@
 +    spu_group_t* g = spu_alloc_group();
 +    if (!g) { group_unlock(); return (int64_t)(int32_t)CELL_EAGAIN; }
 +    if (type == 0 && !sys_memory_reserve_spu_contexts(num * 0x40000u)) {
-+        g->in_use = 0; group_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++        g->in_use = 0;guest_process_release(g->process);group_unlock();return (int64_t)(int32_t)CELL_ENOMEM;
 +    }
 +    g->num_threads = num; g->priority = prio; g->type = (int32_t)type;
-+    if (nsize > 1) memcpy(g->name, vm_base + name, nsize - 1);
++    if (nsize > 1) memcpy(g->name,(guest_process_current()?guest_process_base():vm_base)+name,nsize-1);
 +    vm_write_be32(out_ea, g->id);
 +    fprintf(stderr, "[SPU] resident group_create id=0x%X num=%u priority=%d type=0x%X name=%.127s\n", g->id, num, prio, type, g->name);
 +    group_unlock();
@@ -9829,7 +9943,7 @@
  
      spu_group_t* g = spu_alloc_group();
      if (!g) {
-@@ -524,7 +819,6 @@
+@@ -524,7 +857,6 @@
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EAGAIN;
          return (int64_t)ctx->gpr[3];
      }
@@ -9837,7 +9951,7 @@
      g->num_threads = num;
  
      int32_t  gtype   = 0;
-@@ -550,6 +844,7 @@
+@@ -550,6 +882,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -9845,14 +9959,15 @@
  }
  
  /* HLE SPURS kernel (YDKJ_SPURSKERNEL): libsre hands its 5 cellSpurs SPU threads
-@@ -593,6 +888,82 @@
+@@ -593,6 +926,76 @@
      /* attr_ea         = (uint32_t)ctx->gpr[7];  // unused */
      uint32_t args_ea    = (uint32_t)ctx->gpr[8];
  
 +#ifdef PS3_NATIVE_STRICT
 +    const uint32_t attr = (uint32_t)ctx->gpr[7];
 +    if (thread_num >= 256) return (int64_t)(int32_t)CELL_EINVAL;
-+    if (!ps3_native_guest_range_backed(out_tid_ea, 4) || !ps3_native_guest_range_backed(attr, 12) ||
++    if (ctx->gpr[3] > UINT32_MAX || ctx->gpr[6] > UINT32_MAX || ctx->gpr[7] > UINT32_MAX || ctx->gpr[8] > UINT32_MAX ||
++        !ps3_native_guest_range_backed(out_tid_ea, 4) || !ps3_native_guest_range_backed(attr, 12) ||
 +        !ps3_native_guest_range_backed(args_ea, 32) || !ps3_native_guest_range_backed(img_ea, 16))
 +        return (int64_t)(int32_t)CELL_EFAULT;
 +    const uint32_t name = vm_read_be32(attr), name_len = vm_read_be32(attr + 4), option = vm_read_be32(attr + 8);
@@ -9899,20 +10014,13 @@
 +        if (index == MAX_SPU_THREADS && slot == MAX_SPU_THREADS) slot = i;
 +    }
 +    if (slot == MAX_SPU_THREADS) { group_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
-+    const uint32_t snapshot = (uint32_t)(uintptr_t)_sys_malloc(16 + nsegs * 24);
-+    if (!snapshot) { group_unlock(); return (int64_t)(int32_t)CELL_ENOMEM; }
 +    spu_thread_t* t = spu_alloc_thread();
-+    if (!t || (source && !ps3_spu_image_record(snapshot, source))) {
-+        if (t) t->in_use = 0;
-+        _sys_free((void*)(uintptr_t)snapshot); group_unlock(); return (int64_t)(int32_t)CELL_EAGAIN;
-+    }
-+    vm_write_be32(snapshot, 0); vm_write_be32(snapshot + 4, entry);
-+    vm_write_be32(snapshot + 8, snapshot + 16); vm_write_be32(snapshot + 12, nsegs);
-+    for (uint32_t i = 0; i < nsegs; ++i)
-+        for (uint32_t j = 0; j < 6; ++j) vm_write_be32(snapshot + 16 + i * 24 + j * 4, records[i][j]);
++    if (!t) { group_unlock(); return (int64_t)(int32_t)CELL_EAGAIN; }
++    memcpy(t->image_segments, records, nsegs * sizeof records[0]);
++    t->image_segment_count = nsegs; t->source_elf = source;
 +    t->group_id = group_id; t->index = thread_num; t->entry_point = entry;
-+    t->img_ea = snapshot; t->owned_image = snapshot; t->args_ea = args_ea; t->args_size = 32; t->option = option;
-+    if (name_len > 1) memcpy(t->name, vm_base + name, name_len - 1);
++    t->img_ea = img_ea; t->args_ea = args_ea; t->args_size = 32; t->option = option;
++    if (name_len > 1) memcpy(t->name, (guest_process_current() ? guest_process_base() : vm_base) + name, name_len - 1);
 +    for (uint32_t a = 0; a < 4; ++a)
 +        t->args[a] = ((uint64_t)vm_read_be32(args_ea + a * 8) << 32) | vm_read_be32(args_ea + a * 8 + 4);
 +    g->thread_indices[slot] = (uint32_t)(t - s_spu_threads);
@@ -9928,7 +10036,7 @@
      spu_group_t* g = spu_find_group(group_id);
      if (!g) {
          fprintf(stderr, "[SPU] thread_init: group 0x%X not found\n", group_id);
-@@ -677,6 +1048,7 @@
+@@ -677,6 +1080,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -9936,7 +10044,7 @@
  }
  
  /* Reserved stack for an SPU host thread. Lifted SPU code turns a guest loop
-@@ -725,6 +1097,13 @@
+@@ -725,6 +1129,13 @@
        ps3_thread_name("spu %s:%u", g && g->name[0] ? g->name : "group", t->index); }
      spu_lifted_thread_result r;
      spu_lifted_thread_run(t->sctx, &r);
@@ -9950,7 +10058,7 @@
      t->exit_status = r.exit_status;
      if (r.group_exit) {
          spu_group_t* g = spu_find_group(t->group_id);
-@@ -737,16 +1116,42 @@
+@@ -737,16 +1148,42 @@
              g->cause = SPU_GROUP_CAUSE_GROUP_EXIT;
          }
      }
@@ -9993,8 +10101,15 @@
      return NULL;
  #endif
  }
-@@ -948,7 +1353,21 @@
+@@ -945,10 +1382,28 @@
+ static size_t spu_thread_image(const spu_thread_t* t, uint32_t* src, uint64_t* fp, int* iid, int* registered)
+ {
+     extern uint32_t ps3_spu_image_source_ea(uint32_t img_ea);
++#ifdef PS3_NATIVE_STRICT
++    *src = t->source_elf;
++#else
      *src = ps3_spu_image_source_ea(t->img_ea);
++#endif
      *fp = 0;
      *registered = 0;
 +#ifdef PS3_NATIVE_STRICT
@@ -10015,7 +10130,7 @@
      if (isz) {
          *fp = spu_workload_fingerprint(vm_base + *src, isz);
          *registered = spu_workload_find_img(*fp, iid) != 0;
-@@ -967,8 +1386,119 @@
+@@ -967,8 +1422,120 @@
  }
  
  /* sys_spu_thread_group_start(id) */
@@ -10073,12 +10188,13 @@
 +        if (!t->sctx) t->sctx = (spu_context*)calloc(1, sizeof(spu_context));
 +        if (!t->sctx) { group_unlock(); return (int64_t)(int32_t)CELL_ENOMEM; }
 +        spu_lifted_thread_desc d = {0};
-+        d.tid = t->tid; d.group_id = id; d.entry = t->entry_point; d.img_ea = t->img_ea; d.image_id = image;
++        d.tid = t->tid; d.group_id = id; d.entry = t->entry_point; d.image_id = image;
++        d.segment_words = &t->image_segments[0][0]; d.segment_count = t->image_segment_count;
 +        memcpy(d.args, t->args, sizeof d.args);
 +        spu_lifted_thread_setup(t->sctx, &d);
 +        // An original client constructs its own validated segment descriptor;
 +        // it need not have called the HLE parser that records an ELF pointer.
-+        if (!image && !ps3_spu_image_source_ea(t->img_ea))
++        if (!image && !t->source_elf)
 +            image=spu_overlay_identify_initial_image(t->sctx->ls,t->entry_point);
 +        if (image <= 0 || !spu_lookup(t->entry_point, image) || (t->option & ~2u)) {
 +            fprintf(stderr, "[native-blocked] SPU initial image lacks exact AOT binding tid=0x%X entry=0x%05X image=%d\n", t->tid, t->entry_point, image);
@@ -10135,7 +10251,7 @@
      uint32_t id = (uint32_t)ctx->gpr[3];
      spu_group_t* g = spu_find_group(id);
      /* An unknown group is ESRCH (it was a bare -1). */
-@@ -1247,6 +1777,7 @@
+@@ -1247,6 +1814,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -10143,7 +10259,7 @@
  }
  
  /* sys_spu_thread_group_join(id, *cause, *status) */
-@@ -1256,6 +1787,30 @@
+@@ -1256,6 +1824,30 @@
      uint32_t cause_ea   = (uint32_t)ctx->gpr[4];
      uint32_t status_ea  = (uint32_t)ctx->gpr[5];
  
@@ -10174,7 +10290,7 @@
      spu_group_t* g = spu_find_group(id);
      if (!g) {
          /* Unknown group id — Sony returns CELL_ESRCH but we've seen
-@@ -1339,6 +1894,7 @@
+@@ -1339,12 +1931,30 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -10182,7 +10298,30 @@
  }
  
  /* sys_spu_thread_group_destroy(id) */
-@@ -1400,6 +1956,13 @@
+ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
+ {
+     uint32_t id = (uint32_t)ctx->gpr[3];
++#ifdef PS3_NATIVE_STRICT
++    group_lock();spu_group_t* owned=spu_find_group(id);
++    if(!owned) { group_unlock();return (int32_t)CELL_ESRCH; }
++    if(owned->joining || owned->state==SPU_GROUP_STATE_RUNNING) {
++        group_unlock();return (int32_t)CELL_EBUSY;
++    }
++    // Retail 4.93 0x3D268/0x4BB2C releases the stopped scheduling context.
++    // Thread/image teardown remains gated until its complete lifetime is audited.
++    int threads=0;
++    for(unsigned i=0;i<owned->num_threads;++i) threads+=owned->thread_indices[i]<MAX_SPU_THREADS;
++    if(owned->type!=0x20A || owned->switch_configured || threads || owned->state!=SPU_GROUP_STATE_INITIALIZED) {
++        fprintf(stderr,"[native-blocked] SPU group destruction requires initialized-thread and scheduling teardown\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    owned->in_use=0;guest_process_release(owned->process);
++    group_unlock();return CELL_OK;
++#else
+     /* EXPERIMENT (YDKJ_KEEPGROUP): libsre rolls back the SPURS kernel group during
+      * cellSpursInitialize (the handler asserts the SPU side is dead). Skip the
+      * destroy so the group + threads survive, to see whether libsre then proceeds
+@@ -1400,6 +2010,13 @@
                      free(t->sctx);
                      t->sctx = NULL;
                  }
@@ -10196,7 +10335,15 @@
                  t->in_use = 0;
              }
          }
-@@ -1437,6 +2000,18 @@
+@@ -1412,6 +2029,7 @@
+     fflush(stderr);
+     ctx->gpr[3] = 0;
+     return 0;
++#endif
+ }
+ 
+ /* sys_spu_thread_group_terminate(id, exit_status) */
+@@ -1437,6 +2055,18 @@
   * the exit code written through. */
  static int64_t sys_spu_thread_get_exit_status_handler(ppu_context* ctx)
  {
@@ -10215,7 +10362,7 @@
      uint32_t tid       = (uint32_t)ctx->gpr[3];
      uint32_t status_ea = (uint32_t)ctx->gpr[4];
      spu_thread_t* t = spu_find_thread(tid);
-@@ -1453,6 +2028,7 @@
+@@ -1453,6 +2083,7 @@
      vm_write_be32(status_ea, (uint32_t)t->exit_status);
      ctx->gpr[3] = 0;
      return 0;
@@ -10223,7 +10370,7 @@
  }
  
  /* sys_spu_thread_set_argument(tid, arg_ea) — doesn't affect us, log only */
-@@ -1507,6 +2083,35 @@
+@@ -1507,6 +2138,35 @@
   * restored here instead. */
  static int64_t sys_spu_thread_write_spu_mb_handler(ppu_context* ctx)
  {
@@ -10259,7 +10406,7 @@
      uint32_t tid = (uint32_t)ctx->gpr[3];
      uint32_t val = (uint32_t)ctx->gpr[4];
  
-@@ -1624,6 +2229,7 @@
+@@ -1624,6 +2284,7 @@
  
      ctx->gpr[3] = 0;
      return 0;
@@ -10267,7 +10414,7 @@
  }
  
  /* sys_spu_thread_group_connect_event(group_id, queue_id, event_type)
-@@ -1635,6 +2241,20 @@
+@@ -1635,6 +2296,20 @@
   * STOPPED" — sufficient for the common SPURS pattern. */
  static int64_t sys_spu_thread_group_connect_event_handler(ppu_context* ctx)
  {
@@ -10288,7 +10435,7 @@
      uint32_t group_id = (uint32_t)ctx->gpr[3];
      uint32_t queue_id = (uint32_t)ctx->gpr[4];
      spu_group_t* g = spu_find_group(group_id);
-@@ -1648,6 +2268,7 @@
+@@ -1648,6 +2323,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -10296,7 +10443,7 @@
  }
  
  /* User-event ports are independent of group lifecycle event connections. */
-@@ -1670,19 +2291,33 @@
+@@ -1670,19 +2346,33 @@
  
  static int64_t sys_spu_thread_group_connect_event_all_threads_handler(ppu_context* ctx)
  {
@@ -10334,7 +10481,7 @@
                  vm_base[output] = (uint8_t)port;
                  result = CELL_OK;
                  WakeAllConditionVariable(&s_spu_port_bound);
-@@ -1690,6 +2325,50 @@
+@@ -1690,6 +2380,50 @@
              }
          }
          ReleaseSRWLockExclusive(&s_spu_port_lock);
@@ -10385,7 +10532,7 @@
      }
      ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)result;
      return (int64_t)(int32_t)result;
-@@ -1740,6 +2419,11 @@
+@@ -1740,6 +2474,11 @@
          if (!spu->spu_group_id) {
              queue = spurs_port_queue(port);
          } else {
@@ -10397,7 +10544,7 @@
              const ULONGLONG deadline = GetTickCount64() + SPU_PORT_BIND_WAIT_MS;
              AcquireSRWLockExclusive(&s_spu_port_lock);
              for (;;) {
-@@ -1750,6 +2434,7 @@
+@@ -1750,6 +2489,7 @@
                  SleepConditionVariableSRW(&s_spu_port_bound, &s_spu_port_lock, (DWORD)(deadline - now), 0);
              }
              ReleaseSRWLockExclusive(&s_spu_port_lock);
@@ -10405,7 +10552,7 @@
          }
          result = CELL_ENOTCONN;
          if (queue) {
-@@ -1764,6 +2449,15 @@
+@@ -1764,6 +2504,15 @@
  
  static int64_t sys_spu_thread_group_disconnect_event_handler(ppu_context* ctx)
  {
@@ -10421,7 +10568,7 @@
      uint32_t group_id = (uint32_t)ctx->gpr[3];
      spu_group_t* g = spu_find_group(group_id);
      if (g) g->event_queue_id = 0;
-@@ -1771,6 +2465,7 @@
+@@ -1771,6 +2520,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -10429,7 +10576,7 @@
  }
  
  /* sys_spu_thread_connect_event(thread_id, eq_id, et) — bind an SPU thread's
-@@ -1915,6 +2610,39 @@
+@@ -1915,6 +2665,39 @@
  /* sys_spu_thread_read_ls(tid, ls_offset, *value_out, type) */
  static int64_t sys_spu_thread_read_ls_handler(ppu_context* ctx)
  {
@@ -10469,7 +10616,7 @@
      extern uint8_t* vm_base;
      uint32_t tid       = (uint32_t)ctx->gpr[3];
      uint32_t ls_offset = (uint32_t)ctx->gpr[4];
-@@ -1988,6 +2716,7 @@
+@@ -1988,6 +2771,7 @@
          p[i] = (uint8_t)(value >> ((7-i)*8));
      ctx->gpr[3] = 0;
      return 0;
@@ -10477,7 +10624,7 @@
  }
  
  /* Public: get the local-store buffer for a SPU thread (for use by
-@@ -2044,8 +2773,99 @@
+@@ -2044,8 +2828,99 @@
   * sys_spu_segment{ int type; u32 ls_start; int size; u64 src_pa; }  (0x18, src@0x10)
   * PT_LOAD -> COPY segment (src_pa = src + p_offset); a memsz>filesz tail -> a
   * FILL(0) segment, exactly as the SDK counts them. */
@@ -10577,7 +10724,7 @@
      extern uint8_t* vm_base;
      uint32_t img_ea = (uint32_t)ctx->gpr[3];
      uint32_t src_ea = (uint32_t)ctx->gpr[4];
-@@ -2180,6 +3000,7 @@
+@@ -2180,6 +3055,7 @@
      fflush(stderr);
      ctx->gpr[3] = 0;
      return 0;
@@ -10585,7 +10732,7 @@
  }
  
  /* sys_spu_image_open(*img, *path) — load an SPU ELF from the VFS, parse its
-@@ -2318,6 +3139,19 @@
+@@ -2318,6 +3194,19 @@
   * -----------------------------------------------------------------------*/
  extern void sys_process_exit(int32_t exitcode);   /* libs/system/sysPrxForUser.c */
  extern int32_t sys_process_getpid(void);
@@ -10605,7 +10752,7 @@
  
  static int64_t sys_process_exit_handler(ppu_context* ctx)
  {
-@@ -2329,6 +3163,16 @@
+@@ -2329,6 +3218,16 @@
  {
      ctx->gpr[3] = (uint64_t)(uint32_t)sys_process_getpid();
      return (int64_t)(int32_t)ctx->gpr[3];
@@ -10622,7 +10769,7 @@
  }
  
  /* sys_process_get_sdk_version (25)
-@@ -2354,6 +3198,24 @@
+@@ -2354,6 +3253,24 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
      uint32_t version_ea = (uint32_t)ctx->gpr[4];
@@ -10647,7 +10794,7 @@
      if (!version_ea) {
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
          return (int64_t)(int32_t)CELL_EFAULT;
-@@ -2363,6 +3225,7 @@
+@@ -2363,6 +3280,7 @@
      vm_write_be32(version_ea, version);
      ctx->gpr[3] = 0;
      return 0;
@@ -10655,7 +10802,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2538,6 +3401,12 @@
+@@ -2538,6 +3456,12 @@
      return CELL_OK;
  }
  
@@ -10668,7 +10815,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +3414,34 @@
+@@ -2545,6 +3469,34 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -10703,7 +10850,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2596,11 +3493,16 @@
+@@ -2596,11 +3548,16 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -10720,7 +10867,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +3515,18 @@
+@@ -2613,7 +3570,18 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -10739,7 +10886,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +3537,19 @@
+@@ -2624,6 +3592,19 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -10759,7 +10906,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +3562,10 @@
+@@ -2636,7 +3617,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -10771,7 +10918,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2651,6 +3580,7 @@
+@@ -2651,6 +3635,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_BIND_QUEUE,      sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
@@ -10779,7 +10926,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +3622,11 @@
+@@ -2692,7 +3677,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -10859,12 +11006,18 @@
  #else
      pthread_mutex_unlock(&s_evt_table_lock);
  #endif
-@@ -73,6 +79,33 @@
+@@ -73,6 +79,57 @@
   * lock. */
  static uint32_t s_evt_queue_pins[SYS_EVENT_QUEUE_MAX];
  static int      s_evt_queue_retiring[SYS_EVENT_QUEUE_MAX];
 +static uint64_t s_queue_process[SYS_EVENT_QUEUE_MAX];
 +static uint64_t s_port_process[SYS_EVENT_PORT_MAX];
++static uint64_t s_flag_process[SYS_EVENT_FLAG_MAX];
++#ifdef PS3_NATIVE_STRICT
++static struct flag_import { uint32_t handle, object; uint64_t process; } s_flag_imports[SYS_EVENT_FLAG_MAX];
++static uint32_t s_flag_import_refs[SYS_EVENT_FLAG_MAX], s_flag_import_serial;
++static unsigned char s_flag_root_closed[SYS_EVENT_FLAG_MAX];
++#endif
 +static uint32_t event_find_key_locked(uint64_t key);
 +static uint64_t event_process(void) {
 +#ifdef PS3_NATIVE_STRICT
@@ -10890,10 +11043,28 @@
 +    (void)process;
 +#endif
 +}
++#ifdef PS3_NATIVE_STRICT
++/* The same LV2 named-object reference model used by mutexes and conditions. */
++static uint32_t flag_object_locked(uint32_t handle) {
++    if (handle && handle<=SYS_EVENT_FLAG_MAX)
++        return s_flag_root_closed[handle-1] || s_flag_process[handle-1]!=event_process() ? 0 : handle;
++    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i)
++        if (handle && s_flag_imports[i].handle==handle && s_flag_imports[i].process==event_process()) return s_flag_imports[i].object;
++    return 0;
++}
++static void flag_close_locked(uint32_t handle,uint32_t object) {
++    if (handle<=SYS_EVENT_FLAG_MAX) {
++        s_flag_root_closed[object-1]=1;event_release(s_flag_process[object-1]);s_flag_process[object-1]=0;
++    } else for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) if(s_flag_imports[i].handle==handle) {
++        event_release(s_flag_imports[i].process);s_flag_imports[i]=(struct flag_import){0,0,0};
++        --s_flag_import_refs[object-1];break;
++    }
++}
++#endif
  
  /* Table lock held. */
  static int event_queue_pin_locked(uint32_t queue_id)
-@@ -85,10 +118,11 @@
+@@ -85,10 +142,11 @@
      return 1;
  }
  
@@ -10907,7 +11078,7 @@
      evt_table_unlock();
      if (!pinned)
          return 0;
-@@ -143,17 +177,35 @@
+@@ -143,17 +201,35 @@
  
  static void write_be32(uint32_t addr, uint32_t val)
  {
@@ -10945,7 +11116,7 @@
  
  static uint64_t bswap64(uint64_t v)
  {
-@@ -217,8 +269,12 @@
+@@ -217,8 +293,12 @@
      }
      if (slot < 0) { evt_table_unlock(); return 0; }
  
@@ -10958,7 +11129,7 @@
      q->key      = key;
      q->capacity = size;
      q->type     = SYS_PPU_QUEUE;
-@@ -234,7 +290,7 @@
+@@ -234,7 +314,7 @@
  
      evt_table_unlock();
  
@@ -10967,7 +11138,7 @@
              slot + 1, (unsigned long long)key, size);
      return (uint32_t)(slot + 1);
  }
-@@ -246,10 +302,28 @@
+@@ -246,10 +326,28 @@
      uint64_t key         = LV2_ARG_U64(ctx, 2);
      int32_t  size        = LV2_ARG_S32(ctx, 3);
  
@@ -10997,7 +11168,7 @@
  
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -260,36 +334,25 @@
+@@ -260,36 +358,25 @@
          return (int64_t)(int32_t)CELL_EAGAIN;
      }
  
@@ -11042,7 +11213,7 @@
      }
  
      event_queue_native_init(q, slot);
-@@ -319,6 +382,9 @@
+@@ -319,6 +406,9 @@
      evt_table_lock();
  
      sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
@@ -11052,7 +11223,7 @@
      if (!q->active) {
          evt_table_unlock();
          return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
-@@ -340,6 +406,9 @@
+@@ -340,6 +430,9 @@
      }
      q->active = 0;
      s_evt_queue_retiring[queue_id - 1] = 1;
@@ -11062,7 +11233,7 @@
      WakeAllConditionVariable(&q->not_empty);
      LeaveCriticalSection(&q->lock);
  #else
-@@ -351,6 +420,9 @@
+@@ -351,6 +444,9 @@
      }
      q->active = 0;
      s_evt_queue_retiring[queue_id - 1] = 1;
@@ -11072,7 +11243,7 @@
      pthread_cond_broadcast(&q->not_empty);
      pthread_mutex_unlock(&q->lock);
  #endif
-@@ -372,8 +444,11 @@
+@@ -372,8 +468,11 @@
          evt_table_lock();
          if (s_evt_queue_pins[queue_id - 1] == 0) {
              event_queue_native_destroy(q, (int)queue_id - 1);
@@ -11084,7 +11255,7 @@
              return CELL_OK;
          }
          evt_table_unlock();
-@@ -399,7 +474,7 @@
+@@ -399,7 +498,7 @@
  void sys_event_queue_uncancel_by_id(uint32_t queue_id)
  {
      sys_event_queue_info* q;
@@ -11093,7 +11264,7 @@
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
      const int changed = q->active && q->cancelled;
-@@ -419,13 +494,16 @@
+@@ -419,13 +518,16 @@
  void sys_event_queue_cancel_by_id(uint32_t queue_id)
  {
      sys_event_queue_info* q;
@@ -11111,7 +11282,7 @@
          WakeAllConditionVariable(&q->not_empty);   /* every waiter, not one */
      }
      LeaveCriticalSection(&q->lock);
-@@ -434,6 +512,9 @@
+@@ -434,6 +536,9 @@
      const int changed = q->active;
      if (changed) {
          q->cancelled = 1;
@@ -11121,7 +11292,7 @@
          pthread_cond_broadcast(&q->not_empty);
      }
      pthread_mutex_unlock(&q->lock);
-@@ -461,10 +542,13 @@
+@@ -461,10 +566,13 @@
       * (PS3 priority semantics). Their job objects are fully initialized by now. */
      { extern void ydkj_release_pending_threads(void); ydkj_release_pending_threads(); }
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
@@ -11136,7 +11307,7 @@
  
      /* PS3_WAITBT: one-shot guest-stack dump per (tid,queue) so we can name the
       * exact game function the main thread is stuck polling in the flip loop. */
-@@ -517,7 +601,7 @@
+@@ -517,7 +625,7 @@
      }
  
      sys_event_queue_info* q;
@@ -11145,7 +11316,7 @@
  #ifdef _WIN32
          SwitchToThread();
  #else
-@@ -534,6 +618,9 @@
+@@ -534,6 +642,9 @@
                                            uint32_t queue_id, uint32_t event_addr,
                                            uint64_t timeout_us)
  {
@@ -11155,7 +11326,7 @@
      /* SPURS bring-up: when a PPU thread is about to block forever for SPU
       * completion (libsre created the taskset correctly but never started its SPU
       * kernel), drive the title's REAL lifted SPU task runtime (image 22 @guest
-@@ -643,6 +730,8 @@
+@@ -643,6 +754,8 @@
          spu_dispatch_frame_by_queue(queue_id, 0);
      }
  
@@ -11164,7 +11335,7 @@
      EVT_TEST_HOOK("event.receive.before_lock", queue_id);
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
-@@ -653,7 +742,14 @@
+@@ -653,7 +766,14 @@
      /* Counted while inside (every return below gives it back): destroy needs it
       * for its EBUSY / FORCE decision and to know when we are out. */
      q->waiters++;
@@ -11180,7 +11351,7 @@
      /* EVT_RECV_KICK=<qid>:<ms>: an infinite wait on that queue that sees
       * nothing for <ms> gets the last event pushed to the queue re-delivered.
       * For a completion queue whose producer intermittently loses a wakeup:
-@@ -664,9 +760,10 @@
+@@ -664,9 +784,10 @@
          if (e) { s_kq = atoi(e); const char* c = strchr(e, ':'); s_kms = c ? (DWORD)atoi(c + 1) : 500; } }
      if (timeout_us == 0 && s_kq == (int)queue_id && s_have_last_evt[queue_id - 1]) {
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -11192,7 +11363,7 @@
                  LeaveCriticalSection(&q->lock);
                  { static int n = 0; if (n++ < 16)
                      fprintf(stderr, "[evt] EVT_RECV_KICK: q=%u idle %lu ms -> re-delivered last event\n",
-@@ -682,27 +779,16 @@
+@@ -682,27 +803,16 @@
              }
          }
      }
@@ -11223,7 +11394,7 @@
          }
      } else {
          /* Wait to an absolute deadline. A fixed `timeout_us / 1000` per wait
-@@ -717,10 +803,11 @@
+@@ -717,10 +827,11 @@
          while (q->count == 0 && q->active && !q->cancelled) {
              const DWORD ms = evt_ms_until(deadline);
              if (ms == 0) {
@@ -11236,7 +11407,7 @@
              SleepConditionVariableCS(&q->not_empty, &q->lock, ms);
          }
      }
-@@ -728,17 +815,17 @@
+@@ -728,17 +839,17 @@
      if (!q->active) {
          /* Destroyed with SYS_EVENT_QUEUE_DESTROY_FORCE while we waited: lv2
           * hands every waiter CELL_ECANCELED. */
@@ -11257,7 +11428,7 @@
          LeaveCriticalSection(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-@@ -747,7 +834,7 @@
+@@ -747,7 +858,7 @@
      q->head = (q->head + 1) % q->capacity;
      q->count--;
  
@@ -11266,7 +11437,7 @@
      LeaveCriticalSection(&q->lock);
  #else
      pthread_mutex_lock(&q->lock);
-@@ -755,10 +842,17 @@
+@@ -755,10 +866,17 @@
          pthread_mutex_unlock(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
@@ -11285,7 +11456,7 @@
              pthread_cond_wait(&q->not_empty, &q->lock);
          }
      } else {
-@@ -771,9 +865,10 @@
+@@ -771,9 +889,10 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -11297,7 +11468,7 @@
                  pthread_mutex_unlock(&q->lock);
                  return (int64_t)(int32_t)CELL_ETIMEDOUT;
              }
-@@ -781,17 +876,17 @@
+@@ -781,17 +900,17 @@
      }
  
      if (!q->active) {                   /* FORCE-destroyed while waiting */
@@ -11318,7 +11489,7 @@
          pthread_mutex_unlock(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-@@ -800,7 +895,7 @@
+@@ -800,7 +919,7 @@
      q->head = (q->head + 1) % q->capacity;
      q->count--;
  
@@ -11327,7 +11498,7 @@
      pthread_mutex_unlock(&q->lock);
  #endif
  
-@@ -820,6 +915,7 @@
+@@ -820,6 +939,7 @@
          (unsigned long long)evt.source, (unsigned long long)evt.data1,
          (unsigned long long)evt.data2); }
  
@@ -11335,7 +11506,7 @@
      /* Also write the (legacy) guest memory buffer in big-endian, for callers that
       * pass a real sys_event_t* and read from it. */
      if (event_addr != 0) {
-@@ -829,6 +925,7 @@
+@@ -829,6 +949,7 @@
          out[2] = bswap64(evt.data2);
          out[3] = bswap64(evt.data3);
      }
@@ -11343,7 +11514,7 @@
      /* Diagnostic: prove the blocked receiver was WOKEN and is returning an event
       * (vs. staying blocked forever). Distinguishes a wake bug from game logic. */
      /* Was hardcoded to queue 1, which makes every other queue look silent: the
-@@ -855,6 +952,52 @@
+@@ -855,6 +976,52 @@
  
  int64_t sys_event_queue_tryreceive(ppu_context* ctx)
  {
@@ -11396,7 +11567,7 @@
      uint32_t queue_id   = LV2_ARG_U32(ctx, 0);
      uint32_t event_addr = LV2_ARG_PTR(ctx, 1);
      int32_t  max_count  = LV2_ARG_S32(ctx, 2);
-@@ -864,7 +1007,7 @@
+@@ -864,7 +1031,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_event_queue_info* q;
@@ -11405,7 +11576,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      if (max_count <= 0) max_count = 1;
-@@ -914,6 +1057,7 @@
+@@ -914,6 +1081,7 @@
  
      event_queue_end(queue_id);
      return CELL_OK;
@@ -11413,7 +11584,7 @@
  }
  
  int64_t sys_event_queue_drain(ppu_context* ctx)
-@@ -924,7 +1068,7 @@
+@@ -924,7 +1092,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_event_queue_info* q;
@@ -11422,7 +11593,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
  #ifdef _WIN32
-@@ -962,8 +1106,10 @@
+@@ -962,8 +1130,10 @@
  /* Helper to enqueue an event into a queue */
  static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
  {
@@ -11433,7 +11604,7 @@
      /* EVT_PUSHLOG=<qid>: log every push to that queue with the host caller, to
       * find which producer feeds a queue when nothing logs a port_send. */
      { static int s_q = -1; if (s_q < 0) { const char* e = getenv("EVT_PUSHLOG"); s_q = e ? atoi(e) : 0; }
-@@ -1023,9 +1169,15 @@
+@@ -1023,9 +1193,15 @@
      q->count++;
  
  #ifdef _WIN32
@@ -11449,7 +11620,7 @@
      pthread_cond_signal(&q->not_empty);
      pthread_mutex_unlock(&q->lock);
  #endif
-@@ -1039,18 +1191,16 @@
+@@ -1039,18 +1215,16 @@
                             uint64_t d1, uint64_t d2, uint64_t d3)
  {
      sys_event_queue_info* q;
@@ -11472,7 +11643,7 @@
  
      evt_table_lock();
  
-@@ -1060,9 +1210,12 @@
+@@ -1060,9 +1234,12 @@
      }
      if (slot < 0) {
          evt_table_unlock();
@@ -11488,7 +11659,7 @@
      sys_event_port_info* p = &g_sys_event_ports[slot];
      memset(p, 0, sizeof(*p));
      p->active = 1;
-@@ -1071,13 +1224,25 @@
+@@ -1071,13 +1248,25 @@
      p->connected_queue = 0;
  
      uint32_t port_id = (uint32_t)(slot + 1);
@@ -11519,7 +11690,7 @@
      return CELL_OK;
  }
  
-@@ -1091,13 +1256,24 @@
+@@ -1091,13 +1280,24 @@
      evt_table_lock();
  
      sys_event_port_info* p = &g_sys_event_ports[port_id - 1];
@@ -11544,7 +11715,7 @@
      return CELL_OK;
  }
  
-@@ -1110,19 +1286,24 @@
+@@ -1110,19 +1310,24 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
          return (int64_t)(int32_t)CELL_ESRCH;
@@ -11572,7 +11743,7 @@
      }
  
      if (p->connected_queue != 0) {
-@@ -1137,8 +1318,25 @@
+@@ -1137,8 +1342,25 @@
       * takes 1,901 receives and delivers zero events; knowing whether any port
       * points at it is the difference between "no sender ran" and "no sender
       * exists". */
@@ -11599,7 +11770,7 @@
  }
  
  int64_t sys_event_port_disconnect(ppu_context* ctx)
-@@ -1151,6 +1349,9 @@
+@@ -1151,6 +1373,9 @@
      evt_table_lock();
  
      sys_event_port_info* p = &g_sys_event_ports[port_id - 1];
@@ -11609,7 +11780,7 @@
      if (!p->active) {
          evt_table_unlock();
          /* YDKJ: libsre (cellSpursInitialize) disconnects a port it already
-@@ -1178,7 +1379,7 @@
+@@ -1178,7 +1403,7 @@
                                 uint64_t data2,  uint64_t data3)
  {
      sys_event_queue_info* q;
@@ -11618,7 +11789,7 @@
      sys_event_t evt;
      evt.source = source;
      evt.data1  = data1;
-@@ -1198,7 +1399,7 @@
+@@ -1198,7 +1423,7 @@
                                          uint64_t* next_expire, uint64_t period_usec)
  {
      sys_event_queue_info* q;
@@ -11627,7 +11798,7 @@
      sys_event_t evt;
      evt.source = source;
      evt.data1  = data1;
-@@ -1213,7 +1414,7 @@
+@@ -1213,7 +1438,7 @@
  /* Public helper: resolve an event queue by its ipc_key (as registered at
   * sys_event_queue_create). Returns the queue_id (1-based) or 0 if none. Used by
   * cellAudio to route the audio-period notify event to the game's queue. */
@@ -11636,7 +11807,7 @@
  {
      if (key == 0) return 0;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -1222,9 +1423,49 @@
+@@ -1222,9 +1447,55 @@
      }
      return 0;
  }
@@ -11680,13 +11851,19 @@
 +            result = event_queue_push(&g_sys_event_queues[queue - 1], &event) ? CELL_EBUSY : CELL_OK;
 +        }
 +    }
++    if (result==CELL_ESRCH) {
++        static int errors=0;
++        if (PS3_LOG_FIRST(errors,16)) fprintf(stderr,"[evt] unresolved port_send id=%u caller=%llu active=%d owner=%llu\n",
++            id,(unsigned long long)event_process(),id && id<=SYS_EVENT_PORT_MAX ? g_sys_event_ports[id-1].active : 0,
++            (unsigned long long)(id && id<=SYS_EVENT_PORT_MAX ? s_port_process[id-1] : UINT64_MAX));
++    }
 +    evt_table_unlock();
 +    return (int64_t)(int32_t)result;
 +#else
      uint32_t port_id = LV2_ARG_U32(ctx, 0);
      uint64_t data1   = LV2_ARG_U64(ctx, 1);
      uint64_t data2   = LV2_ARG_U64(ctx, 2);
-@@ -1327,13 +1568,14 @@
+@@ -1327,13 +1598,14 @@
  
      event_queue_end((uint32_t)qidx);
      return CELL_OK;
@@ -11702,7 +11879,7 @@
  
  /* An event flag the runtime makes for a guest object (no attribute block),
   * its id stored big-endian at the guest address id_out. */
-@@ -1344,17 +1586,47 @@
+@@ -1344,17 +1616,61 @@
      c.gpr[3] = id_out;
      c.gpr[4] = 0;
      c.gpr[5] = init_pattern;
@@ -11719,6 +11896,7 @@
      uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
      uint64_t init_pattern = LV2_ARG_U64(ctx, 2);
 +    uint64_t ipc_key=0;
++    uint32_t ipc_flags=1;
 +#ifdef PS3_NATIVE_STRICT
 +    uint32_t protocol=1, type=0x10000;
 +    // Retail 4.93 0x340A8/0x33D28: 32-byte attributes, with pshared at
@@ -11732,10 +11910,8 @@
 +        if ((protocol!=1 && protocol!=2) || (shared!=0x100 && shared!=0x200) ||
 +            (type!=0x10000 && type!=0x20000)) return (int32_t)CELL_EINVAL;
 +        if (shared==0x100) {
-+            if (vm_read32(attr_addr+16)!=1) {
-+                fprintf(stderr,"[native-blocked] opening named event flags requires process-owned LV2 references\n");
-+                fflush(stderr);ps3_native_stop();
-+            }
++            ipc_flags=vm_read32(attr_addr+16);
++            if (ipc_flags<1 || ipc_flags>3) return (int32_t)CELL_EINVAL;
 +            ipc_key=vm_read64(attr_addr+8);
 +            if (!ipc_key) return (int32_t)CELL_EINVAL;
 +        }
@@ -11746,15 +11922,39 @@
  
      evt_table_lock();
  
-+    // Same exclusive namespace rule as LV2 mutexes (4.93 0x2E2A8).
++    // Retail 4.93 0x342F4 uses the same 0x2E2A8 named-object lookup as mutexes.
 +    if (ipc_key) for (int i=0;i<SYS_EVENT_FLAG_MAX;++i)
 +        if (g_sys_event_flags[i].active && g_sys_event_flags[i].ipc_key==ipc_key) {
++#ifdef PS3_NATIVE_STRICT
++            if (ipc_flags & 2u) {
++                for (unsigned alias=0;alias<SYS_EVENT_FLAG_MAX;++alias) if(!s_flag_imports[alias].handle) {
++                    if(s_flag_import_serial==0xFFFFFF || !event_retain(event_process())) {
++                        evt_table_unlock();return (int32_t)CELL_EAGAIN;
++                    }
++                    const uint32_t handle=0x2F000000u|++s_flag_import_serial;
++                    s_flag_imports[alias]=(struct flag_import){handle,(uint32_t)i+1,event_process()};
++                    ++s_flag_import_refs[i];write_be32(id_out_addr,handle);
++                    evt_table_unlock();return CELL_OK;
++                }
++                evt_table_unlock();return (int32_t)CELL_EAGAIN;
++            }
++#endif
 +            evt_table_unlock();return (int32_t)CELL_EEXIST;
 +        }
++    if (ipc_key && !(ipc_flags & 1u)) { evt_table_unlock();return (int32_t)CELL_ESRCH; }
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_FLAG_MAX; i++) {
          if (!g_sys_event_flags[i].active) { slot = i; break; }
-@@ -1368,7 +1640,12 @@
+@@ -1365,10 +1681,21 @@
+     }
+ 
+     sys_event_flag_info* f = &g_sys_event_flags[slot];
++    const uint64_t process=event_process();
++    if (!event_retain(process)) { evt_table_unlock(); return (int32_t)CELL_ESRCH; }
++    s_flag_process[slot]=process;
++#ifdef PS3_NATIVE_STRICT
++    s_flag_root_closed[slot]=0;s_flag_import_refs[slot]=0;
++#endif
      memset(f, 0, sizeof(*f));
      f->active  = 1;
      f->pattern = init_pattern;
@@ -11763,12 +11963,12 @@
 +
 +#ifdef PS3_NATIVE_STRICT
 +    f->protocol=protocol;f->type=type;
-+    if (!host) memcpy(f->name,vm_to_host(attr_addr+24),8);
++    if (!host) for (unsigned i=0;i<8;++i) f->name[i]=(char)vm_read8(attr_addr+24+i);
 +#else
      if (attr_addr != 0) {
          uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
          uint32_t proto_be, type_be;
-@@ -1384,6 +1661,7 @@
+@@ -1384,6 +1711,7 @@
          f->type     = type_be;
          memcpy(f->name, attr_raw + 8, 8);
      }
@@ -11776,16 +11976,55 @@
  
  #ifdef _WIN32
      InitializeCriticalSection(&f->lock);
-@@ -1405,6 +1683,8 @@
+@@ -1406,20 +1734,32 @@
+     return CELL_OK;
+ }
+ 
++int64_t sys_event_flag_create(ppu_context* ctx) { return event_flag_create(ctx,0); }
++
+ int64_t sys_event_flag_destroy(ppu_context* ctx)
+ {
+     uint32_t flag_id = LV2_ARG_U32(ctx, 0);
+-
++#ifndef PS3_NATIVE_STRICT
+     if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX)
+         return (int64_t)(int32_t)CELL_ESRCH;
+-
++#endif
+     evt_table_lock();
++#ifdef PS3_NATIVE_STRICT
++    const uint32_t handle=flag_id;
++    flag_id=flag_object_locked(handle);
++    if (!flag_id) { evt_table_unlock();return (int32_t)CELL_ESRCH; }
++#endif
+ 
+     sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
+     if (!f->active) {
+         evt_table_unlock();
+         return (int64_t)(int32_t)CELL_ESRCH;
+     }
++#ifdef PS3_NATIVE_STRICT
++    if (s_flag_import_refs[flag_id-1]+!s_flag_root_closed[flag_id-1]>1) {
++        flag_close_locked(handle,flag_id);evt_table_unlock();return CELL_OK;
++    }
++#endif
+ 
+ #ifdef _WIN32
+     DeleteCriticalSection(&f->lock);
+@@ -1429,6 +1769,12 @@
+ #endif
+ 
+     f->active = 0;
++#ifdef PS3_NATIVE_STRICT
++    flag_close_locked(handle,flag_id);
++#else
++    const uint64_t process=s_flag_process[flag_id-1];
++    s_flag_process[flag_id-1]=0;event_release(process);
++#endif
      evt_table_unlock();
      return CELL_OK;
  }
-+
-+int64_t sys_event_flag_create(ppu_context* ctx) { return event_flag_create(ctx,0); }
- 
- int64_t sys_event_flag_destroy(ppu_context* ctx)
- {
-@@ -1548,6 +1828,7 @@
+@@ -1548,6 +1894,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -11793,7 +12032,7 @@
              SleepConditionVariableCS(&f->cv, &f->lock, INFINITE);
          }
      } else if (timeout_us < 1000) {
-@@ -1574,6 +1855,7 @@
+@@ -1574,6 +1921,7 @@
      } else {
          DWORD ms = (DWORD)(timeout_us / 1000);
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -11801,7 +12040,7 @@
              if (!SleepConditionVariableCS(&f->cv, &f->lock, ms)) {
                  if (GetLastError() == ERROR_TIMEOUT) {
                      /* Write current pattern even on timeout */
-@@ -1608,6 +1890,7 @@
+@@ -1608,6 +1956,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -11809,7 +12048,7 @@
              pthread_cond_wait(&f->cv, &f->lock);
          }
      } else {
-@@ -1620,6 +1903,7 @@
+@@ -1620,6 +1969,7 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -11817,12 +12056,22 @@
              int rc = pthread_cond_timedwait(&f->cv, &f->lock, &ts);
              if (rc == ETIMEDOUT) {
                  if (result_addr != 0) {
-@@ -1717,9 +2001,13 @@
+@@ -1714,12 +2064,22 @@
+     { static int _n=0; if(PS3_LOG_FIRST(_n, 200)) fprintf(stderr,"[evt] flag_set(flag=%u bits=0x%llX)\n",
+         flag_id,(unsigned long long)bitpat); }
+ 
++#ifndef PS3_NATIVE_STRICT
      if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX)
          return (int64_t)(int32_t)CELL_ESRCH;
- 
+-
++#endif
++
 +    /* Keep the slot alive until the locked update and notification finish. */
 +    evt_table_lock();
++#ifdef PS3_NATIVE_STRICT
++    flag_id=flag_object_locked(flag_id);
++    if(!flag_id) { evt_table_unlock();return (int32_t)CELL_ESRCH; }
++#endif
      sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
 -    if (!f->active)
 -        return (int64_t)(int32_t)CELL_ESRCH;
@@ -11833,7 +12082,7 @@
  
  #ifdef _WIN32
      EnterCriticalSection(&f->lock);
-@@ -1733,6 +2021,7 @@
+@@ -1733,6 +2093,7 @@
      pthread_mutex_unlock(&f->lock);
  #endif
  
@@ -11841,7 +12090,7 @@
      return CELL_OK;
  }
  
-@@ -1821,13 +2110,21 @@
+@@ -1821,13 +2182,25 @@
   * -----------------------------------------------------------------------*/
  void sys_event_init(lv2_syscall_table* tbl)
  {
@@ -11849,6 +12098,10 @@
 +    int private_live=event_process()!=0;
 +    for (unsigned i=0;i<SYS_EVENT_QUEUE_MAX;++i) private_live |= s_queue_process[i]!=0;
 +    for (unsigned i=0;i<SYS_EVENT_PORT_MAX;++i) private_live |= s_port_process[i]!=0;
++    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) private_live |= s_flag_process[i]!=0;
++#ifdef PS3_NATIVE_STRICT
++    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) private_live |= s_flag_imports[i].handle!=0;
++#endif
 +    evt_table_unlock();
 +    if (private_live) {
 +#ifdef PS3_NATIVE_STRICT
@@ -11866,7 +12119,7 @@
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1840,6 +2137,7 @@
+@@ -1840,6 +2213,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);
@@ -13003,7 +13256,7 @@
              cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
 --- a/runtime/spu/spu_lifted_thread.c
 +++ b/runtime/spu/spu_lifted_thread.c
-@@ -3,6 +3,7 @@
+@@ -3,13 +3,33 @@
  #include "spu_lifted_thread.h"
  #include "spu_coherency.h"
  #include "spu_context.h"
@@ -13011,10 +13264,20 @@
  #include "ps3emu/ps3_tprof.h"   /* PS3_TPROF: in-process thread samples */
  
  #include <stdio.h>
-@@ -10,6 +11,15 @@
+ #include <stdlib.h>
  #include <string.h>
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++#endif
  
  extern uint8_t* vm_base;
++static uint8_t* deployment_memory(void)
++{
++#ifdef PS3_NATIVE_STRICT
++    if (guest_process_current()) return guest_process_base();
++#endif
++    return vm_base;
++}
 +#ifdef PS3_NATIVE_STRICT
 +extern void ps3_native_stop(void);
 +static void deployment_fault(void)
@@ -13027,26 +13290,51 @@
  
  /* The lifted-code registry, the dispatcher and the per-context MFC engine
   * table, all in spu_channels.c. */
-@@ -44,6 +54,26 @@
-  * keeps this working for images built by either convention. */
- static void spu_deploy_image(spu_context* ctx, uint32_t img_ea)
+@@ -23,8 +43,12 @@
+  * one from a translation unit full of syscall handlers. */
+ static uint32_t rd_be32(uint32_t ea)
  {
 +#ifdef PS3_NATIVE_STRICT
++    const uint8_t* p = deployment_memory() + ea;
++#else
+     if (!vm_base) return 0;
+     const uint8_t* p = vm_base + ea;
++#endif
+     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+            ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+ }
+@@ -42,8 +66,36 @@
+  * comment there explains why: readers disagree about whether the field is a u32
+  * or the low half of a big-endian u64). Reading +0x10 first and falling back
+  * keeps this working for images built by either convention. */
+-static void spu_deploy_image(spu_context* ctx, uint32_t img_ea)
+-{
++static void spu_deploy_image(spu_context* ctx, const spu_lifted_thread_desc* d)
++{
++    const uint32_t img_ea = d->img_ea;
++#ifdef PS3_NATIVE_STRICT
 +    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
-+    if (!ps3_native_guest_range_backed(img_ea, 16)) deployment_fault();
-+    const uint32_t segs = rd_be32(img_ea + 8), count = rd_be32(img_ea + 12);
-+    if (!count || count > 32 || !ps3_native_guest_range_backed(segs, count * 24)) deployment_fault();
-+    for (uint32_t i = 0; i < count; ++i) {
-+        const uint32_t segment = segs + i * 24, type = rd_be32(segment), ls = rd_be32(segment + 4),
-+            size = rd_be32(segment + 8), source = rd_be32(segment + 16);
-+        if (type == 4) continue;
-+        if ((type != 1 && type != 2) || ls >= SPU_LS_SIZE || size > SPU_LS_SIZE - ls || (ls & 15) || (size & 15) ||
-+            (type == 1 && !ps3_native_guest_range_backed(source, size))) deployment_fault();
++    uint32_t records[32][6], count = d->segment_count;
++    if (d->segment_words) {
++        if (!count || count > 32) deployment_fault();
++        memcpy(records, d->segment_words, count * sizeof records[0]);
++    } else {
++        if (!ps3_native_guest_range_backed(img_ea, 16)) deployment_fault();
++        const uint32_t segs = rd_be32(img_ea + 8);
++        count = rd_be32(img_ea + 12);
++        if (!count || count > 32 || !ps3_native_guest_range_backed(segs, count * 24)) deployment_fault();
++        for (uint32_t i = 0; i < count; ++i)
++            for (uint32_t j = 0; j < 6; ++j) records[i][j] = rd_be32(segs + i * 24 + j * 4);
 +    }
 +    for (uint32_t i = 0; i < count; ++i) {
-+        const uint32_t segment = segs + i * 24, type = rd_be32(segment), ls = rd_be32(segment + 4),
-+            size = rd_be32(segment + 8), source = rd_be32(segment + 16);
-+        if (type == 1) memcpy(ctx->ls + ls, vm_base + source, size);
++        const uint32_t type = records[i][0], ls = records[i][1], size = records[i][2], source = records[i][4];
++        if (type == 4) continue;
++        if ((type != 1 && type != 2) || !size || ls >= SPU_LS_SIZE || size > SPU_LS_SIZE - ls || (ls & 15) || (size & 15) ||
++            (type == 1 && ((source & 3) || !ps3_native_guest_range_backed(source, size)))) deployment_fault();
++    }
++    for (uint32_t i = 0; i < count; ++i) {
++        const uint32_t type = records[i][0], ls = records[i][1], size = records[i][2], source = records[i][4];
++        if (type == 1) memcpy(ctx->ls + ls, deployment_memory() + source, size);
 +        if (type == 2) for (uint32_t byte = 0; byte < size; ++byte)
 +            ctx->ls[ls + byte] = (uint8_t)(source >> (24 - 8 * (byte & 3)));
 +    }
@@ -13054,7 +13342,7 @@
      if (!img_ea || !vm_base) return;
      uint32_t segs_ea = rd_be32(img_ea + 0x08);
      int32_t  nsegs   = (int32_t)rd_be32(img_ea + 0x0C);
-@@ -63,6 +93,7 @@
+@@ -63,6 +115,7 @@
              memset(&ctx->ls[ls], (int)(src & 0xFFu), size);
          }
      }
@@ -13062,7 +13350,16 @@
  }
  
  int spu_lifted_thread_available(uint32_t entry)
-@@ -111,6 +142,14 @@
+@@ -90,7 +143,7 @@
+     { int img = d->image_id > 0 ? d->image_id : spu_image_of_function(ctx->pc);
+       ctx->image_id = (img >= 0) ? img : 0; }
+ 
+-    if (d->img_ea) spu_deploy_image(ctx, d->img_ea);
++    if (d->img_ea || d->segment_words) spu_deploy_image(ctx, d);
+ 
+     /* sys_spu_thread_argument is four u64s and lv2 puts each in the preferred
+      * doubleword of r3..r6 (RPCS3 sys_spu.cpp: gpr[3+i] = from64(0, arg[i])).
+@@ -111,6 +164,14 @@
      spu_lifted_thread_result r;
      memset(&r, 0, sizeof(r));
      if (!ctx) { if (out) *out = r; return; }
@@ -18748,7 +19045,7 @@
 +uint32_t guest_process_pid(void);
 +uint8_t* guest_process_base(void);
 +uint8_t* guest_process_image_base(void);
-+enum guest_process_state_slot { GUEST_PROCESS_PPU_STATE, GUEST_PROCESS_LLE_STATE, GUEST_PROCESS_STATE_COUNT };
++enum guest_process_state_slot { GUEST_PROCESS_PPU_STATE, GUEST_PROCESS_LLE_STATE, GUEST_PROCESS_SPU_IMAGE_STATE, GUEST_PROCESS_STATE_COUNT };
 +void* guest_process_runtime_state(enum guest_process_state_slot slot, void* (*create)(void), void (*destroy)(void*));
 +int guest_process_map_private(uint32_t address, uint64_t size);
 +int guest_process_range_backed(uint32_t address, uint64_t size);
@@ -19315,3 +19612,14 @@
  s32 cellAudioOutSetCopyControl(u32 audioOut, u32 control);
  
  /* HDMI/display audio */
+--- a/runtime/spu/spu_lifted_thread.h
++++ b/runtime/spu/spu_lifted_thread.h
+@@ -35,6 +35,8 @@
+     uint32_t img_ea;     /* guest sys_spu_image; 0 deploys nothing            */
+     uint64_t args[4];    /* sys_spu_thread_argument, as captured at initialize */
+     int      image_id;   /* registry id of the image, from its content; 0 = ask the entry point */
++    const uint32_t* segment_words; /* immutable LV2 snapshot, six host words per segment */
++    uint32_t segment_count;
+ } spu_lifted_thread_desc;
+ 
+ /* How the thread stopped, in the terms the group state machine needs. */

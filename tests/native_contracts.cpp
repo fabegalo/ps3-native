@@ -112,6 +112,9 @@ int ps3_native_guest_range_backed(uint32_t, uint32_t);
 int ppu_callback_stack_range_backed(uint32_t, uint32_t);
 int sys_event_queue_push_by_id(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
 uint32_t spu_thread_get_group_id(uint32_t);
+int ps3_spu_image_record(uint32_t,uint32_t);
+void ps3_spu_image_forget(uint32_t);
+uint32_t ps3_spu_image_source_ea(uint32_t);
 void spu_begin_image(int);
 void spu_register_function(uint32_t,void (*)(spu_context*));
 void spu_register_stack_reset_entry(uint32_t,int);
@@ -1721,9 +1724,12 @@ int main(int argc, char** argv) {
         ppu_scheduler_finish(c.thread_id);vm_shutdown();
         puts(scheduler_pi ? "Verified mutex priority inheritance, live donor update and immediate withdrawal" : "Verified two-context admission, live priority preemption and exit/join");return 0;
     }
-    if (argc==2 && (!strcmp(argv[1],"bluetooth_empty") || !strcmp(argv[1],"bluetooth_profile"))) {
+    if ((argc==2 || argc==3) && (!strcmp(argv[1],"bluetooth_empty") || !strcmp(argv[1],"bluetooth_profile"))) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        const auto process=argc==3 ? guest_process_create() : 0;
+        vm_write64(0x31000,0x123456789ABCDEF0ull);
+        if(argc==3 && (!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000))) return 6;
         auto receive=[](u32 channel,u64 a=0x31000) {
             ppu_context c{};c.gpr[11]=579;c.gpr[3]=channel;c.gpr[4]=a;
             c.gpr[5]=0x31004;c.gpr[6]=0x31008;c.gpr[7]=0x3100C;
@@ -1735,6 +1741,8 @@ int main(int argc, char** argv) {
         if(!strcmp(argv[1],"bluetooth_profile")) { receive(0);return 3; }
         if(receive(0)!=0x80113006u || receive(1)!=0x80113006u) return 4;
         for(u32 offset=0;offset<16;offset+=4) if(vm_read32(0x31000+offset)!=0xA5A5A5A5) return 5;
+        if(process && (!guest_process_bind(0) || !guest_process_destroy(process) ||
+           vm_read64(0x31000)!=0x123456789ABCDEF0ull)) return 7;
         vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
     }
     if (argc>=2 && (!strcmp(argv[1],"usb_empty") || !strcmp(argv[1],"usb_process"))) {
@@ -3211,6 +3219,12 @@ int main(int argc, char** argv) {
         if(vm_init()||vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();ppu_context c{};
+        const bool private_device=argc==3 && !strcmp(argv[2],"process");
+        u32 device_queues[3]{};
+        const u32 foreign_queue=private_device ? sys_event_queue_create_direct(UINT64_C(0x8000FFFFFFFE0000),16) : 0;
+        const auto process=private_device ? guest_process_create() : 0;
+        vm_write32(0x31000,0xDEADBEEF);
+        if(private_device && (!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000))) return 33;
         auto invoke=[&](u32 number,u64 a,u64 b=0) {
             c.gpr[11]=number;c.gpr[3]=a;c.gpr[4]=b;lv2_syscall(&c);return (u32)c.gpr[3];
         };
@@ -3219,6 +3233,9 @@ int main(int argc, char** argv) {
             vm_read32(0x31000)!=0xA5A5A5A5 || invoke(650,0x31000)) return 2;
         const u32 id=vm_read32(0x31000);
         if(!id||invoke(650,0x31004)!=(u32)CELL_EINVAL || ps3_native_guest_range_backed(VM_AUDIO_BASE,4)) return 3;
+        if(private_device && (!guest_process_bind(0) || guest_process_destroy(process) ||
+           vm_read32(0x31000)!=0xDEADBEEF || invoke(651,id)!=(u32)CELL_ESRCH ||
+           invoke(652,id,0x31010)!=(u32)CELL_ESRCH || !guest_process_bind(process))) return 34;
         if(argc==3 && !strcmp(argv[2],"mixer")) { cellAudioInit();return 4; }
         if(argc==3 && !strcmp(argv[2],"unimported")) { vm_read32(VM_AUDIO_BASE);return 5; }
         if(argc==3 && !strcmp(argv[2],"raw-unimported")) {
@@ -3233,9 +3250,15 @@ int main(int argc, char** argv) {
             vm_read32(address+0x1C6D0)!=0xDEADBEEF || vm_read64(address+0x1C7D0)) return 7;
         vm_write32(address,0x12345678);
         if(invoke(654,id)!=(u32)CELL_ESRCH || vm_read32(address+0x1C004)) return 12;
+        if(private_device) {
+            if(!foreign_queue) return 36;
+            for(u32 port=0;port<3;++port) vm_write32(address+0x1C694+port*0x14,foreign_queue);
+            if(invoke(654,id)!=(u32)CELL_ESRCH || vm_read32(address+0x1C004)) return 37;
+        }
         for(u32 port=0;port<3;++port) {
             const u32 queue=sys_event_queue_create_direct(UINT64_C(0x8000FFFFFFFF0000)+port,16);
             if(!queue) return 13;
+            device_queues[port]=queue;
             vm_write32(address+0x1C694+port*0x14,queue);
         }
         if(invoke(654,id+1)!=(u32)CELL_ESRCH || invoke(654,id)) return 14;
@@ -3262,7 +3285,7 @@ int main(int argc, char** argv) {
             invoke(!strcmp(argv[2],"stale-start")?657:656,id);return 22;
         }
         if(invoke(656,id+1)!=(u32)CELL_ESRCH || invoke(656,id)) return 17;
-        if(argc==3 && !strcmp(argv[2],"active")) {
+        if(private_device || (argc==3 && !strcmp(argv[2],"active"))) {
             for(u32 port=0;port<3;++port) {
                 const u32 ring=address+0x1C000+port*0x230;
                 vm_write32(ring,port!=1);vm_write32(ring+8,4);vm_write32(ring+0x10,16);
@@ -3327,6 +3350,13 @@ int main(int argc, char** argv) {
             if(c.gpr[3] || cellAudioPortClose(vm_read32(0x31100)) || cellAudioQuit()) return 23;
             if(invoke(650,0x31000) || invoke(651,vm_read32(0x31000))) return 24;
             puts("Real host audio adapter reopened after original-device revocation, then released output ownership for a new original context");
+        }
+        if(private_device) {
+            for(auto queue:device_queues) {
+                c.gpr[3]=queue;c.gpr[4]=0;if(sys_event_queue_destroy(&c)) return 38;
+            }
+            if(!guest_process_bind(0) || !guest_process_destroy(process) || vm_read32(0x31000)!=0xDEADBEEF) return 35;
+            c.gpr[3]=foreign_queue;c.gpr[4]=0;if(sys_event_queue_destroy(&c)) return 39;
         }
         vm_shutdown();puts("RSX Audio LV2 context: initialization bytes, coherent endian output, imported backing, revocation, retention and stale handles verified");return 0;
     }
@@ -3393,6 +3423,112 @@ int main(int argc, char** argv) {
         if(c.gpr[3] || vm_read32(0x31000)!=combined || g_sys_event_flags[combined-1].pattern!=0x8000000000000000ull) return 16;
         vm_shutdown();puts("LV2 event flags: original attributes, concurrent OR/destruction, rejected IDs and slot reuse verified");return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"event_flag_processes")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();vm_write32(0x31000,0xDEADBEEF);
+        const auto a=guest_process_create(),b=guest_process_create();
+        ppu_context c{};
+        auto call=[&](u32 n,u64 p,u64 q=0,u64 r=0) {
+            c.gpr[11]=n;c.gpr[3]=p;c.gpr[4]=q;c.gpr[5]=r;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        for(auto process:{a,b}) {
+            if(!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000)) return 2;
+            vm_write32(0x31100,2);vm_write32(0x31104,0x100);vm_write32(0x31114,0x10000);
+            vm_write64(0x31108,UINT64_C(0x80004F776E466C67));vm_write32(0x31110,1);
+            vm_write64(0x31118,0x4F776E466C616721ull);
+        }
+        if(!guest_process_bind(a) || call(82,UINT64_C(0x100031000),0x31100,1)!=(u32)CELL_EFAULT ||
+           call(82,0x31000,UINT64_C(0x100031100),1)!=(u32)CELL_EFAULT || call(82,0x31000,0x31100,1)) return 3;
+        const u32 id=vm_read32(0x31000);
+        if(!id || memcmp(g_sys_event_flags[id-1].name,"OwnFlag!",8) || call(87,id,2) ||
+           g_sys_event_flags[id-1].pattern!=3 || !guest_process_bind(b) ||
+           call(87,id,4)!=(u32)CELL_ESRCH || call(83,id)!=(u32)CELL_ESRCH) return 4;
+        vm_write32(0x31110,2);vm_write64(0x31108,UINT64_C(0x80004F776E466C68));
+        vm_write32(0x31000,0xA5A5A5A5);
+        if(call(82,0x31000,0x31100,UINT64_MAX)!=(u32)CELL_ESRCH || vm_read32(0x31000)!=0xA5A5A5A5) return 6;
+        vm_write64(0x31108,UINT64_C(0x80004F776E466C67));
+        if(call(82,0x31000,0x31100,UINT64_MAX)) return 7;
+        const u32 imported=vm_read32(0x31000);
+        vm_write32(0x31110,3);
+        if(!imported || imported==id || call(82,0x31000,0x31100,UINT64_MAX)) return 8;
+        const u32 second=vm_read32(0x31000);
+        if(second==imported || g_sys_event_flags[id-1].pattern!=3) return 9;
+        if(!guest_process_bind(0) || guest_process_destroy(a) || vm_read32(0x31000)!=0xDEADBEEF ||
+           call(87,id,8)!=(u32)CELL_ESRCH || call(83,imported)!=(u32)CELL_ESRCH || !guest_process_bind(a) ||
+           call(87,imported,8)!=(u32)CELL_ESRCH || g_sys_event_flags[id-1].pattern!=3 || call(83,id) ||
+           call(83,id)!=(u32)CELL_ESRCH || !guest_process_bind(0) || !guest_process_destroy(a) ||
+           !guest_process_bind(b) || call(83,imported) || call(87,second,4) ||
+           g_sys_event_flags[id-1].pattern!=7 || call(83,second) || g_sys_event_flags[id-1].active ||
+           call(83,second)!=(u32)CELL_ESRCH) return 5;
+        vm_write32(0x31110,2);
+        if(call(82,0x31000,0x31100,8)!=(u32)CELL_ESRCH) return 10;
+        vm_write32(0x31110,3);
+        if(call(82,0x31000,0x31100,8) || g_sys_event_flags[vm_read32(0x31000)-1].pattern!=8 ||
+           call(83,vm_read32(0x31000)) || !guest_process_bind(0) || !guest_process_destroy(b)) return 11;
+        puts("Event flag processes: private attributes, bounded pointers, named import/create modes, preserved shared bits, owned handles and retained final references");return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"spu_process_groups")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();vm_write32(0x31020,0xDEADBEEF);
+        const auto a=guest_process_create(),b=guest_process_create();
+        ppu_context c{};const uint8_t control[32]={0x40};
+        auto call=[&](u32 n,u64 p,u64 q=0,u64 r=0,u64 s=0) {
+            c.gpr[11]=n;c.gpr[3]=p;c.gpr[4]=q;c.gpr[5]=r;c.gpr[6]=s;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        for(auto process:{a,b}) {
+            if(!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000) ||
+               !ppu_process_set_control(control,sizeof control)) return 2;
+            vm_write32(0x31000,9);vm_write32(0x31004,0x31100);vm_write32(0x31008,0x20A);
+            vm_write64(0x31100,0x4F776E417564696Full);vm_write8(0x31108,0);
+            vm_write32(0x31020,0xA5A5A5A5);
+        }
+        if(!guest_process_bind(a) || call(170,UINT64_C(0x100031020),1,6,0x31000)!=(u32)CELL_EFAULT ||
+           call(170,0x31020,1,6,UINT64_C(0x100031000))!=(u32)CELL_EFAULT ||
+           vm_read32(0x31020)!=0xA5A5A5A5 || call(170,0x31020,1,6,0x31000)) return 3;
+        const u32 first=vm_read32(0x31020);
+        if(!guest_process_bind(b) || call(171,first)!=(u32)CELL_ESRCH ||
+           call(170,0x31020,1,6,0x31000)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=0xA5A5A5A5) return 4;
+        if(!guest_process_bind(0) || vm_read32(0x31020)!=0xDEADBEEF || guest_process_destroy(a) ||
+           call(171,first)!=(u32)CELL_ESRCH || !guest_process_bind(a) || call(171,first) ||
+           call(171,first)!=(u32)CELL_ESRCH || !guest_process_bind(0) || !guest_process_destroy(a)) return 5;
+        if(!guest_process_bind(b) || call(170,0x31020,1,6,0x31000)) return 6;
+        const u32 second=vm_read32(0x31020);
+        if(!second || second==first || call(171,second)) return 7;
+        if(!ps3_spu_image_record(0x31600,0x31500) || !guest_process_bind(0) || ps3_spu_image_source_ea(0x31600) ||
+           !guest_process_bind(b) || ps3_spu_image_source_ea(0x31600)!=0x31500) return 8;
+        ps3_spu_image_forget(0x31600);
+        if(ps3_spu_image_source_ea(0x31600) || call(170,0x31020,1,6,0x31000)) return 9;
+        const u32 group=vm_read32(0x31020);
+        vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
+        vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
+        vm_write32(0x31500,0xABCDEF01);
+        auto initialize=[&](u64 out,u64 image,u64 attr,u64 args,u32 id) {
+            c.gpr[11]=172;c.gpr[3]=out;c.gpr[4]=id;c.gpr[5]=0;c.gpr[6]=image;c.gpr[7]=attr;c.gpr[8]=args;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(initialize(UINT64_C(0x100031024),0x31600,0x31900,0x31800,group)!=(u32)CELL_EFAULT ||
+           initialize(0x31024,UINT64_C(0x100031600),0x31900,0x31800,group)!=(u32)CELL_EFAULT ||
+           initialize(0x31024,0x31600,UINT64_C(0x100031900),0x31800,group)!=(u32)CELL_EFAULT ||
+           initialize(0x31024,0x31600,0x31900,UINT64_C(0x100031800),group)!=(u32)CELL_EFAULT ||
+           initialize(0x31024,0x31600,0x31900,0x31800,group)) return 10;
+        const u32 tid=vm_read32(0x31024);
+        if(!tid || spu_thread_get_group_id(tid)!=group) return 11;
+        auto configure=[&](u32 id) {
+            c.gpr[11]=248;c.gpr[3]=id;c.gpr[4]=0x10F;c.gpr[5]=0x14D5;c.gpr[6]=0x2BC;c.gpr[7]=0xA5A;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(configure(first)!=(u32)CELL_ESRCH || configure(group) || configure(group)!=(u32)CELL_ESTAT) return 14;
+        static spu_context deployed{};
+        const u32 segments[][6]={{1,0x100,16,0,0x31500,0},{2,0x110,16,0,0x1234ABCD,0}};
+        spu_lifted_thread_desc d{};d.entry=0x100;d.segment_words=&segments[0][0];d.segment_count=2;
+        spu_lifted_thread_setup(&deployed,&d);
+        if(spu_ls_read32(&deployed,0x100)!=0xABCDEF01 || spu_ls_read32(&deployed,0x11C)!=0x1234ABCD) return 12;
+        if(!guest_process_bind(0) || spu_thread_get_group_id(tid) || guest_process_destroy(b)) return 13;
+        puts("System SPU processes: private metadata/deployment, full pointer bounds, owned handles/image records, unique physical class and process residency");return 0;
+    }
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "spu_system_group")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
@@ -3427,6 +3563,8 @@ int main(int argc, char** argv) {
         c.gpr[11]=172;c.gpr[3]=0x31024;c.gpr[4]=id;c.gpr[5]=1;c.gpr[6]=0x31600;c.gpr[7]=0x31900;c.gpr[8]=0x31800;
         lv2_syscall(&c);if(c.gpr[3]) return 9;
         const u32 tid=vm_read32(0x31024);
+        // LV2 retains the descriptor copied at initialize, even if the client reuses its storage.
+        vm_write32(0x31608,0);vm_write32(0x31710,0xFFFFFFFF);
         if (argc==3 && !strcmp(argv[2],"configuration")) {
             auto configure = [&](u32 group,u64 last) {
                 c.gpr[11]=248;c.gpr[3]=group;c.gpr[4]=0x10F;c.gpr[5]=0x14D5;c.gpr[6]=0x2BC;c.gpr[7]=last;

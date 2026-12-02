@@ -419,6 +419,10 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==871) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
+        if(n==170 || n==171 || n==172 || n==248) return;
+        if(n==82 || n==83 || n==87) return;
+        if(n>=650 && n<=658) return;
+        if(n==579) return;
         if(n==105 || n==106 || n==107 || n==108 || n==462) return;
         if((n>=111 && n<=113) || n==115 || n==116) return;
         std::fprintf(stderr, "[native-blocked] isolated process LV2/SPU/RSX ownership is not integrated syscall=%llu\n",(unsigned long long)n);
@@ -468,6 +472,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 182) return;
     if (number == 190) return;
     if (number == 173) return;
+    if (number == 171) return;
     if (number == 248) return;
     if (number == 82 || number == 83 || number == 87) return;
     if (number >=650 && number<=658) return;

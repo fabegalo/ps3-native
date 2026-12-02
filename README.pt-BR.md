@@ -612,10 +612,15 @@ após corrigir varreduras excessivas de validação de memória; parou pela aus�
 fila MIOS2. O caminho supervisionado de áudio agora executa o CRT, `sys_io` e o início
 do `sys_audio` originais num processo guest isolado. O código original cria MIOS2;
 suas workers, inicialização USB e reserva de buffers executam no mesmo LV2.
-Esse caminho para atualmente no syscall 170, ao criar o grupo SPU de sistema `0x20A`.
-Conclusão do serviço, áudio decodificado, menu e gameplay continuam sem verificação.
+A inicialização original agora termina: cria e configura o grupo SPU de sistema
+`0x20A`, inicializa o mapeamento RSX Audio por processo e recebe a notificação
+original de preenchimento. O jogo abre a event flag MIOS2 nomeada, mas seu cliente
+encerra após o LV2 rejeitar a abertura da memória compartilhada como duplicada.
+As referências e o backing real dessa memória entre processos continuam pendentes;
+áudio decodificado, menu e gameplay seguem sem verificação.
 As regressões cobrem entradas PPU/TLS isoladas, início PRX não residente e revogação,
-handles de eventos/mutexes/condições/semáforos por processo, USB, memória e notificações
+handles de eventos/mutexes/condições/semáforos por processo, referências de event flags,
+descritores SPU imutáveis, mapeamentos RSX Audio, USB, memória e notificações
 IPC reais. Imagens AOT originais com PCs guest iguais têm símbolos host distintos.
 God of War I abre `gow1.psarc`, carrega os módulos
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
