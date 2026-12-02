@@ -1,5 +1,6 @@
 #include "native_sysutil.h"
 #include "native_storage.h"
+#include "native_savedata.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_memory.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_mutex.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_cond.h"
@@ -46,7 +47,7 @@ std::condition_variable wake_cv;
 std::atomic<unsigned> pending_banks{0};
 bool started;
 bool np_manager_subscribed;
-struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories; };
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
@@ -61,6 +62,7 @@ struct Request {
     BasicContext context{};
     std::string directory;
     std::array<uint8_t,64> cancellation{};
+    std::array<uint8_t,1552> save_metadata{};
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
@@ -110,6 +112,38 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         result.id=1;return seen==7;
     }
     if(result.save) {
+        if(tree_size==156 && text(word(tree),"openSaveData") && word(tree+4)==8) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto attr=tree+field;
+                if(word(attr)==UINT32_MAX) {
+                    if(word(attr+4) || word(attr+8) || word(attr+12)) return false;
+                    continue;
+                }
+                const unsigned bit=text(word(attr),"elmUtilType")?1:text(word(attr),"elmUserId")?2:
+                    text(word(attr),"elmDirName")?4:text(word(attr),"elmDataStat")?8:
+                    text(word(attr),"elmSysFileParam")?16:text(word(attr),"elmProgress")?32:0;
+                if(!bit || (seen&bit)) return false;seen|=bit;
+                const auto offset=word(attr+8),length=word(attr+12);
+                if(bit==4) {
+                    if(word(attr+4)!=3 || !length || length>=32 || offset>=strings_size || length>=strings_size-offset ||
+                       bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
+                    result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
+                    if(result.directory=="." || result.directory==".." || result.directory.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=result.directory.npos) return false;
+                } else if(bit==8 || bit==16) {
+                    if(word(attr+4)!=6 || length!=(bit==8?12u:1552u) || offset>word(0x34) || length>word(0x34)-offset) return false;
+                    const auto* data=bytes.data()+word(0x30)+offset;
+                    if(bit==8) { if(!read32(data) || read32(data+4)!=1 || read32(data+8)) return false; }
+                    else std::memcpy(result.save_metadata.data(),data,1552);
+                } else if(word(attr+4)!=1 || offset || length) return false;
+            }
+            if(seen!=63) return false;
+            for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u}})
+                if(!std::memchr(result.save_metadata.data()+field.first,0,field.second)) return false;
+            for(unsigned i=1280;i<1552;++i) if(result.save_metadata[i]) return false;
+            result.id=4;return true;
+        }
         if(tree_size==60 && text(word(tree),"abort") && word(tree+4)==2 && text(word(tree+28),"elmAbortParam") &&
            word(tree+32)==6 && word(tree+40)==64 && word(tree+44)==UINT32_MAX && !word(tree+48) && !word(tree+52) && !word(tree+56)) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -465,10 +499,24 @@ std::vector<uint8_t> save_new_data(const Request& call,std::vector<uint8_t>& nex
 }
 std::vector<uint8_t> save_reply(const Request& call,std::vector<uint8_t>& next) try {
     if(call.id==2) return save_new_data(call,next);
+    if(call.id==4) {
+        if(!save_lease.active || save_lease.type || save_lease.option!=0x102 || !save_lease.store ||
+           save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction) {
+            std::fputs("[native-blocked] SAVE open requires a matching fresh save operation\n",stderr);ps3_native_stop();
+        }
+        save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data());
+        auto reply=np_result("SAVE",0);reply.resize(144);
+        write32(reply.data()+28,26);std::memcpy(reply.data()+112,"resOpenSaveData\0elmResult",26);
+        for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
+        write32(reply.data()+92,16);return reply;
+    }
     if(call.id==3) {
         if(!save_lease.active || !save_lease.store || save_lease.store->directory!=call.directory ||
            save_lease.type!=call.payload || save_lease.option!=call.size) {
             std::fputs("[native-blocked] SAVE abort has no matching active operation\n",stderr);ps3_native_stop();
+        }
+        if(save_lease.store->transaction) {
+            std::fputs("[native-blocked] SAVE completion requires verified transaction finalization; pending data preserved\n",stderr);ps3_native_stop();
         }
         // VSH 4.93 138210..138328: types 0/1 bypass the error dialog;
         // discard the backend session, release class 4, preserve the client error.

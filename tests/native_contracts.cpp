@@ -675,6 +675,7 @@ int main(int argc, char** argv) {
             const bool save_type1=save_owner && std::strstr(argv[2],"_type1");
             const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
             const bool save_done=save_owner && std::strstr(argv[2],"_done");
+            const bool save_open=save_owner && std::strstr(argv[2],"_open");
             const bool save_stat=!strncmp(argv[2],"save_owner_stat",15);
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
@@ -710,7 +711,7 @@ int main(int argc, char** argv) {
             synthetic_video_ready=pending ? -1 : failed ? 0 : 1;
             c.thread_id=1;c.gpr[3]=mutex;c.gpr[4]=0;
             if(sys_mutex_lock(&c)) return 18;
-            u8 packet[656]{};auto put=[&](u32 offset,u32 value) {
+            u8 packet[2048]{};auto put=[&](u32 offset,u32 value) {
                 for(u32 i=0;i<4;++i) packet[offset+i]=(u8)(value>>(24-i*8));
             };
             memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,88);
@@ -899,6 +900,12 @@ int main(int argc, char** argv) {
                     const auto strings=word(24),file=word(48),tree=word(8);
                     if(save_owner) {
                         if(save_stat && np_step==4) {
+                            if(save_open) {
+                                if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=16 || word(tree+32)!=1 || word(tree+36) ||
+                                   strcmp((char*)response+strings,"resOpenSaveData") || strcmp((char*)response+strings+16,"elmResult")) return 97;
+                                c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 98;
+                                puts("SAVE native open: durable private staging, real caller metadata and no final save publication");return 0;
+                            }
                             if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=9 || word(tree+32)!=1 || word(tree+36) ||
                                strcmp((char*)response+strings,"resAbort") || strcmp((char*)response+strings+9,"elmResult")) return 93;
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 94;
@@ -923,6 +930,23 @@ int main(int argc, char** argv) {
                                !word(file) || word(file+4)!=1 || strcmp((char*)response+file+32,"OWN00002") ||
                                word(file+0x654) || word(file+0x658)!=35) return 90;
                             for(u32 i=8;i<1712;++i) if((i<32 || i>=41) && (i<0x654 || i>=0x65C) && response[file+i]) return 91;
+                            if(save_open) {
+                                memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,156);
+                                put(16,224);put(24,224);put(28,95);put(32,320);put(40,320);put(48,320);put(52,1568);put(68,8);
+                                for(u32 offset:{72u,76u,80u,84u,88u,188u,204u}) put(offset,UINT32_MAX);
+                                put(92,13);put(96,1);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
+                                put(140,55);put(144,6);put(152,12);put(156,67);put(160,6);put(164,16);put(168,1552);
+                                put(172,83);put(176,1);
+                                memcpy(packet+224,"openSaveData\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmDataStat\0elmSysFileParam\0elmProgress",95);
+                                put(320,0x12340);put(324,1);memcpy(packet+336,"Own Save",9);memcpy(packet+464,"Own Progress",13);
+                                if(std::strstr(argv[2],"_open_bad")) put(324,3);
+                                packet_size=1888;const auto cursor=vm_read32(mapped+8);
+                                for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
+                                vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
+                                vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;
+                                c.gpr[3]=condition;if(sys_cond_signal(&c)) return 95;
+                                c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 96;continue;
+                            }
                             if(save_abort || save_done) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,60);
                                 put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);

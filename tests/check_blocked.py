@@ -40,6 +40,21 @@ with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
         if result.returncode!=expected:raise AssertionError(('SAVE backend initialization',mode,result.returncode,result.stderr[-2000:]))
         if (saved/'DATA').read_bytes()!=original:raise AssertionError('SAVE preparation changed existing data')
 if os.name=='nt':
+    import hashlib
+    with tempfile.TemporaryDirectory(prefix='ps3-save-native-') as tmp:
+        root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        for mode,expected in (('save_owner_stat_open_bad',86),('save_owner_stat_open',0),('save_owner_stat_open',86)):
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('SAVE native staging',mode,result.returncode,result.stderr[-2000:]))
+        pending=root/'.native-savedata/00000001/.pending-OWN00002/state.bin'
+        state=pending.read_bytes()
+        if len(state)!=1636 or state[:8]!=b'PS3NSAV1' or state[8:20]!=bytes.fromhex('000000010000061000000001') or state[20:29]!=b'OWN00002\0':
+            raise AssertionError('Native SAVE identity/length mismatch')
+        if state[52:61]!=b'Own Save\0' or state[180:193]!=b'Own Progress\0' or hashlib.sha256(state[:1604]).digest()!=state[1604:]:
+            raise AssertionError('Native SAVE caller metadata changed')
+        if (pending.parent.parent/'OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():
+            raise AssertionError('Open prematurely published a save')
     for mode,expected in (('trophy',0),('trophy_handle',0),('trophy_destroy',0),('trophy_destroy_context',0),('trophy_term',0),('trophy_term_busy',86),('trophy_bad_signature',0),('trophy_missing',86),('trophy_overlap',86),('trophy_options',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
         if result.returncode!=expected:raise AssertionError(('trophy IPC',mode,result.returncode,result.stderr[-2000:]))
