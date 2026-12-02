@@ -1483,7 +1483,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,549 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -1555,6 +1555,7 @@
 +    std::vector<std::pair<uintptr_t, uint32_t>> inverse;
 +    std::mutex state_mutex;
 +    std::shared_ptr<void> states[GUEST_PROCESS_STATE_COUNT];
++    std::atomic<void*> published_states[GUEST_PROCESS_STATE_COUNT]{};
 +    void release_memory() {
 +        if (!base) return;
 +        forget_aliases(id);
@@ -1584,13 +1585,14 @@
 +#endif
 +}
 +Process root;
++thread_local Process* current_process = &root;
 +struct Binding {
 +    std::shared_ptr<Process> process;
 +    unsigned execution_depth = 0;
 +    ~Binding() { if (process) --process->bindings; }
 +};
 +thread_local Binding binding;
-+Process& current() { return binding.process ? *binding.process : root; }
++Process& current() { return *current_process; }
 +uint64_t page_size() {
 +#ifdef _WIN32
 +    SYSTEM_INFO info; GetSystemInfo(&info); return info.dwPageSize;
@@ -1831,6 +1833,7 @@
 +    }
 +    if (binding.process) --binding.process->bindings;
 +    binding.process = std::move(next);
++    current_process = binding.process ? binding.process.get() : &root;
 +    return 1;
 +}
 +extern "C" guest_process_id guest_process_current(void) { return current().id; }
@@ -1845,9 +1848,15 @@
 +}
 +extern "C" void* guest_process_runtime_state(guest_process_state_slot slot, void* (*create)(void), void (*destroy)(void*)) {
 +    if (slot < 0 || slot >= GUEST_PROCESS_STATE_COUNT || !create || !destroy) return nullptr;
-+    auto& p = current(); std::lock_guard lock(p.state_mutex);
++    auto& p = current();
++    // A binding keeps the process alive; states are only retired with that process.
++    if (auto* state = p.published_states[slot].load(std::memory_order_acquire)) return state;
++    std::lock_guard lock(p.state_mutex);
 +    auto& state = p.states[slot];
-+    if (!state) state = std::shared_ptr<void>(create(), destroy);
++    if (!state) {
++        state = std::shared_ptr<void>(create(), destroy);
++        p.published_states[slot].store(state.get(), std::memory_order_release);
++    }
 +    return state.get();
 +}
 +extern "C" void guest_process_execution_enter(void) { ++binding.execution_depth; }
@@ -1903,7 +1912,8 @@
 +    const uint64_t a_end=uint64_t(a)+a_size,b_end=uint64_t(b)+b_size;
 +    const auto low=__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED);
 +    const auto high=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED);
-+    if((a_end<=low || a>=high) && (b_end<=low || b>=high))
++    // Private bytes can overlap only at the same VA in the same process.
++    if((a_end<=low || a>=high) || (b_end<=low || b>=high))
 +        return a_process==b_process && a<b_end && b<a_end;
 +    std::shared_lock lock(alias_mutex);
 +    struct Span { uint64_t id,offset,size;bool shared; };

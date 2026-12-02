@@ -659,12 +659,13 @@
  }
  
  s32 sys_lwmutex_create(sys_lwmutex_t_hle* lwmutex, const sys_lwmutex_attribute_t* attr)
-@@ -947,6 +985,14 @@
+@@ -947,6 +985,15 @@
      return 1;
  }
  
 +int ps3_sysprx_heap_range_backed(u32 address, u32 size)
 +{
++    if (!size || address < YZ_HEAP_BASE || (u64)address + size > YZ_HEAP_END) return 0;
 +    slot_lock();
 +    int backed = size && address >= YZ_HEAP_BASE && (u64)address + size <= s_heap_bump;
 +    slot_unlock();
@@ -674,7 +675,7 @@
  static u32 yz_bin_for(u32 need)
  {
      u32 b = 4;                            /* 16 bytes minimum */
-@@ -958,6 +1004,7 @@
+@@ -958,6 +1005,7 @@
  static u32 yz_heap_alloc_locked(u32 size, u32 align)
  {
      if (align < 16) align = 16;
@@ -682,7 +683,7 @@
      /* Anything larger than the window can never fit, and letting it through
       * wrapped `need` (size + align + 16 in 32 bits) to a tiny bin: a block far
       * smaller than the caller asked for. */
-@@ -976,6 +1023,7 @@
+@@ -976,6 +1024,7 @@
           * YZ_HEAP_END and hand out an address outside the window. */
          if ((1u << b) > YZ_HEAP_END - s_heap_bump) return 0;
          raw = s_heap_bump;
@@ -690,7 +691,7 @@
          s_heap_bump += (1u << b);
      }
  
-@@ -1315,8 +1363,13 @@
+@@ -1315,8 +1364,13 @@
  
  s32 sys_process_get_paramsfo(void* buf)
  {

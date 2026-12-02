@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "9e3ef99e6854a979edddd23198d87f7a3a329f938a3cb669b562d8824af59fec",
+        "sha256": "a00b5447f94312e9a74a48395e7e4746febb97c858b0484774489f8549548e03",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -56,7 +56,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "a810c5884aad2f515a945a59010c17bdb7b46961a7c9ca0ffbad7e95700b8882"
+            "after": "06a06861e229175052a229dadc206ff663ba24abefa435079bb1ea57a4824709"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "02a4b2d36b82b2ef05b593b432e7f551989ba2d41f56ada058d3271f0f869f91",
+        "sha256": "57b3e3be53958234609c31f0ec7d143878f32dc8c05988b98feebfda8dc2f3fc",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "3f57708f625efe9abc666895c055ef51ba0cf4023df7c6afa5d232c595ce37bb"
+            "after": "789e230eed179d16b998a38274b6a196118e6152574af42eb4983f154715a39d"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -165,7 +165,7 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "aad44c50be70699a3e392e192bd6bc88941cec31f849d79570ed24f7c7727bf8",
+        "sha256": "0a55547e9656b77735392129d1bc1bd2e9c5052ed298532d72bf2cfe50751733",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
@@ -186,13 +186,13 @@
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
-            "after": "d55b5f235b75c963c72957e95393e3eeae1ae6fc61f65bc8f78531b94a379c75"
+            "after": "8515d5ee1826d6f3ae702f069d3e667756b684809ecac31a9b03a648ff492a8e"
           }
         }
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "a63f30ec749885986c12ab2c73d9b9a7027610b56620da0a2b1ab9c289f92fd5",
+        "sha256": "df820b9bf17bd76fc4889e212c43386a318d5ec3a733316ce0c52e2515df1061",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -201,7 +201,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.c": {
             "before": "56a619b7a98e5d15d917f30c496f77792ab92b7748866130e062af5ffaeb5ec4",
-            "after": "9d21a3f2331211921c1dcfc2b2b996bef5389c213a6fa95403330c90e211c5a7"
+            "after": "6c5903f7ce17733f8acbc0b4a25b45fb082ebf06add225344d230ed834fa50b2"
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
@@ -329,7 +329,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "01d363f5ca3f6b9502fcabad3b36494ee3017e4496b4d7d6be66b650676ca294",
+        "sha256": "e99f4fbab52733ce969556149c173e6f3cc3e1c83d778a32e3ceb83a5460fb63",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -346,7 +346,7 @@
           },
           "libs/system/sysPrxForUser.c": {
             "before": "463546f9b063be0e7cf59d3987d984f6fa25fc75c6c2c403839d4e03cae30ae7",
-            "after": "11acefc11b315a65c971477b2999568a0ab7903c5be6e2a6368ec7a7bed6cb0c"
+            "after": "aa6f717ecda63b06d5435302ca1ffc488914988f1a910859ad69baec538b5689"
           },
           "libs/system/cellSysutil.c": {
             "before": "3594e90f00d57961f64dfca38c24211b5d9772ba77e0b37eeb7f532f97468969",

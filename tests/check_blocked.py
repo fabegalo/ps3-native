@@ -533,6 +533,9 @@ if result.returncode != 86 or b'[native-blocked] SPU compiled code changed' not 
 result = subprocess.run([sys.argv[2], 'verified_reloc_active_mutation'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'[native-blocked] SPU compiled code changed' not in result.stderr:
     raise AssertionError(('relocated SPU active code mutation', result.returncode, result.stderr[-2000:]))
+result = subprocess.run([sys.argv[2], 'verified_reloc_boundary_mutation'], capture_output=True, timeout=15)
+if result.returncode != 86 or b'[native-blocked] SPU compiled code changed' not in result.stderr:
+    raise AssertionError(('relocated SPU boundary code mutation', result.returncode, result.stderr[-2000:]))
 result = subprocess.run([sys.argv[2], 'overlay_mutation'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'[native-blocked] SPU compiled code changed' not in result.stderr:
     raise AssertionError(('SPU streamed code mutation', result.returncode, result.stderr[-2000:]))

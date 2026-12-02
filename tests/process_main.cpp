@@ -91,7 +91,52 @@ static void run(unsigned expected) {
     ps3_indirect_call(&ctx); CHECK(ctx.gpr[3] == expected);
     CHECK(g_active_ctx == previous);
 }
+static std::atomic<unsigned> state_creations{0}, state_destructions{0};
+static void* create_state() { ++state_creations; return new unsigned(0x12345678); }
+static void destroy_state(void* state) { ++state_destructions; delete static_cast<unsigned*>(state); }
+static void* process_state() {
+    return guest_process_runtime_state(GUEST_PROCESS_PPU_STATE,create_state,destroy_state);
+}
 int main(int argc, char** argv) {
+    if (argc==2 && !std::strcmp(argv[1],"state")) {
+        const auto a=guest_process_create(), b=guest_process_create();
+        CHECK(a && b);
+        std::atomic<bool> start{false};
+        void* results[4]{};
+        std::thread workers[4];
+        for (unsigned i=0;i<4;++i) workers[i]=std::thread([&,i] {
+            CHECK(guest_process_bind(a));
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            for (unsigned n=0;n<10000;++n) {
+                auto* state=process_state();
+                CHECK(state && *static_cast<unsigned*>(state)==0x12345678);
+                if (!n) results[i]=state;
+                CHECK(results[i]==state && guest_process_current()==a);
+            }
+        });
+        start.store(true,std::memory_order_release);
+        for (auto& worker:workers) worker.join();
+        for (auto* state:results) CHECK(state==results[0]);
+        CHECK(state_creations==1 && state_destructions==0);
+        CHECK(guest_process_bind(b));auto* other=process_state();
+        CHECK(other!=results[0] && state_creations==2);
+        CHECK(!guest_process_bind(UINT64_MAX) && process_state()==other);
+        CHECK(guest_process_bind(a) && process_state()==results[0]);
+        guest_process_execution_enter();
+        CHECK(!guest_process_bind(b) && process_state()==results[0]);
+        CHECK(!guest_process_destroy(a));
+        guest_process_execution_leave();
+        CHECK(guest_process_bind(0));
+        CHECK(guest_process_destroy(a) && state_destructions==1);
+        CHECK(guest_process_bind(b) && process_state()==other);
+        CHECK(guest_process_bind(0) && guest_process_destroy(b) && state_destructions==2);
+        const auto c=guest_process_create();
+        CHECK(c && guest_process_bind(c) && process_state() && state_creations==3);
+        CHECK(guest_process_bind(0) && guest_process_destroy(c) && state_destructions==3);
+        CHECK(!guest_process_runtime_state(GUEST_PROCESS_STATE_COUNT,create_state,destroy_state));
+        std::printf("Concurrent process state initialization, switching and retirement: %u failures\n",failures.load());
+        return failures ? 1 : 0;
+    }
     if(argc==3 && !std::strcmp(argv[1],"root_entry")) {
         vm_base=guest_process_root_reserve(0x40000000u,UINT64_C(0xC0000000));
         if(!vm_base || ppu_load_elf(argv[2])!=0x20000) return 1;
@@ -227,6 +272,14 @@ int main(int argc, char** argv) {
     run(84); // Same PC and registration generation; the indirect cache must distinguish owners.
     CHECK(guest_process_map_shared(shared, 0x50000000, 0, 0x10000));
     CHECK(vm_read32(0x50000000) == 0x11223344);
+    CHECK(guest_process_memory_overlaps(a,0x40000000,4,b,0x50000000,4));
+    CHECK(!guest_process_memory_overlaps(a,0x10000,4,b,0x10000,4));
+    CHECK(!guest_process_memory_overlaps(a,0x40000000,4,b,0x10000,4));
+    CHECK(!guest_process_memory_overlaps(b,0x10000,4,a,0x40000000,4));
+    CHECK(!guest_process_memory_overlaps(a,0x40000000,4,a,0x10000,4));
+    CHECK(guest_process_memory_overlaps(a,0x3FFFFFFF,2,a,0x3FFFFFFE,2));
+    CHECK(guest_process_memory_overlaps(a,0x3FFFFFFE,2,a,0x3FFFFFFF,2));
+    CHECK(!guest_process_memory_overlaps(a,0xFFFFFFFF,2,a,0xFFFFFFFF,2));
     vm_write32(0x50000000, 0x55667788);
     CHECK(guest_shared_close(shared));
     CHECK(!guest_process_map_shared(shared, 0x50010000, 0, 0x10000));

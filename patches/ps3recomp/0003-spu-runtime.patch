@@ -434,7 +434,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2167,352 @@
+@@ -2024,17 +2167,356 @@
      return 1;
  }
  
@@ -521,6 +521,10 @@
 +static int spu_code_region_changed(spu_context* ctx, const spu_ovl_src* o, uint32_t lsa, uint32_t size, int32_t delta)
 +{
 +#ifdef PS3_NATIVE_STRICT
++    // Registration proves every segment lies inside this relocated span.
++    const int64_t begin = (int64_t)o->load_lsa + delta;
++    if (o->span && ((int64_t)((uint64_t)lsa + size) <= begin ||
++        (int64_t)lsa >= begin + o->span)) return 0;
 +    for (unsigned i = 0; i < o->code_count; ++i) {
 +        const spu_overlay_code_segment* c = &o->code[i];
 +        const uint32_t address = (uint32_t)((int64_t)c->lsa + delta);
@@ -788,7 +792,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2694,26 @@
+@@ -2216,11 +2698,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -816,7 +820,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2724,34 @@
+@@ -2231,6 +2728,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -851,7 +855,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2760,19 @@
+@@ -2239,19 +2764,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -878,7 +882,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2780,7 @@
+@@ -2259,7 +2784,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -887,7 +891,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3215,30 @@
+@@ -2694,6 +3219,30 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -918,7 +922,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3275,10 @@
+@@ -2730,6 +3279,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -929,7 +933,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3415,19 @@
+@@ -2866,6 +3419,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -949,7 +953,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3976,4 @@
+@@ -3414,4 +3980,4 @@
  
  #ifdef __cplusplus
  }

@@ -107,6 +107,7 @@ void ppu_gcm_pump(void);
 int cellGcmOffsetIsDisplay(u32);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
+uint32_t ppu_load_elf(const char*);
 int ppu_process_set_spawn_attributes(uint32_t, uint64_t);
 uint32_t ppu_primary_stack_size(void);
 uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -404,6 +405,28 @@ extern int own_trophy_test();
 extern void own_trophy_signature(uint8_t*);
 #endif
 int main(int argc, char** argv) {
+    if (argc==3 && !strcmp(argv[1],"memory_validation")) {
+        if (vm_init() || ppu_load_elf(argv[2])!=0x20000) return 1;
+        lv2_init_syscalls();ppu_thread_register_main();
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        if (!ps3_native_guest_range_backed(0x20010,4) ||
+            !ps3_native_guest_range_backed(0x3FFF0,16) ||
+            ps3_native_guest_range_backed(0x3FFF0,32) ||
+            ps3_native_guest_range_backed(0xFFFFFFFF,2) ||
+            ps3_native_guest_range_backed(VM_HLE_HEAP_BASE-4,8) ||
+            ps3_native_guest_range_backed(VM_HLE_HEAP_BASE+VM_HLE_HEAP_SIZE,4)) return 2;
+        ppu_context c{};c.thread_id=1;c.gpr[3]=0x10000;c.gpr[4]=0x200;c.gpr[5]=0x31000;
+        if (sys_memory_allocate(&c)) return 3;
+        const auto allocation=vm_read32(0x31000);
+        if (!allocation || !ps3_native_guest_range_backed(allocation,0x10000) ||
+            ps3_native_guest_range_backed(allocation+0xFFFF,2)) return 4;
+        c.gpr[3]=allocation;
+        if (sys_memory_free(&c) || ps3_native_guest_range_backed(allocation,4)) return 5;
+        g_ppu_main_stack_addr=VM_STACK_BASE;g_ppu_main_stack_size=0x10000;
+        if (!ps3_native_guest_range_backed(VM_STACK_BASE+0xFFF0,16) ||
+            ps3_native_guest_range_backed(VM_STACK_BASE+0xFFF0,32)) return 6;
+        vm_shutdown();puts("Guest validation: original image, low/high stacks, allocation lifetime, gaps, heap boundaries and address overflow");return 0;
+    }
 #ifdef _WIN32
     if(argc==2 && !strcmp(argv[1],"trophy_authentication")) return own_trophy_test();
     if((argc==2 || argc==3) && !strcmp(argv[1],"trophy_unlock_direct")) {

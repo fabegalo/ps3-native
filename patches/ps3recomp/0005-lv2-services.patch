@@ -459,7 +459,7 @@
  
  /* The ELF entry path may follow a host bootstrap which already claimed slot
   * zero. Apply its process priority in either case, before guest dispatch. The
-@@ -350,9 +496,28 @@
+@@ -350,9 +496,29 @@
  {
      uint64_t id = ppu_thread_register_main();
      table_lock();
@@ -478,18 +478,19 @@
 +    for (unsigned i = 0; i < PPU_THREAD_MAX; ++i) {
 +        const ppu_thread_info* t = &g_ppu_threads[i];
 +        if (t->state != PPU_THREAD_STATE_FREE &&
-+#ifdef PS3_NATIVE_STRICT
-+            t->process==guest_process_current() &&
-+#endif
 +            t->stack_size && address >= t->stack_addr &&
-+            end <= (uint64_t)t->stack_addr + t->stack_size) { backed = 1; break; }
++            end <= (uint64_t)t->stack_addr + t->stack_size
++#ifdef PS3_NATIVE_STRICT
++            && t->process==guest_process_current()
++#endif
++            ) { backed = 1; break; }
 +    }
 +    table_unlock();
 +    return backed;
  }
  
  /* Fill in the main thread's stack fields after the boot harness has chosen
-@@ -365,7 +530,15 @@
+@@ -365,7 +531,15 @@
  void ppu_thread_set_main_stack(uint32_t stack_base, uint32_t stack_size)
  {
      table_lock();
@@ -505,7 +506,7 @@
      if (t->state != PPU_THREAD_STATE_FREE) {
          t->stack_addr = stack_base;
          t->stack_size = stack_size;
-@@ -451,120 +624,13 @@
+@@ -451,120 +625,13 @@
          t->prof_pc = lr;
  }
  
@@ -633,7 +634,7 @@
      /* Create the host thread. Give it a large RESERVED stack: each recompiled
       * guest call is a real host call, so deep guest call chains nest deeply on
       * the host stack and overflow the 1 MB default. Reserve 256 MB (committed
-@@ -574,13 +640,20 @@
+@@ -574,13 +641,20 @@
      /* Gate only guest worker threads (game .text entry), never libsre/system threads. */
      unsigned _initflag = STACK_SIZE_PARAM_IS_A_RESERVATION;
      int _gate_this = (g_gate_on > 0 && entry >= 0x10000 && entry < 0x10000000);
@@ -656,7 +657,7 @@
          table_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
      }
-@@ -592,7 +665,11 @@
+@@ -592,7 +666,11 @@
       * each miss is an audible gap. A mild boost, not TIME_CRITICAL: these
       * threads sleep between polls.
       * ponytail: two host levels only; map the full range if a title needs it. */
@@ -669,7 +670,7 @@
          SetThreadPriority(t->host_thread, THREAD_PRIORITY_ABOVE_NORMAL);
  #else
      /* Same reservation, for the same reason. This is the HOST stack the
-@@ -624,9 +701,12 @@
+@@ -624,9 +702,12 @@
          }
      }
      if (rc != 0) {
@@ -685,7 +686,7 @@
          table_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
      }
-@@ -638,6 +718,206 @@
+@@ -638,6 +719,206 @@
      if (preempts) wait_first_block(t, thread_id);
      return CELL_OK;
  }
@@ -892,7 +893,7 @@
  
  /* ---------------------------------------------------------------------------
   * sys_ppu_thread_exit
-@@ -646,6 +926,11 @@
+@@ -646,6 +927,11 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_ppu_thread_exit(ppu_context* ctx)
  {
@@ -904,7 +905,7 @@
      uint64_t status = LV2_ARG_U64(ctx, 0);
      uint64_t tid = ctx->thread_id;
      fprintf(stderr, "[SYS] sys_ppu_thread_exit(tid=%llu status=%llu)\n",
-@@ -658,7 +943,12 @@
+@@ -658,7 +944,12 @@
          /* A non-joinable host thread frees its slot in ppu_host_thread_proc, right after the
           * unwind below (freeing it here let a new thread take the slot while this one still ran its epilogue).
           * The main thread (slot 0) has no such epilogue and is marked FINISHED as before. */
@@ -918,7 +919,7 @@
              t->state = PPU_THREAD_STATE_FINISHED;
  
  #ifdef _WIN32
-@@ -672,6 +962,12 @@
+@@ -672,6 +963,12 @@
      }
      table_unlock();
  
@@ -931,7 +932,7 @@
      /* Hardware never returns from this. Unwind to the thread proc so the guest
       * cannot keep running past its own exit. */
      {
-@@ -692,6 +988,7 @@
+@@ -692,6 +989,7 @@
  {
      uint64_t tid          = LV2_ARG_U64(ctx, 0);
      uint32_t status_addr  = LV2_ARG_PTR(ctx, 1);
@@ -939,7 +940,7 @@
      { static int n=0; if(PS3_LOG_FIRST(n, 30)) fprintf(stderr,"[WAIT] ppu_thread_join(tid=%llu)\n", (unsigned long long)tid); }
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
  
-@@ -717,6 +1014,7 @@
+@@ -717,6 +1015,7 @@
  
      /* Wait for completion */
  #ifdef _WIN32
@@ -947,7 +948,7 @@
      WaitForSingleObject(t->finish_event, INFINITE);
      /* sys_ppu_thread_exit signals finish_event from INSIDE the thread, which
       * then still unwinds through ppu_host_thread_proc's epilogue, touching the
-@@ -727,6 +1025,9 @@
+@@ -727,6 +1026,9 @@
       * pthread_join does below. Bounded, so that a thread kept running past its
       * exit (PS3_NO_THREAD_EXIT_UNWIND=1) cannot hang the joiner. */
      if (t->host_thread && WaitForSingleObject(t->host_thread, 5000) == WAIT_TIMEOUT) {
@@ -957,7 +958,7 @@
          static int s_warned = 0;
          if (s_warned++ < 4)
              fprintf(stderr, "[SYS] ppu_thread_join(tid=%llu): host thread still running 5 s "
-@@ -735,6 +1036,7 @@
+@@ -735,6 +1037,7 @@
  #else
      pthread_mutex_lock(&t->finish_mutex);
      while (!t->finished) {
@@ -965,7 +966,7 @@
          pthread_cond_wait(&t->finish_cond, &t->finish_mutex);
      }
      pthread_mutex_unlock(&t->finish_mutex);
-@@ -743,7 +1045,7 @@
+@@ -743,7 +1046,7 @@
      /* Write exit status */
      if (status_addr != 0) {
          int64_t es = t->exit_status;
@@ -974,7 +975,7 @@
  #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
          uint64_t u = (uint64_t)es;
          u = ((u >> 56) & 0xFF) |
-@@ -754,7 +1056,11 @@
+@@ -754,7 +1057,11 @@
              ((u << 24) & 0xFF0000000000ULL) |
              ((u << 40) & 0xFF000000000000ULL) |
              ((u << 56) & 0xFF00000000000000ULL);
@@ -986,7 +987,7 @@
  #else
          *out = es;
  #endif
-@@ -789,6 +1095,7 @@
+@@ -789,6 +1096,7 @@
      pthread_mutex_destroy(&t->finish_mutex);
      pthread_cond_destroy(&t->finish_cond);
  #endif
@@ -994,7 +995,7 @@
      t->state = PPU_THREAD_STATE_FREE;
      table_unlock();
  
-@@ -802,7 +1109,7 @@
+@@ -802,7 +1110,7 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_ppu_thread_detach(ppu_context* ctx)
  {
@@ -1003,7 +1004,7 @@
  
      table_lock();
      ppu_thread_info* t = find_thread(tid);
-@@ -810,6 +1117,18 @@
+@@ -810,6 +1118,18 @@
          table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
      }
@@ -1022,7 +1023,7 @@
  
      if (t->state == PPU_THREAD_STATE_FINISHED) {
          /* Already finished, free it */
-@@ -820,7 +1139,13 @@
+@@ -820,7 +1140,13 @@
          HANDLE h = t->host_thread;
          t->joining = 1;                 /* nobody joins it meanwhile */
          table_unlock();
@@ -1037,7 +1038,7 @@
          table_lock();
          if (t->state != PPU_THREAD_STATE_FINISHED || t->host_thread != h) {
              table_unlock();             /* freed or reused in the meantime */
-@@ -847,6 +1172,7 @@
+@@ -847,6 +1173,7 @@
          pthread_mutex_destroy(&t->finish_mutex);
          pthread_cond_destroy(&t->finish_cond);
  #endif
@@ -1045,7 +1046,7 @@
          t->state = PPU_THREAD_STATE_FREE;
      } else {
          t->state = PPU_THREAD_STATE_DETACHED;
-@@ -872,6 +1198,9 @@
+@@ -872,6 +1199,9 @@
  
  int64_t sys_ppu_thread_yield(ppu_context* ctx)
  {
@@ -1055,7 +1056,7 @@
      /* PS1_SPINWAIT=1: who is yielding, and what is it waiting for?
       *
       * The chain, established from lr + ctr on a caught stall: the interpreter
-@@ -1277,54 +1606,42 @@
+@@ -1277,54 +1607,42 @@
   * r3 = thread_id
   * r4 = pointer to receive priority (s32*)
   * -----------------------------------------------------------------------*/
@@ -1144,7 +1145,7 @@
      return CELL_OK;
  }
  
-@@ -1338,6 +1655,15 @@
+@@ -1338,6 +1656,15 @@
  {
      uint64_t tid      = LV2_ARG_U64(ctx, 0);
      int32_t  priority = LV2_ARG_S32(ctx, 1);
@@ -1160,7 +1161,7 @@
  
      table_lock();
      ppu_thread_info* t = find_thread(tid);
-@@ -1346,7 +1672,20 @@
+@@ -1346,7 +1673,20 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      }
  
@@ -1181,7 +1182,7 @@
      table_unlock();
      return CELL_OK;
  }
-@@ -1370,7 +1709,7 @@
+@@ -1370,7 +1710,7 @@
      }
  
      if (name_addr != 0) {
@@ -1190,7 +1191,7 @@
          strncpy(t->name, name, sizeof(t->name) - 1);
          t->name[sizeof(t->name) - 1] = '\0';
          ps3_ft_name((uint32_t)(t - g_ppu_threads) + 1u, t->name);
-@@ -1396,7 +1735,7 @@
+@@ -1396,7 +1736,7 @@
      table_unlock();
  
      if (out_addr != 0) {
@@ -1199,7 +1200,7 @@
  #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
          uint32_t u = (uint32_t)joinable;
          u = ((u >> 24) & 0xFF) | ((u >> 8) & 0xFF00) |
-@@ -1421,6 +1760,29 @@
+@@ -1421,6 +1761,29 @@
   * these before it; a size of 0 keeps the default below. */
  uint32_t g_ppu_main_stack_addr = 0;
  uint32_t g_ppu_main_stack_size = 0;
@@ -1229,7 +1230,7 @@
  
  /* What the main thread is told. The default names the first allocation in the
   * thread stack region (VM_STACK_BASE), which is where a host that gives main an
-@@ -1439,6 +1801,7 @@
+@@ -1439,6 +1802,7 @@
  int64_t sys_ppu_thread_get_stack_information(ppu_context* ctx)
  {
      uint32_t out_addr = LV2_ARG_PTR(ctx, 0);
@@ -1237,7 +1238,7 @@
      uint64_t tid = ctx->thread_id;
      uint32_t sa, ss;
  
-@@ -1452,6 +1815,12 @@
+@@ -1452,6 +1816,12 @@
          sa = t->stack_addr;
          ss = t->stack_size;
      } else {
@@ -1250,7 +1251,7 @@
          main_stack_info(&sa, &ss);
      }
      table_unlock();
-@@ -1463,7 +1832,7 @@
+@@ -1463,7 +1833,7 @@
                  (unsigned long long)tid, sa, ss);
  
      if (out_addr != 0) {
@@ -1259,7 +1260,7 @@
  #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
          /* byteswap both fields */
          sa = ((sa >> 24) & 0xFF) | ((sa >> 8) & 0xFF00) |
-@@ -1492,6 +1861,25 @@
+@@ -1492,6 +1862,25 @@
      return (int64_t)(int32_t)CELL_ENOSYS;
  }
  
@@ -1285,7 +1286,7 @@
  void sys_ppu_thread_init(lv2_syscall_table* tbl)
  {
      /* Initialize stack allocator */
-@@ -1507,6 +1895,10 @@
+@@ -1507,6 +1896,10 @@
      }
  #endif
  

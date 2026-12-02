@@ -167,6 +167,13 @@ int main(int argc, char** argv) {
             memcpy(ctx.ls + place + 8, own_reloc_bytes + 8, sizeof own_reloc_bytes - 8);
             spu_overlay_note_get(&ctx, source + 8, ctx.ls + place + 8, sizeof own_reloc_bytes - 8);
             if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 42;
+            spu_ls_write32(&ctx, place - 4, 0x11223344);
+            spu_ls_write32(&ctx, place + 0x60, 0x55667788);
+            if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 59;
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_boundary_mutation")) {
+                ctx.ls[place] ^= 1;
+                spu_code_write_check(&ctx, place - 4, 8); return 60;
+            }
             ctx.reloc_delta = 7;
             if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 43;
             for (unsigned previous = 0; previous < cycle; ++previous)
