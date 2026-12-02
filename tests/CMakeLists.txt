@@ -309,10 +309,31 @@ add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
 add_test(NAME runtime.lle.overlap COMMAND ps3-native-lle "${gen}/ppu.elf" overlap)
 set_tests_properties(runtime.lle.aot runtime.lle.deferred runtime.lle.fs_bridge runtime.lle.libraries runtime.lle.data runtime.lle.overlap PROPERTIES TIMEOUT 30)
 
-add_executable(ps3-native-input-hid input_hid.cpp)
+add_executable(ps3-native-input-hid input_hid.cpp "${PROJECT_SOURCE_DIR}/src/native_ldd.cpp")
+add_executable(ps3-native-ldd native_ldd.cpp)
+target_include_directories(ps3-native-ldd PRIVATE "${PS3RECOMP_DIR}/include")
+add_test(NAME input.ldd COMMAND ps3-native-ldd)
+set_tests_properties(input.ldd PROPERTIES TIMEOUT 10)
+foreach(mode kind4 unknown_control)
+    add_test(NAME input.ldd.${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=5); assert r.returncode==86 and b'[native-blocked] LDD:' in r.stderr,(r.returncode,r.stderr)"
+        $<TARGET_FILE:ps3-native-ldd> ${mode})
+    set_tests_properties(input.ldd.${mode} PROPERTIES TIMEOUT 10)
+endforeach()
 target_include_directories(ps3-native-input-hid PRIVATE "${PS3RECOMP_DIR}/include")
 add_test(NAME input.hid COMMAND ps3-native-input-hid)
 set_tests_properties(input.hid PROPERTIES TIMEOUT 10)
+if(WIN32)
+    add_test(NAME runtime.lle.input COMMAND ps3-native-lle "${gen}/ppu.elf" input_ldd "${gen}/ldd-lle-input.txt")
+    set_tests_properties(runtime.lle.input PROPERTIES TIMEOUT 15)
+    add_test(NAME input.ldd.hid COMMAND ps3-native-input-hid ldd "${gen}/ldd-input.txt")
+    add_test(NAME input.ldd.hid.stale COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=5); assert r.returncode==86 and b'retired LDD device' in r.stderr,(r.returncode,r.stderr)"
+        $<TARGET_FILE:ps3-native-input-hid> ldd_stale "${gen}/ldd-input.txt")
+    set_tests_properties(input.ldd.hid input.ldd.hid.stale PROPERTIES TIMEOUT 10 RESOURCE_LOCK input_ldd_command)
+    add_test(NAME input.automation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_input_automation.py" $<TARGET_FILE:ps3-native-input-hid>)
+    set_tests_properties(input.automation PROPERTIES TIMEOUT 15)
+endif()
 foreach(mode identity_unavailable route_ambiguous unknown_packet rumble_error)
     add_test(NAME input.hid.${mode} COMMAND "${Python3_EXECUTABLE}" -c
         "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=5); assert r.returncode==86 and b'[native-blocked] HID:' in r.stderr,(r.returncode,r.stderr)"

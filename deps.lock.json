@@ -180,7 +180,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "167655ffa5c2c250a7208af3c32ef9d7f88bf39946920fddb7d8c2370b36383f",
+        "sha256": "203d9bccfff667e7e84a0c20a1c8664133848cd0d79e42fb9f552fcd0cf456e4",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -193,7 +193,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "3e4c3d1da5c3a7d00912e5036659cdc65055055b3cef447e64c8f97a500cc239"
+            "after": "f4e3a97a7c62868a04ecc521ad060924af49b6207fa6b08f9e715ca037e8e9a0"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -251,7 +251,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "c30325d99b0604adf13cbe72d33598b77fe767516ab60b4b4f6e3ddc401e6ed4",
+        "sha256": "4e3b072f147aa0d4532470edef8b0c42417b932884b4403a9b8ef226cc8bcc9d",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -272,7 +272,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "40785a01ca3114a6ff8d8a19d11bfe79e945518d4a0701216fc547c4b3cb61f8"
+            "after": "4fc76d86230332056212b89dd5c10637330cde7b00c52419847b6af6e151154d"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",

@@ -1,6 +1,7 @@
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_lle.h"
+#include "native_ldd.h"
 #include "vm.h"
 #include "guest_process.h"
 #include "ps3emu/error_codes.h"
@@ -11,6 +12,11 @@ extern "C" void sys_memory_release_image(uint32_t);
 #include <cstring>
 #include <cstdlib>
 #include <initializer_list>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include <chrono>
 extern "C" {
 uint8_t* vm_base;
 uint32_t ppu_load_elf(const char*);
@@ -18,6 +24,7 @@ void ps3_hle_call(uint32_t, ppu_context*);
 void ps3_hle_register(uint32_t, const char*, void*);
 int ppu_register_image_region(uint32_t, uint32_t);
 int ps3_native_guest_range_backed(uint32_t, uint32_t);
+int ppu_process_set_control(const void*, uint32_t);
 void lv2_init_syscalls(void);
 int ppu_run(uint32_t, uint32_t);
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
@@ -30,6 +37,52 @@ static void broken_start(ppu_context* ctx) { ++ctx->gpr[13]; ctx->gpr[3] = 0; }
 static void shared_start(ppu_context* ctx) { vm_write32(0x09000030, vm_read32(0x09000030) + 1); ctx->gpr[3] = 0; }
 static unsigned fs_bridge_calls = 0;
 static void fs_bridge(ppu_context* ctx) { ++fs_bridge_calls; ctx->gpr[11] = 802; lv2_syscall(ctx); }
+static uint32_t input_fixture_handle=UINT32_MAX,input_fixture_hid=UINT32_MAX;
+static unsigned input_fixture_inserts=0,input_fixture_ends=0;
+static std::array<uint8_t,132> input_fixture_report;
+static void input_fixture_context(ppu_context* ctx) {
+    if(!g_active_ctx || g_active_ctx!=ctx || ctx->thread_id!=17 || ctx->gpr[13]!=0x87654321) std::abort();
+}
+static void input_fixture_init(ppu_context* ctx) { input_fixture_context(ctx);ctx->gpr[3]=0; }
+static void input_fixture_register(ppu_context* ctx) {
+    input_fixture_context(ctx);ppu_context call=*ctx;
+    call.gpr[11]=574;call.gpr[3]=0x09000400;call.gpr[4]=0x09000600;call.gpr[5]=5;call.gpr[6]=0;
+    lv2_syscall(&call);if(uint32_t(call.gpr[3])) std::abort();
+    input_fixture_handle=vm_read32(0x09000600);
+    if(ps3_native_ldd_mode(input_fixture_handle)) std::abort();
+    ctx->gpr[3]=input_fixture_handle;
+}
+static void input_fixture_port(ppu_context* ctx) {
+    input_fixture_context(ctx);ppu_context call=*ctx;call.gpr[11]=575;lv2_syscall(&call);
+    const auto port=uint32_t(call.gpr[3]);
+    if(port<=6 && input_fixture_hid==UINT32_MAX) {
+        call=*ctx;call.gpr[11]=500;call.gpr[3]=1;call.gpr[4]=port;call.gpr[5]=0x09000604;
+        lv2_syscall(&call);if(uint32_t(call.gpr[3])) std::abort();
+        input_fixture_hid=vm_read32(0x09000604);
+    }
+    ctx->gpr[3]=port;
+}
+static void input_fixture_insert(ppu_context* ctx) {
+    input_fixture_context(ctx);
+    if(ctx->gpr[3]!=input_fixture_handle || !ps3_native_guest_range_backed(uint32_t(ctx->gpr[4]),132)) std::abort();
+    for(unsigned i=0;i<132;++i) input_fixture_report[i]=vm_read8(uint32_t(ctx->gpr[4])+i);
+    if(input_fixture_report[3]!=8 || input_fixture_report[7]!=0x74) std::abort();
+    for(unsigned i=12;i<20;i+=2)
+        if(input_fixture_report[i] || input_fixture_report[i+1]!=128) std::abort();
+    for(unsigned i=20;i<132;++i) if(input_fixture_report[i]) std::abort();
+    ++input_fixture_inserts;
+    ppu_context call=*ctx;call.gpr[11]=572;lv2_syscall(&call);ctx->gpr[3]=call.gpr[3];
+}
+static void input_fixture_data(ppu_context* ctx) {
+    input_fixture_context(ctx);const auto output=uint32_t(ctx->gpr[4]);
+    ppu_context call=*ctx;call.gpr[11]=502;call.gpr[3]=input_fixture_hid;call.gpr[4]=2;call.gpr[5]=output+4;call.gpr[6]=128;
+    lv2_syscall(&call);const auto count=int32_t(call.gpr[3]);
+    if(count<0) std::abort();vm_write32(output,uint32_t(count)/2);ctx->gpr[3]=0;
+}
+static void input_fixture_end(ppu_context* ctx) {
+    input_fixture_context(ctx);ppu_context call=*ctx;call.gpr[11]=501;call.gpr[3]=input_fixture_hid;
+    lv2_syscall(&call);if(uint32_t(call.gpr[3])) std::abort();++input_fixture_ends;ctx->gpr[3]=0;
+}
 static void own_prx_exports(uint8_t* image, u32 base, const char* name, u32 nid, u32 opd) {
     auto put=[&](u32 off,u32 value){ for(u32 i=0;i<4;++i) image[off+i]=(u8)(value>>(24-i*8)); };
     image[0x300]=0x1C; image[0x303]=1; image[0x305]=1; image[0x307]=1;
@@ -91,6 +144,61 @@ int main(int argc, char** argv) {
     if (argc < 2 || vm_init()) return 1;
     const u32 game_entry = ppu_load_elf(argv[1]);
     if (!game_entry) return 1;
+    if(argc==4 && !std::strcmp(argv[2],"input_ldd")) {
+#ifdef _WIN32
+        // This own ELF fixture supplies its own unprivileged process profile.
+        const uint8_t control[32]{};
+        if(!ppu_process_set_control(control,sizeof control)) return 169;
+        const auto path=std::filesystem::absolute(std::filesystem::path(argv[3]));
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);if(!file) return 160; }
+        if(_putenv_s("PS3_NATIVE_INPUT_MODE","ldd") || _wputenv_s(L"PS3_NATIVE_INPUT_FILE",path.c_str())) return 161;
+        std::array<uint8_t,4096> image{};
+        const uint32_t base=0x09000000;
+        auto put=[&](uint32_t offset,uint32_t value) {
+            for(unsigned i=0;i<4;++i) image[offset+i]=uint8_t(value>>(24-i*8));
+        };
+        for(unsigned i=0;i<6;++i) { put(i*8,base+0x100+i*4);put(i*8+4,base+0x800); }
+        std::memcpy(image.data()+0x414,"Own software controller",24);
+        const NativeLleFunction functions[]={{base+0x100,input_fixture_init},{base+0x104,input_fixture_register},
+            {base+0x108,input_fixture_end},{base+0x10C,input_fixture_data},{base+0x110,input_fixture_port},
+            {base+0x114,input_fixture_insert}};
+        const NativeLleExport exports[]={{0x1CF98800,base},{0x20A97BA2,base+8},{0x4D9B75D5,base+16},
+            {0x8B72CDA1,base+24},{0x8B8231E5,base+32},{0xBAFD6409,base+40}};
+        const NativeLleModule module{"ownInput","sys_io",base,uint32_t(image.size()),image.data(),functions,6,exports,6};
+        if(!ps3_native_lle_load(&module) || vm_commit(0xD0000000,0x100000)) return 162;
+        g_ppu_main_stack_addr=0xD0000000;g_ppu_main_stack_size=0x100000;lv2_init_syscalls();
+        ppu_context ctx{};for(unsigned i=0;i<32;++i) ctx.gpr[i]=0x11000000+i;
+        ctx.thread_id=17;ctx.gpr[1]=0xD00FFE00;ctx.gpr[2]=0x12345678;ctx.gpr[13]=0x87654321;ctx.lr=0x10000;
+        g_active_ctx=&ctx;
+        for(unsigned i=0;i<132;++i) vm_write8(uint32_t(ctx.gpr[1])-0x120+i,uint8_t(0x40+i));
+        std::array<uint8_t,132> protected_bytes{};
+        for(unsigned i=0;i<132;++i) protected_bytes[i]=vm_read8(uint32_t(ctx.gpr[1])-0x120+i);
+        auto dispatch=[&](uint32_t nid) {
+            const auto before=ctx;
+            if(!ps3_native_lle_dispatch(nid,&ctx) || uint32_t(ctx.gpr[3]) || g_active_ctx!=&ctx ||
+               ctx.thread_id!=before.thread_id || ctx.lr!=before.lr) std::abort();
+            for(unsigned i=0;i<32;++i) if(i!=3 && ctx.gpr[i]!=before.gpr[i]) std::abort();
+            for(unsigned i=0;i<132;++i)
+                if(vm_read8(uint32_t(ctx.gpr[1])-0x120+i)!=protected_bytes[i]) std::abort();
+        };
+        dispatch(0x1CF98800);
+        if(input_fixture_handle!=0 || ps3_native_ldd_mode(0)!=1 || ps3_native_ldd_port(0)!=0) return 163;
+        ctx.gpr[3]=0;ctx.gpr[4]=base+0x700;dispatch(0x8B72CDA1);
+        if(input_fixture_inserts!=1 || vm_read32(base+0x700)!=8 || vm_read32(base+0x708)) return 164;
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);if(!(file<<"0x0008 20\n")) return 165; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        dispatch(0x8B72CDA1);
+        if(input_fixture_inserts!=2 || vm_read32(base+0x708)!=0x00080000 || input_fixture_report[9]!=8) return 166;
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));dispatch(0x8B72CDA1);
+        if(input_fixture_inserts!=3 || vm_read32(base+0x708) || input_fixture_report[9]) return 167;
+        dispatch(0x4D9B75D5);
+        if(input_fixture_ends!=1 || ps3_native_ldd_epoch(0)) return 168;
+        std::puts("Synthetic input AOT: owning PPU/TLS, original-export hooks, mode/port, 132-byte neutral/Start/release, preserved caller frame and End cleanup verified");
+        return 0;
+#else
+        return 2;
+#endif
+    }
     if (argc == 3 && !strncmp(argv[2], "prx_", 4)) {
         prx_mode = argv[2];
         uint8_t image[4096]{};

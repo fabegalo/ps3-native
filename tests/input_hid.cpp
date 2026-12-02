@@ -3,6 +3,7 @@
 #include "../src/native_config.cpp"
 #include <cassert>
 #include <deque>
+#include <fstream>
 
 namespace {
 uint8_t memory[3][0x10000]{};
@@ -15,6 +16,8 @@ int identity_result=1,route_result=1,rumble_result=1;
 unsigned rumble_count=0;
 uint8_t rumble_small=0,rumble_large=0;
 bool mutate_during_rumble=false;
+unsigned host_snapshot_count=0;
+bool process_privileged=false;
 struct Queued { uint64_t source,data1,data2,data3; };
 std::deque<Queued> queued;
 uint32_t read32(uint32_t address) {
@@ -34,20 +37,24 @@ void ppu_write_coherent(uint32_t address,const void* data,uint32_t size) {
     std::memset(written+address,1,size);
 }
 guest_process_id guest_process_current(void) { return current_process; }
+uint32_t guest_process_pid(void) { return uint32_t(100+current_process); }
 uint8_t* guest_process_base(void) { return memory[current_process]; }
+int ppu_process_syscall_allowed(uint32_t number) { assert(number==570);return 1; }
+int ppu_process_control_at_least(uint64_t value) { assert(value==UINT64_C(0x4000000000000000));return process_privileged; }
 int guest_process_retain(guest_process_id process) { if (process>=3) return 0;++retained[process];return 1; }
 int guest_process_release(guest_process_id process) { assert(process<3 && retained[process]);--retained[process];return 1; }
 int cellPadHostSnapshot(u32 port,CellPadHostState* state,u64* generation) {
+    ++host_snapshot_count;
     if (port>=4 || !state || !generation) return 0;*state=samples[port];*generation=sample_generations[port];return 1;
 }
 int cellPadHostIdentity(u32 port,u16* vendor,u16* product) {
     if (!samples[port].connected) return 0;
     if (identity_result==1) { *vendor=0x1234;*product=0x5678; }return identity_result;
 }
-int cellPadHostRumble(u32 port,u8 small,u8 large) {
+int cellPadHostRumble(u32 port,u8 motor_small,u8 motor_large) {
     if (!samples[port].connected) return 0;
     if (rumble_result==1) {
-        ++rumble_count;rumble_small=small;rumble_large=large;
+        ++rumble_count;rumble_small=motor_small;rumble_large=motor_large;
         if (mutate_during_rumble) std::memset(memory[current_process]+0x400,0xEE,8);
     }
     return rumble_result;
@@ -65,11 +72,126 @@ int ps3_native_pad_usb_route(uint16_t vendor,uint16_t product,uint8_t route[8]) 
     const uint8_t own_route[]={1,2,3,0,0,0,0,0};if (route_result==1) std::memcpy(route,own_route,8);return route_result;
 }
 int main(int argc,char** argv) {
+    if(argc==3 && (!std::strcmp(argv[1],"ldd") || !std::strcmp(argv[1],"ldd_stale"))) {
+#ifdef _WIN32
+        const auto path=std::filesystem::absolute(std::filesystem::path(argv[2]));
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file)); }
+        CHECK(!_putenv_s("PS3_NATIVE_INPUT_MODE","ldd"));
+        CHECK(!_wputenv_s(L"PS3_NATIVE_INPUT_FILE",path.c_str()));
+        CHECK(ps3_native_input_automation_ldd_mode()==1);
+        std::memcpy(memory[1]+0x214,"Own software controller",24);
+        CHECK(ps3_native_ldd_register(0x200,0x400,5,0)==CELL_OK);
+        const auto ldd=read32(0x400);const auto first_epoch=ps3_native_ldd_epoch(ldd);
+        CHECK(first_epoch && ps3_native_ldd_port(ldd)==int32_t(CELL_EBUSY));
+        CHECK(ps3_native_input_ldd_assign(ldd)==0 && ps3_native_ldd_port(ldd)==0);
+        put32(memory[1]+0x500,8);put16(memory[1]+0x508,CELL_PAD_CTRL_START);
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_hid_open(1,0,0x404)==CELL_OK);const auto first=read32(0x404);
+        uint8_t peek[16]{};
+        CHECK(ps3_native_ldd_read_checked(ldd,first_epoch,peek,16,1)==0);
+        CHECK(ps3_native_hid_open(1,0,0x408)==CELL_OK);const auto second=read32(0x408);
+        std::memset(memory[1]+0x600,0xA5,25);
+        CHECK(ps3_native_hid_control(first,2,0x600,25)==CELL_OK);
+        for(unsigned i=0;i<13;++i) CHECK(memory[1][0x600+i]==(i==4?5:0));
+        for(unsigned i=13;i<17;++i) CHECK(memory[1][0x600+i]==0xFF);
+        CHECK(read32(0x611)==0x401);
+        for(unsigned i=21;i<25;++i) CHECK(memory[1][0x600+i]==0xA5);
+        CHECK(ps3_native_hid_control(first,2,0x600,20)==int32_t(CELL_ENOTSUP));
+        std::memset(memory[1]+0x640,0xA5,8);
+        CHECK(ps3_native_hid_control(first,0xB,0x640,8)==int32_t(CELL_ENOTSUP));
+        for(unsigned i=0;i<8;++i) CHECK(memory[1][0x640+i]==0xA5);
+        CHECK(ps3_native_hid_control(first,0xB,UINT64_MAX,0)==int32_t(CELL_ENOTSUP));
+        CHECK(ps3_native_hid_control(first,0xB,UINT64_MAX,8)==int32_t(CELL_EFAULT));
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file<<"0x0008 500\n")); }
+        CHECK(ps3_native_input_automation_ldd_buttons()==CELL_PAD_CTRL_START);
+        CHECK(std::filesystem::file_size(path)==0);
+        put16(memory[1]+0x508,ps3_native_input_automation_ldd_buttons());
+        for(unsigned i=12;i<20;i+=2) put16(memory[1]+0x500+i,128);
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_ldd_mode(ldd)==0);
+        CHECK(ps3_native_hid_read(first,2,0x700,16)==0);
+        CHECK(ps3_native_ldd_read_checked(ldd,first_epoch,peek,16,1)==16 && peek[5]==CELL_PAD_CTRL_START);
+        put32(memory[1]+0x580,1);
+        CHECK(ps3_native_ldd_control(ldd,0x100,0x580,4)==CELL_OK);
+        CHECK(ps3_native_hid_read(first,2,0x700,16)==16 && read32(0x704)==0x00080000);
+        CHECK(ps3_native_hid_read(second,2,0x700,16)==0);
+        // Re-inserting identical data is a new original LDD sample.
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_hid_read(second,2,0x700,8)==8);
+        CHECK(ps3_native_hid_read(first,2,0x700,16)==0);
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_hid_control(first,1,0,0)==CELL_OK);
+        CHECK(ps3_native_hid_read(second,2,0x700,16)==0);
+        put16(memory[1]+0x508,0);
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_hid_read(first,2,0x700,16)==16 && read32(0x704)==0);
+        CHECK(host_snapshot_count==0);
+        CHECK(ps3_native_ldd_unregister(ldd)==CELL_OK);ps3_native_input_poll();
+        CHECK(ps3_native_ldd_read_checked(ldd,first_epoch,peek,16,0)==int32_t(CELL_ENOENT));
+        CHECK(ps3_native_ldd_register(0x200,0x400,5,0)==CELL_OK && read32(0x400)==ldd);
+        CHECK(ps3_native_ldd_epoch(ldd)!=first_epoch);
+        CHECK(ps3_native_input_ldd_assign(ldd)==0);
+        CHECK(ps3_native_ldd_read_checked(ldd,first_epoch,peek,16,0)==int32_t(CELL_ENOENT));
+        if(!std::strcmp(argv[1],"ldd_stale")) {
+            ps3_native_hid_read(first,2,0x700,16);return 2;
+        }
+        CHECK(ps3_native_hid_close(first)==CELL_OK && ps3_native_hid_close(second)==CELL_OK);
+        CHECK(ps3_native_hid_open(1,0,0x404)==CELL_OK);const auto replacement=read32(0x404);
+        CHECK(ps3_native_ldd_control(ldd,0x100,0x580,4)==CELL_OK);
+        CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
+        CHECK(ps3_native_hid_read(replacement,2,0x700,16)==16);
+        CHECK(ps3_native_hid_close(replacement)==CELL_OK);
+        CHECK(ps3_native_ldd_unregister(ldd)==CELL_OK);ps3_native_input_poll();
+        CHECK(retained[1]==0 && host_snapshot_count==0);
+        std::puts("Virtual LDD HID: explicit source, software descriptor, mode, real report freshness, clear and retired-handle isolation verified");return 0;
+#else
+        return 2;
+#endif
+    }
     samples[0].connected=1;samples[0].capabilities=CELL_PAD_CAPABILITY_PS3_CONFORMITY|
         CELL_PAD_CAPABILITY_HP_ANALOG_STICK|CELL_PAD_CAPABILITY_ACTUATOR;
     samples[0].buttons=CELL_PAD_CTRL_START|CELL_PAD_CTRL_CROSS;
     samples[0].analog_lx=0x11;samples[0].analog_ly=0x22;samples[0].analog_rx=0x33;samples[0].analog_ry=0x44;
     sample_generations[0]=1;
+    if(argc==3 && !std::strncmp(argv[1],"automation",10)) {
+#ifdef _WIN32
+        const auto path=std::filesystem::absolute(std::filesystem::path(argv[2]));
+        CHECK(!_wputenv_s(L"PS3_NATIVE_INPUT_FILE",path.c_str()));
+        auto command=[&](const char* value) { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file<<value)); };
+        const bool bad=std::strcmp(argv[1],"automation")!=0;
+        command(bad?"0x10000 500\n":"");samples[0].buttons=CELL_PAD_CTRL_CROSS;
+        CHECK(ps3_native_hid_open(1,0,0x110)==CELL_OK);const auto first=read32(0x110);
+        CHECK(ps3_native_hid_open(1,0,0x114)==CELL_OK);const auto second=read32(0x114);
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0x40);
+        const auto start=InputClock::now()+std::chrono::milliseconds(20);
+        auto tick=[&](InputClock::time_point when) { auto sample=samples[0];auto generation=sample_generations[0];input_automate(sample,generation,when); };
+        command("0x0008");tick(start);CHECK(!automated_input.buttons && std::filesystem::file_size(path)==6);
+        command("0x0008 500\n");tick(start+std::chrono::milliseconds(20));
+        CHECK(std::filesystem::file_size(path)==0);
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0x00080040);
+        CHECK(ps3_native_hid_read(second,2,0x600,16)==0);
+        CHECK(ps3_native_hid_control(first,1,0,0)==CELL_OK);
+        tick(start+std::chrono::milliseconds(600));
+        CHECK(ps3_native_hid_read(second,2,0x600,16)==16 && read32(0x604)==0x40);
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==0);
+        samples[0].buttons|=CELL_PAD_CTRL_START;++sample_generations[0];
+        command("0x0008 500\n");tick(start+std::chrono::milliseconds(700));
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16);
+        tick(start+std::chrono::milliseconds(1300));
+        CHECK(ps3_native_hid_read(second,2,0x600,16)==16 && read32(0x604)==0x00080040);
+        command("0x0008 500\n");tick(start+std::chrono::milliseconds(1400));
+        samples[0].connected=0;++sample_generations[0];tick(start+std::chrono::milliseconds(1500));
+        CHECK(!automated_input.buttons);
+        command("0x0008 500\n");tick(start+std::chrono::milliseconds(1600));
+        CHECK(!automated_input.buttons && std::filesystem::file_size(path)==0);
+        samples[0].connected=1;samples[0].buttons=CELL_PAD_CTRL_CROSS;++sample_generations[0];
+        CHECK(ps3_native_hid_read(first,2,0x600,16)==16 && read32(0x604)==0x40);
+        CHECK(ps3_native_hid_close(first)==CELL_OK && ps3_native_hid_close(second)==CELL_OK);
+        std::puts("Automated input: bounded command, original HID press/release, shared freshness, physical preservation and disconnect cancellation verified");return 0;
+#else
+        return 2;
+#endif
+    }
     if (argc==2 && !std::strcmp(argv[1],"identity_unavailable")) identity_result=-1;
     if (argc==2 && !std::strcmp(argv[1],"route_ambiguous")) route_result=-1;
     // Query-before-listen initializes the same catalog used by later callbacks.

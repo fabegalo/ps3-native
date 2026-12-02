@@ -100,6 +100,30 @@ extern "C" void ps3_native_config_input_publish(uint32_t port,int registered) {
     } catch (const std::bad_alloc&) { blocked("input device notification allocation failed"); }
 }
 
+extern "C" void ps3_native_config_ldd_publish(uint32_t handle,uint32_t kind,int registered) {
+    if(handle>=6 || kind<3 || kind>5) blocked("invalid original LDD registration identity");
+    std::lock_guard lock(mutex);
+    // 4.93 295D10 -> 98494 -> 9DF70 stores internal service16 unchanged.
+    constexpr uint64_t key=16;
+    const uint64_t user=0x300+handle;
+    auto found=services.end();
+    for(auto it=services.begin();it!=services.end();++it)
+        if(!it->second.config && it->second.key==key && it->second.user==user) { found=it;break; }
+    try {
+        if(registered) {
+            if(found!=services.end()) blocked("duplicate LDD device publication");
+            // 295CD0 initializes 26 bytes; 9D268/9D054 serialize all 26,
+            // independently of the constructor's separate format value16.
+            std::vector<uint8_t> data(26);data[0]=1;data[1]=uint8_t(kind);
+            const auto id=identity();services.emplace(id,Service{0,key,user,1,std::move(data)});
+            notify_all(id,services.at(id),true);
+        } else {
+            if(found==services.end()) blocked("missing LDD device removal");
+            notify_all(found->first,found->second,false);services.erase(found);
+        }
+    } catch(const std::bad_alloc&) { blocked("LDD notification allocation failed"); }
+}
+
 extern "C" void ps3_native_config_storage_publish(uint64_t device,int registered) {
     std::lock_guard lock(mutex);
     auto found=services.end();

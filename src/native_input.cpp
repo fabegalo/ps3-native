@@ -10,16 +10,28 @@
 #include <array>
 #include <atomic>
 #include <vector>
+#include <chrono>
+#include <filesystem>
+#include <sstream>
 #include "ps3emu/error_codes.h"
 #include "../external/ps3recomp/libs/input/cellPad.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include "native_pad_host.h"
+#include "native_ldd.h"
+#include <algorithm>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" uint8_t* vm_base;
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" void ps3_native_config_input_publish(uint32_t, int);
+extern "C" int ppu_process_control_at_least(uint64_t);
 namespace {
 [[noreturn]] void input_blocked(const char* reason) {
     std::fprintf(stderr, "[native-blocked] HID: %s\n", reason);
@@ -32,6 +44,9 @@ struct PadDevice {
     uint16_t vendor = 0, product = 0;
     uint8_t route[8]{};
     bool registered = false;
+    int32_t ldd_handle=-1;
+    uint64_t ldd_epoch=0;
+    uint32_t ldd_capabilities=0;
 };
 struct PadHandle {
     guest_process_id owner = 0;
@@ -40,11 +55,109 @@ struct PadHandle {
     bool active = false;
     uint16_t last_buttons = 0;
     bool reported = false;
+    uint64_t ldd_epoch=0;
 };
 std::mutex pad_mutex;
 std::array<PadDevice, 4> pads;
 std::array<PadHandle, 64> pad_handles;
 std::atomic<bool> pad_enabled{false};
+using InputClock=std::chrono::steady_clock;
+struct AutomatedInput {
+    bool configured=false;
+    bool ldd=false;
+    std::filesystem::path path;
+    uint16_t buttons=0;
+    uint64_t generation=0;
+    InputClock::time_point deadline{},next_check{};
+} automated_input;
+void input_automation_configure() {
+    auto& automation=automated_input;if(automation.configured) return;
+    automation.configured=true;
+    const auto* mode=std::getenv("PS3_NATIVE_INPUT_MODE");
+    if(mode && std::strcmp(mode,"physical") && std::strcmp(mode,"ldd")) input_blocked("unknown automated input source");
+    automation.ldd=mode && !std::strcmp(mode,"ldd");
+#ifdef _WIN32
+    const auto* path=_wgetenv(L"PS3_NATIVE_INPUT_FILE");
+#else
+    const auto* path=std::getenv("PS3_NATIVE_INPUT_FILE");
+#endif
+    if(path && *path) {
+        automation.path=std::filesystem::path(path);
+        if(!automation.path.is_absolute() || automation.path.filename().empty()) input_blocked("automated input path must be absolute");
+        automation.path=std::filesystem::canonical(automation.path.parent_path())/automation.path.filename();
+    }
+    if(automation.ldd && automation.path.empty()) input_blocked("LDD automation requires an explicit command file");
+}
+void input_transition() {
+    if(automated_input.generation==UINT64_MAX) input_blocked("automated input generation overflow");
+    ++automated_input.generation;
+}
+bool input_command(uint16_t& buttons,uint32_t& duration) {
+#ifdef _WIN32
+    HANDLE file=CreateFileW(automated_input.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
+        OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file==INVALID_HANDLE_VALUE) {
+        const auto error=GetLastError();
+        if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND || error==ERROR_SHARING_VIOLATION) return false;
+        input_blocked("cannot open the automated input command");
+    }
+    BY_HANDLE_FILE_INFORMATION info{};LARGE_INTEGER length{};
+    std::array<wchar_t,32768> final_name{};
+    const auto name_size=GetFinalPathNameByHandleW(file,final_name.data(),DWORD(final_name.size()),FILE_NAME_NORMALIZED);
+    if(!GetFileInformationByHandle(file,&info) || info.nNumberOfLinks!=1 ||
+       (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+       !GetFileSizeEx(file,&length) || length.QuadPart<0 || length.QuadPart>64 || !name_size || name_size>=final_name.size()) {
+        CloseHandle(file);input_blocked("invalid automated input file or length");
+    }
+    std::wstring final(final_name.data(),name_size);
+    if(final.starts_with(L"\\\\?\\UNC\\")) final=L"\\\\"+final.substr(8);
+    else if(final.starts_with(L"\\\\?\\")) final.erase(0,4);
+    if(CompareStringOrdinal(final.c_str(),-1,automated_input.path.c_str(),-1,TRUE)!=CSTR_EQUAL) {
+        CloseHandle(file);input_blocked("automated input handle escaped its configured path");
+    }
+    if(!length.QuadPart) { CloseHandle(file);return false; }
+    std::array<char,64> bytes{};DWORD count=0;
+    if(!ReadFile(file,bytes.data(),DWORD(length.QuadPart),&count,nullptr) || count!=length.QuadPart) {
+        CloseHandle(file);input_blocked("automated input read failed");
+    }
+    if(bytes[count-1]!='\n') { CloseHandle(file);return false; }
+    uint32_t mask=0,hold=0;
+    std::istringstream command(std::string(bytes.data(),count));
+    command>>std::hex>>mask>>std::dec>>hold;command>>std::ws;
+    if(command.fail() || !command.eof() || !mask || mask>UINT16_MAX || !hold || hold>1000) {
+        CloseHandle(file);input_blocked("automated input requires a button mask and 1..1000 milliseconds");
+    }
+    LARGE_INTEGER start{};
+    const bool consumed=SetFilePointerEx(file,start,nullptr,FILE_BEGIN) && SetEndOfFile(file) && FlushFileBuffers(file);
+    const bool closed=CloseHandle(file)!=0;
+    if(!consumed || !closed) input_blocked("automated input command was not consumed");
+    buttons=uint16_t(mask);duration=hold;return true;
+#else
+    (void)buttons;(void)duration;input_blocked("automated host input is not implemented on this platform");
+#endif
+}
+void input_automate(CellPadHostState& sample,uint64_t& generation,InputClock::time_point now) try {
+    auto& automation=automated_input;
+    input_automation_configure();
+    if(automation.path.empty()) return;
+    if(automation.buttons && (!sample.connected || now>=automation.deadline)) {
+        automation.buttons=0;input_transition();automation.next_check=now+std::chrono::milliseconds(16);
+        std::fputs("[input-automation] released buttons\n",stderr);
+    } else if(!automation.buttons && now>=automation.next_check) {
+        automation.next_check=now+std::chrono::milliseconds(16);
+        uint16_t buttons=0;uint32_t duration=0;
+        if(input_command(buttons,duration)) {
+            if(!sample.connected) std::fputs("[input-automation] discarded command: no connected controller\n",stderr);
+            else {
+                automation.buttons=buttons;automation.deadline=now+std::chrono::milliseconds(duration);input_transition();
+                std::fprintf(stderr,"[input-automation] pressed buttons=0x%04X duration_ms=%u\n",buttons,duration);
+            }
+        }
+    }
+    if(generation>UINT64_MAX-automation.generation) input_blocked("combined host input generation overflow");
+    generation+=automation.generation;
+    sample.buttons|=automation.buttons;
+} catch(...) { input_blocked("automated input configuration failed"); }
 uint8_t* input_memory() { return guest_process_current() ? guest_process_base() : vm_base; }
 void put16(uint8_t* bytes, uint16_t value) { bytes[0]=uint8_t(value>>8);bytes[1]=uint8_t(value); }
 void put32(uint8_t* bytes, uint32_t value) {
@@ -79,9 +192,50 @@ std::unique_ptr<InputOwnership> ownership;
 
 }
 
+static void input_ldd_retire() {
+    for(uint32_t port=0;port<pads.size();++port) {
+        auto& device=pads[port];
+        if(device.registered && device.ldd_handle>=0 && ps3_native_ldd_epoch(uint32_t(device.ldd_handle))!=device.ldd_epoch) {
+            device.registered=false;ps3_native_config_input_publish(port,0);
+        }
+    }
+}
+extern "C" int ps3_native_input_automation_ldd_mode() {
+    std::lock_guard lock(pad_mutex);input_automation_configure();return automated_input.ldd;
+}
+extern "C" uint16_t ps3_native_input_automation_ldd_buttons() {
+    std::lock_guard lock(pad_mutex);input_automation_configure();
+    if(!automated_input.ldd) input_blocked("LDD input requested outside its explicit mode");
+    CellPadHostState sample{};sample.connected=1;uint64_t generation=0;
+    input_automate(sample,generation,InputClock::now());return sample.buttons;
+}
+extern "C" int32_t ps3_native_input_ldd_assign(uint32_t handle) {
+    std::lock_guard lock(pad_mutex);input_automation_configure();
+    if(!automated_input.ldd) input_blocked("native LDD assignment requires its explicit input mode");
+    input_ldd_retire();uint8_t descriptor[276];uint32_t kind=0,capabilities=0;
+    const auto epoch=ps3_native_ldd_epoch(handle);
+    if(!epoch || !ps3_native_ldd_descriptor(handle,descriptor,&kind,&capabilities) || kind!=5 || capabilities)
+        input_blocked("native assignment needs the verified original public LDD profile");
+    for(uint32_t port=0;port<pads.size();++port) {
+        auto& device=pads[port];
+        if(device.registered && device.ldd_handle==int32_t(handle) && device.ldd_epoch==epoch) return int32_t(port);
+    }
+    for(uint32_t port=0;port<pads.size();++port) if(!pads[port].registered) {
+        if(ps3_native_ldd_map(handle,port,1)) input_blocked("native LDD port assignment failed");
+        auto& device=pads[port];device=PadDevice{};device.registered=true;
+        device.ldd_handle=int32_t(handle);device.ldd_epoch=epoch;device.ldd_capabilities=capabilities;
+        // This is the native manager's logical-port notification, separate from original raw LDD registration.
+        ps3_native_config_input_publish(port,1);
+        std::fprintf(stderr,"[input-automation] native manager assigned LDD handle=%u port=%u\n",handle,port);
+        return int32_t(port);
+    }
+    return int32_t(CELL_EBUSY);
+}
 extern "C" void ps3_native_input_poll(void) {
     if (!pad_enabled.load(std::memory_order_acquire)) return;
     std::lock_guard lock(pad_mutex);
+    input_automation_configure();
+    if(automated_input.ldd) { input_ldd_retire();return; }
     for (uint32_t port=0;port<pads.size();++port) {
         CellPadHostState sample{}; uint64_t generation=0;
         if (!cellPadHostSnapshot(port,&sample,&generation)) input_blocked("host sample is unavailable");
@@ -94,6 +248,10 @@ extern "C" void ps3_native_input_poll(void) {
             device.vendor=vendor;device.product=product;std::memcpy(device.route,route,sizeof route);
         }
         const bool changed=device.registered!=(sample.connected!=0);
+        if(!port) {
+            input_automation_configure();
+            if(!automated_input.ldd) input_automate(sample,generation,InputClock::now());
+        }
         device.sample=sample;device.generation=generation;device.registered=sample.connected!=0;
         if (changed) {
             ps3_native_config_input_publish(port,device.registered);
@@ -119,11 +277,22 @@ extern "C" int32_t ps3_native_hid_open(uint32_t type, int32_t port, uint64_t out
     for (auto it=pad_handles.begin();it!=pad_handles.end();++it) if (!it->active) { available=it;break; }
     if (available==pad_handles.end()) input_blocked("64-slot HID handle namespace is exhausted");
     if (!input_range(output,4)) return int32_t(CELL_EFAULT);
+    const auto& device=pads[port];
+    if(device.ldd_handle>=0) {
+        const bool opened=std::any_of(pad_handles.begin(),pad_handles.end(),[&](const PadHandle& handle) {
+            return handle.active && handle.port==port && handle.ldd_epoch==device.ldd_epoch;
+        });
+        if(!opened) {
+            const auto cleared=ps3_native_ldd_clear_checked(uint32_t(device.ldd_handle),device.ldd_epoch);
+            if(cleared) return cleared;
+        }
+    }
     const auto process=guest_process_current();
     if (!guest_process_retain(process)) return int32_t(CELL_EAGAIN);
     // 0x2878F8: logical port, physical port, type and allocated slot.
     const uint32_t id=(uint32_t(port)<<24)|(uint32_t(port)<<16)|(type<<8)|uint32_t(available-pad_handles.begin());
     *available=PadHandle{process,id,uint8_t(port),true};
+    available->ldd_epoch=pads[port].ldd_epoch;
     uint8_t bytes[4];put32(bytes,id);ppu_write_coherent(uint32_t(output),bytes,sizeof bytes);
     static std::atomic<unsigned> opened_logs{0};
     if (opened_logs.fetch_add(1,std::memory_order_relaxed)<32)
@@ -146,7 +315,24 @@ extern "C" int32_t ps3_native_hid_read(uint32_t id,uint32_t packet,uint64_t outp
     }
     if (size>INT32_MAX) return int32_t(CELL_EINVAL);
     auto& device=pads[handle->port];
+    if(handle->ldd_epoch!=device.ldd_epoch) input_blocked("HID handle belongs to a retired LDD device");
     if (!device.registered) input_blocked("report from a disconnected open device requires driver error audit");
+    if(device.ldd_handle>=0) {
+        // 292164: ordinary class-5 reads require insertion mode; privileged reads use their original access check.
+        if(!ps3_native_ldd_mode(uint32_t(device.ldd_handle)) && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return 0;
+        uint8_t bytes[128];const auto limit=size<sizeof bytes?size:uint32_t(sizeof bytes);
+        const auto copied=ps3_native_ldd_read_checked(uint32_t(device.ldd_handle),device.ldd_epoch,bytes,limit,0);
+        if(copied<=0) return copied;
+        if(!input_range(output,uint32_t(copied))) return int32_t(CELL_EFAULT);
+        ppu_write_coherent(uint32_t(output),bytes,uint32_t(copied));
+        if(copied>=8) {
+            const uint16_t buttons=uint16_t(bytes[5])|uint16_t(bytes[7])<<8;
+            if(!handle->reported || handle->last_buttons!=buttons)
+                std::fprintf(stderr,"[hid] LDD report port=%u handle=0x%08X buttons=0x%04X bytes=%d\n",handle->port,id,buttons,copied);
+            handle->last_buttons=buttons;handle->reported=true;
+        }
+        return copied;
+    }
     if (device.consumed==device.generation) return 0;
     const auto& state=device.sample;
     const uint16_t words[]={0,0x74,uint16_t(state.buttons&0xff),uint16_t(state.buttons>>8),
@@ -160,8 +346,9 @@ extern "C" int32_t ps3_native_hid_read(uint32_t id,uint32_t packet,uint64_t outp
     if (!handle->reported || handle->last_buttons!=state.buttons) {
         static std::atomic<unsigned> logged{0};
         if (logged.fetch_add(1,std::memory_order_relaxed)<32)
-            std::fprintf(stderr,"[hid] report port=%u handle=0x%08X generation=%llu buttons=0x%04X bytes=%u\n",
-                handle->port,id,(unsigned long long)device.generation,state.buttons,copied);
+            std::fprintf(stderr,"[hid] report port=%u handle=0x%08X generation=%llu buttons=0x%04X bytes=%u source=%s\n",
+                handle->port,id,(unsigned long long)device.generation,state.buttons,copied,
+                !handle->port && !automated_input.ldd && !automated_input.path.empty()?"host+automation":"host");
         handle->last_buttons=state.buttons;handle->reported=true;
     }
     return int32_t(copied);
@@ -171,6 +358,7 @@ extern "C" int32_t ps3_native_hid_control(uint32_t id,uint32_t command,uint64_t 
     std::lock_guard lock(pad_mutex);PadHandle* handle=nullptr;
     const auto result=find_pad_handle(id,handle);if (result) return result;
     auto& device=pads[handle->port];
+    if(handle->ldd_epoch!=device.ldd_epoch) input_blocked("HID control belongs to a retired LDD device");
     if (!device.registered) input_blocked("control of a disconnected open device requires driver error audit");
     command=uint8_t(command);
     if (command==1) {
@@ -181,11 +369,23 @@ extern "C" int32_t ps3_native_hid_control(uint32_t id,uint32_t command,uint64_t 
         try {
             if (size) arguments.assign(input_memory()+uint32_t(buffer),input_memory()+uint32_t(buffer)+size);
         } catch (const std::bad_alloc&) { return int32_t(CELL_EABORT); }
-        device.consumed=device.generation;
+        if(device.ldd_handle>=0) {
+            const auto cleared=ps3_native_ldd_clear_checked(uint32_t(device.ldd_handle),device.ldd_epoch);if(cleared) return cleared;
+        } else device.consumed=device.generation;
         if (size) ppu_write_coherent(uint32_t(buffer),arguments.data(),uint32_t(size));
         return CELL_OK;
     }
     if (command==2) {
+        if(device.ldd_handle>=0) {
+            if(!buffer || size<21) return int32_t(0x80010037u);
+            if(!input_range(buffer,size)) return int32_t(CELL_EFAULT);
+            std::vector<uint8_t> bytes;
+            try { bytes.assign(input_memory()+uint32_t(buffer),input_memory()+uint32_t(buffer)+size); }
+            catch(const std::bad_alloc&) { return int32_t(CELL_EABORT); }
+            std::memset(bytes.data(),0,21);bytes[4]=5;std::memset(bytes.data()+13,0xFF,4);
+            put32(bytes.data()+17,0x401u|device.ldd_capabilities);
+            ppu_write_coherent(uint32_t(buffer),bytes.data(),uint32_t(size));return CELL_OK;
+        }
         // 4.93 0xDD75C/0xDDA04: preserve reserved bytes and OR capabilities.
         if (!buffer || size!=21) return int32_t(CELL_EINVAL);
         if (!input_range(buffer,size)) return int32_t(CELL_EFAULT);
@@ -207,6 +407,11 @@ extern "C" int32_t ps3_native_hid_control(uint32_t id,uint32_t command,uint64_t 
         arguments[1]=0;ppu_write_coherent(uint32_t(buffer),arguments,sizeof arguments);return CELL_OK;
     }
     if (command==0xB) {
+        if(device.ldd_handle>=0) {
+            // 28C85C delegates class5 to 29176C, whose commandB result is ENOTSUP.
+            if(size && !input_range(buffer,size)) return int32_t(CELL_EFAULT);
+            return int32_t(0x80010037u);
+        }
         if (!buffer || size!=8) return int32_t(CELL_EINVAL);
         if (!input_range(buffer,size)) return int32_t(CELL_EFAULT);
         uint8_t bytes[8];std::memcpy(bytes,input_memory()+uint32_t(buffer),sizeof bytes);

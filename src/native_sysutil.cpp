@@ -182,7 +182,10 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             const auto* parameter=result.cancellation.data();
             const bool completed=!read32(parameter+8) && !read32(parameter+12) && !read32(parameter+16);
             const bool callback_error=read32(parameter+8)==0x8002B401u && read32(parameter+12)==UINT32_MAX && read32(parameter+16)<=INT32_MAX;
-            if(read32(parameter)!=0x102 || read32(parameter+4)>1 || (!completed && !callback_error)) return false;
+            // Original libsysutil EB48..EB54 adds 0x10 for OK_LAST_NOCONFIRM.
+            const auto option=read32(parameter);
+            if((option!=0x102 && option!=0x112) || (option==0x112 && !completed) ||
+               read32(parameter+4)>1 || (!completed && !callback_error)) return false;
             for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
             const auto* name=reinterpret_cast<const char*>(parameter+32);
             const auto* end=static_cast<const char*>(std::memchr(name,0,32));
@@ -588,7 +591,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<std::vector<uint8
     }
     if(call.id==3) {
         if(!save_lease.active || !save_lease.store || save_lease.store->directory!=call.directory ||
-           save_lease.type!=call.payload || save_lease.option!=call.size) {
+           save_lease.type!=call.payload || save_lease.option!=(call.size&~0x10u)) {
             std::fputs("[native-blocked] SAVE abort has no matching active operation\n",stderr);ps3_native_stop();
         }
         if(save_lease.store->transaction) {

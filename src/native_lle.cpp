@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "ps3emu/error_codes.h"
+#include "ps3emu/guest_call.h"
 extern "C" int32_t sys_memory_charge_image(uint32_t,uint32_t,uint32_t*);
 extern "C" void sys_memory_release_image(uint32_t);
 
@@ -26,6 +27,9 @@ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_aot_check_return(ppu_context*, uint64_t, uint64_t, uint64_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
+extern "C" int ps3_native_input_automation_ldd_mode();
+extern "C" uint16_t ps3_native_input_automation_ldd_buttons();
+extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
 
 struct Resident {
     const NativeLleModule* module = nullptr;
@@ -61,6 +65,10 @@ struct LleProcessState {
     std::atomic<size_t> count{0};
     ProcessBoot boot;
     std::mutex mutex;
+    std::mutex input_mutex;
+    int32_t input_handle=-1,input_port=-1;
+    uint16_t input_buttons=0;
+    bool input_inserted=false;
 };
 static LleProcessState& lle_state() {
     return *static_cast<LleProcessState*>(guest_process_runtime_state(GUEST_PROCESS_LLE_STATE,
@@ -111,11 +119,99 @@ static const NativeLleExport* find_export(const NativeLleModule* m, uint32_t nid
     }
     return lo < m->export_count && m->exports[lo].nid == nid ? m->exports + lo : nullptr;
 }
+[[noreturn]] static void input_aot_blocked(const char* reason) {
+    std::fprintf(stderr,"[native-blocked] original LDD automation: %s\n",reason);std::fflush(stderr);ps3_native_stop();
+}
+static uint64_t input_original_call(const NativeLleModule* module,uint32_t nid,uint64_t a0=0,uint64_t a1=0) {
+    const auto* entry=find_export(module,nid);
+    if(!entry || !ps3_native_guest_range_backed(entry->opd,8)) input_aot_blocked("required original export is unavailable");
+    const auto code=vm_read32(entry->opd),toc=vm_read32(entry->opd+4);
+    const auto* original=module->image+entry->opd-module->base;
+    if(code!=be32(original) || toc!=be32(original+4)) input_aot_blocked("original descriptor changed");
+    struct Restore {
+        ppu_context* active=g_active_ctx;void (*trampoline)(void*)=g_trampoline_fn;int exceptions=std::uncaught_exceptions();
+        ~Restore() { g_active_ctx=active;g_trampoline_fn=std::uncaught_exceptions()>exceptions?nullptr:trampoline; }
+    } restore;
+    g_trampoline_fn=nullptr;uint64_t result=0;
+    if(!ppu_guest_call_ct_checked(code,toc,a0,a1,0,0,0,0,0,0,&result)) input_aot_blocked("original call was not dispatched");
+    return result;
+}
+static void input_original_hook(const NativeLleModule* module,uint32_t nid,ppu_context* ctx,bool after) {
+    constexpr uint32_t init=0x1CF98800,end=0x4D9B75D5;
+    const bool poll=nid==0x8B72CDA1 || nid==0x6BC09C61 || nid==0xA703A51D || nid==0x3AAAD464;
+    if((after?((nid!=init && nid!=end) || uint32_t(ctx->gpr[3])):!poll) ||
+       guest_process_current()!=0 || !module || std::strcmp(module->library,"sys_io") ||
+       !ps3_native_input_automation_ldd_mode()) return;
+    if(!g_active_ctx || g_active_ctx->thread_id!=ctx->thread_id || g_active_ctx->gpr[13]!=ctx->gpr[13])
+        input_aot_blocked("automation requires the owning PPU thread and TLS");
+    auto& state=lle_state();std::unique_lock lock(state.input_mutex,std::try_to_lock);
+    if(!lock.owns_lock()) return;
+    if(after && nid==init) {
+        if(state.input_handle>=0) return;
+        const auto result=int32_t(input_original_call(module,0x20A97BA2));
+        if(result<0) input_aot_blocked("original controller registration failed");
+        state.input_handle=result;
+        // The audited debug wrapper only passes this BE32 mode to syscall 573.
+        const auto sp=ctx->gpr[1];
+        if(sp>UINT32_MAX || sp<0x120 || !ps3_native_guest_range_backed(uint32_t(sp-0x120),4)) input_aot_blocked("mode argument requires a backed caller frame");
+        const auto address=uint32_t(sp-0x120);uint8_t saved[4];
+        for(unsigned i=0;i<4;++i) saved[i]=vm_read8(address+i);
+        const uint8_t mode[]={0,0,0,1};ppu_write_coherent(address,mode,4);
+        ppu_context call=*ctx;call.gpr[11]=573;call.gpr[3]=uint32_t(result);
+        call.gpr[4]=0x100;call.gpr[5]=address;call.gpr[6]=4;
+        lv2_syscall(&call);ppu_write_coherent(address,saved,4);
+        if(uint32_t(call.gpr[3])) input_aot_blocked("LDD insertion mode was rejected");
+        if(ps3_native_input_ldd_assign(uint32_t(result))<0) input_aot_blocked("native logical port assignment failed");
+        std::fprintf(stderr,"[input-automation] original LDD registered handle=%d mode=1\n",result);return;
+    }
+    if(state.input_handle<0) return;
+    if(nid==end) {
+        // End has stopped the original HID worker before the device is retired.
+        ppu_context call=*ctx;call.gpr[11]=571;call.gpr[3]=uint32_t(state.input_handle);lv2_syscall(&call);
+        if(uint32_t(call.gpr[3])) input_aot_blocked("LDD unregister failed");
+        state.input_handle=state.input_port=-1;state.input_inserted=false;return;
+    }
+    const auto port=int32_t(input_original_call(module,0x8B8231E5,uint32_t(state.input_handle)));
+    if(port==int32_t(CELL_EBUSY)) return;
+    if(port<0 || port>6) input_aot_blocked("original logical port query failed");
+    if(state.input_port!=port) {
+        state.input_port=port;std::fprintf(stderr,"[input-automation] original LDD assigned port=%d\n",port);
+    }
+    const auto buttons=ps3_native_input_automation_ldd_buttons();
+    if(state.input_inserted && state.input_buttons==buttons) return;
+    // The callback uses its existing private stack; preserve the caller's protected zone used for its argument.
+    const auto sp=ctx->gpr[1];
+    if(sp>UINT32_MAX || sp<0x120 || !ps3_native_guest_range_backed(uint32_t(sp-0x120),132)) input_aot_blocked("input argument requires a backed caller frame");
+    struct Argument {
+        uint32_t address;std::array<uint8_t,132> saved{};
+        explicit Argument(uint32_t address):address(address) { for(unsigned i=0;i<saved.size();++i) saved[i]=vm_read8(address+i); }
+        ~Argument() { ppu_write_coherent(address,saved.data(),uint32_t(saved.size())); }
+    } argument(uint32_t(sp-0x120));
+    std::array<uint8_t,132> data{};data[3]=8;
+    const uint16_t words[]={0,0x74,uint16_t(buttons&255),uint16_t(buttons>>8),128,128,128,128};
+    for(unsigned i=0;i<8;++i) { data[4+2*i]=uint8_t(words[i]>>8);data[5+2*i]=uint8_t(words[i]); }
+    ppu_write_coherent(argument.address,data.data(),uint32_t(data.size()));
+    if(int32_t(input_original_call(module,0xBAFD6409,uint32_t(state.input_handle),argument.address))) input_aot_blocked("original data insertion failed");
+    state.input_buttons=buttons;state.input_inserted=true;
+    std::fprintf(stderr,"[input-automation] original LDD inserted buttons=0x%04X\n",buttons);
+}
 static bool has_library(const NativeLleModule* m, const char* name) {
     if (!std::strcmp(m->library, name)) return true;
     for (size_t i = 0; i < m->additional_library_count; ++i)
         if (!std::strcmp(m->additional_libraries[i], name)) return true;
     return false;
+}
+static void input_original_result(const NativeLleModule* module,uint32_t nid,ppu_context* ctx,uint64_t output) {
+    if(nid!=0x8B72CDA1 || !module || std::strcmp(module->library,"sys_io") ||
+       !ps3_native_input_automation_ldd_mode() || uint32_t(ctx->gpr[3]) ||
+       output>UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(output),132)) return;
+    const auto length=vm_read32(uint32_t(output));
+    if(length>=4) {
+        const auto buttons=uint16_t(vm_read16(uint32_t(output)+8))|uint16_t(vm_read16(uint32_t(output)+10))<<8;
+        static std::atomic<unsigned> logs{0};
+        if(buttons && logs.fetch_add(1,std::memory_order_relaxed)<32)
+            std::fprintf(stderr,"[input-automation] original cellPadGetData returned buttons=0x%04X words=%u\n",buttons,length);
+    }
 }
 static const NativeLleDataExport* find_data(const NativeLleModule* m, const char* library, uint32_t nid) {
     for (size_t i = 0; i < m->data_export_count; ++i)
@@ -341,7 +437,11 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
     uint8_t toc_bytes[8];
     for (unsigned i=0; i<8; ++i) toc_bytes[i] = uint8_t(saved_toc >> (56-i*8));
     ppu_write_coherent((uint32_t)sp + 0x28, toc_bytes, 8);
+    const auto input_output=ctx->gpr[4];
+    input_original_hook(m,nid,ctx,false);
     ps3_native_call_opd(ctx, e->opd);
+    input_original_hook(m,nid,ctx,true);
+    input_original_result(m,nid,ctx,input_output);
     return 1;
 }
 extern "C" void ps3_native_lle_start_all(ppu_context* ctx) {
@@ -484,7 +584,14 @@ extern "C" void ps3_native_prx_import(const char* library,uint16_t version,uint3
         prx_blocked("original import requires a valid caller frame");
     uint8_t bytes[8]; for (unsigned i=0;i<8;++i) bytes[i]=uint8_t(toc>>(56-i*8));
     ppu_write_coherent((uint32_t)sp+0x28,bytes,8);
+    const NativeLleModule* module=nullptr;
+    if(!std::strcmp(library,"sys_io")) for(size_t i=0;i<loaded_count.load();++i)
+        if(opd>=loaded[i].module->base && uint64_t(opd)+8<=uint64_t(loaded[i].module->base)+loaded[i].module->size) { module=loaded[i].module;break; }
+    const auto input_output=ctx->gpr[4];
+    input_original_hook(module,nid,ctx,false);
     ps3_native_call_opd(ctx,opd);
+    input_original_hook(module,nid,ctx,true);
+    input_original_result(module,nid,ctx,input_output);
 }
 static bool read_prx_path(uint64_t address, std::string& path) {
     for (uint64_t i = 0; i < 1024; ++i) {

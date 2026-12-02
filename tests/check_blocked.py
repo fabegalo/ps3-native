@@ -66,6 +66,14 @@ if os.name=='nt':
             payload=b'SAVE'+bytes((i^0xA5)&255 for i in range(4,length)) if length else b''
             if data.read_bytes()!=(bytes(2)+payload if length else b''):raise AssertionError(('SAVE stored bytes',mode))
             if (data.parent.parent.parent/'OWN00002').exists():raise AssertionError('Unfinished write published a save')
+    for suffix,expected in (('_confirm',0),('_badoption',86)):
+        with tempfile.TemporaryDirectory(prefix='ps3-save-option-') as tmp:
+            root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+            env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+            result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_open_write_commit'+suffix],capture_output=True,timeout=5,env=env)
+            pending=root/'.native-savedata/00000001/.pending-OWN00002';published=pending.parent/'OWN00002'
+            if result.returncode!=expected or (expected and (not (pending/'data/file-DATA.BIN').is_file() or published.exists())) or (not expected and not published.is_dir()):
+                raise AssertionError(('SAVE completion option',suffix,result.returncode,result.stderr[-2000:]))
     with tempfile.TemporaryDirectory(prefix='ps3-save-commit-') as tmp:
         root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
         env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
