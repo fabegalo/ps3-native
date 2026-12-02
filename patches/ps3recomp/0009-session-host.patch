@@ -1,0 +1,474 @@
+--- a/runtime/platform/win32_dirent.h
++++ b/runtime/platform/win32_dirent.h
+@@ -12,7 +12,7 @@
+  *
+  * Scope is deliberately the four names ppu_fs.cpp actually uses, with d_name
+  * as the only dirent field: no d_type, no rewinddir/seekdir/telldir, no
+- * wide-character variant. FindFirstFileA reports "." and ".." exactly as
++ * wide-character variant. UTF-8 paths use FindFirstFileW, which reports "." and ".." as
+  * readdir does, so the caller's skip logic needs no special case.
+  */
+ #ifndef PS3RECOMP_WIN32_DIRENT_H
+@@ -30,14 +30,16 @@
+ #include <windows.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <errno.h>
++#include <wchar.h>
+ 
+ struct dirent {
+-    char d_name[MAX_PATH];
++    char d_name[4*MAX_PATH];
+ };
+ 
+ typedef struct DIR {
+     HANDLE           h;
+-    WIN32_FIND_DATAA fd;
++    WIN32_FIND_DATAW fd;
+     int              pending;   /* FindFirstFile already produced an entry */
+     struct dirent    ent;
+ } DIR;
+@@ -46,24 +48,39 @@
+ {
+     if (!path || !*path) return NULL;
+ 
+-    size_t n = strlen(path);
+-    char*  pattern = (char*)malloc(n + 3);   /* + "\*" + NUL */
+-    if (!pattern) return NULL;
+-    memcpy(pattern, path, n);
++    int width=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,NULL,0);
++    if (!width) { errno=EINVAL; return NULL; }
++    wchar_t* pattern=(wchar_t*)malloc((width+2)*sizeof(wchar_t));
++    if (!pattern) { errno=ENOMEM; return NULL; }
++    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,pattern,width);
++    size_t n=width-1;
+     /* Tolerate a trailing separator: "dir/" and "dir" must both work. Appending
+      * blindly would produce a doubled separator before the wildcard, which
+      * matches nothing. */
+-    if (n && (pattern[n - 1] == '/' || pattern[n - 1] == '\\')) n--;
+-    pattern[n]     = '\\';
+-    pattern[n + 1] = '*';
+-    pattern[n + 2] = '\0';
++    if (n && (pattern[n - 1] == L'/' || pattern[n - 1] == L'\\')) n--;
++    pattern[n]     = L'\\';
++    pattern[n + 1] = L'*';
++    pattern[n + 2] = 0;
+ 
+     DIR* d = (DIR*)calloc(1, sizeof(DIR));
+-    if (!d) { free(pattern); return NULL; }
++    if (!d) { free(pattern); errno=ENOMEM; return NULL; }
+ 
+-    d->h = FindFirstFileA(pattern, &d->fd);
++    d->h = FindFirstFileW(pattern, &d->fd);
++    DWORD error=d->h==INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+     free(pattern);
+-    if (d->h == INVALID_HANDLE_VALUE) { free(d); return NULL; }
++    if (d->h == INVALID_HANDLE_VALUE) {
++        free(d);
++        switch (error) {
++        case ERROR_ACCESS_DENIED: errno=EACCES; break;
++        case ERROR_DIRECTORY: errno=ENOTDIR; break;
++        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: errno=ENOENT; break;
++        case ERROR_TOO_MANY_OPEN_FILES: errno=EMFILE; break;
++        case ERROR_NOT_ENOUGH_MEMORY: case ERROR_OUTOFMEMORY: errno=ENOMEM; break;
++        case ERROR_FILENAME_EXCED_RANGE: errno=ENAMETOOLONG; break;
++        default: errno=EIO; break;
++        }
++        return NULL;
++    }
+ 
+     d->pending = 1;
+     return d;
+@@ -74,14 +91,15 @@
+     if (!d || d->h == INVALID_HANDLE_VALUE) return NULL;
+ 
+     if (d->pending) d->pending = 0;
+-    else if (!FindNextFileA(d->h, &d->fd)) return NULL;
++    else if (!FindNextFileW(d->h, &d->fd)) {
++        errno=GetLastError()==ERROR_NO_MORE_FILES ? 0 : EIO; return NULL;
++    }
+ 
+-    /* memcpy rather than strncpy: both buffers are MAX_PATH and cFileName is
+-     * already NUL-terminated, and strncpy is deprecated by the CRT. */
+-    size_t n = strlen(d->fd.cFileName);
+-    if (n >= sizeof d->ent.d_name) n = sizeof d->ent.d_name - 1;
+-    memcpy(d->ent.d_name, d->fd.cFileName, n);
+-    d->ent.d_name[n] = '\0';
++    /* Preserve UTF-8 bytes; callers enforce their guest name-length limit. */
++    if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,d->fd.cFileName,-1,
++                            d->ent.d_name,sizeof d->ent.d_name,NULL,NULL)) {
++        errno=EILSEQ; return NULL;
++    }
+     return &d->ent;
+ }
+ 
+--- a/templates/project/main.cpp
++++ b/templates/project/main.cpp
+@@ -45,6 +45,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef PS3_NATIVE_STRICT
++#include "guest_process.h"
++#endif
+ 
+ #ifndef _WIN32
+ #include "guest_arena.h"   /* the 4 GB aligned guest arena, see alloc_guest_vm */
+@@ -75,6 +78,12 @@
+ void     ppu_fs_register(void);               /* cellFs over the real game directory */
+ void     lv2_init_syscalls(void);             /* the lv2 syscall table */
+ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
++uint32_t ppu_primary_stack_size(void);
++int ppu_process_set_spawn_attributes(uint32_t, uint64_t);
++int ppu_process_set_control(const void*, uint32_t);
++void ppu_process_set_authority(uint64_t);
++uint64_t ps3_native_sm_begin(void);
++uint32_t ppu_thread_allocate_main_stack(uint32_t);
+ 
+ /* This project's own: load whatever real system PRX modules the title needs
+  * into guest RAM and register their exports. stubs.cpp has the empty version
+@@ -110,6 +119,10 @@
+ 
+ /* The GCM half of the frame clock. */
+ void     cellGcmTickVBlank(void);
++int      cellGcmVideoNext(uint64_t now_ticks, uint64_t* edge_ticks);
++void     cellGcmVideoTick(uint64_t edge_ticks);
++unsigned cellGcm_original_frames_presented(void);
++uint64_t ppu_timebase_now(void);
+ void     cellGcmTickFlip(void);
+ int      cellGcm_take_flip_pending(void);
+ void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
+@@ -183,6 +196,8 @@
+  * took. A hidden or occluded window makes present block hard, and pacing the
+  * ticks behind it paces the whole game behind it. */
+ static volatile LONG g_frames_presented = 0;
++static volatile int g_video_ready = -1;
++extern "C" int ppu_host_video_state(void) { return __atomic_load_n(&g_video_ready, __ATOMIC_ACQUIRE); }
+ 
+ /* Frames handed to the backend at a guest FLIP boundary -- one per frame the
+  * guest actually finished. The presents made before the guest's first flip, so
+@@ -190,7 +205,11 @@
+  * and are deliberately not counted. */
+ extern "C" unsigned ppu_boot_frames_presented(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return (unsigned)g_frames_presented + cellGcm_original_frames_presented();
++#else
+     return (unsigned)g_frames_presented;
++#endif
+ }
+ 
+ static void present_guest_frame(void)
+@@ -207,10 +226,10 @@
+     if (!title || !*title) title = "ps3recomp";
+ 
+     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
++    __atomic_store_n(&g_video_ready, rsx_ok ? 1 : 0, __ATOMIC_RELEASE);
+     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
+             rsx_ok ? "OK -- window open" : "FAILED");
+ 
+-    unsigned  last_flip = 0;
+     ULONGLONG next_tick = GetTickCount64();
+ 
+     for (;;) {
+@@ -222,9 +241,19 @@
+         ULONGLONG now = GetTickCount64();
+ 
+         int fired = 0;
+-        while ((long long)(now - next_tick) >= 0 && fired < 240) {
++        uint64_t edge_ticks = 0;
++        while (fired < 240 &&
++#ifdef PS3_NATIVE_STRICT
++               cellGcmVideoNext(ppu_timebase_now(), &edge_ticks)
++#else
++               (long long)(now - next_tick) >= 0
++#endif
++        ) {
++#ifdef PS3_NATIVE_STRICT
++            cellGcmVideoTick(edge_ticks);
++#else
+             cellGcmTickVBlank();
+-            cellGcmTickFlip();
++#endif
+             /* Present a pending flip BEFORE draining any further. The flip
+              * fires at a get==put frame boundary on the guest thread, so the
+              * batch held right now is exactly the completed frame; presenting
+@@ -232,8 +261,8 @@
+              * mixed one. */
+             if (rsx_ok && cellGcm_take_flip_pending()) {
+                 present_guest_frame();
+-                last_flip = cellGcm_flip_request_count();
+             }
++            cellGcmTickFlip();
+             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
+              * labels the game's per-frame logic blocks on, so it has to keep
+              * advancing at 60 Hz even while present() throttles. */
+@@ -241,8 +270,10 @@
+             next_tick += 16;             /* ~60 Hz */
+             fired++;
+         }
++#ifndef PS3_NATIVE_STRICT
+         if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
+         if (auto poll = port_extension()->frame_poll) poll();
++#endif
+ 
+         /* Drain at the outer cadence too, not only on the 16 ms tick: titles
+          * fence every render pass on a label the drain writes, and one wave of
+@@ -251,7 +282,6 @@
+         if (rsx_ok) {
+             if (cellGcm_take_flip_pending()) {
+                 present_guest_frame();
+-                last_flip = cellGcm_flip_request_count();
+             }
+             cellGcm_rsx_process_fifo();
+ 
+@@ -262,16 +292,8 @@
+                 ps3_host_quit("window closed");
+                 continue;
+             }
+-            /* Present on a guest flip. A present on a fixed clock can catch the
+-             * drain mid-frame and flash a partial one. Before the first flip
+-             * present freely, so the window is not blank during boot. */
+-            unsigned fc = cellGcm_flip_request_count();
+-            if (fc != last_flip) {
+-                present_guest_frame();
+-                last_flip = fc;
+-            } else if (fc == 0) {
+-                rsx_backend_present();
+-            }
++            // Guest frames are presented only after the FIFO reaches their flip.
++
+         }
+     }
+     return 0;
+@@ -322,7 +344,10 @@
+ 
+ static bool alloc_guest_vm(void)
+ {
+-#ifdef _WIN32
++#ifdef PS3_NATIVE_STRICT
++    vm_base=guest_process_root_reserve(0x40000000u,UINT64_C(0xC0000000));
++    ppu_vm_size=0;
++#elif defined(_WIN32)
+     AddVectoredExceptionHandler(1, vm_commit_veh);
+     vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
+     ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
+@@ -439,9 +464,9 @@
+      * inflates every shorter wait the title makes and throttles the whole
+      * thing. POSIX timers are already fine-grained. */
+     timeBeginPeriod(1);
+-    setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
+-#endif
+-
++#endif
++
++    setvbuf(stdout, NULL, _IONBF, 0);
+     printf("=== ps3recomp game runner ===\n");
+ 
+     /* Build extensions (port_extension.h): null unless one is registered. */
+@@ -457,6 +482,45 @@
+         fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
+         return 1;
+     }
++#ifdef PS3_NATIVE_STRICT
++    if (!ps3_native_sm_begin()) return 86;
++    const char* spawn_priority = getenv("PS3_BOOT_PRIORITY");
++    if (const char* control = getenv("PS3_BOOT_CONTROL")) {
++        uint8_t bytes[32] = {};
++        if (strlen(control) != 64) {
++            fprintf(stderr, "[native-blocked] invalid bound SELF control attributes\n"); return 86;
++        }
++        for (unsigned i = 0; i < 64; ++i) {
++            const char ch = control[i];
++            const int nibble = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
++            if (nibble < 0) { fprintf(stderr, "[native-blocked] invalid bound SELF control attributes\n"); return 86; }
++            bytes[i / 2] = uint8_t((bytes[i / 2] << 4) | nibble);
++        }
++        if (!ppu_process_set_control(bytes, sizeof bytes)) return 86;
++    }
++    if (const char* authority = getenv("PS3_BOOT_AUTHORITY")) {
++        if (strlen(authority) != 16) return 86;
++        uint64_t value = 0;
++        for (unsigned i=0; i<16; ++i) {
++            const char ch = authority[i];
++            const int digit = ch >= '0' && ch <= '9' ? ch-'0' : ch >= 'a' && ch <= 'f' ? ch-'a'+10 : -1;
++            if (digit < 0) return 86;
++            value = (value << 4) | (unsigned)digit;
++        }
++        ppu_process_set_authority(value);
++    }
++    const char* spawn_flags = getenv("PS3_BOOT_SPAWN_FLAGS");
++    if (spawn_priority || spawn_flags) {
++        char *priority_end = nullptr, *flags_end = nullptr;
++        const auto priority = spawn_priority ? strtoull(spawn_priority, &priority_end, 10) : UINT64_MAX;
++        const auto flags = spawn_flags ? strtoull(spawn_flags, &flags_end, 10) : UINT64_MAX;
++        if (!priority_end || priority_end == spawn_priority || *priority_end ||
++            !flags_end || flags_end == spawn_flags || *flags_end || priority > 3071 ||
++            !ppu_process_set_spawn_attributes((uint32_t)priority, flags)) {
++            fprintf(stderr, "[native-blocked] invalid bound parent spawn attributes\n"); return 86;
++        }
++    }
++#endif
+ 
+     derive_vfs_root(argv[1]);
+     printf("[boot] VFS root: %s\n", ppu_vfs_root);
+@@ -476,15 +540,20 @@
+     if (port_extension()->stop) std::atexit(port_extension_stop_once);
+     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+ 
+-    printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
+-           entry, STACK_TOP);
++#ifdef PS3_NATIVE_STRICT
++    const uint32_t main_stack_top = ppu_thread_allocate_main_stack(ppu_primary_stack_size());
++    if (!main_stack_top) { fprintf(stderr, "[native-blocked] cannot allocate primary thread stack\n"); return 86; }
++#else
++    const uint32_t main_stack_top = STACK_TOP;
+ 
+     /* A title that reads its own stack bounds (to find data its parent left
+      * below the top, say) gets the stack it really runs on. */
+     g_ppu_main_stack_addr = STACK_TOP - STACK_SIZE;
+     g_ppu_main_stack_size = STACK_SIZE;
+-
+-    int rc = run_guest(entry, STACK_TOP);
++#endif
++    printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n", entry, main_stack_top);
++
++    int rc = run_guest(entry, main_stack_top);
+     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
+ 
+     /* A title that called sys_process_exit never reaches this line: that path
+--- a/runtime/host/host_stubs.c
++++ b/runtime/host/host_stubs.c
+@@ -10,9 +10,36 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <stdlib.h>
+ #include "../ppu/ppu_context.h"   /* ppu_context, PPU_THREAD_LOCAL */
+ 
+ extern uint8_t* vm_base;
++/* No PPU reservations exist in this GPU-only adapter; retain real SPU write
++ * notification if its backing is used by a coherence fixture. */
++extern void spu_lockline_lock(void);
++extern void spu_lockline_unlock(void);
++extern void spu_coh_notify_write(uint32_t);
++static void host_bulk_store(uint32_t dst, uint32_t src, uint32_t size, int fill, int copy)
++{
++    if (!size) return;
++    spu_lockline_lock();
++    if (copy) memcpy(vm_base + dst, vm_base + src, size);
++    else memset(vm_base + dst, fill, size);
++    uint64_t last = ((uint64_t)dst + size - 1) & ~127ull;
++    for (uint64_t line = dst & ~127u; line <= last; line += 128) spu_coh_notify_write((uint32_t)line);
++    spu_lockline_unlock();
++}
++void ppu_memset_coherent(uint32_t dst, int value, uint32_t size) { host_bulk_store(dst, 0, size, value, 0); }
++void ppu_memcpy_coherent(uint32_t dst, uint32_t src, uint32_t size) { host_bulk_store(dst, src, size, 0, 1); }
++void ppu_write_coherent(uint32_t dst, const void* source, uint32_t size)
++{
++    if (!size || !vm_base || (uint64_t)dst + size > 0x100000000ull) return;
++    spu_lockline_lock();
++    memcpy(vm_base + dst, source, size);
++    const uint64_t last = ((uint64_t)dst + size - 1) & ~127ull;
++    for (uint64_t line = dst & ~127u; line <= last; line += 128) spu_coh_notify_write((uint32_t)line);
++    spu_lockline_unlock();
++}
+ 
+ /* ppu_loader.cpp - PPU reservation bookkeeping. The ppu_memory.h inlines call
+  * these on every store so lwarx/stwcx reservations can be broken; with no PPU
+@@ -62,6 +89,12 @@
+ 
+ /* ppu_loader.cpp - out-of-line big-endian guest loads. The loader's version
+  * bounds-checks against the mapped image; this host owns the whole arena. */
++uint8_t vm_read8(uint64_t addr) { return vm_base[(uint32_t)addr]; }
++uint64_t vm_read64(uint64_t addr)
++{
++    uint64_t value;memcpy(&value,vm_base+(uint32_t)addr,sizeof value);
++    return __builtin_bswap64(value);
++}
+ uint32_t vm_read32(uint64_t addr)
+ {
+     uint32_t v;
+@@ -71,6 +104,22 @@
+ 
+ /* ppu_fs.cpp - VFS root consulted by cellGame/cellFs path mapping. */
+ const char* ppu_vfs_root = ".";
++
++/* Storage path helpers can be linked by the GPU adapter. It has no PPU file
++ * descriptors; any attempt to execute a filesystem syscall must stop. */
++int64_t ps3_native_fs_dispatch(uint32_t number, ppu_context* ctx)
++{
++    (void)number; (void)ctx;
++    fprintf(stderr, "[native-blocked] GPU-only host has no PPU filesystem state\n");
++    fflush(stderr);
++    extern void ps3_native_stop(void);
++    ps3_native_stop();
++    abort();
++}
++int64_t ps3_native_fs_open_syscall(ppu_context* ctx)
++{
++    return ps3_native_fs_dispatch(801, ctx);
++}
+ 
+ /* ---------------------------------------------------------------------------
+  * Title-diagnostic hooks the HLE modules call into the PPU loader.
+@@ -126,6 +175,57 @@
+ uint32_t g_spu_image_src_ea = 0;
+ uint32_t g_spu_image_ls_start = 0;
+ uint32_t g_spu_image_span = 0;
++int g_ps3_sdk_version_valid = 0; /* No executable metadata in a GPU-only host. */
++int32_t ppu_process_get_paramsfo(uint64_t output) {
++    (void)output;
++    fprintf(stderr, "[native-blocked] GPU-only host has no PPU process parameter state\n");
++    fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    ps3_native_stop();
++#endif
++    abort();
++}
++int32_t ppu_prx_register_module(uint64_t name, uint64_t option) {
++    (void)name; (void)option;
++    fprintf(stderr, "[native-blocked] GPU-only host has no PPU PRX registration state\n");
++    fflush(stderr); abort();
++}
++int32_t ppu_prx_register_library(uint64_t library) {
++    return ppu_prx_register_module(library, 0);
++}
++int32_t ppu_process_debug_cleanup(uint32_t mode, uint32_t reserved) {
++    (void)mode; (void)reserved;
++    fprintf(stderr, "[native-blocked] GPU-only host has no PPU process control state\n");
++    fflush(stderr); abort();
++}
++int ppu_process_control_at_least(uint64_t threshold) {
++    (void)threshold;
++    fprintf(stderr, "[native-blocked] GPU-only host has no PPU process control state\n");
++    fflush(stderr); abort();
++}
++uint64_t ppu_process_own_authority(void) {
++    fprintf(stderr,"[native-blocked] standalone GPU host has no original SELF authority\n");
++    extern void ps3_native_stop(void);
++    ps3_native_stop();
++    return 0;
++}
++int ppu_process_syscall_allowed(uint32_t number) {
++    (void)number;
++    return ppu_process_control_at_least(0);
++}
++int ppu_process_usb_initialize_allowed(void) { return ppu_process_syscall_allowed(530); }
++int32_t ppu_process_access_control(uint64_t command, uint64_t pid, uint64_t output) {
++    (void)command; (void)pid; (void)output;
++    fprintf(stderr, "[native-blocked] GPU-only host has no authenticated process records\n");
++    fflush(stderr); abort();
++}
+ void ppu_dump_bctrl_ring(uint32_t a, const char* tag) { (void)a; (void)tag; }
+-uint32_t ps3_spu_image_source_ea(uint32_t img_ea) { return img_ea; }
+-
++/* A GPU-only host has no PPU image catalog; imports must fail their backing check. */
++uint32_t ps3_spu_image_source_ea(uint32_t img_ea) { (void)img_ea; return 0; }
++int ps3_spu_image_record(uint32_t img, uint32_t src) { (void)img; (void)src; return 0; }
++void ps3_spu_image_forget(uint32_t img) { (void)img; }
++#ifndef PS3RECOMP_HOST_BACKING_QUERY_PROVIDED
++int ps3_native_guest_range_backed(uint32_t addr, uint32_t size) { (void)addr; (void)size; return 0; }
++#endif
++

@@ -138,7 +138,10 @@ Responsabilidades atuais e validação de novas decisões estão em [AGENTS.md](
 O submódulo preservado e `deps.lock.json` fixam o ps3recomp em
 **`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`**, HEAD consultado em 29/11/2026,
 posterior à versão v0.20.0.
-Um patch genérico com hashes fixos bloqueia destinos PPU diretos/indiretos
+Nove patches com hashes fixos separam geração AOT, PPU, SPU, memória/processos,
+serviços LV2, RSX/D3D12, dispositivos host, clientes de firmware e sessão/host.
+Os arquivos fonte não se sobrepõem; cada patch e cada hash anterior/posterior está
+registrado no lock. As adaptações bloqueiam destinos PPU diretos/indiretos
 ausentes, LV2 sem implementação e interpretação SPU; restringe HLE a serviços
 auditados e preserva callbacks registrados de saída/spawn; usa contabilidade
 real de memória e horário UTC correto no Windows. Não há runtime

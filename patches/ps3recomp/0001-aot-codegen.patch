@@ -1,0 +1,1165 @@
+--- a/tools/find_spu_functions.py
++++ b/tools/find_spu_functions.py
+@@ -568,8 +568,8 @@
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
+ 
+-def is_resuming_stop(ins):
+-    return ins.mnemonic == "stop" and (ins.raw & 0x3FFF) in LV2_RESUMING_STOPS
++def is_resuming_stop(ins, resuming_stops=LV2_RESUMING_STOPS):
++    return ins.mnemonic == "stop" and (resuming_stops is None or (ins.raw & 0x3FFF) in resuming_stops)
+ 
+ 
+ def is_return(ins):
+@@ -580,7 +580,7 @@
+     return ops == ["$r0"]
+ 
+ 
+-def find_end(start, insns_by_addr, sorted_starts, code_end):
++def find_end(start, insns_by_addr, sorted_starts, code_end, resuming_stops=LV2_RESUMING_STOPS):
+     """Walk forward from `start` until a terminator or the next function."""
+     # Index of next function start
+     i = 0
+@@ -595,7 +595,7 @@
+             break
+         if is_return(ins):
+             return pc + 4
+-        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins):
++        if ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH and not is_resuming_stop(ins, resuming_stops):
+             # Unconditional control flow -- if the target is not within this
+             # range, the function ends here.
+             return pc + 4
+@@ -605,7 +605,9 @@
+     return min(next_start, code_end)
+ 
+ 
+-def detect_functions(buf, base_override=None, verbose=True, raw=False):
++def detect_functions(buf, base_override=None, verbose=True, raw=False, execution_domain="gameos"):
++    if execution_domain not in ("gameos", "isolated"):
++        raise ValueError("Unknown SPU execution domain")
+     if raw:
+         # A raw local-store image: a SPURS job binary, which the title loads
+         # from its own data files as a flat code+data blob rather than as an
+@@ -679,7 +681,8 @@
+         if start in sized_by_start:
+             end = sized_by_start[start]
+         else:
+-            end = find_end(start, insns_by_addr, sorted_starts, code_end)
++            end = find_end(start, insns_by_addr, sorted_starts, code_end,
++                           None if execution_domain == "isolated" else LV2_RESUMING_STOPS)
+         if end > start:
+             funcs.append((start, end))
+ 
+--- a/tools/test_spu_program_pipeline.py
++++ b/tools/test_spu_program_pipeline.py
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env python3
+ """Synthetic discovery -> generated registration coverage, no guest assets."""
+ import json
++import hashlib
+ from pathlib import Path
+ import shutil
+ import struct
+@@ -40,6 +41,51 @@
+ 
+ 
+ class Pipeline(unittest.TestCase):
++    def test_code_variants_require_exact_owner_and_complete_generation(self):
++        from wrap_spu_elf import wrap
++        target = 0x3FEC0
++        owner = wrap(struct.pack('>II', 0x33000000 | (((target - 0x100) // 4) << 7), 0), base=0x100)
++        first = wrap(struct.pack('>II', 0x40800383, 0x35000000), base=target)
++        second = wrap(struct.pack('>II', 0x40800483, 0x35000000), base=target)
++        digest = lambda blob: hashlib.sha256(blob).hexdigest()
++        inputs = [('owner.elf', owner), ('first.elf', first), ('second.elf', second)]
++        result = self.run_pipeline(*inputs)
++        self.assertNotEqual(result.returncode, 0)
++        manifest = self.root / 'variants.json'
++        bindings = {'schema_version': 1, 'variants': [
++            {'owner_sha256': digest(owner), 'variant_sha256': digest(v)} for v in (first, second)]}
++        manifest.write_text(json.dumps(bindings))
++        extra = ('--code-variants', str(manifest))
++        result = self.run_pipeline(*inputs, extra=extra)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertTrue(self.manifest()['complete'])
++        self.assertEqual(len(self.manifest()['code_variants']), 2)
++        prepared_owner = next(p for p in self.manifest()['programs'] if p['sha256'] == digest(owner))
++        self.assertIn(0x104, [s for s, _ in prepared_owner['diagnostics']['functions']])
++        registry = (self.output / 'spu_workloads.c').read_text()
++        self.assertIn('memcmp(ctx->ls', registry)
++        for blob in (first, second):
++            self.assertNotIn('spu_' + digest(blob) + '_spu_recomp_register();', registry)
++        # A hash mismatch, missing variant or unsupported variant cannot be rescued by partial mode.
++        changed = bytearray(first)
++        changed[-6] ^= 1
++        for bad_inputs in (inputs[:2], inputs[:1] + [('first.elf', bytes(changed)), inputs[2]]):
++            with self.subTest(inputs=[name for name, _ in bad_inputs]):
++                result = self.run_pipeline(*bad_inputs, partial=True, extra=extra)
++                self.assertNotEqual(result.returncode, 0)
++                self.assertFalse((self.output / 'sources.cmake').exists())
++        unsupported = wrap(struct.pack('>II', 0x01000000, 0x35000000), base=target)
++        bindings['variants'] = [{'owner_sha256': digest(owner), 'variant_sha256': digest(unsupported)}]
++        manifest.write_text(json.dumps(bindings))
++        result = self.run_pipeline(inputs[0], ('unsupported.elf', unsupported), partial=True, extra=extra)
++        self.assertNotEqual(result.returncode, 0)
++        # Even explicitly bound variants cannot replace the owner's executable bytes.
++        overlap = wrap(struct.pack('>II', 0x40800383, 0x35000000), base=0x100)
++        bindings['variants'] = [{'owner_sha256': digest(owner), 'variant_sha256': digest(overlap)}]
++        manifest.write_text(json.dumps(bindings))
++        result = self.run_pipeline(inputs[0], ('overlap.elf', overlap), partial=True, extra=extra)
++        self.assertNotEqual(result.returncode, 0)
++
+     def setUp(self):
+         self.temp = tempfile.TemporaryDirectory()
+         self.addCleanup(self.temp.cleanup)
+@@ -69,12 +115,14 @@
+         workload = workload[workload.index('uint64_t spu_workload_fingerprint('):
+                             workload.index('/* ---- dispatch')]
+         (self.root / 'workload.c').write_text('#include "spu_workload.h"\n#include <stdio.h>\n#include <string.h>\n' + workload)
+-        channels = (runtime / 'spu_channels.c').read_text()
+-        channels = channels[channels.index('typedef void (*spu_fn)'):
+-                            channels.index('/* Which image registered')]
++        source = (runtime / 'spu_channels.c').read_text()
++        channels = source[source.index('typedef void (*spu_fn)'):
++                          source.index('/* Which image registered')]
++        channels += source[source.index('typedef struct { uint32_t src_ea;'):
++                           source.index('static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot)\n{')]
+         # SPU_TLS is defined earlier in spu_channels.c, outside the extracted block.
+         tls = '#if defined(_MSC_VER)\n#define SPU_TLS __declspec(thread)\n#else\n#define SPU_TLS __thread\n#endif\n'
+-        (self.root / 'registry.c').write_text('#include "spu_context.h"\n#include <stdio.h>\n' + tls + channels)
++        (self.root / 'registry.c').write_text('#include "spu_context.h"\n#include "spu_overlay_residency.h"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdatomic.h>\n' + tls + channels)
+         return runtime
+ 
+     def test_exact_dedup_and_same_address_isolation(self):
+@@ -112,6 +160,44 @@
+         registered = next(p for p in report['programs'] if p['status'] == 'registered')
+         source = (self.output / registered['name'] / 'spu_recomp.c').read_text()
+         self.assertNotIn('TODO spu', source)
++
++    def test_wrapped_raw_code_keeps_its_nonexecutable_data_tail(self):
++        sys.path.insert(0, str(TOOLS))
++        from wrap_spu_elf import wrap
++        payload = struct.pack('>4I', 0x40800383, 0x35000000, 0x01000000, 0x2D000000)
++        blob = wrap(payload, base=0xA00, entry=0xA00, code_size=8)
++        result = self.run_pipeline(('raw-wrapper.elf', blob))
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        program = self.manifest()['programs'][0]
++        self.assertEqual(program['executable_ranges'], [[0xA00, 0xA08]])
++        self.assertFalse(program['diagnostics']['unsupported'])
++        self.assertIn(payload, (self.output / program['name'] / 'image.elf').read_bytes())
++        for size in (0, 3, len(payload) + 4):
++            with self.assertRaises(ValueError):
++                wrap(payload, base=0xA00, code_size=size)
++        with self.assertRaises(ValueError):
++            wrap(payload, base=0xA00, entry=0xA08, code_size=8)
++
++    def test_explicit_code_boundary_preserves_data_and_rejects_live_unsupported_code(self):
++        import hashlib
++        sys.path.insert(0, str(TOOLS))
++        from wrap_spu_elf import wrap
++        payload = struct.pack('>4I', 0x40800383, 0x35000000, 0x33000080, 0x01000000)
++        blob = wrap(payload, base=0x100, entry=0x100)
++        name = 'spu_' + hashlib.sha256(blob).hexdigest()
++        self.assertNotEqual(self.run_pipeline(('tail.elf', blob)).returncode, 0)
++        result = self.run_pipeline(('tail.elf', blob), extra=['--code-end', name + '=0x108'])
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        program = self.manifest()['programs'][0]
++        self.assertEqual(program['executable_ranges'], [[0x100, 0x108]])
++        self.assertEqual((self.output / name / 'image.elf').read_bytes(), blob)
++        self.assertEqual(program['code_end'], 0x108)
++        for boundary in ('0x100', '0x107', '0x114'):
++            with self.subTest(boundary=boundary):
++                self.assertNotEqual(self.run_pipeline(('tail.elf', blob), extra=['--code-end', name + '=' + boundary]).returncode, 0)
++        live = wrap(struct.pack('>2I', 0x01000000, 0x35000000), base=0x100, entry=0x100)
++        live_name = 'spu_' + hashlib.sha256(live).hexdigest()
++        self.assertNotEqual(self.run_pipeline(('live.elf', live), extra=['--code-end', live_name + '=0x104']).returncode, 0)
+ 
+     def test_fresh_rerun_cannot_register_stale_code(self):
+         first = self.run_pipeline(('input.bin', elf(7)))
+@@ -273,11 +359,16 @@
+                      f'assert(spu_lookup(0x100, id{i}) == f{i});',
+                      # Each context contains a 256 KB local store. Keep the
+                      # four fixtures off Windows' default 1 MB main stack.
+-                     f'static spu_context c{i}; f{i}(&c{i});',
++                     f'static spu_context c{i}; spu_context_init(&c{i}, {i}); c{i}.image_id = id{i};',
++                     f'assert(spu_elf_load_to_ls(image{i}, sizeof image{i}, c{i}.ls, NULL));',
++                     f'assert(spu_overlay_bind_initial_image(&c{i}));',
++                     f'c{i}.ls[0x100] ^= 1; assert(!spu_overlay_bind_initial_image(&c{i})); c{i}.ls[0x100] ^= 1;',
++                     f'f{i}(&c{i});',
+                      f'assert(c{i}.gpr[3]._u32[0] == {immediate});']
+         body += ['assert(f0 != f1 && id0 != id1);', 'assert(spu_workload_count() == 8);']
+         (self.root / 'proof.c').write_text(
+-            '#include "spu_workload.h"\n#include <assert.h>\n'
++            '#include "spu_workload.h"\n#include "spu_overlay_residency.h"\n#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
++            '#undef assert\n#define assert(c) do { if (!(c)) { fprintf(stderr, "proof assertion: %s at %d\\n", #c, __LINE__); exit(97); } } while (0)\n'
+             'extern void spu_register_all(void);\n'
+             'extern spu_lifted_entry_fn spu_lookup(uint32_t, int);\n'
+             'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
+@@ -302,7 +393,8 @@
+         self.assertEqual(configured.returncode, 0, configured.stderr + configured.stdout)
+         built = subprocess.run([cmake, '--build', str(build)], capture_output=True, text=True)
+         self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
+-        subprocess.run([str(build / ('proof.exe' if sys.platform == 'win32' else 'proof'))], check=True)
++        proof = subprocess.run([str(build / ('proof.exe' if sys.platform == 'win32' else 'proof'))], capture_output=True, text=True)
++        self.assertEqual(proof.returncode, 0, proof.stdout + proof.stderr)
+         # A changed input must reconfigure and fail coverage instead of linking
+         # the previously successful registration on an incremental build.
+         (self.root / 'input.bin').write_bytes(elf(unsupported=True))
+--- a/tools/build_spu_workloads.py
++++ b/tools/build_spu_workloads.py
+@@ -107,6 +107,7 @@
+     inputs.add_argument("--images", help="dir containing SPU ELFs (*.elf)")
+     ap.add_argument("--lifted", required=True, help="output dir for per-image lifted C (one subdir per image)")
+     ap.add_argument("--out", required=True, help="output registration C file")
++    ap.add_argument("--execution-domain", choices=("gameos", "isolated"), default="gameos")
+     ap.add_argument("--register-fn", default="spu_register_all",
+                     help="name of the emitted registration function")
+     ap.add_argument("--title", default="spu", help="label used in comments")
+@@ -122,6 +123,10 @@
+                          "e.g. --extra-funcs pm_wwsjob=0xA2C")
+     ap.add_argument("--constructor", action="store_true",
+                     help="also emit an __attribute__((constructor)) that calls the register fn at startup")
++    ap.add_argument('--code-end', action='append', default=[], metavar='IMAGE=ADDR',
++                    help='Explicit executable-prefix boundary for an exact discovered image; retain all loaded data')
++    ap.add_argument('--data-range', action='append', default=[], metavar='IMAGE=START:END',
++                    help='Exclude audited data inside executable sections of an exact image; retain its bytes')
+     ap.add_argument("--relift", action="store_true", help="re-lift even if a prior lift exists")
+     ap.add_argument("--skip-lift", action="store_true",
+                     help="do not run the lifter; assume --lifted already populated (still fixes includes + emits registry)")
+@@ -143,10 +148,18 @@
+                     help="With --input: {sha256: image_id} pinning every registered program's "
+                          "image id. A registered program missing from the map is an error, so "
+                          "ids are reviewed and stable instead of content-derived")
++    ap.add_argument('--code-variants', metavar='JSON',
++                    help='With --input: exact owner/variant ELF SHA256 bindings for offline-generated code')
+     args = ap.parse_args()
++    if args.execution_domain == "isolated" and not args.input:
++        ap.error("isolated execution requires --input and fresh AOT generation")
+     if args.input:
+         from spu_program_pipeline import build_programs
+         sys.exit(build_programs(args, write_registry))
++    if args.code_variants:
++        raise SystemExit('--code-variants requires --input')
++    if args.code_end:
++        ap.error('--code-end requires --input with content-derived image identities')
+ 
+     elfs = sorted(glob.glob(os.path.join(args.images, "*.elf")))
+     if not elfs:
+@@ -207,7 +220,10 @@
+     write_registry(args, imgs, text_fps)
+ 
+ 
+-def write_registry(args, imgs, text_fps, image_ids=None):
++def write_registry(args, imgs, text_fps, image_ids=None, code_map=None, load_map=None, variants=None):
++    isolated = getattr(args, "execution_domain", "gameos") == "isolated"
++    variants = variants or []
++    variant_names = {v['variant'] for v in variants}
+     L = []
+     L.append(f"/* {os.path.basename(args.out)} -- GENERATED by tools/build_spu_workloads.py.")
+     L.append(f" * Registers the {len(imgs)} lifted SPU images of \"{args.title}\" with the workload")
+@@ -218,22 +234,76 @@
+     L.append(" * Build note: add <repo>/runtime/spu to this target's include dirs (the lifted")
+     L.append(' * sources use bare #include "spu_context.h" etc.). */')
+     L.append('#include "spu_workload.h"')
++    if variants:
++        L += ['#include <stdio.h>', '#include <string.h>', '_Noreturn void ps3_native_stop(void);',
++              'extern void spu_register_function(uint32_t, void (*)(spu_context*));']
++    if code_map:
++        L.append('#include "spu_overlay_residency.h"')
++        L.append('#include <stdlib.h>')
++        for img, segments in code_map.items():
++            for index, (address, data) in enumerate(segments):
++                L.append(f'static const uint8_t {img}_code_{index}[] = {{')
++                L.extend('    ' + ','.join(f'0x{b:02X}' for b in data[n:n+32]) + ',' for n in range(0, len(data), 32))
++                L.append('};')
++            L.append(f'static const spu_overlay_code_segment {img}_code[] = {{')
++            for index, (address, data) in enumerate(segments):
++                L.append(f'    {{{address}, {len(data)}, {img}_code_{index}}},')
++            L.append('};')
+     L.append("")
+     L.append("extern void spu_begin_image(int image_id);")
++    L.append("extern void spu_begin_isolated_image(int image_id);")
+     L.append("")
+     L.append("/* per-image extern decls (prefixed entry fn + recomp_register) */")
+     for img, prefix, fp, ent in imgs:
+         L.append(f"extern void {prefix}spu_func_{ent:08X}(spu_context*);")
+         L.append(f"extern void {prefix}spu_recomp_register(void);")
++    dispatchers = {}
++    for v in variants:
++        for address in v['addresses']:
++            L.append(f"extern void {v['variant']}_spu_func_{address:08X}(spu_context*);")
++            dispatchers.setdefault((v['owner'], address), []).append(v)
++    for name in sorted(variant_names):
++        v = next(v for v in variants if v['variant'] == name)
++        L.append(f'static const uint8_t {name}_variant_bytes[] = {{')
++        data = v['payload']
++        L.extend('    ' + ','.join(f'0x{b:02X}' for b in data[n:n+32]) + ',' for n in range(0, len(data), 32))
++        L.append('};')
++    for (owner, address), choices in sorted(dispatchers.items()):
++        L.append(f'static void {owner}_variant_{address:08X}(spu_context* ctx) {{')
++        L.append(f'    if (!spu_overlay_aot_owner_bound(ctx, {image_ids[owner]})) {{')
++        L += ['        fprintf(stderr, "[native-blocked] SPU AOT variant owner is not bound\\n");',
++              '        fflush(stderr); ps3_native_stop();', '    }']
++        for v in choices:
++            name = v['variant']
++            L.append(f'    if (!memcmp(ctx->ls + {v["load_address"]}, {name}_variant_bytes, sizeof {name}_variant_bytes)) {{')
++            L.append(f'        {name}_spu_func_{address:08X}(ctx); return;')
++            L.append('    }')
++        L += [f'    fprintf(stderr, "[native-blocked] SPU AOT variant mismatch target=0x{address:05X}\\n");',
++              '    fflush(stderr); ps3_native_stop();', '}']
+     L.append("")
+     L.append(f"void {args.register_fn}(void)")
+     L.append("{")
+     for index, (img, prefix, fp, ent) in enumerate(imgs, 1):
+         i = image_ids[img] if image_ids else index
+-        L.append(f"    spu_begin_image({i}); {prefix}spu_recomp_register();")
++        if img in variant_names:
++            continue
++        if code_map and img in code_map:
++            L.append(f'    if (!spu_overlay_register_initial_image({i}, {img}_code, {len(code_map[img])})) abort();')
++            if load_map and img in load_map:
++                address, size, fingerprint = load_map[img]
++                L.append(f'    if (!spu_overlay_register_initial_payload({i}, {address}, {size}, 0x{fingerprint:016X}ULL)) abort();')
++        begin = "spu_begin_isolated_image" if isolated else "spu_begin_image"
++        L.append(f"    {begin}({i}); {prefix}spu_recomp_register();")
++        if isolated:
++            continue
+         L.append(f"    spu_workload_register_img(0x{fp:016X}ULL, {prefix}spu_func_{ent:08X}, {i}, \"{img}\");")
+         if text_fps.get(img):  # same entry, keyed by the text segment (raw SPU proxy-DMA load)
+             L.append(f"    spu_workload_register_img(0x{text_fps[img]:016X}ULL, {prefix}spu_func_{ent:08X}, {i}, \"{img}.text\");")
++    for owner, address in sorted(dispatchers):
++        i = image_ids[owner]
++        begin = 'spu_begin_isolated_image' if isolated else 'spu_begin_image'
++        L.append(f'    {begin}({i}); spu_register_function({address}, {owner}_variant_{address:08X});')
++        L.append(f'    if (!spu_overlay_register_aot_entry({i}, {address})) abort();')
+     L.append("    spu_begin_image(0);")
+     L.append("}")
+     if args.constructor:
+--- a/tools/spu_program_pipeline.py
++++ b/tools/spu_program_pipeline.py
+@@ -42,6 +42,26 @@
+     if not any(a <= info['entry'] < b for a, b in ranges):
+         raise ValueError('ELF entry is not in an executable file range')
+     return ranges
++
++
++def exclude_data_ranges(ranges, data_ranges, entry):
++    previous = -1
++    result = list(ranges)
++    for start, end in sorted(data_ranges):
++        if start < previous or start >= end or start % 4 or end % 4:
++            raise ValueError('invalid or overlapping SPU data range')
++        if start <= entry < end or not any(a <= start < end <= b for a, b in ranges):
++            raise ValueError('SPU data range excludes entry or escapes executable sections')
++        previous = end
++        next_ranges = []
++        for a, b in result:
++            if end <= a or start >= b:
++                next_ranges.append((a, b))
++            else:
++                if a < start: next_ranges.append((a, start))
++                if end < b: next_ranges.append((end, b))
++        result = next_ranges
++    return result
+ 
+ 
+ def publish(stage, destination):
+@@ -95,6 +115,22 @@
+         tool_paths = [Path(__file__).with_name(n) for n in tool_names] + [Path(args.lifter).resolve()]
+         handled = json.loads(Path(args.handled).read_text()) if getattr(args, 'handled', None) else {}
+         pinned_ids = json.loads(Path(args.image_ids).read_text()) if getattr(args, 'image_ids', None) else None
++        variant_config = json.loads(Path(args.code_variants).read_text()) if getattr(args, 'code_variants', None) else None
++        bindings = []
++        if variant_config is not None:
++            if (not isinstance(variant_config, dict) or set(variant_config) != {'schema_version', 'variants'} or
++                    variant_config['schema_version'] != 1 or not isinstance(variant_config['variants'], list) or
++                    not 1 <= len(variant_config['variants']) <= 64):
++                raise ValueError('invalid code-variant manifest')
++            for item in variant_config['variants']:
++                if (not isinstance(item, dict) or set(item) != {'owner_sha256', 'variant_sha256'} or
++                        any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v) for v in item.values()) or
++                        item['owner_sha256'] == item['variant_sha256']):
++                    raise ValueError('code variants require distinct exact owner/variant SHA256 values')
++                pair = item['owner_sha256'], item['variant_sha256']
++                if pair in bindings:
++                    raise ValueError('duplicate code-variant binding')
++                bindings.append(pair)
+         if not all(isinstance(v, str) and v for v in handled.values()):
+             raise ValueError('--handled maps sha256 to a non-empty reason')
+         if pinned_ids is not None:
+@@ -103,8 +139,10 @@
+                 raise ValueError('--image-ids maps sha256 to distinct positive image ids')
+         report['provenance'] = dict(tools={str(p): sha256(p.read_bytes()) for p in tool_paths},
+                                     python=sys.version, options=dict(register_fn=args.register_fn, constructor=args.constructor,
+-                                                 extra_funcs=args.extra_funcs, allow_partial=args.allow_partial,
+-                                                 handled=handled, image_ids=pinned_ids))
++                                                 extra_funcs=args.extra_funcs, code_end=args.code_end, allow_partial=args.allow_partial,
++                                                 handled=handled, image_ids=pinned_ids, code_variants=variant_config,
++                                                 execution_domain=getattr(args, 'execution_domain', 'gameos'),
++                                                 data_range=getattr(args, 'data_range', [])))
+         unique = {}
+         blobs = {}
+         layouts = {}
+@@ -135,6 +173,9 @@
+                          fingerprint=f'{fnv1a64(blob):016X}', status='discovered', occurrences=[occurrence])
+                 unique[digest], blobs[digest], layouts[digest] = p, blob, info
+                 report['programs'].append(p)
++        variant_digests = {v for _, v in bindings}
++        if any(o not in unique or v not in unique or o in variant_digests for o, v in bindings):
++            raise ValueError('code variants require discovered owners and variants without chained ownership')
+         # Runtime keys cannot distinguish collisions, including identical text
+         # with differing data or one image's text matching another's full ELF.
+         owners = {}
+@@ -163,12 +204,24 @@
+             report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
+                                     ', '.join(sorted(stale)))
+         extra = {}
++        code_end = {}
++        for spec in args.code_end:
++            name, sep, value = spec.partition('=')
++            if not sep or name not in {p['name'] for p in unique.values()} or name in code_end:
++                raise ValueError('--code-end requires a distinct discovered content name=ADDR')
++            code_end[name] = int(value, 0)
++        data_ranges = {}
++        for spec in getattr(args, 'data_range', []):
++            name, sep, value = spec.partition('=')
++            if not sep or name not in {p['name'] for p in unique.values()} or value.count(':') != 1:
++                raise ValueError('--data-range requires discovered content name=START:END')
++            data_ranges.setdefault(name, []).append(tuple(int(part, 0) for part in value.split(':')))
+         for spec in args.extra_funcs:
+             name, sep, value = spec.partition('=')
+             if not sep or name not in {p['name'] for p in unique.values()}:
+                 raise ValueError('--extra-funcs requires discovered content name=ADDR[,ADDR...]')
+             extra[name] = [int(s.strip(), 0) for s in value.split(',')]
+-        imgs, text_fps, image_ids = [], {}, {}
++        imgs, text_fps, image_ids, code_map, load_map = [], {}, {}, {}, {}
+         from find_spu_functions import detect_functions
+         from build_spu_workloads import debase_includes
+         for digest, program in sorted(unique.items()):
+@@ -181,7 +234,18 @@
+             (outdir / 'image.elf').write_bytes(blob)
+             try:
+                 ranges = code_ranges(info)
+-                functions, (offset, base, size) = detect_functions(blob, verbose=False)
++                if name in code_end:
++                    boundary = code_end[name]
++                    if boundary % 4 or not any(info['entry'] < boundary <= b for a, b in ranges if a <= info['entry']):
++                        raise ValueError('code-end must be aligned, above the entry and inside its executable range')
++                    program['declared_executable_ranges'] = ranges
++                    program['code_end'] = boundary
++                    ranges = [(a, min(b, boundary)) for a, b in ranges if a < boundary]
++                if name in data_ranges:
++                    program.setdefault('declared_executable_ranges', list(ranges))
++                    ranges = exclude_data_ranges(ranges, data_ranges[name], info['entry'])
++                    program['data_ranges'] = sorted(data_ranges[name])
++                functions, (offset, base, size) = detect_functions(blob, verbose=False, execution_domain=getattr(args, 'execution_domain', 'gameos'))
+                 bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
+                                  if max(s, a) < min(e, b)})
+                 for address in extra.get(name, []):
+@@ -195,11 +259,8 @@
+                            '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
+                 if extra.get(name):
+                     command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
+-                ret_entries = set(getattr(args, 'return_entries', []) or [])
+-                want_ret = ('ALL' in ret_entries) or (name in ret_entries)
+-                if want_ret:
+-                    command += ['--return-entries', '--merge-chunks']
+-                elif getattr(args, 'merge_chunks', False):
++                command += ['--return-entries', '--execution-domain', getattr(args, 'execution_domain', 'gameos')]
++                if getattr(args, 'merge_chunks', False):
+                     command += ['--merge-chunks']
+                 result = subprocess.run(command, capture_output=True, text=True)
+                 (outdir / 'lift.log').write_text(result.stdout + result.stderr)
+@@ -214,7 +275,8 @@
+                     raise ValueError('lifter did not generate the ELF entry')
+                 if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
+                     raise ValueError('generated function extends beyond executable ranges')
+-                if (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts:
++                variant_entries = {layouts[v]['entry'] for o, v in bindings if o == digest}
++                if (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts - variant_entries:
+                     raise ValueError('direct branch/call targets lack generated function entries')
+                 for filename in ['spu_recomp.c', 'spu_recomp.h']:
+                     if not (outdir / filename).is_file():
+@@ -232,6 +294,35 @@
+             imgs.append((name, prefix, int(program['fingerprint'], 16), info['entry']))
+             image_ids[name] = program['image_id']
+             text_fps[name] = int(program['text_fingerprint'], 16)
++            merged = []
++            for start, end in sorted(diagnostics['functions']):
++                if merged and start <= merged[-1][1]:
++                    merged[-1][1] = max(end, merged[-1][1])
++                else:
++                    merged.append([start, end])
++            code_map[name] = [(start, blob[offset + start - base:offset + end - base]) for start, end in merged]
++            segment = info['executable'][0]
++            load_map[name] = segment['addr'], segment['filesz'], int(program['text_fingerprint'], 16)
++        prepared_variants = []
++        report['code_variants'] = []
++        entries = set()
++        for owner, variant in bindings:
++            a, b = unique[owner], unique[variant]
++            if a['status'] != 'registered' or b['status'] != 'registered':
++                raise ValueError('code-variant owner and variant must both have complete native lifts')
++            segment = layouts[variant]['executable'][0]
++            start, end = segment['addr'], segment['addr'] + segment['filesz']
++            if any(start < y and x < end for x, y in a['executable_ranges']):
++                raise ValueError('code variant overlaps its owner executable bytes')
++            addresses = [s for s, _ in b['diagnostics']['functions']]
++            entries.update((owner, address) for address in addresses)
++            payload = blobs[variant][segment['off']:segment['off'] + segment['filesz']]
++            prepared_variants.append(dict(owner=a['name'], variant=b['name'], addresses=addresses,
++                                          load_address=start, payload=payload))
++            report['code_variants'].append(dict(owner_sha256=owner, variant_sha256=variant, entries=addresses,
++                                                payload_lsa=start, payload_size=len(payload), payload_sha256=sha256(payload)))
++        if len(entries) > 64:
++            raise ValueError('code variants exceed runtime entry capacity (64)')
+         # Default runtime capacity is 256 registrations, including text aliases.
+         if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
+             report['errors'].append('generated registrations exceed default runtime capacity (256)')
+@@ -243,8 +334,9 @@
+         usable = not report['errors'] and (report['complete'] or args.allow_partial)
+         if usable:
+             registry_args = type('RegistryArgs', (), dict(out=str(stage / registry.name), title='discovered SPU programs',
+-                                                        register_fn=args.register_fn, constructor=args.constructor))()
+-            registry_writer(registry_args, imgs, text_fps, image_ids)
++                                                        register_fn=args.register_fn, constructor=args.constructor,
++                                                        execution_domain=getattr(args, 'execution_domain', 'gameos')))()
++            registry_writer(registry_args, imgs, text_fps, image_ids, code_map, load_map, prepared_variants)
+             sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
+             # Bracket arguments preserve spaces and avoid expansion of $ in paths.
+             cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
+--- a/tools/wrap_spu_elf.py
++++ b/tools/wrap_spu_elf.py
+@@ -89,7 +89,7 @@
+ 
+ 
+ def wrap(code: bytes, *, base: int = 0, entry: int = 0,
+-         symbols: list[dict] | None = None) -> bytes:
++         symbols: list[dict] | None = None, code_size: int | None = None) -> bytes:
+     """Produce an SPU ELF wrapping `code` at virtual address `base`,
+     starting execution at `entry` (default: same as base).
+ 
+@@ -99,6 +99,12 @@
+     symbols = symbols or []
+     if entry == 0 and base != 0:
+         entry = base
++    # Explicit code coverage never discards the loaded data tail.
++    code_size = len(code) if code_size is None else code_size
++    if not 0 < code_size <= len(code) or code_size % 4 or base < 0 or base % 4 or base + len(code) > 0x40000 or not base <= entry < base + code_size or entry % 4:
++        raise ValueError('invalid local-store/code bounds or entry')
++    if any(s['addr'] < base or s['addr'] + s.get('size', 0) > base + code_size for s in symbols):
++        raise ValueError('function symbol outside executable coverage')
+ 
+     # ---- layout ----
+     # [ EHDR | PHDR | code | symtab? | strtab? | shstrtab | SHDRs ]
+@@ -147,7 +153,7 @@
+     # [1] .text
+     shdrs += _pack_shdr(shstr_offs[".text"], SHT_PROGBITS,
+                         SHF_ALLOC | SHF_EXECINSTR,
+-                        base, code_off, len(code), sh_addralign=16)
++                        base, code_off, code_size, sh_addralign=16)
+     next_idx = 2
+     shstrtab_idx = next_idx
+     # [N] .shstrtab
+@@ -214,6 +220,8 @@
+                     help="Entry point (default: base)")
+     ap.add_argument("--symbols", default="",
+                     help='Comma-separated name:addr:size triples')
++    ap.add_argument('--code-size', type=lambda x: int(x, 0), default=None,
++                    help='Explicit executable prefix; the remaining bytes are loaded data')
+     args = ap.parse_args()
+ 
+     with open(args.input, "rb") as f:
+@@ -221,7 +229,7 @@
+     elf = wrap(code,
+                base=args.base,
+                entry=args.entry if args.entry is not None else args.base,
+-               symbols=_parse_symbols_arg(args.symbols))
++               symbols=_parse_symbols_arg(args.symbols), code_size=args.code_size)
+     with open(args.out, "wb") as f:
+         f.write(elf)
+     print(f"Wrote {args.out} ({len(elf)} bytes, "
+--- a/tools/spu_lifter.py
++++ b/tools/spu_lifter.py
+@@ -514,7 +514,10 @@
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
+ class SPULifter:
+-    def __init__(self, trace: bool = False, prefix: str = ""):
++    def __init__(self, trace: bool = False, prefix: str = "", execution_domain: str = "gameos"):
++        if execution_domain not in ("gameos", "isolated"):
++            raise ValueError("Unknown SPU execution domain")
++        self.execution_domain = execution_domain
+         self.functions: list[LiftedFunction] = []
+         self.call_targets: set[int] = set()
+         self.branch_targets: set[int] = set()
+@@ -556,6 +559,15 @@
+                       start: int, end: int) -> LiftedFunction:
+         func = LiftedFunction(name=f"{self.prefix}spu_func_{start:08X}",
+                               start_addr=start, end_addr=end)
++        code = [i for i in insns if start <= i.addr < end]
++        if code and [i.addr for i in code] == list(range(start, end, 4)):
++            blob = b''.join(i.raw.to_bytes(4, 'big') for i in code)
++            func.body_lines += ['#ifdef PS3_NATIVE_STRICT',
++                'static const uint8_t expected[] = {' + ','.join(f'0x{b:02X}' for b in blob) + '};',
++                f'static const spu_overlay_code_segment code = {{{start}, {len(blob)}, expected}};',
++                f'spu_code_enter(ctx, &code, {"ctx->reloc_delta" if self.reloc else "0"});', '#endif']
++        else:
++            raise ValueError(f'function 0x{start:X} lacks contiguous original instruction bytes')
+ 
+         internal: set[int] = set()
+         for insn in insns:
+@@ -601,7 +613,7 @@
+         if (last_insn is not None
+                 and (last_insn.mnemonic not in _TERMINATORS
+                      or (last_insn.mnemonic == "stop"
+-                         and (last_insn.raw & 0x3FFF) in LV2_RESUMING_STOPS))
++                         and (self.execution_domain == "isolated" or (last_insn.raw & 0x3FFF) in LV2_RESUMING_STOPS)))
+                 and end in getattr(self, "func_starts", set())):
+             func.body_lines.append(
+                 f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
+@@ -681,7 +693,7 @@
+         if mn in ("nop", "lnop"):
+             return "/* nop */;"
+         if mn in ("sync", "dsync", "syncc"):
+-            # SPU ISA v1.2 §13 + the 'Synchronize (Data)' pages: these order
++            # SPU ISA v1.2 Â§13 + the 'Synchronize (Data)' pages: these order
+             # earlier LS/channel accesses before later ones and publish LS for
+             # external observers (Table 13-6 = our exact PPU-thread->SPU
+             # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
+@@ -694,11 +706,11 @@
+             # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
+             # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
+             code = insn.raw & 0x3FFF
+-            if code in LV2_RESUMING_STOPS:
+-                # lv2 services these and resumes at the next instruction (the
+-                # reply is read from the inbound mailbox right after the stop).
+-                # spu_stop puts the context back to RUNNING when it serviced it.
+-                return (f"ctx->stop_code = 0x{code:X}u; "
++            if self.execution_domain == "isolated" or code in LV2_RESUMING_STOPS:
++                # Compile the continuation without assuming a successful service.
++                # Only the matching runtime domain can authorize resumption.
++                return ((f"ctx->pc = {self._pc(insn.addr)}; " if self.execution_domain == "isolated" else "") +
++                        f"ctx->stop_code = 0x{code:X}u; "
+                         f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
+                         f"if (ctx->status != SPU_STATUS_RUNNING) return;")
+             return (f"ctx->stop_code = 0x{code:X}u; "
+@@ -907,10 +919,10 @@
+         if mn in ("fma", "fms", "fnms", "mpya"):
+             rc = _reg(ops[3])
+             return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
+-        # sfx: extended subtract — RT is also a source (carry-in = low bit of old RT).
++        # sfx: extended subtract â€” RT is also a source (carry-in = low bit of old RT).
+         if mn == "sfx":
+             return f"{g(rt())} = spu_sfx({g(ra())}, {g(rb())}, {g(rt())});"
+-        # cgx: extended carry-generate — RT is also a source (carry-in = low bit).
++        # cgx: extended carry-generate â€” RT is also a source (carry-in = low bit).
+         if mn == "cgx":
+             return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
+         # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
+@@ -999,11 +1011,11 @@
+                 # --reloc: the callee's drain may dispatch into other placed code, which sets
+                 # ctx->reloc_delta for itself; put this placement's back on return.
+                 rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
+-                return (f"{link} {{ int32_t _si = (int32_t)ctx->image_id; {rs}"
++                return (f"{link} {{ SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
+                         f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
+                         f"ctx->host_depth++; {self.prefix}spu_func_{tgt:08X}(ctx); "
+                         f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; "
+-                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
++                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
+             return f"{link} /* TODO spu: brsl unresolved target */;"
+         if mn in _COND_BR:
+             tgt = self._branch_target(insn)
+@@ -1030,11 +1042,11 @@
+         if mn in ("bi",):
+             tgt_reg = _reg(ops[0])
+             # SPU ABI: $r0 is the link register. `bi $r0` is the standard
+-            # function return — translate to a host return so call/return
++            # function return â€” translate to a host return so call/return
+             # discipline matches the C function nesting from brsl. EXCEPTION:
+             # when r0 was reloaded from memory (lqa/lqr) it is a COMPUTED TAIL
+             # JUMP (e.g. the SPURS task launch `lqa $r0,savedContextLr; bi $r0`),
+-            # flagged by compute_bi_r0_jumps() — emit the indirect dispatch.
++            # flagged by compute_bi_r0_jumps() â€” emit the indirect dispatch.
+             if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
+                     or addr in self.link_return:
+                 # SPU_RET: host return while a matched brsl frame is live
+@@ -1067,11 +1079,11 @@
+             # read the target BEFORE writing the link: rt may be the same register as ra
+             rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
+             return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
+-                    f"int32_t _si = (int32_t)ctx->image_id; {rs}"
++                    f"SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
+                     f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
+                     f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
+                     f"spu_indirect_branch(ctx); spu_drain_call(ctx, {self._pc(addr + 4)}); "
+-                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
++                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
+         # bisled: set link, branch to RA only if an external event is pending.
+         if mn in ("bisled",):
+             link_rt = insn.raw & 0x7F            # rt = link
+@@ -1086,7 +1098,7 @@
+             cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
+             tgt_reg = _reg(ops[1])
+             # $r0 is the link register: a conditional branch to it is a
+-            # conditional function return — emit a host return so it composes
++            # conditional function return â€” emit a host return so it composes
+             # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
+             # Dispatching to the return address would miss the C frame and
+             # land on an unregistered mid-function PC.
+@@ -1225,7 +1237,7 @@
+     p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
+     p.add_argument("--trace", action="store_true",
+                    help="Emit spu_trace_pc/spu_trace_rt around each instruction "
+-                        "for §3 diff-vs-RPCS3 validation. Output goes to stderr "
++                        "for Â§3 diff-vs-RPCS3 validation. Output goes to stderr "
+                         "unless spu_trace_init(path) is called by the harness.")
+     p.add_argument("--symbol-prefix", default="",
+                    help="Prefix for all emitted spu_func_* / spu_recomp_register "
+@@ -1279,13 +1291,15 @@
+                         "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
+                         "dispatched blocks later -- classified as a return, which "
+                         "silently skipped every job-command handler).")
++    p.add_argument("--execution-domain", choices=("gameos", "isolated"), default="gameos",
++                   help="Prepare isolated STOP continuations; runtime services must authorize resumption")
+     args = p.parse_args()
+ 
+     if args.auto_functions:
+         from find_spu_functions import detect_functions, parse_elf, pick_text, text_image
+         with open(args.auto_functions, "rb") as f:
+             elf_buf = f.read()
+-        funcs, (text_off, base, size) = detect_functions(elf_buf)
++        funcs, (text_off, base, size) = detect_functions(elf_buf, execution_domain=args.execution_domain)
+         data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
+         if args.base != 0:
+             base = args.base  # caller override
+@@ -1342,6 +1356,14 @@
+                          % (len(rets), len(bounds), len(by_start)))
+         bounds = sorted(by_start.items())
+ 
++    # Firmware STOP services may resume or redirect through the common AOT driver.
++    # Prepare only continuations already inside declared code, never a data gap.
++    if args.execution_domain == "isolated":
++        resumes = {i.addr + 4 for i in disassemble_spu(data, base) if i.mnemonic == "stop"
++                   and any(start <= i.addr + 4 < end for start, end in bounds)}
++        resumes |= {int(x, 0) for x in (args.extra_funcs or "").split(",") if x.strip()}
++        args.extra_funcs = ",".join(hex(address) for address in sorted(resumes))
++
+     # Add extra function entry points (indirect-branch targets auto-detect misses)
+     # by splitting whichever bound contains each address.
+     if args.extra_funcs:
+@@ -1392,7 +1414,7 @@
+ 
+     insns = disassemble_spu(data, base)
+ 
+-    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
++    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix, execution_domain=args.execution_domain)
+     lifter.reloc = args.reloc
+     lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
+     if lifter.bi_r0_jump:
+@@ -1439,6 +1461,7 @@
+         with open(args.report, "w", encoding="utf-8") as report:
+             json.dump({"functions": [[f.start_addr, f.end_addr] for f in lifter.functions],
+                        "unsupported": lifter.unsupported,
++                       "execution_domain": args.execution_domain,
+                        "call_targets": sorted(lifter.call_targets),
+                        "branch_targets": sorted(lifter.branch_targets)}, report, indent=2)
+ 
+--- a/tools/ppu_lifter.py
++++ b/tools/ppu_lifter.py
+@@ -109,6 +109,47 @@
+     uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
+ } ppu_context;
+ 
++#ifdef PS3_NATIVE_STRICT
++#define PPU_AOT_SCHEDULER_VERSION 1
++#ifdef __cplusplus
++extern "C" void ppu_scheduler_checkpoint(uint64_t);
++#else
++void ppu_scheduler_checkpoint(uint64_t);
++#endif
++#define PPU_SCHEDULE(ctx) ppu_scheduler_checkpoint((ctx)->thread_id)
++#else
++#define PPU_SCHEDULE(ctx) ((void)0)
++#endif
++#if defined(__cplusplus) && defined(PS3_NATIVE_STRICT)
++struct ppu_aot_frame;
++struct ppu_aot_transfer {
++    ppu_aot_frame* destination;
++    ppu_context* context;
++    uint64_t thread, stack;
++    uint32_t pc;
++};
++struct ppu_aot_frame {
++    ppu_aot_frame* previous;
++    ppu_context* context;
++    uint64_t thread;
++    const uint32_t* pcs;
++    uint64_t* stacks;
++    unsigned count;
++    ppu_aot_frame(ppu_context*, const uint32_t*, uint64_t*, unsigned);
++    ~ppu_aot_frame();
++    void note(unsigned);
++    void after(unsigned);
++    bool accepts(const ppu_aot_transfer&) const;
++    ppu_aot_frame(const ppu_aot_frame&) = delete;
++    ppu_aot_frame& operator=(const ppu_aot_frame&) = delete;
++};
++#define PPU_AOT_NOTE(frame, slot) (frame).note(slot)
++#define PPU_AOT_AFTER(frame, slot) (frame).after(slot)
++#else
++#define PPU_AOT_NOTE(frame, slot) ((void)0)
++#define PPU_AOT_AFTER(frame, slot) ((void)0)
++#endif
++
+ /* Memory access helpers (provided by runtime) */
+ #ifdef __cplusplus
+ extern "C" {
+@@ -148,12 +189,22 @@
+ /* Raw (guest byte order) accesses for the byte-reversed and vector forms:
+  * aligned ones single-copy atomic, as on Cell -- the same rule as
+  * runtime/memory/guest_mem_atomic.h, which the generated code cannot include. */
++#ifdef PS3_NATIVE_STRICT
++uint64_t guest_process_current(void);
++uint8_t* guest_process_base(void);
++uint64_t ppu_raw_load(uint64_t address, uint32_t size);
++void ppu_raw_store(uint64_t address, uint64_t value, uint32_t size);
++void ppu_cache_zero(uint64_t address);
++#define VM_RAW_LD(T, ea) ((T)ppu_raw_load((ea), sizeof(T)))
++#define VM_RAW_ST(T, ea, val) ppu_raw_store((ea), (uint64_t)(T)(val), sizeof(T))
++#else
+ #define VM_RAW_LD(T, ea) ({ const uint8_t* _p = vm_base + (uint32_t)(ea); T _v; \
+     if (!((uintptr_t)_p & (sizeof(T) - 1))) _v = __atomic_load_n((const T*)_p, __ATOMIC_RELAXED); \
+     else memcpy(&_v, _p, sizeof(T)); _v; })
+ #define VM_RAW_ST(T, ea, val) do { uint8_t* _p = vm_base + (uint32_t)(ea); T _v = (val); \
+     if (!((uintptr_t)_p & (sizeof(T) - 1))) __atomic_store_n((T*)_p, _v, __ATOMIC_RELAXED); \
+     else memcpy(_p, &_v, sizeof(T)); } while (0)
++#endif
+ static inline void vm_raw_ld16(void* dst, uint64_t ea) {   /* quadword-aligned */
+     uint64_t lo = VM_RAW_LD(uint64_t, ea), hi = VM_RAW_LD(uint64_t, ea + 8);
+     memcpy(dst, &lo, 8); memcpy((uint8_t*)dst + 8, &hi, 8); }
+@@ -206,6 +257,14 @@
+     m.st_span = (vm_inline_ok && vm_inline_st_ok) ? span : 0;
+     m.poll = ppu_hle_inject_base + 0x2008u;   /* the gcm ref-poll word: vm_read32 */
+     m.put  = ppu_hle_inject_base + 0x2000u;   /* the gcm put word: vm_write32 */
++#ifdef PS3_NATIVE_STRICT
++    /* The legacy span describes only the root mapping. Private mappings can
++     * have holes and must use the owning runtime's validation/coherence. */
++    if (guest_process_current()) {
++        m.vb = guest_process_base();
++        m.ld_span = m.st_span = 0;
++    }
++#endif
+     return m;
+ }
+ /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
+@@ -1124,6 +1183,34 @@
+         # Instructions in [start, end), located via a cached sorted index so
+         # this is O(log N + span) rather than a full O(N) scan per call.
+         range_insns = self._range_insns(instructions, start, end)
++        # PRX executable segments also contain data. Decode only paths from this
++        # entry; separately prepared tail entries and OPDs remain independent roots.
++        by_address = {ins.addr: ins for ins in range_insns}
++        reachable, pending = set(), [start]
++        while pending:
++            address = pending.pop()
++            if address in reachable or address not in by_address:
++                continue
++            reachable.add(address)
++            word = by_address[address].raw
++            opcode, link = word >> 26, word & 1
++            following = address + 4
++            if opcode in (16, 18):
++                displacement = sign_extend(word & (0xFFFC if opcode == 16 else 0x3FFFFFC),
++                                           16 if opcode == 16 else 26)
++                destination = (displacement + (0 if word & 2 else address)) & 0xFFFFFFFF
++                if not link:
++                    pending.append(destination)
++                always = opcode == 18 or ((word >> 21) & 0x14) == 0x14
++                if link or not always:
++                    pending.append(following)
++            elif opcode == 19 and ((word >> 1) & 0x3FF) in (16, 528):
++                pending.extend(self.jump_tables.get(address, ()))
++                if link or ((word >> 21) & 0x14) != 0x14:
++                    pending.append(following)
++            else:
++                pending.append(following)
++        range_insns = [ins for ins in range_insns if ins.addr in reachable]
+ 
+         # Collect branch targets within the function for labels
+         internal_targets: set[int] = set()
+@@ -2093,7 +2180,8 @@
+         # stack). LR holds the target (set by the preceding mtlr); dispatch like
+         # bctrl, then CONTINUE (link = call).
+         if mn == "blrl":
+-            return "ctx->ctr = (uint32_t)ctx->lr; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);"
++            return (f"{{ const uint32_t _t = (uint32_t)ctx->lr; ctx->lr = 0x{insn.addr + 4:08X}; "
++                    "ps3_indirect_call_to(ctx, _t); DRAIN_TRAMPOLINE(ctx); }")
+ 
+         if mn == "b":
+             target = ops[0]
+@@ -2777,11 +2865,15 @@
+             ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
+             if mn.startswith("stvl"):
+                 loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
++                strict_loop = "for (uint32_t i = 0; i < 16u - sh; i++) ppu_raw_store(ea + i, s[i], 1);"
+             else:
+                 loop = "for (uint32_t i = 16u - sh; i < 16u; i++) m[i - (16u - sh)] = s[i];"
+-            return (f"{{ uint64_t ea = {_xea(ra, rb)}; uint32_t sh = (uint32_t)(ea & 0xF); "
++                strict_loop = "for (uint32_t i = 16u - sh; i < 16u; i++) ppu_raw_store((ea & ~15ULL) + i - (16u - sh), s[i], 1);"
++            return (f"#ifdef PS3_NATIVE_STRICT\n{{ uint64_t ea = {_xea(ra, rb)}; uint32_t sh = (uint32_t)(ea & 15); "
++                    f"const uint8_t* s = (const uint8_t*)&ctx->vr[{vs}]; {strict_loop} }}\n#else\n"
++                    f"{{ uint64_t ea = {_xea(ra, rb)}; uint32_t sh = (uint32_t)(ea & 0xF); "
+                     f"uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); "
+-                    f"const uint8_t* s = (const uint8_t*)&ctx->vr[{vs}]; {loop} }}")
++                    f"const uint8_t* s = (const uint8_t*)&ctx->vr[{vs}]; {loop} }}\n#endif")
+ 
+         if mn == "lwaux":
+             rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
+@@ -2885,8 +2977,9 @@
+         if mn == "dcbz":
+             ra = _reg_idx(ops[0])
+             rb = _reg_idx(ops[1])
+-            return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
+-                    f"memset(vm_base + (uint32_t)ea, 0, 128); }}")
++            return (f"#ifdef PS3_NATIVE_STRICT\nppu_cache_zero({_xea(ra,rb)});\n#else\n"
++                    f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
++                    f"memset(vm_base + (uint32_t)ea, 0, 128); }}\n#endif")
+ 
+         if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
+             return f"/* {mn}: cache hint, no-op */;"
+@@ -2995,21 +3088,27 @@
+             vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
+             ra = _reg_idx(ops[1])
+             rb = _reg_idx(ops[2])
+-            return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
++            return (f"#ifdef PS3_NATIVE_STRICT\n{{ uint64_t ea = {_xea(ra,rb)}; uint32_t sh = (uint32_t)(ea & 15); "
++                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
++                    f"for (uint32_t i = 0; i < 16; ++i) d[i] = i + sh < 16 ? (uint8_t)ppu_raw_load(ea + i, 1) : 0; }}\n#else\n"
++                    f"{{ uint64_t ea = {_xea(ra,rb)}; "
+                     f"uint32_t sh = (uint32_t)(ea & 0xF); "
+                     f"uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); "
+                     f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
+-                    f"for (int i = 0; i < 16; i++) d[i] = (sh + (uint32_t)i < 16) ? m[sh + i] : 0; }}")
++                    f"for (int i = 0; i < 16; i++) d[i] = (sh + (uint32_t)i < 16) ? m[sh + i] : 0; }}\n#endif")
+ 
+         if mn == "lvrx" or mn == "lvrxl":
+             vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
+             ra = _reg_idx(ops[1])
+             rb = _reg_idx(ops[2])
+-            return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
++            return (f"#ifdef PS3_NATIVE_STRICT\n{{ uint64_t ea = {_xea(ra,rb)}; uint32_t sh = (uint32_t)(ea & 15); "
++                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
++                    f"for (uint32_t i = 0; i < 16; ++i) d[i] = i >= 16 - sh ? (uint8_t)ppu_raw_load((ea & ~15ULL) + i - (16 - sh), 1) : 0; }}\n#else\n"
++                    f"{{ uint64_t ea = {_xea(ra,rb)}; "
+                     f"uint32_t sh = (uint32_t)(ea & 0xF); "
+                     f"uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); "
+                     f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
+-                    f"for (int i = 0; i < 16; i++) d[i] = ((uint32_t)i >= 16u - sh) ? m[i - (int)(16u - sh)] : 0; }}")
++                    f"for (int i = 0; i < 16; i++) d[i] = ((uint32_t)i >= 16u - sh) ? m[i - (int)(16u - sh)] : 0; }}\n#endif")
+ 
+         if mn == "lvebx" or mn == "lvehx" or mn == "lvewx":
+             vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
+@@ -4196,9 +4295,36 @@
+             lines += ["#ifdef __cplusplus", f'extern "C" int {g};', "#else",
+                       f"extern int {g};", "#endif"]
+         lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
++        lines.append("    PPU_SCHEDULE(ctx);")
+         lines.append("    PPU_MM_SNAP")
+-        for bline in _fuse_cr(func.body_lines):
++        body = list(func.body_lines)
++        resumes = []
++        for i, bline in enumerate(body):
++            match = re.search(r"ctx->lr = 0x([0-9A-Fa-f]+);", bline)
++            if match and "DRAIN_TRAMPOLINE(ctx);" in bline:
++                pc = int(match.group(1), 16)
++                slot = len(resumes)
++                resumes.append(pc)
++                body[i] = bline.replace(match.group(0), f"PPU_AOT_NOTE(_aot, {slot}); " + match.group(0), 1).replace(
++                    "DRAIN_TRAMPOLINE(ctx);", f"DRAIN_TRAMPOLINE(ctx); PPU_AOT_AFTER(_aot, {slot});", 1)
++                body[i] += f"\naot_resume_{pc:08X}: ;"
++        if resumes:
++            # Entry snapshots must survive a nonlocal return to this live frame.
++            snapshots = [b for b in body if re.match(r"\s*uint64_t _cs_\d+ =", b)]
++            body = [b for b in body if b not in snapshots]
++            lines.extend(snapshots)
++            lines += ["#ifdef PS3_NATIVE_STRICT",
++                      "    const uint32_t _aot_pcs[] = {" + ",".join(f"0x{pc:08X}u" for pc in resumes) + "};",
++                      f"    uint64_t _aot_stacks[{len(resumes)}] = {{}};",
++                      f"    ppu_aot_frame _aot(ctx, _aot_pcs, _aot_stacks, {len(resumes)});",
++                      "    uint32_t _aot_resume = 0;",
++                      "    for (;;) { try { switch (_aot_resume) { case 0: break;"]
++            lines += [f"    case 0x{pc:08X}u: goto aot_resume_{pc:08X};" for pc in resumes]
++            lines += ["    }", "#endif"]
++        for bline in _fuse_cr(body):
+             lines.append(f"    {bline}" if not bline.endswith(":") else bline)
++            if re.fullmatch(r"loc_[0-9A-Fa-f]+:", bline.strip()):
++                lines.append("    PPU_SCHEDULE(ctx);")
+ 
+         # If a function doesn't end with blr/b/bctr (a return or unconditional
+         # branch), PPC execution falls through to the next address. The lifter
+@@ -4232,6 +4358,13 @@
+                       f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
+                 lines.append(f"        /* missing continuation 0x{func.fallthrough_to:08X}: halt */ return;")
+ 
++        if resumes:
++            lines += ["#ifdef PS3_NATIVE_STRICT",
++                      "    return;",
++                      "    } catch (const ppu_aot_transfer& transfer) {",
++                      "        if (!_aot.accepts(transfer)) throw;",
++                      "        _aot_resume = transfer.pc;",
++                      "    } }", "#endif"]
+         lines.append("}")
+         lines.append("")
+         return lines
+@@ -4621,6 +4754,7 @@
+         # dispatcher only changes when the old pick validated strictly fewer
+         # targets.
+         _bases = []         # [(r_base, disp, base_is_ld, disp2, disp2_is_ld)]
++        constant_bases = {}
+         # Prefer the lwzx operand that the `add ..., base` feeding mtctr combines
+         # with the loaded offset. Both operands are often TOC-loaded, so "first
+         # candidate with a TOC-load definition" can pick an unrelated index reg
+@@ -4685,6 +4819,22 @@
+                 if w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r2)' in a[1]:
+                     disp = mem_disp(a[1]); r_base = cand
+                     base_is_ld = (w.mnemonic == 'ld')
++                elif w.mnemonic in ('addi', 'ori') and len(a) == 3 and a[1] == cand:
++                    # Inline tables can use lis/addi or lis/ori instead of a TOC slot.
++                    for previous in reversed([x for x in win_cand if x.addr < w.addr]):
++                        operands = [x.strip() for x in previous.operands.split(',')]
++                        if not operands or operands[0] != cand or previous.mnemonic.startswith(('st', 'lf')):
++                            continue
++                        if previous.mnemonic == 'lis' and len(operands) == 2:
++                            hi, lo = int(operands[1], 0) & 0xFFFF, int(a[2], 0) & 0xFFFF
++                            value = hi << 16
++                            if w.mnemonic == 'addi':
++                                value += lo - 0x10000 if lo & 0x8000 else lo
++                            else:
++                                value |= lo
++                            constant_bases[cand] = value & 0xFFFFFFFF
++                            disp = 0; r_base = cand
++                        break  # A clobber between lis and the low half invalidates it.
+                 elif w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r1)' in a[1]:
+                     # SPILLED base: the table address was TOC-loaded earlier,
+                     # stored to a stack slot, and reloaded at the dispatch
+@@ -4753,9 +4903,9 @@
+             if disp is not None:
+                 _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
+         _dbg(all_insns[i].addr, f"bases={_bases} toc={toc}")
+-        if not _bases or not toc:
++        if not _bases:
+             continue
+-        toc_candidates = toc if isinstance(toc, (list, tuple)) else [toc]
++        toc_candidates = (toc if isinstance(toc, (list, tuple)) else [toc or 0]) or [0]
+         best = []
+         best_key = (0, 0)
+         for r_base, disp, base_is_ld, disp2, disp2_is_ld in _bases:
+@@ -4841,7 +4991,7 @@
+             # and keep the one whose table decodes to the most in-text case
+             # targets (a wrong TOC reads unrelated data and validates 0 targets).
+             for cand in toc_candidates:
+-                if not cand:
++                if not cand and r_base not in constant_bases:
+                     continue
+                 def _read_ptr(_ea, _is_ld):
+                     # ELFv1 TOC entries are 64-bit; a table address always fits the
+@@ -4852,7 +5002,7 @@
+                     if read_u32(_ea):
+                         return None
+                     return read_u32((_ea + 4) & 0xFFFFFFFF)
+-                table_base = _read_ptr(cand + disp, base_is_ld)
++                table_base = constant_bases[r_base] if r_base in constant_bases else _read_ptr(cand + disp, base_is_ld)
+                 if table_base is not None and disp2 is not None:
+                     table_base = _read_ptr(table_base + disp2, disp2_is_ld)
+                 _dbg(all_insns[i].addr, f"r_base={r_base} cand_toc=0x{cand:X} table_base={None if table_base is None else hex(table_base)} count={count} is_offset={is_offset} text=[0x{text_lo:X},0x{text_hi:X})")
+--- a/tools/lift_prx.py
++++ b/tools/lift_prx.py
+@@ -106,12 +106,86 @@
+             elif rtype == 6:      # ADDR16_HA
+                 img[target:target + 2] = struct.pack(
+                     ">H", ((value + 0x8000) >> 16) & 0xFFFF)
++            elif rtype == 57:     # ADDR16_LO_DS: PPU ld/lwa/std displacement, preserving XO.
++                if target % 4 != 2 or value & 3 or be32(img, target - 2) >> 26 not in (58, 62):
++                    raise SystemExit("invalid or unsupported ADDR16_LO_DS instruction/alignment")
++                img[target:target + 2] = struct.pack(">H", (value & 0xFFFC) | (be16(img, target) & 3))
+             elif rtype == 44:     # REL64 (rare)
+                 img[target:target + 8] = struct.pack(">Q", value & (2**64 - 1))
+             else:
+                 raise SystemExit(f"unhandled relocation type {rtype} "
+                                  f"(entry {i}) — extend lift_prx.py")
++        self.bind_function_refs(img, base)
+         return bytes(img), counts
++
++    def bind_function_refs(self, img, base):
++        """Lift function-address imports through the same prepared import stubs.
++
++        Local OPDs are AOT adapter metadata, not original firmware exports.
++        Their entry stubs retain namespace/version dispatch and PRX lifecycle checks.
++        """
++        def offset(address, size):
++            if not any(base + va <= address and address + size <= base + va + fs
++                       for _, va, fs, _ in self.loads):
++                raise SystemExit("function-reference metadata exceeds file-backed loads")
++            return address - base
++
++        def word(address):
++            return be32(img, offset(address, 4))
++
++        first, last = struct.unpack_from(">II", self.data, self.modinfo_off + 0x2C)
++        cursor = base + first
++        fixups, targets = [], set()
++        while cursor < base + last:
++            o = offset(cursor, 0x2C)
++            if img[o] != 0x2C or cursor + 0x2C > base + last:
++                raise SystemExit("unsupported function-reference import header")
++            count, flags = be16(img, o + 6), be16(img, o + 4)
++            if flags & 0x2000:
++                nids, stubs = word(cursor + 0x14), word(cursor + 0x18)
++                offset(nids, count * 8); offset(stubs, count * 4)
++                for i in range(count):
++                    ref = word(nids + (count + i) * 4)
++                    if not ref:
++                        continue
++                    stub = word(stubs + i * 4)
++                    if stub & 3 or not self.loads[0][1] + base <= stub < self.loads[0][1] + base + self.loads[0][2]:
++                        raise SystemExit("function-reference stub is not prepared code")
++                    refs = []
++                    for _ in range(4096):
++                        kind = word(ref)
++                        if not kind:
++                            break
++                        slot, addend = word(ref + 4), word(ref + 8)
++                        if addend or kind not in (1, 4, 6):
++                            raise SystemExit("unsupported function-reference relocation/addend")
++                        width = 4 if kind == 1 else 2
++                        offset(slot, width)
++                        if slot % 4 != (0 if kind == 1 else 2) or slot in targets:
++                            raise SystemExit("unaligned or duplicate function-reference target")
++                        if kind != 1:
++                            op = word(slot - 2) >> 26
++                            if op not in ((14, 24) if kind == 4 else (15,)):
++                                raise SystemExit("unsupported function-reference instruction")
++                        targets.add(slot); refs.append((kind, slot)); ref += 12
++                        if len(targets) > 65536:
++                            raise SystemExit("function-reference count exceeds preparation limit")
++                    else:
++                        raise SystemExit("unterminated function-reference table")
++                    fixups.append((stub, refs))
++            cursor += 0x2C
++        if cursor != base + last:
++            raise SystemExit("reversed function-reference import table")
++        toc = base + be32(self.data, self.modinfo_off + 0x20)
++        for stub, refs in fixups:
++            img.extend(bytes((-len(img)) % 8))
++            opd = base + len(img)
++            if opd + 8 > min(0x100000000, base + 64 * 1024 * 1024):
++                raise SystemExit("function-reference descriptors exceed image limit")
++            img.extend(struct.pack(">II", stub, toc))
++            for kind, slot in refs:
++                value = opd if kind == 1 else opd & 0xFFFF if kind == 4 else (opd + 0x8000) >> 16
++                struct.pack_into(">I" if kind == 1 else ">H", img, slot - base, value)
+ 
+     def parse_modinfo(self, img, base):
+         """Exports/imports from the RELOCATED image (tables hold real EAs)."""

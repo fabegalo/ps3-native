@@ -1,0 +1,1258 @@
+--- a/libs/filesystem/edat.c
++++ b/libs/filesystem/edat.c
+@@ -1,3 +1,4 @@
++_Noreturn void ps3_native_stop(void);
+ /* edat.c -- NPDRM (EDAT/SDAT) decryption. See edat.h for why this lives in the FS layer.
+  *
+  * The algorithm is the published one (RPCS3's Crypto/unedat.cpp is the clearest
+@@ -675,7 +676,13 @@
+         const char* e = getenv("PS3_EDAT");
+         enabled = (e && e[0] == '0') ? 0 : 1;
+     }
+-    if (!enabled || !host_path || !edat_is_npd(host_path)) return host_path;
++    if (!host_path || !edat_is_npd(host_path)) return host_path;
++#ifdef PS3_NATIVE_STRICT
++    /* Never publish decrypted cache files beside a user's original. */
++    fprintf(stderr, "[native-blocked] protected EDAT needs a separately prepared local cache\n");
++    fflush(stderr); ps3_native_stop();
++#endif
++    if (!enabled) return host_path;
+ 
+     if ((size_t)snprintf(buf, cap, "%s.dec", host_path) >= cap) return host_path;
+ 
+--- a/libs/network/sceNp.c
++++ b/libs/network/sceNp.c
+@@ -21,6 +21,7 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static int  s_np_initialized = 0;
++static struct { u32 address, size; } s_np_pool;
+ static int  s_score_initialized = 0;
+ static char s_fake_username[SCE_NP_ONLINEID_MAX_LENGTH + 1] = "PS3Player";
+ 
+@@ -57,16 +58,16 @@
+ 
+ s32 sceNpInit(u32 poolSize, void* poolPtr)
+ {
+-    (void)poolSize;
+-    (void)poolPtr;
+-
+-    printf("[sceNp] Init(poolSize=%u, username=\"%s\")\n",
+-           poolSize, np_psnr_online_id());
+-
+     if (s_np_initialized)
+         return SCE_NP_ERROR_ALREADY_INITIALIZED;
+-
++    uintptr_t address = (uintptr_t)poolPtr;
++    if (!poolSize || !address || address > UINT32_MAX || (u64)address + poolSize > 0x100000000ull)
++        return SCE_NP_ERROR_INVALID_ARGUMENT;
++    if (poolSize < 128u * 1024u) return (s32)0x8002aa0Fu; /* insufficient pool */
++    s_np_pool.address = (u32)address;
++    s_np_pool.size = poolSize;
+     s_np_initialized = 1;
++    printf("[sceNp] registered local pool ea=0x%08X size=%u (no sign-in)\n", s_np_pool.address, s_np_pool.size);
+     return CELL_OK;
+ }
+ 
+@@ -81,6 +82,7 @@
+         return SCE_NP_ERROR_NOT_INITIALIZED;
+ 
+     s_np_initialized = 0;
++    memset(&s_np_pool, 0, sizeof(s_np_pool));
+     return CELL_OK;
+ }
+ 
+--- a/libs/system/cellGame.c
++++ b/libs/system/cellGame.c
+@@ -14,6 +14,10 @@
+ #include <limits.h>
+ #include <errno.h>
+ #include <sys/stat.h>
++#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
++extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
++#endif
+ 
+ #ifdef _WIN32
+ #  include <windows.h>
+@@ -34,7 +38,11 @@
+  * Internal state
+  * -----------------------------------------------------------------------*/
+ 
+-static char s_title_id[64]  = "BLES00000";
++#ifdef PS3_NATIVE_STRICT
++static char s_title_id[64] = "";
++#else
++static char s_title_id[64] = "BLES00000";
++#endif
+ static char s_title[256]    = "Unknown Title";
+ static char s_version[16]   = "01.00";
+ static char s_system_ver[16] = "00.0000";
+@@ -57,7 +65,7 @@
+  *
+  * The literal below is only the fallback for a host with no VFS configured;
+  * content_root() resolves the real one on first use. */
+-static char s_content_path[CELL_GAME_PATH_MAX] = "./gamedata/dev_hdd0/game";
++static char s_content_path[32768] = "./gamedata/dev_hdd0/game";
+ static int  s_content_path_resolved = 0;
+ 
+ /* Resolved the same way ppu_fs.cpp resolves the /dev_hdd0 mount: $PS3_HDD0_ROOT
+@@ -70,6 +78,23 @@
+     if (!s_content_path_resolved) {
+         s_content_path_resolved = 1;
+         const char* hdd0 = getenv("PS3_HDD0_ROOT");
++#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
++        char utf8[32768];
++        const wchar_t* wide = _wgetenv(L"PS3_HDD0_ROOT");
++        if (wide && *wide) {
++            if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, sizeof utf8, NULL, NULL)) {
++                fprintf(stderr, "[native-blocked] HDD root cannot be represented as UTF-8\n");
++                fflush(stderr); ps3_native_stop();
++            }
++            hdd0 = utf8;
++        }
++#endif
++#ifdef PS3_NATIVE_STRICT
++        if (hdd0 && strlen(hdd0) + 6 > sizeof s_content_path) {
++            fprintf(stderr, "[native-blocked] HDD root exceeds host path capacity\n");
++            fflush(stderr); ps3_native_stop();
++        }
++#endif
+         if (hdd0 && *hdd0)
+             snprintf(s_content_path, sizeof s_content_path, "%s/game", hdd0);
+         else if (ppu_vfs_root && *ppu_vfs_root && strcmp(ppu_vfs_root, ".") != 0)
+@@ -99,6 +124,26 @@
+  * semaphore forever. */
+ static int  s_check_is_disc = 1;
+ static char s_check_dir[64] = "";
++#ifdef PS3_NATIVE_STRICT
++static int s_check_state; /* 0 idle, 1 pending permit, 2 executing */
++static int s_check_exists, s_check_created;
++int cellGameReleaseCheck(void)
++{
++    int state = __atomic_load_n(&s_check_state, __ATOMIC_ACQUIRE);
++    if (state == 2 || !__atomic_compare_exchange_n(&s_check_state, &state, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
++    if (s_check_created) { __atomic_store_n(&s_check_state, state, __ATOMIC_RELEASE); return 0; }
++    s_check_dir[0] = 0; s_check_exists = 0; s_boot_checked = 0;
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++    return 1;
++}
++extern int32_t ps3_native_install_create(const char*, const uint8_t*, char*, char*);
++extern int32_t ps3_native_install_permit(const char*, char*, char*);
++static int begin_check(void)
++{
++    int idle = 0;
++    return __atomic_compare_exchange_n(&s_check_state, &idle, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++}
++#endif
+ 
+ static void ensure_dirs(const char* path)
+ {
+@@ -133,12 +178,14 @@
+  * so installation checks use the destination volume, without creating data. */
+ static s32 content_free_kb(void)
+ {
+-    char path[CELL_GAME_PATH_MAX];
++    char path[sizeof s_content_path];
+     snprintf(path, sizeof(path), "%s", s_content_path[0] ? s_content_path : ".");
+     for (;;) {
+ #ifdef _WIN32
+         ULARGE_INTEGER available;
+-        if (GetDiskFreeSpaceExA(path, &available, NULL, NULL)) {
++        wchar_t wide[32768];
++        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 32768)) break;
++        if (GetDiskFreeSpaceExW(wide, &available, NULL, NULL)) {
+             u64 kb = available.QuadPart / 1024;
+             return kb > INT32_MAX ? INT32_MAX : (s32)kb;
+         }
+@@ -181,6 +228,10 @@
+             *slash = 0;
+         }
+     }
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr, "[native-blocked] host free-space query failed\n");
++    fflush(stderr); ps3_native_stop();
++#endif
+     return 0;
+ }
+ 
+@@ -200,6 +251,9 @@
+ static s32 content_free_kb_reported(void)
+ {
+     const s32 kb = content_free_kb();
++#ifdef PS3_NATIVE_STRICT
++    return kb;
++#endif
+     const char* raw = getenv("PS3_GAME_FREE_SPACE_RAW");
+     if (raw && *raw && *raw != '0') return kb;
+     return kb >= CELL_GAME_FREE_KB_WRAP ? CELL_GAME_FREE_KB_REPORTED : kb;
+@@ -259,7 +313,14 @@
+ static int sfo_read_string(const char* sfo_path, const char* key,
+                            char* out, int out_size)
+ {
+-    FILE* fp = fopen(sfo_path, "rb");
++    FILE* fp;
++#ifdef _WIN32
++    wchar_t wide[32768];
++    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo_path, -1, wide, 32768)) return -1;
++    fp = _wfopen(wide, L"rb");
++#else
++    fp = fopen(sfo_path, "rb");
++#endif
+     if (!fp) return -1;
+     fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+     if (sz < 0x14 || sz > (1 << 20)) { fclose(fp); return -1; }
+@@ -282,10 +343,12 @@
+             u32 key_off  = SFO_RD16(e + 0x00);
+             u32 data_len = SFO_RD32(e + 0x04);
+             u32 data_off = SFO_RD32(e + 0x0C);
+-            if (key_tab + key_off >= (u32)sz) continue;
+-            if (strcmp((const char*)(d + key_tab + key_off), key) != 0) continue;
+-            u32 src = data_tab + data_off;
+-            if (src >= (u32)sz) break;
++            u64 key_pos = (u64)key_tab + key_off;
++            if (key_pos >= (u64)sz || !memchr(d + key_pos, 0, (size_t)sz - (size_t)key_pos)) continue;
++            if (strcmp((const char*)(d + key_pos), key) != 0) continue;
++            u64 src = (u64)data_tab + data_off;
++            if (src >= (u64)sz || !data_len || data_len > (u64)sz - src ||
++                SFO_RD16(e + 2) != 0x204 || d[src + data_len - 1] != 0) break;
+             int copy = (int)data_len;
+             if (copy > (int)((u32)sz - src)) copy = (int)((u32)sz - src);
+             if (copy >= out_size) copy = out_size - 1;
+@@ -371,10 +434,35 @@
+     return CELL_GAME_ERROR_NOTPATCH;
+ }
+ 
+-s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
++s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size, char* dirName)
++{
++    u32 host_type = 0, host_attributes = 0;
++    CellGameContentSize host_size;
++    char host_directory[CELL_GAME_DIRNAME_SIZE];
++    s32 result = cellGameBootCheckHost(&host_type, &host_attributes, &host_size, host_directory);
++    if (result) return result;
++    if (type) vm_write32((u32)(uintptr_t)type, host_type);
++    if (attributes) vm_write32((u32)(uintptr_t)attributes, host_attributes);
++    if (size) {
++        const u32 address = (u32)(uintptr_t)size;
++        vm_write32(address, (u32)host_size.hddFreeSizeKB);
++        vm_write32(address + 4, (u32)host_size.sizeKB);
++        vm_write32(address + 8, (u32)host_size.sysSizeKB);
++    }
++    /* Original client 4.93 0x35B8 only publishes dirName for HDD content. */
++    if (dirName && host_type == CELL_GAME_GAMETYPE_HDD)
++        memcpy(vm_base + (u32)(uintptr_t)dirName, host_directory, strlen(host_directory) + 1);
++    return result;
++}
++
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size,
+                        char* dirName)
+ {
+     printf("[cellGame] BootCheck()\n");
++#ifdef PS3_NATIVE_STRICT
++    if (!s_title_id[0]) return CELL_GAME_ERROR_BROKEN;
++    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
++#endif
+ 
+     /* Build paths based on title ID */
+     snprintf(s_content_info_path, sizeof(s_content_info_path),
+@@ -390,29 +478,18 @@
+     for (char* p = s_tmp_path; *p; p++) if (*p == '/') *p = '\\';
+ #endif
+ 
+-    /* The HLE bridge passes the GUEST addresses of these out-params (the PPC
+-     * r3-r6 values), not host pointers. Translate through vm_base and write
+-     * big-endian via vm_write32 -- dereferencing them directly would fault on
+-     * the guest stack address (e.g. 0x0FEFFB60). */
+-    uint32_t type_ea = (uint32_t)(uintptr_t)type;
+-    uint32_t attr_ea = (uint32_t)(uintptr_t)attributes;
+-    uint32_t size_ea = (uint32_t)(uintptr_t)size;
+-    uint32_t dir_ea  = (uint32_t)(uintptr_t)dirName;
+-
+-    if (type_ea) vm_write32(type_ea, (uint32_t)s_game_type);
+-    if (attr_ea) vm_write32(attr_ea, 0);
+-
+-    if (size_ea) {
+-        vm_write32(size_ea + 0, (u32)content_free_kb_reported());
+-        vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
+-        vm_write32(size_ea + 8, 0);                           /* sysSizeKB */
+-    }
+-
+-    if (dir_ea) {
+-        size_t len = strlen(s_title_id);
+-        if (len > CELL_GAME_DIRNAME_SIZE - 1) len = CELL_GAME_DIRNAME_SIZE - 1;
+-        memcpy(vm_base + dir_ea, s_title_id, len);
+-        vm_base[dir_ea + len] = '\0';
++    if (type) *type = s_game_type;
++    if (attributes) *attributes = 0;
++    if (size) {
++        size->hddFreeSizeKB = content_free_kb_reported();
++        /* basic_plugins 4.93 0x2D86C skips both size writes for DISC;
++         * VSH 0x12C0E0 initialized them to zero before the call. */
++        size->sizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : CELL_GAME_SIZEKB_NOTCALC;
++        size->sysSizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : 4;
++    }
++    if (dirName) {
++        strncpy(dirName, s_game_type == CELL_GAME_GAMETYPE_DISC ? "PS3_GAME" : s_title_id, CELL_GAME_DIRNAME_SIZE - 1);
++        dirName[CELL_GAME_DIRNAME_SIZE - 1] = 0;
+     }
+ 
+     s_boot_checked = 1;
+@@ -422,11 +499,48 @@
+     strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
+     s_check_dir[sizeof(s_check_dir) - 1] = '\0';
+     printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
++#ifdef PS3_NATIVE_STRICT
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++#endif
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath)
++{
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    char info[128] = "", user[128] = "";
++    s32 result = CELL_OK;
++    if (s_check_is_disc) {
++        strcpy(info, "/dev_bdvd/PS3_GAME"); strcpy(user, "/dev_bdvd/PS3_GAME/USRDIR");
++    } else if (s_check_created) result = ps3_native_install_permit(s_check_dir, info, user);
++    else if (s_check_exists) {
++        snprintf(info, sizeof info, "/dev_hdd0/game/%s", s_check_dir);
++        snprintf(user, sizeof user, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
++    }
++    if (!result) {
++        if (contentInfoPath) memcpy(contentInfoPath, info, strlen(info) + 1);
++        if (usrdirPath) memcpy(usrdirPath, user, strlen(user) + 1);
++    }
++    s_check_created = 0;
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++    return result;
++}
++#endif
++
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
+ {
++#ifdef PS3_NATIVE_STRICT
++    char info[128], user[128];
++    s32 result = cellGameContentPermitHost(info, user);
++    if (!result) {
++        if (contentInfoPath) ppu_write_coherent((u32)(uintptr_t)contentInfoPath, info, (u32)strlen(info) + 1);
++        if (usrdirPath) ppu_write_coherent((u32)(uintptr_t)usrdirPath, user, (u32)strlen(user) + 1);
++    }
++    return result;
++#endif
+     printf("[cellGame] ContentPermit() -> %s\n",
+            s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
+ 
+@@ -467,11 +581,82 @@
+         memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
+     }
+ 
++#ifdef PS3_NATIVE_STRICT
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++#endif
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameDataCheckHost(u32 type, const char* name, CellGameContentSize* size)
++{
++    if (type != CELL_GAME_GAMETYPE_GAMEDATA) {
++        fprintf(stderr, "[native-blocked] unreviewed content-check type\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    extern int ps3_native_install_validate(const char*);
++    size_t length = 0;
++    if (name) while (length < CELL_GAME_DIRNAME_SIZE && name[length]) ++length;
++    if (!length || length >= CELL_GAME_DIRNAME_SIZE || !ps3_native_install_validate(name)) return CELL_GAME_ERROR_PARAM;
++    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
++    char sfo[sizeof s_content_path];
++    int n = snprintf(sfo, sizeof sfo, "%s/%s/PARAM.SFO", content_root(), name);
++    if (n < 0 || (size_t)n >= sizeof sfo) {
++        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++        return CELL_GAME_ERROR_PARAM;
++    }
++    HOST_STAT_T st;
++#ifdef _WIN32
++    wchar_t wide[32768];
++    int rc = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo, -1, wide, 32768) ? _wstat64(wide, &st) : -1;
++#else
++    int rc = HOST_STAT(sfo, &st);
++#endif
++    int exists = rc == 0;
++    char category[8];
++    if (!exists && errno != ENOENT && errno != ENOTDIR) {
++        fprintf(stderr, "[native-blocked] host game-data metadata lookup failed\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    if (exists && (st.st_size > (1 << 20) ||
++                   sfo_read_string(sfo, "CATEGORY", category, sizeof category) || strcmp(category, "GD"))) {
++        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++        return CELL_GAME_ERROR_BROKEN;
++    }
++    if (size) {
++        /* Original basic_plugins (ELF SHA256 29a7fec140c26b1b574fff6e05459935ec25498709a8efc08d5cc5da9c83bc3c):
++         * game interface 1 slot 72 -> 0x2D250 -> 0x33674; 0x33740..0x33764
++         * assigns sysSizeKB=3 for GAMEDATA, independently of host allocation.
++         * 0x33F74..0x33F90 preserves NOTCALC when directory size is unknown. */
++        size->hddFreeSizeKB = content_free_kb_reported();
++        size->sizeKB = exists ? CELL_GAME_SIZEKB_NOTCALC : 0;
++        size->sysSizeKB = 3;
++    }
++    s_check_is_disc = 0;
++    snprintf(s_check_dir, sizeof s_check_dir, "%s", name);
++    s_check_exists = exists; s_check_created = 0;
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return exists ? CELL_OK : CELL_GAME_RET_NONE;
++}
++#endif
++
+ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    const char* name = dirName ? (const char*)(vm_base + (uint32_t)(uintptr_t)dirName) : NULL;
++    CellGameContentSize measured;
++    const s32 result = cellGameDataCheckHost(type, name, size ? &measured : NULL);
++    if (result >= 0 && size) {
++        const u32 values[3] = {(u32)measured.hddFreeSizeKB, (u32)measured.sizeKB, (u32)measured.sysSizeKB};
++        uint8_t data[12];
++        for (unsigned i = 0; i < 3; ++i) {
++            data[i * 4] = (uint8_t)(values[i] >> 24); data[i * 4 + 1] = (uint8_t)(values[i] >> 16);
++            data[i * 4 + 2] = (uint8_t)(values[i] >> 8); data[i * 4 + 3] = (uint8_t)values[i];
++        }
++        ppu_write_coherent((uint32_t)(uintptr_t)size, data, sizeof data);
++    }
++    return result;
++#endif
+     /* dirName is a GUEST address -- translate BEFORE any use. The old code
+      * printf'd the raw EA as a host char* and crashed (LBP: read fault at
+      * 0x94AEA0 = the guest EA of its dir string). */
+@@ -654,6 +839,15 @@
+  * and expects to read it back on the next run. */
+ s32 cellGameSetParamString(s32 id, const char* buf)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ps3_native_install_string(int32_t, const char*);
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    s32 result = s_check_created ? ps3_native_install_string(id, (const char*)vm_base + (u32)(uintptr_t)buf) : CELL_GAME_ERROR_NOTSUPPORTED;
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return result;
++#endif
+     /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
+      * dereference here faults. See [[guest-pointer-abi]]. */
+     uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
+@@ -744,6 +938,25 @@
+ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
+                             char* tmp_usrdirPath)
+ {
++#ifdef PS3_NATIVE_STRICT
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    s32 result;
++    if (s_check_is_disc) result = CELL_GAME_ERROR_NOTSUPPORTED;
++    else if (s_check_exists || s_check_created) result = CELL_GAME_ERROR_EXIST;
++    else {
++        char info[128], user[128];
++        result = ps3_native_install_create(s_check_dir, vm_base + (u32)(uintptr_t)init, info, user);
++        if (!result) {
++            if (tmp_contentInfoPath) ppu_write_coherent((u32)(uintptr_t)tmp_contentInfoPath, info, (u32)strlen(info) + 1);
++            if (tmp_usrdirPath) ppu_write_coherent((u32)(uintptr_t)tmp_usrdirPath, user, (u32)strlen(user) + 1);
++            s_check_created = 1;
++        }
++    }
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return result;
++#endif
+     printf("[cellGame] CreateGameData()\n");
+ 
+     uint32_t init_ea = (uint32_t)(uintptr_t)init;   /* guest addrs */
+--- a/libs/system/sysPrxForUser.c
++++ b/libs/system/sysPrxForUser.c
+@@ -8,6 +8,7 @@
+ 
+ #include "../../runtime/memory/vm_watch_hooks.h"
+ #include "sysPrxForUser.h"
++s32 sys_process_is_stack(u32 address) { return (address >> 28) == 0xDu; }
+ #include "../../runtime/memory/vm.h"
+ #include <ps3emu/guest_call.h>
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32: translate + byte-swap */
+@@ -59,6 +60,31 @@
+ static void slot_lock(void)   { pthread_mutex_lock(&s_slot_lock); }
+ static void slot_unlock(void) { pthread_mutex_unlock(&s_slot_lock); }
+ #endif
++
++static u32 s_spu_printf_callbacks[4];
++s32 _sys_spu_printf_initialize(u32 attach_group, u32 detach_group, u32 attach_thread, u32 detach_thread)
++{
++    slot_lock();
++    s_spu_printf_callbacks[0] = attach_group;
++    s_spu_printf_callbacks[1] = detach_group;
++    s_spu_printf_callbacks[2] = attach_thread;
++    s_spu_printf_callbacks[3] = detach_thread;
++    slot_unlock();
++    return CELL_OK;
++}
++
++s32 _sys_spu_printf_finalize(void)
++{
++    return _sys_spu_printf_initialize(0, 0, 0, 0);
++}
++
++u32 ps3_spu_printf_callback(u32 index)
++{
++    slot_lock();
++    u32 callback = index < 4 ? s_spu_printf_callbacks[index] : 0;
++    slot_unlock();
++    return callback;
++}
+ 
+ /* Reset all lwmutex/lwcond state — call before CRT redirect to game main */
+ void sys_lwmutex_reset_all(void)
+@@ -175,7 +201,7 @@
+     g_sys_process_exit_code   = exitcode;
+     g_sys_process_exit_called = 1;
+     printf("[sysPrxForUser] sys_process_exit(code=%d)\n", exitcode);
+-#ifdef _WIN32
++#if defined(_WIN32) && !defined(PS3_NATIVE_STRICT)
+     /* The RSX present thread runs at ~60Hz; a title that finishes in a few ms
+      * would tear down before the first frame is ever presented. Hold
+      * indefinitely with CELLMARK_HOLD so the last rendered frame is
+@@ -186,6 +212,7 @@
+      * teardown assert triggered by incomplete SPU/SPURS state (a timing race).
+      * Ignoring the exit on the calling thread lets the render loop keep running
+      * so we can see whether sustained execution produces on-screen content. */
++#ifndef PS3_NATIVE_STRICT
+     if (getenv("YDKJ_NOEXIT")) {
+         printf("[sysPrxForUser] sys_process_exit IGNORED (YDKJ_NOEXIT) -- parking thread\n");
+         fflush(stdout);
+@@ -197,12 +224,23 @@
+ #endif
+         }
+     }
++#endif
+     exit(exitcode);
+ }
+ 
+ s32 sys_process_getpid(void)
+ {
+-    return 1001;
++#ifdef PS3_NATIVE_STRICT
++    extern uint32_t guest_process_pid(void);
++    return (s32)guest_process_pid();
++#else
++    /* The currently supported guest session owns this native process. */
++#ifdef _WIN32
++    return (s32)GetCurrentProcessId();
++#else
++    return (s32)getpid();
++#endif
++#endif
+ }
+ 
+ s32 sys_process_get_number_of_object(u32 object_type, u32* count)
+@@ -374,6 +412,7 @@
+ 
+ s32 _sys_strncmp(const char* s1, const char* s2, u32 size)
+ {
++    if (!size) return 0;
+     const char* a = (const char*)yz_g2h(s1); const char* b = (const char*)yz_g2h(s2);
+     if (!a || !b) return -1;
+     return strncmp(a, b, size);
+@@ -381,15 +420,25 @@
+ 
+ void* _sys_memset(void* dst, s32 val, u32 size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_memset_coherent(u32, int, u32);
++    ppu_memset_coherent((u32)(uintptr_t)dst, val, size);
++#else
+     void* d = yz_g2h(dst);
+     if (d) memset(d, val, size);
++#endif
+     return dst;
+ }
+ 
+ void* _sys_memcpy(void* dst, const void* src, u32 size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_memcpy_coherent(u32, u32, u32);
++    ppu_memcpy_coherent((u32)(uintptr_t)dst, (u32)(uintptr_t)src, size);
++#else
+     void* d = yz_g2h(dst); const void* s = yz_g2h(src);
+     if (d && s) memcpy(d, s, size);
++#endif
+     return dst;
+ }
+ 
+@@ -456,44 +505,33 @@
+     return CELL_EAGAIN;
+ }
+ 
+-/* sys_ppu_thread_once(once_ctrl, init)
+- *
+- * Runs `init` exactly once, the pthread_once of the lv2 user library. It was
+- * not implemented at all, so it fell through to the unresolved-NID handler,
+- * which returns CELL_OK -- success, without ever running the initialiser. Every
+- * subsystem that brings itself up this way was therefore left uninitialised
+- * while its caller was told the init had happened, and the failure only shows
+- * up later as a state error from the first call that needs it.
+- *
+- * Tokyo Jungle reaches its SPURS bring-up through one of these; with the
+- * initialiser skipped, the very next check returns CELL_ESTAT and the whole
+- * bring-up -- including the allocation of the buffer its loader reads into --
+- * is abandoned.
+- *
+- * `once_ctrl` is a guest word, zero before the first call (SYS_PPU_THREAD_ONCE_
+- * INIT). `init` is a function DESCRIPTOR, so it goes through the guest caller.
+- * ponytail: reuses the slot lock rather than a per-control one -- the call is
+- * rare and only ever contended at start-up. */
++/* The once service serializes initializers independently of slot allocation.
++ * Publish DONE only after the guest initializer has returned. */
++#ifdef _WIN32
++static SRWLOCK s_once_lock = SRWLOCK_INIT;
++#define once_lock() AcquireSRWLockExclusive(&s_once_lock)
++#define once_unlock() ReleaseSRWLockExclusive(&s_once_lock)
++#else
++static pthread_mutex_t s_once_lock = PTHREAD_MUTEX_INITIALIZER;
++#define once_lock() pthread_mutex_lock(&s_once_lock)
++#define once_unlock() pthread_mutex_unlock(&s_once_lock)
++#endif
+ 
+ s32 sys_ppu_thread_once(u32 once_ctrl_ea, u32 init_opd)
+ {
+-    if (!once_ctrl_ea)
+-        return (s32)CELL_EINVAL;
+-
+-    slot_lock();
+-    const int first = (vm_read32(once_ctrl_ea) == 0);
+-    if (first)
+-        vm_write32(once_ctrl_ea, 1);
+-    slot_unlock();
+-
+-    if (first && init_opd && g_ps3_guest_caller) {
+-        static int n = 0;
+-        if (PS3_LOG_FIRST(n, 8))
+-            printf("[sysPrxForUser] sys_ppu_thread_once: running init 0x%08X"
+-                   " (ctrl 0x%08X)\n", init_opd, once_ctrl_ea);
+-        g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
+-    }
+-    return CELL_OK;
++    if (!once_ctrl_ea || (once_ctrl_ea & 3)) return (s32)CELL_EINVAL;
++    once_lock();
++    s32 result = CELL_OK;
++    if (vm_read32(once_ctrl_ea) == 0) {
++        if (!init_opd || !g_ps3_guest_caller) {
++            result = (s32)CELL_EINVAL;
++        } else {
++            g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
++            vm_write32(once_ctrl_ea, 1);
++        }
++    }
++    once_unlock();
++    return result;
+ }
+ 
+ s32 sys_lwmutex_create(sys_lwmutex_t_hle* lwmutex, const sys_lwmutex_attribute_t* attr)
+@@ -947,6 +985,14 @@
+     return 1;
+ }
+ 
++int ps3_sysprx_heap_range_backed(u32 address, u32 size)
++{
++    slot_lock();
++    int backed = size && address >= YZ_HEAP_BASE && (u64)address + size <= s_heap_bump;
++    slot_unlock();
++    return backed;
++}
++
+ static u32 yz_bin_for(u32 need)
+ {
+     u32 b = 4;                            /* 16 bytes minimum */
+@@ -958,6 +1004,7 @@
+ static u32 yz_heap_alloc_locked(u32 size, u32 align)
+ {
+     if (align < 16) align = 16;
++    if (align & (align - 1u)) return 0;
+     /* Anything larger than the window can never fit, and letting it through
+      * wrapped `need` (size + align + 16 in 32 bits) to a tiny bin: a block far
+      * smaller than the caller asked for. */
+@@ -976,6 +1023,7 @@
+          * YZ_HEAP_END and hand out an address outside the window. */
+         if ((1u << b) > YZ_HEAP_END - s_heap_bump) return 0;
+         raw = s_heap_bump;
++        if (vm_commit(raw, 1u << b) != CELL_OK) { slot_unlock(); return 0; }
+         s_heap_bump += (1u << b);
+     }
+ 
+@@ -1315,8 +1363,13 @@
+ 
+ s32 sys_process_get_paramsfo(void* buf)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ppu_process_get_paramsfo(uint64_t);
++    return ppu_process_get_paramsfo((uintptr_t)buf);
++#else
+     /* PARAM.SFO data — return a minimal valid SFO with title ID */
+     if (!buf) return CELL_EFAULT;
+     memset(yz_g2h(buf), 0, 256);
+     return CELL_OK;
+-}
++#endif
++}
+--- a/libs/system/cellSysutil.c
++++ b/libs/system/cellSysutil.c
+@@ -113,4 +113,27 @@
+ static GuestCompletion* s_completion_head;
+ static GuestCompletion* s_completion_tail;
++
++/* Retail 4.93 libsysutil 4914/4988: a local client callback registry,
++ * distinct from public callback slots and from the VSH transport. */
++static struct { u32 service, opd; } s_internal_clients[32];
++s32 ps3_sysutil_client_register(u32 service, u32 opd)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (!s_internal_clients[i].service) {
++        s_internal_clients[i].opd = opd;
++        s_internal_clients[i].service = service;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B004u;
++}
++s32 ps3_sysutil_client_unregister(u32 service)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (s_internal_clients[i].service == service) {
++        s_internal_clients[i].opd = s_internal_clients[i].service = 0;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B005u;
++}
+ 
+ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
+@@ -382,6 +405,10 @@
+ static s32 sysutil_language(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    s32 lang = -1;
++#else
+     static s32 lang = -1;
+     if (lang >= 0) return lang;
++#endif
+     static const struct { const char* code; s32 id; } k[] = {
+         {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
+@@ -417,10 +444,61 @@
+             if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
+     }
++#ifdef PS3_NATIVE_STRICT
++    if (!strcmp(from, "default")) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] no supported configured or host system language\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
+     printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
+     return lang;
+ }
+ 
++s32 cellSysutilGetSystemLanguageHost(s32 parameter)
++{
++    const s32 language = sysutil_language();
++    /* VSH 4.93 0x123510..0x1236C4; libsysutil 0x14898..0x14920
++     * selects the wire parameter from the caller's SDK version. */
++    switch (parameter) {
++    case 0x111: return language;
++    case 0x2101:
++        if (language == CELL_SYSUTIL_LANG_POLISH) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        /* fall through */
++    case 0x2102:
++        if (language == CELL_SYSUTIL_LANG_PORTUGUESE_BR) return CELL_SYSUTIL_LANG_PORTUGUESE_PT;
++        if (language >= CELL_SYSUTIL_LANG_ENGLISH_GB) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        return language;
++    case 0x2103: return language == CELL_SYSUTIL_LANG_TURKISH ? 18 : language;
++    default: return CELL_SYSUTIL_ERROR_VALUE;
++    }
++}
++
++s32 cellSysutilGetInputPreferenceHost(s32 id)
++{
++    const char* configured = id == CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE ? getenv("PS3_PAD_RUMBLE") :
++        id == CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER ? getenv("PS3_MAGNETOMETER") : NULL;
++    if (configured && !strcmp(configured, "on")) return 1;
++    if (configured && !strcmp(configured, "off")) return 0;
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    fprintf(stderr, "[native-blocked] input preference 0x%X requires a persisted on/off value\n", id);
++    fflush(stderr); ps3_native_stop();
++#endif
++    return 1;
++}
++
+ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
++    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN &&
++        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER &&
++        (id < 0x2101 || id > 0x2103)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] system preference requires audit id=0x%X\n", id);
++        fflush(stderr); ps3_native_stop();
++    }
++    if (!value_ea || !ps3_native_guest_range_backed(value_ea, 4)) return CELL_SYSUTIL_ERROR_VALUE;
++#endif
+     if (!value_ea)
+         return CELL_SYSUTIL_ERROR_VALUE;
+@@ -429,9 +507,24 @@
+     switch (id) {
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
+-        v = sysutil_language();
++    case 0x2101: case 0x2102: case 0x2103:
++        v = cellSysutilGetSystemLanguageHost(id);
+         break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
++#ifdef PS3_NATIVE_STRICT
++    {
++        const char* configured = getenv("PS3_ENTER_BUTTON");
++        if (configured && !strcmp(configured, "cross")) v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
++        else if (configured && !strcmp(configured, "circle")) v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CIRCLE;
++        else {
++            extern void ps3_native_stop(void);
++            fprintf(stderr, "[native-blocked] enter button requires an explicit cross/circle preference\n");
++            fflush(stderr); ps3_native_stop();
++        }
++        break;
++    }
++#else
+         v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
+         break;
++#endif
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
+@@ -449,5 +542,6 @@
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
+-    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
+@@ -458,5 +552,12 @@
+     }
+ 
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
++    const uint8_t data[4] = {(uint8_t)((u32)v >> 24), (uint8_t)((u32)v >> 16),
++                              (uint8_t)((u32)v >> 8), (uint8_t)v};
++    ppu_write_coherent(value_ea, data, 4);
++#else
+     vm_write32(value_ea, (uint32_t)v);
++#endif
+     return CELL_OK;
+ }
+@@ -498,9 +599,22 @@
+  * -----------------------------------------------------------------------*/
+ 
++s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled)
++{
++    if(enabled>1) return CELL_SYSUTIL_ERROR_VALUE;
++#ifdef PS3_NATIVE_STRICT
++    if(__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music policy with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++#endif
++    __atomic_store_n(&s_bgm_enabled,(s32)enabled,__ATOMIC_RELEASE);
++    return CELL_OK;
++}
++u32 cellSysutilGetBgmPlaybackPolicyHost(void) { return (u32)__atomic_load_n(&s_bgm_enabled,__ATOMIC_ACQUIRE); }
+ s32 cellSysutilEnableBgmPlayback(void)
+ {
+     printf("[cellSysutil] EnableBgmPlayback()\n");
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+@@ -508,7 +622,11 @@
+ {
+     printf("[cellSysutil] DisableBgmPlayback()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
+@@ -546,6 +664,5 @@
+     (void)param;
+     printf("[cellSysutil] EnableBgmPlaybackEx(%d)\n", param);
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+@@ -553,7 +670,11 @@
+ {
+     printf("[cellSysutil] DisableBgmPlaybackEx()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
+--- a/libs/system/cellGame.h
++++ b/libs/system/cellGame.h
+@@ -151,10 +151,15 @@
+ s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved);
+ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+                        char* dirName);
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size, char* dirName);
+ 
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath);
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath);
++#endif
+ 
+ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size);
++s32 cellGameDataCheckHost(u32 type, const char* dirName, CellGameContentSize* size);
+ 
+ s32 cellGameDataCheckCreate(u32 version, const char* dirName, u32 errDialog,
+                             void* funcStat, u32 container);
+@@ -167,6 +172,7 @@
+ s32 cellGameGetParamInt(s32 id, s32* value);
+ 
+ s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);
++s32 cellGameSetParamString(s32 id, const char* buf);
+ 
+ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
+                             char* tmp_usrdirPath);
+--- a/libs/system/sysPrxForUser.h
++++ b/libs/system/sysPrxForUser.h
+@@ -15,6 +15,7 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++s32 sys_process_is_stack(u32 address);
+ 
+ /* ---------------------------------------------------------------------------
+  * Types
+--- a/libs/network/sceNpTrophy.c
++++ b/libs/network/sceNpTrophy.c
+@@ -65,15 +65,31 @@
+     u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
+     u32                      total_trophies;
++    u8                       communication_signature[160];
+ } TrophyContext;
+ 
+ typedef struct {
+     int in_use;
++    int aborted;
+ } TrophyHandle;
+ 
+ /* ID zero is the firmware invalid sentinel; retain all four usable slots. */
+ static TrophyContext s_contexts[SCE_NP_TROPHY_MAX_CONTEXTS + 1];
+ static TrophyHandle  s_handles[SCE_NP_TROPHY_MAX_HANDLES + 1];
++#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
++#ifdef _WIN32
++#include <windows.h>
++static SRWLOCK s_trophy_lock = SRWLOCK_INIT;
++static void manager_lock(void) { AcquireSRWLockExclusive(&s_trophy_lock); }
++static void manager_unlock(void) { ReleaseSRWLockExclusive(&s_trophy_lock); }
++#else
++#include <pthread.h>
++static pthread_mutex_t s_trophy_lock = PTHREAD_MUTEX_INITIALIZER;
++static void manager_lock(void) { pthread_mutex_lock(&s_trophy_lock); }
++static void manager_unlock(void) { pthread_mutex_unlock(&s_trophy_lock); }
++#endif
++#endif
+ 
+ /* ---------------------------------------------------------------------------
+  * Persistent storage helpers
+@@ -212,6 +228,23 @@
+ 
+ s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
+ {
++#ifdef PS3_NATIVE_STRICT
++    manager_lock();
++    if (s_trophy_initialized) { manager_unlock(); return (s32)SCE_NP_TROPHY_ERROR_ALREADY_INITIALIZED; }
++    if (options) { manager_unlock(); return (s32)SCE_NP_TROPHY_ERROR_NOT_SUPPORTED; }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_CONTEXTS;++i) if(s_contexts[i].in_use) {
++        fprintf(stderr,"[native-blocked] HLE trophy client initialization conflicts with live service contexts\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] HLE trophy client initialization conflicts with live service handles\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    memset(s_contexts, 0, sizeof s_contexts); memset(s_handles, 0, sizeof s_handles);
++    s_trophy_initialized = 1;
++    manager_unlock();
++    return CELL_OK;
++#endif
+     (void)poolPtr; (void)poolSize; (void)containerId; (void)options;
+ 
+     printf("[sceNpTrophy] Init()\n");
+@@ -227,6 +260,22 @@
+ 
+ s32 sceNpTrophyTerm(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    manager_lock();
++    if (!s_trophy_initialized) { manager_unlock(); return (s32)SCE_NP_TROPHY_ERROR_NOT_INITIALIZED; }
++    for (unsigned i = 1; i <= SCE_NP_TROPHY_MAX_CONTEXTS; ++i) if (s_contexts[i].in_use) {
++        fprintf(stderr, "[native-blocked] trophy context teardown and persistence require audit\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy handle teardown requires lifecycle audit\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    memset(s_contexts, 0, sizeof s_contexts); memset(s_handles, 0, sizeof s_handles);
++    s_trophy_initialized = 0;
++    manager_unlock();
++    return CELL_OK;
++#endif
+     printf("[sceNpTrophy] Term()\n");
+ 
+     if (!s_trophy_initialized)
+@@ -244,11 +293,42 @@
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++extern int ps3_native_trophy_signature(const uint8_t*,const uint8_t*);
++s32 sceNpTrophyCreateContextHost(SceNpTrophyContext* context,const SceNpCommunicationId* id,const u8* signature)
++{
++    manager_lock();
++    unsigned slot=1;while(slot<=SCE_NP_TROPHY_MAX_CONTEXTS && s_contexts[slot].in_use) ++slot;
++    if(slot>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022907; }
++    char canonical[13];
++    if(memcmp(id->data,"NPWR",4) || id->term || id->num>99) {
++        fprintf(stderr,"[native-blocked] unsupported trophy communication identity encoding\n");fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=4;i<9;++i) if(id->data[i]<'0' || id->data[i]>'9') {
++        fprintf(stderr,"[native-blocked] unsupported trophy communication identity encoding\n");fflush(stderr);ps3_native_stop();
++    }
++    snprintf(canonical,sizeof canonical,"%.9s_%02u",id->data,(unsigned)id->num);
++    const int authenticated=ps3_native_trophy_signature((const uint8_t*)canonical,signature);
++    if(authenticated<0) {
++        fprintf(stderr,"[native-blocked] trophy signature validation has no verified provider/reference\n");fflush(stderr);ps3_native_stop();
++    }
++    if(!authenticated) { manager_unlock();return (s32)0x80022918; }
++    TrophyContext* created=&s_contexts[slot];memset(created,0,sizeof *created);
++    created->in_use=1;created->commId=*id;
++    memcpy(created->communication_signature,signature,160);
++    *context=(s32)slot;manager_unlock();return CELL_OK;
++}
++#endif
++
+ s32 sceNpTrophyCreateContext(SceNpTrophyContext* context,
+                              const SceNpCommunicationId* commId,
+                              const SceNpCommunicationSignature* commSign,
+                              u64 options)
+ {
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr,"[native-blocked] trophy context creation requires the original AOT client\n");
++    fflush(stderr);ps3_native_stop();
++#endif
+     (void)commSign; (void)options;
+ 
+     if (!s_trophy_initialized)
+@@ -291,8 +371,98 @@
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle* handle)
++{
++    manager_lock();
++    unsigned slot=1;while(slot<=SCE_NP_TROPHY_MAX_HANDLES && s_handles[slot].in_use) ++slot;
++    if(slot>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022907; }
++    memset(&s_handles[slot],0,sizeof s_handles[slot]);s_handles[slot].in_use=1;
++    *handle=(s32)slot;manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_destroy_handle_host(SceNpTrophyHandle handle)
++{
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    memset(&s_handles[handle],0,sizeof s_handles[handle]);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_destroy_context_host(SceNpTrophyContext context)
++{
++    manager_lock();
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    /* Registered state was committed before notification. Teardown never
++     * rewrites it through the legacy HLE client's persistence format. */
++    memset(&s_contexts[context],0,sizeof s_contexts[context]);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_term_host(void)
++{
++    manager_lock();
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_CONTEXTS;++i) if(s_contexts[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy service termination with live contexts requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    for(unsigned i=1;i<=SCE_NP_TROPHY_MAX_HANDLES;++i) if(s_handles[i].in_use) {
++        fprintf(stderr,"[native-blocked] trophy service termination with live handles requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    /* Every transaction is durable before registration completes; there are
++     * no open streams or pending jobs once these objects have been released. */
++    memset(s_contexts,0,sizeof s_contexts);memset(s_handles,0,sizeof s_handles);
++    manager_unlock();return CELL_OK;
++}
++extern uint64_t ps3_native_trophy_required_space(const char*,uint32_t);
++s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u64* size)
++{
++    manager_lock();
++    /* VSH 4.93 0x190C68: handle validation precedes context validation. */
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) {
++        manager_unlock();return (s32)0x80022906;
++    }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    if(s_handles[handle].aborted) {
++        fprintf(stderr,"[native-blocked] trophy required-space state requires audit\n");fflush(stderr);ps3_native_stop();
++    }
++    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
++    *size=ps3_native_trophy_required_space(canonical,user);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_status_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u32* status)
++{
++    extern uint32_t ps3_native_trophy_storage_status(const char*,uint32_t);
++    u64 size;const s32 result=sceNpTrophyRequiredSpaceHost(context,handle,user,&size);
++    if(!result) {
++        manager_lock();char canonical[13];
++        snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
++        *status=ps3_native_trophy_storage_status(canonical,user);manager_unlock();
++    }
++    return result;
++}
++s32 ps3_native_trophy_register_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,
++    void(*progress)(void*,uint32_t,uint32_t,uint32_t),void* argument)
++{
++    extern void ps3_native_trophy_install(const char*,uint32_t,uint8_t*,uint64_t*,uint32_t*,
++        void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    TrophyContext* target=&s_contexts[context];
++    if(s_handles[handle].aborted || target->registered) {
++        fprintf(stderr,"[native-blocked] repeated/aborted trophy registration requires lifecycle audit\n");fflush(stderr);ps3_native_stop();
++    }
++    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",target->commId.data,(unsigned)target->commId.num);
++    ps3_native_trophy_install(canonical,user,target->unlocked,target->unlock_time,&target->total_trophies,progress,argument);
++    target->registered=1;manager_unlock();return CELL_OK;
++}
++#endif
+ s32 sceNpTrophyCreateHandle(SceNpTrophyHandle* handle)
+ {
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr,"[native-blocked] trophy handle creation requires the original AOT client\n");
++    fflush(stderr);ps3_native_stop();
++#endif
+     if (!s_trophy_initialized)
+         return SCE_NP_TROPHY_ERROR_NOT_INITIALIZED;
+ 
+--- a/libs/network/sceNpTrophy.h
++++ b/libs/network/sceNpTrophy.h
+@@ -18,8 +18,9 @@
+ /* ---------------------------------------------------------------------------
+  * Error codes
+  * -----------------------------------------------------------------------*/
+-#define SCE_NP_TROPHY_ERROR_NOT_INITIALIZED         0x80551601
+-#define SCE_NP_TROPHY_ERROR_ALREADY_INITIALIZED     0x80551602
++#define SCE_NP_TROPHY_ERROR_NOT_INITIALIZED         0x80022902
++#define SCE_NP_TROPHY_ERROR_ALREADY_INITIALIZED     0x80022901
++#define SCE_NP_TROPHY_ERROR_NOT_SUPPORTED           0x80022903
+ #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
+ #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
+ #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
+@@ -64,6 +65,12 @@
+ typedef s32 SceNpTrophyContext;
+ typedef s32 SceNpTrophyHandle;
+ typedef s32 SceNpTrophyId;
++#ifdef PS3_NATIVE_STRICT
++s32 sceNpTrophyCreateContextHost(SceNpTrophyContext*,const SceNpCommunicationId*,const u8*);
++s32 sceNpTrophyCreateHandleHost(SceNpTrophyHandle*);
++s32 sceNpTrophyRequiredSpaceHost(SceNpTrophyContext,SceNpTrophyHandle,u32,u64*);
++s32 ps3_native_trophy_status_host(SceNpTrophyContext,SceNpTrophyHandle,u32,u32*);
++#endif
+ 
+ typedef struct SceNpTrophyDetails {
+     u32  trophyId;
+--- a/libs/filesystem/cellFs.c
++++ b/libs/filesystem/cellFs.c
+@@ -135,6 +135,10 @@
+  * Also exposed publicly as cellfs_translate_path() for use by other modules. */
+ static int translate_path(const char* ps3_path, char* host_buf, size_t buf_size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_storage_translate(const char*,char*,size_t,const char*);
++    if(ps3_native_storage_translate(ps3_path,host_buf,buf_size,s_root_path)) return 0;
++#endif
+     init_default_mappings();
+ 
+     if (!ps3_path || !host_buf || buf_size == 0)
+@@ -754,6 +758,14 @@
+ /* NID: 0xAA3B4BCD */
+ s32 cellFsGetFreeSize(const char* path, u32* block_size, u64* free_block_count)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ps3_native_storage_free_size(const char*,uint32_t*,uint64_t*);
++    if(!path || !block_size || !free_block_count) return CELL_EFAULT;
++    uint32_t measured_unit;uint64_t measured_blocks;
++    const int32_t status=ps3_native_storage_free_size(gpath(path),&measured_unit,&measured_blocks);
++    if(!status) { vm_write32((u32)(uintptr_t)block_size,measured_unit);vm_write64((u32)(uintptr_t)free_block_count,measured_blocks); }
++    return status;
++#endif
+     printf("[cellFs] GetFreeSize(path='%s')\n", gpath(path) ? gpath(path) : "<null>");
+ 
+     if (!path)
+--- a/libs/system/cellSysutil.h
++++ b/libs/system/cellSysutil.h
+@@ -45,6 +45,7 @@
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_JAPANESE_KEYBOARD_ENTRY_METHOD  0x0154
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_CHINESE_KEYBOARD_ENTRY_METHOD  0x0155
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF          0x0156
++#define CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER         0x0157
+ 
+ /* System parameter string IDs (cellSysutilGetSystemParamString) */
+ #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
+@@ -153,6 +154,8 @@
+  * -----------------------------------------------------------------------*/
+ 
+ s32 cellSysutilEnableBgmPlayback(void);
++s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled);
++u32 cellSysutilGetBgmPlaybackPolicyHost(void);
+ s32 cellSysutilDisableBgmPlayback(void);
+ s32 cellSysutilGetBgmPlaybackStatus(s32* status);
+ s32 cellSysutilSetBgmPlaybackExtraParam(void* param);
+@@ -189,6 +192,8 @@
+  * -----------------------------------------------------------------------*/
+ 
+ s32 cellSysutilGetLicenseArea(void);
++s32 cellSysutilGetInputPreferenceHost(s32 id);
++s32 cellSysutilGetSystemLanguageHost(s32 parameter);
+ s32 cellSysutilIsMeetingApp(void);
+ 
+ #ifdef __cplusplus

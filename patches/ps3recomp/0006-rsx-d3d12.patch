@@ -1,0 +1,2999 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -17,6 +17,7 @@
+ #include "../../runtime/platform/win32_compat.h"
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
+ #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
++#include "../../runtime/syscalls/sys_timer.h"
+ #include "../../runtime/spu/spu_coherency.h" /* the blit row copy's reservation bookkeeping */
+ #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
+ #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
+@@ -77,7 +78,7 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static int  s_gcm_initialized = 0;
+-static u32  s_flip_mode   = CELL_GCM_DISPLAY_VSYNC;
++static u32  s_flip_mode[2] = {CELL_GCM_DISPLAY_VSYNC, CELL_GCM_DISPLAY_VSYNC};
+ static u32  s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+ /* Flip requests (each puts the status back to WAITING) and the request a
+  * pending flip completion was marked for: a completion delivered late must not
+@@ -103,6 +104,17 @@
+  * while it's blocked in the FIFO-wrap recycle callback -- would show a
+  * clear+few-draws frame as a visible flicker). */
+ static volatile u32 s_flip_request_count = 0;
++#ifdef PS3_NATIVE_STRICT
++static struct {
++    u32 index, buffer, command, head;
++    int active, ready, requested, kernel, ack_wait;
++    u64 ack_after, ack_edge;
++    CellGcmDisplayInfo display;
++} s_prepared;
++static u32 s_original_frames_presented;
++u32 cellGcm_original_frames_presented(void) { return __atomic_load_n(&s_original_frames_presented, __ATOMIC_ACQUIRE); }
++static u32 s_prepare_tail;
++#endif
+ 
+ u32 cellGcm_flip_request_count(void)
+ {
+@@ -155,8 +167,10 @@
+ 
+ int cellGcm_take_flip_pending(void)
+ {
++    FLIP_LOCK();
+     int v = s_flip_pending;
+     s_flip_pending = 0;
++    FLIP_UNLOCK();
+     return v;
+ }
+ 
+@@ -169,6 +183,15 @@
+     if (rsx_draw_engine_enabled())
+         rsx_draw_engine_note_flip(bufferId);
+ }
++#ifdef PS3_NATIVE_STRICT
++static void gcm_prepared_publish_locked(void)
++{
++    if (s_prepared.kernel || !s_prepared.ready || !s_prepared.requested) return;
++    gcm_set_current_display_buffer(s_prepared.buffer);
++    s_flip_pending = 1;
++    s_flip_direct_pending = 1;
++}
++#endif
+ 
+ 
+ /* The two JUMP encodings of the RSX FIFO: the old 0x20000000 | offset, and the new offset | 1 (the low two bits are 01
+@@ -274,6 +297,9 @@
+  * completes (cellGcmTickFlip), not also when it is requested. */
+ static int gcm_flipcb_on_tick_only(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return 1;
++#endif
+     static int v = -1;
+     if (v < 0) v = getenv("GCM_FLIPCB_ONTICK") ? 1 : 0;
+     return v;
+@@ -360,26 +386,58 @@
+ 
+ /* Tile configuration (up to 15 tiles, 8 commonly used) */
+ static CellGcmTileInfo s_tiles[CELL_GCM_MAX_TILE_COUNT];
++#ifdef PS3_NATIVE_STRICT
++extern void ps3_native_stop(void);
++#endif
+ 
+ /* Every RSX client reads and writes tiled main memory through the tiling
+  * (rsx_tiling.h): publish what is bound. */
+-static void gcm_tile_publish(u32 index)
++static void gcm_tile_publish(u32 index, const CellGcmTileInfo* previous)
+ {
+     const CellGcmTileInfo* t = &s_tiles[index];
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_gpu_protect(u32, u32, u32);
++    for (u32 i = 0; t->bound && i < CELL_GCM_MAX_TILE_COUNT; ++i) {
++        const CellGcmTileInfo* other = &s_tiles[i];
++        if (i != index && other->bound && ((t->tile ^ other->tile) & 1u) == 0 &&
++            (t->format || other->format) && (u64)t->offset < (u64)other->offset + other->size &&
++            (u64)other->offset < (u64)t->offset + t->size) {
++            fprintf(stderr, "[native-blocked] compressed tile alias needs verified conversion\n");
++            fflush(stderr); ps3_native_stop();
++        }
++    }
++    if ((t->bound && t->format) || (previous->bound && previous->format)) {
++        const rsx_backend* backend = rsx_get_backend();
++        if ((t->bound && (t->format != 9 || (t->tile & 1u))) || !backend || !backend->set_tile ||
++            !backend->set_tile(backend->userdata, index, previous, t)) {
++            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated ownership transition tile=%u comp=%u\n", index, t->format);
++            fflush(stderr); ps3_native_stop();
++        }
++        if (!ps3_native_gpu_protect(index, t->bound && t->format ? 0xC0000000u + t->offset : 0,
++                                   t->bound && t->format ? t->size : 0)) {
++            fprintf(stderr, "[native-blocked] compressed RSX memory protection transition failed\n");
++            fflush(stderr); ps3_native_stop();
++        }
++    }
++#endif
+     if (t->bound) rsx_tiling_set(index, t->tile & 1u, t->offset, t->size, t->pitch, t->bank);
+     else          rsx_tiling_set(index, 0, 0, 0, 0, 0);
+ }
+ 
+ static void gcm_tiles_publish(void)
+ {
+-    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; i++) gcm_tile_publish(i);
++    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; i++) {
++        const CellGcmTileInfo previous = s_tiles[i];
++        memset(&s_tiles[i], 0, sizeof s_tiles[i]);
++        gcm_tile_publish(i, &previous);
++    }
+ }
+ 
+ /* Zcull configuration (8 zcull regions) */
+-static CellGcmZcullInfo s_zcull[CELL_GCM_MAX_ZCULL_COUNT];
+ 
+ /* Report data area (256 slots, each 16 bytes) */
+ static CellGcmReportData s_report_data[CELL_GCM_MAX_REPORT_COUNT];
++static u32 s_kernel_report_base;
+ 
+ /* NV4097_SET_CONTEXT_DMA_REPORT (0x1A8): where NV4097_GET_REPORT writes.
+  * Local (0xFEED0000, the default): the s_report_data slots above, read back
+@@ -417,7 +475,10 @@
+  * recompiled game can poll them via vm_read32; cellGcmGetLabelAddress returns a
+  * guest address into this window (16-byte spaced as on hardware). A host array
+  * pointer would be read as a guest offset and land out of bounds. */
+-#define GCM_LABEL_GUEST_BASE  (VM_HLE_INJECT_BASE + 0x0000u)
++static u32 s_kernel_label_base, s_kernel_control;
++int cellGcm_syscall_context_bound(void);
++u32 cellGcm_semaphore_address(u32 offset);
++#define GCM_LABEL_GUEST_BASE  (s_kernel_label_base ? s_kernel_label_base : VM_HLE_INJECT_BASE)
+ #define GCM_LABEL_STRIDE      0x10u
+ static u32 s_labels[CELL_GCM_MAX_LABEL_COUNT];
+ 
+@@ -427,7 +488,7 @@
+  * pointer would be read through vm_base as a guest address and never update, so
+  * every FIFO-space / cellGcmFinish wait would hang. Placed just past the 256
+  * label slots (0x03000000..0x03001000). Fields are big-endian (vm_write32). */
+-#define GCM_CONTROL_GUEST_ADDR (VM_HLE_INJECT_BASE + 0x2000u)
++#define GCM_CONTROL_GUEST_ADDR (s_kernel_control ? s_kernel_control : VM_HLE_INJECT_BASE + 0x2000u)
+ 
+ /* Synthetic guest code EA for the FIFO command-buffer-full callback. The title's
+  * inline gcmReserve calls context->callback(context, count) when `current` nears
+@@ -572,6 +633,8 @@
+         printf("[cellGcmSys] WARNING: already initialized\n");
+         return CELL_GCM_ERROR_FAILURE;
+     }
++    if (vm_commit(VM_HLE_INJECT_BASE, VM_HLE_INJECT_SIZE) != CELL_OK)
++        return CELL_GCM_ERROR_FAILURE;
+ 
+     memset(s_display_buffers, 0, sizeof(s_display_buffers));
+     memset(s_display_buffer_set, 0, sizeof(s_display_buffer_set));
+@@ -579,9 +642,8 @@
+     memset(&s_control, 0, sizeof(s_control));
+     memset(s_io_mappings, 0, sizeof(s_io_mappings));
+     __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
+-    memset(s_tiles, 0, sizeof(s_tiles));
+     gcm_tiles_publish();
+-    memset(s_zcull, 0, sizeof(s_zcull));
++    rsx_zcull_reset();
+     memset(s_report_data, 0, sizeof(s_report_data));
+     s_report_dma = 0xFEED0000u;
+     memset(s_labels, 0, sizeof(s_labels));
+@@ -613,7 +675,7 @@
+     s_second_v_handler = NULL;
+     s_last_flip_time = ps3_system_time_us();
+     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+-    s_flip_mode = CELL_GCM_DISPLAY_VSYNC;
++    s_flip_mode[0] = s_flip_mode[1] = CELL_GCM_DISPLAY_VSYNC;
+     s_debug_level = CELL_GCM_DEBUG_LEVEL0;
+     s_vblank_count = 0;
+     s_io_map_reserved = 0;
+@@ -676,8 +738,9 @@
+ u32 cellGcmSetupContext(u32 ctx_out_addr, u32 cmdSize, u32 ioSize, u32 ioAddress,
+                         CellGcmGuestAlloc galloc, CellGcmGuestWrite32 gwrite32)
+ {
+-    if (cmdSize < 0x10000)
+-        cmdSize = 0x10000;
++    if (!ctx_out_addr || !galloc || !gwrite32 || cmdSize < 0x10000 || cmdSize > ioSize ||
++        (u64)ctx_out_addr + 4 > 0x100000000ull || (u64)ioAddress + ioSize > 0x100000000ull)
++        return 0;
+ 
+     /* PSL1GHT's gcmInitBody passes ioAddress = 0, expecting gcm to allocate the
+      * IO region itself (the official SDK has the app allocate and pass it).
+@@ -687,7 +750,7 @@
+     if (ioAddress == 0 && galloc)
+         ioAddress = galloc(ioSize ? ioSize : 0x100000, 0x100000);
+ 
+-    cellGcmInit(cmdSize, ioSize, ioAddress);
++    if (!ioAddress || cellGcmInit(cmdSize, ioSize, ioAddress) != CELL_OK) return 0;
+ 
+     u32 cmdbuf = ioAddress;                 /* FIFO lives at the IO region start */
+     {
+@@ -701,7 +764,7 @@
+                    s_ring_begin, s_ring_end, seg / 1024, 10);
+         }
+     }
+-    u32 cdata  = galloc ? galloc(16, 16) : 0;
++    u32 cdata = galloc(24, 16); /* one allocation owns the context and callback OPD */
+     if (cdata && gwrite32) {
+         gwrite32(cdata + 0x0, cmdbuf);              /* begin   */
+         /* end: the wrap JUMP's slot, as in the SDK (#648); with GCM_FIFO_SEGMENT
+@@ -711,7 +774,7 @@
+         /* Command-buffer-full callback: a guest OPD {func, toc} routed to
+          * hle_gcm_callback -> cellGcm_fifo_recycle. Without a real callback the
+          * ring never recycles and the FIFO wedges once `current` reaches `end`. */
+-        u32 opd = galloc ? galloc(8, 8) : 0;
++        u32 opd = cdata + 16;
+         if (opd) {
+             gwrite32(opd + 0x0, GCM_FIFO_CALLBACK_SENTINEL_EA);  /* func EA */
+             gwrite32(opd + 0x4, 0);                              /* toc (unused) */
+@@ -773,7 +836,7 @@
+ void cellGcmSetFlipMode(u32 mode)
+ {
+     printf("[cellGcmSys] SetFlipMode(mode=%u)\n", mode);
+-    s_flip_mode = mode;
++    __atomic_store_n(&s_flip_mode[0], mode, __ATOMIC_RELEASE);
+ }
+ 
+ /* NID: 0xC44D8F34 */
+@@ -786,7 +849,7 @@
+ #ifdef _WIN32
+     __declspec(dllimport) void __stdcall Sleep(unsigned long);
+ #endif  /* elsewhere: runtime/platform/win32_compat.h */
+-    for (int i = 0; i < 64 && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING; i++) {
++    for (int i = 0; i < 64 && cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING; i++) {
+         if (s_flip_pacing != 0) gcm_flip_adaptive_poll();
+         Sleep(1);
+     }
+@@ -818,6 +881,9 @@
+ /* NID: 0xE315A0B2 */
+ u32 cellGcmGetFlipStatus(void)
+ {
++    FLIP_LOCK();
++    const u32 status = s_flip_status;
++    FLIP_UNLOCK();
+     /* Avoid host-calling the guest OPDs directly (they're not valid host
+      * function pointers). Use cellGcmTickVBlank() / TickFlip() instead,
+      * which dispatch via g_ps3_guest_caller — see below. */
+@@ -829,9 +895,9 @@
+       static int fd = -1; if (fd < 0) fd = getenv("FLIP_DBG") ? 1 : 0;
+       if (fd && PS3_LOG_FIRST(n, 24))
+           fprintf(stderr, "[FLIP] GetFlipStatus -> %u (0=DONE 1=WAITING)%c",
+-                  s_flip_status, 10); }
++                  status, 10); }
+     if (s_flip_pacing != 0) gcm_flip_adaptive_poll();
+-    return s_flip_status;
++    return status;
+ }
+ 
+ /* Host-side ticks. The game's host driver (e.g. flow main.cpp) calls
+@@ -1011,6 +1077,9 @@
+ 
+ void ppu_gcm_pump(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if (cellGcm_syscall_context_bound()) return;
++#endif
+     /* Every HLE call and timer sleep pumps, tens of thousands of times a
+      * second, and almost always nothing is pending. Look before taking the
+      * pump and swapping the pending words out: three atomic operations on
+@@ -1048,8 +1117,12 @@
+          * the flip handler, and hung with get == put on exactly that. Leave
+          * the newer flip WAITING for the next tick. */
+         FLIP_LOCK();
+-        if (s_flip_tick_seq == s_flip_req_seq)
++        if (s_flip_tick_seq == s_flip_req_seq) {
+             s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
++#ifdef PS3_NATIVE_STRICT
++            if (s_prepared.active && s_prepared.ready && s_prepared.requested) s_prepared.active = 0;
++#endif
++        }
+         FLIP_UNLOCK();
+         if (s_flip_handler_opd && g_ps3_guest_caller) {
+             ydkj_restore_handler_opd(s_flip_handler_opd, s_flip_handler_code);
+@@ -1066,7 +1139,68 @@
+ 
+ /* Back-compat: the old direct entry points now just mark a tick pending (so any
+  * caller other than the ticker still works) -- delivery stays on the main thread. */
+-void cellGcmTickVBlank(void) { s_vblank_count++; GCM_PENDING_SET(1); }
++static struct { u64 epoch, last_now, ordinal, delivered; int initialized; } s_video_clock;
++_Static_assert(PS3_TIMEBASE_FREQ * 1001u % 60000u == 0, "video period must be exact in the guest timebase");
++/* RSX derives the display phase from the same timebase the original PPU reads.
++ * 60000/1001 Hz has an exact integer period at PS3_TIMEBASE_FREQ. */
++int cellGcmVideoNext(u64 now_ticks, u64* edge_ticks)
++{
++    extern u16 cellVideoOut_get_refresh_rate(void);
++    if (!edge_ticks) return 0;
++    FLIP_LOCK();
++    if (cellVideoOut_get_refresh_rate() != 1 ||
++        (s_video_clock.initialized && now_ticks < s_video_clock.last_now)) {
++        FLIP_UNLOCK();
++#ifdef PS3_NATIVE_STRICT
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] RSX video clock mode or monotonic time is invalid\n");
++        fflush(stderr); ps3_native_stop();
++#endif
++        return 0;
++    }
++    if (!s_video_clock.initialized) {
++        s_video_clock.epoch = now_ticks; s_video_clock.initialized = 1;
++    }
++    s_video_clock.last_now = now_ticks;
++    const u64 period = PS3_TIMEBASE_FREQ * 1001u / 60000u;
++    const u64 delta = now_ticks - s_video_clock.epoch;
++    const u64 due = delta / period;
++    if (due == s_video_clock.ordinal) { FLIP_UNLOCK(); return 0; }
++    const u64 next = ++s_video_clock.ordinal;
++    *edge_ticks = s_video_clock.epoch + next * period;
++    FLIP_UNLOCK();
++    return 1;
++}
++void cellGcmTickVBlank(void)
++{
++#ifdef PS3_NATIVE_STRICT
++    if (cellGcm_syscall_context_bound()) return;
++#endif
++    s_vblank_count++; GCM_PENDING_SET(1);
++}
++void cellGcmVideoTick(u64 edge_ticks)
++{
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    FLIP_LOCK();
++    if (!s_video_clock.initialized || s_video_clock.ordinal != s_video_clock.delivered + 1 ||
++        edge_ticks != s_video_clock.epoch + s_video_clock.ordinal * (PS3_TIMEBASE_FREQ * 1001u / 60000u)) {
++        FLIP_UNLOCK();
++        fprintf(stderr, "[native-blocked] RSX video edge was not issued by its clock\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    s_video_clock.delivered = s_video_clock.ordinal;
++    extern void rsx_video_vblank(u64);
++    if (s_prepared.active && s_prepared.kernel && s_prepared.ready && s_prepared.ack_wait &&
++        s_video_clock.ordinal >= s_prepared.ack_after) {
++        vm_write32(VM_RSX_DEVICE_BASE + 0x30, 1);
++        s_prepared.ack_wait = 0; s_prepared.ack_edge = edge_ticks;
++    }
++    FLIP_UNLOCK();
++    rsx_video_vblank(edge_ticks);
++#endif
++    cellGcmTickVBlank();
++}
+ /* Only deliver a flip completion when a flip is actually outstanding.
+  *
+  * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
+@@ -1081,6 +1215,9 @@
+  * the callback IS the flip interrupt -- no flip, no callback. */
+ void cellGcmTickFlip(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if (cellGcm_syscall_context_bound()) return;
++#endif
+     if (gcm_flip_adaptive()) { gcm_flip_adaptive_poll(); return; }
+     /* Same rule as cellGcm_request_tick: a flip still ahead of the drain has
+      * not happened yet. */
+@@ -1129,6 +1266,24 @@
+ }
+ 
+ static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
++static u32 s_sema_context = 0x66616661u;
++static u32 gcm_fifo_semaphore_address(u32 offset)
++{
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    extern void ps3_native_stop(void);
++    if (s_sema_context == 0x56616660u || s_sema_context == 0x56616661u) {
++        if (!(offset & 3) && offset <= VM_RSX_DEVICE_SIZE - 4 &&
++            ps3_native_guest_range_backed(VM_RSX_DEVICE_BASE + offset, 4))
++            return VM_RSX_DEVICE_BASE + offset;
++    } else if (s_sema_context == 0x66606660u || s_sema_context == 0x66616661u) {
++        return cellGcm_semaphore_address(offset);
++    }
++    fprintf(stderr, "[native-blocked] NV406E semaphore DMA requires audit context=0x%08X offset=0x%X\n", s_sema_context, offset);
++    fflush(stderr); ps3_native_stop();
++#endif
++    return cellGcm_semaphore_address(offset);
++}
+ static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
+ static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
+ static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
+@@ -1728,6 +1883,14 @@
+  * and halved the frame rate). Call AFTER draining. */
+ int cellGcm_take_flip_pending_synced(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    FLIP_LOCK();
++    if (s_prepared.active && s_prepared.ready && s_prepared.requested) {
++        const int pending = s_flip_pending; s_flip_pending = 0;
++        FLIP_UNLOCK(); return pending;
++    }
++    FLIP_UNLOCK();
++#endif
+     if (!s_flip_pending) return 0;
+     u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
+     u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
+@@ -1971,7 +2134,7 @@
+                 if (m == 0x64u) s_sema_offset = v;
+                 else if (m == 0x6Cu) {
+                     atomic_thread_fence(memory_order_release);
+-                    vm_write32(GCM_LABEL_GUEST_BASE + (s_sema_offset & 0xFFFFu), v);
++                    vm_write32(cellGcm_semaphore_address(s_sema_offset), v);
+                     labels++;
+                 } else if (m == 0x01A4u || m == 0x1D6Cu || m == 0x1D70u || m == 0x1D74u) {
+                     rsx_process_method(&s_resync_state, m, v);
+@@ -2014,6 +2177,17 @@
+ 
+ static void gcm_ref_push_at(u32 v, u32 getoff)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    rsx_backend* backend = rsx_get_backend();
++    if (!backend || !backend->submit || !backend->submit(backend->userdata)) {
++        fprintf(stderr, "[native-blocked] RSX reference requires completed GPU work\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    atomic_thread_fence(memory_order_release);
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 8, v);
++    return;
++#endif
+     { static int _d = -1; if (_d < 0) _d = getenv("GCM_REFLOG") ? 1 : 0;
+       if (_d) fprintf(stderr, "[refq] drained fence 0x%X at getoff=%08X\n", v, getoff); }
+     u32 t = s_ref_qtail;
+@@ -2148,6 +2322,10 @@
+ 
+ void cellGcm_ref_on_poll(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if (s_gcm_kick_ev) SetEvent(s_gcm_kick_ev);
++    return;
++#endif
+     /* Pace: leave each published value observable for >= ~200us of spins
+      * (equality-waiters at any poll rate see every value; still ~5000/s so
+      * loading's fence storms clear in seconds, not minutes). */
+@@ -2361,6 +2539,61 @@
+      * for NV406E RELEASE. */
+     if ((m == 0x1D70u || m == 0x1D74u) && !gcm_get_eq_put())
+         vm_write32(GCM_CONTROL_GUEST_ADDR + 4, end_off);
++#ifdef PS3_NATIVE_STRICT
++    if (cellGcm_syscall_context_bound() &&
++        (m == NV4097_SET_CONTEXT_DMA_COLOR_A || m == NV4097_SET_CONTEXT_DMA_COLOR_B ||
++         m == NV4097_SET_CONTEXT_DMA_ZETA || m == 0x1B4 || m == 0x1B8) && v != 0xFEED0000u) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] retained RSX targets require an audited local-memory DMA context\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    if (m == NV4097_SET_RENDER_ENABLE) {
++        extern void ps3_native_stop(void);
++        const u32 mode = v >> 24, offset = v & 0xFFFFFFu;
++        const int main = s_report_dma == 0xFEED0001u || s_report_dma == 0xBAD68000u;
++        const int local = s_report_dma == 0xFEED0000u || s_report_dma == 0x66626660u;
++        const u32 address = main ? gcm_io2ea(offset) : s_kernel_report_base ? s_kernel_report_base + offset : 0;
++        if ((mode == 2 && ((!local && !main) || (!main && offset / 16 >= 2048))) ||
++            !rsx_set_conditional_render(st, mode, address)) {
++            fprintf(stderr, "[native-blocked] invalid conditional render method argument=0x%X dma=0x%X\n", v, s_report_dma);
++            fflush(stderr); ps3_native_stop();
++        }
++        return;
++    }
++    if (m == 0x17C8 || m == 0x17CC || m == 0x1800) {
++        extern void ps3_native_stop(void);
++        extern int ps3_native_guest_range_backed(u32, u32);
++        extern void ppu_write_coherent(u32, const void*, u32);
++        rsx_backend* backend = rsx_get_backend();
++        const u32 offset = v & 0xFFFFFFu;
++        const int main = s_report_dma == 0xFEED0001u || s_report_dma == 0xBAD68000u;
++        const u32 address = m == 0x1800 ? (main ? gcm_io2ea(offset) :
++            s_kernel_report_base ? s_kernel_report_base + offset : 0) : 0;
++        const int valid = m != 0x1800 ||
++            ((v >> 24) >= 1 && (v >> 24) <= 5 && !(offset & 15) && (main ? address && ps3_native_guest_range_backed(address, 16) :
++                (s_report_dma == 0xFEED0000u || s_report_dma == 0x66626660u) && offset / 16 < 2048));
++        u64 timestamp = 0; u32 value = 0;
++        if (!valid || !backend || !backend->report || !backend->report(backend->userdata, m, v, &timestamp, &value)) {
++            fprintf(stderr, "[native-blocked] RSX report unsupported or invalid method=0x%X argument=0x%X dma=0x%X\n", m, v, s_report_dma);
++            fflush(stderr); ps3_native_stop();
++        }
++        if (m == 0x1800) {
++            if (main || s_kernel_report_base) {
++                u8 payload[16] = {0};
++                for (u32 i = 0; i < 8; ++i) payload[i] = (u8)(timestamp >> (56 - i * 8));
++                for (u32 i = 0; i < 4; ++i) payload[8 + i] = (u8)(value >> (24 - i * 8));
++                ppu_write_coherent(address + 8, payload + 8, 8);
++                atomic_thread_fence(memory_order_release);
++                ppu_write_coherent(address, payload, 8);
++            } else {
++                const u32 index = offset / 16;
++                __atomic_store_n(&s_report_data[index].value, value, __ATOMIC_RELAXED);
++                __atomic_store_n(&s_report_data[index].timestamp, timestamp, __ATOMIC_RELEASE);
++            }
++        }
++        return;
++    }
++#endif
+     /* #466: rsx_state feeds only the legacy vtable backend. With the draw
+      * engine up and no vtable registered, the state it builds is never read,
+      * so only the methods with effects outside it are worth handing over.
+@@ -2379,6 +2612,7 @@
+      * tells the title every queried object is occluded. */
+     if (m == 0x1A8) s_report_dma = v;
+     if (m == 0x1800) {
++#ifndef PS3_NATIVE_STRICT
+         const u32 off = v & 0xFFFFFFu, idx = off / 16u;
+         const u32 val = (v >> 24) == 1u ? 0xFFFFu : 0u;
+         const u64 ts = gcm_report_timestamp();
+@@ -2397,6 +2631,7 @@
+             s_report_data[idx].timestamp = ts;
+             s_report_data[idx].value = val;
+         }
++#endif
+     }
+ }
+ 
+@@ -2446,6 +2681,10 @@
+  * RSX-thread profiles, so each is read once and cached, like the other knobs. */
+ static void gcm_rsx_process_fifo_unlocked(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    FLIP_LOCK(); const int prepared_wait = s_prepared.active && s_prepared.ready && !s_prepared.kernel; FLIP_UNLOCK();
++    if (prepared_wait) return;
++#endif
+     { static unsigned _n = 0; static unsigned long long _t0 = 0;
+       extern unsigned long long ps3_ms_now(void);
+       _n++;
+@@ -2678,7 +2917,90 @@
+         if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off))
+             park_off = 0;
+ 
++#ifdef PS3_NATIVE_STRICT
++        if (w == 0x0004E940u || w == 0x0004E944u) {
++            const u32 argument_ea = gcm_io2ea(s_fifo_getoff + 4);
++            if (!argument_ea || (put > s_fifo_getoff && put - s_fifo_getoff < 8)) break;
++            const u32 buffer = vm_read32(argument_ea);
++            if (cellGcm_syscall_context_bound()) {
++                extern int rsx_display_queue(u32, u32);
++                const u32 head = (w - 0x0004E940u) / 4;
++                FLIP_LOCK();
++                const int valid = head == 1 && buffer < CELL_GCM_MAX_DISPLAY_BUFFER_NUM &&
++                    s_display_buffer_set[buffer] && !s_prepared.active;
++                if (valid) {
++                    memset(&s_prepared, 0, sizeof s_prepared);
++                    s_prepared.active = s_prepared.kernel = 1;
++                    s_prepared.buffer = buffer; s_prepared.head = head;
++                    s_prepared.display = s_display_buffers[buffer];
++                }
++                FLIP_UNLOCK();
++                rsx_backend* backend = rsx_get_backend();
++                if (!valid || !backend || !backend->submit || !backend->submit(backend->userdata)) {
++                    fprintf(stderr, "[native-blocked] original display queue needs valid metadata and completed GPU work\n");
++                    fflush(stderr); ps3_native_stop();
++                }
++                FLIP_LOCK(); s_prepared.ready = 1; FLIP_UNLOCK();
++                s_fifo_getoff += 8; vm_write32(GCM_CONTROL_GUEST_ADDR + 4, s_fifo_getoff);
++                atomic_thread_fence(memory_order_release);
++                if (!rsx_display_queue(head, buffer)) {
++                    fprintf(stderr, "[native-blocked] original display queue has no kernel context\n");
++                    fflush(stderr); ps3_native_stop();
++                }
++                continue;
++            }
++            FLIP_LOCK();
++            const int matches = s_prepared.active && s_prepared.command == ea && s_prepared.buffer == buffer;
++            FLIP_UNLOCK();
++            rsx_backend* backend = rsx_get_backend();
++            if (!matches || !backend || !backend->submit || !backend->submit(backend->userdata)) {
++                fprintf(stderr, "[native-blocked] prepared display queue requires verified GPU submission\n");
++                fflush(stderr); ps3_native_stop();
++            }
++            s_fifo_getoff += 8;
++            FLIP_LOCK(); s_prepared.ready = 1; gcm_prepared_publish_locked(); FLIP_UNLOCK();
++            break;
++        }
++#endif
++        if (w == 0x0004E924u && cellGcm_syscall_context_bound()) {
++            extern int rsx_display_completed(u32, u32, u64);
++            const u32 argument_ea = gcm_io2ea(s_fifo_getoff + 4);
++            if (!argument_ea || (put > s_fifo_getoff && put - s_fifo_getoff < 8)) break;
++            const u32 argument = vm_read32(argument_ea), selector = argument & 15;
++            FLIP_LOCK();
++            const int valid = s_prepared.active && s_prepared.kernel && s_prepared.ready && !s_prepared.ack_wait &&
++                s_prepared.ack_edge && (selector == 15 || selector == s_prepared.buffer) &&
++                argument == (0x80000100u | selector);
++            const CellGcmDisplayInfo display = s_prepared.display;
++            const u32 buffer = s_prepared.buffer, head = s_prepared.head;
++            const u64 edge = s_prepared.ack_edge;
++            FLIP_UNLOCK();
++            rsx_backend* backend = rsx_get_backend();
++            const int result = valid && backend && backend->scanout ?
++                backend->scanout(backend->userdata, display.offset, display.pitch, display.width, display.height) : -1;
++            if (result < 0) {
++                fprintf(stderr, "[native-blocked] original display flip needs retained selected-buffer scanout head=%u buffer=%u argument=0x%X offset=0x%X pitch=%u size=%ux%u protocol=%d\n",
++                    head, buffer, argument, display.offset, display.pitch, display.width, display.height, valid);
++                fflush(stderr); ps3_native_stop();
++            }
++            if (!result) break;
++            s_fifo_getoff += 8; vm_write32(GCM_CONTROL_GUEST_ADDR + 4, s_fifo_getoff);
++            FLIP_LOCK(); gcm_set_current_display_buffer(buffer); s_prepared.active = 0; FLIP_UNLOCK();
++            if (!rsx_display_completed(head, buffer, edge)) {
++                fprintf(stderr, "[native-blocked] original display completion lost its kernel context\n");
++                fflush(stderr); ps3_native_stop();
++            }
++            __atomic_add_fetch(&s_original_frames_presented, 1, __ATOMIC_RELEASE);
++            break;
++        }
+         if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
++#ifdef PS3_NATIVE_STRICT
++            FLIP_LOCK(); const int mixed_flip = s_prepared.active; FLIP_UNLOCK();
++            if (mixed_flip) {
++                fprintf(stderr, "[native-blocked] mixed prepared and FIFO display flips require retained surfaces\n");
++                fflush(stderr); ps3_native_stop();
++            }
++#endif
+             /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
+              * this word into the FIFO instead of calling any import. Fire the
+              * flip (status/count/handler) and STOP this drain so the ticker's
+@@ -2727,6 +3049,9 @@
+              * 3 MB ring at boot, wraps, and a walker stopping at every flip
+              * then crawled ~1 KB a tick while the title wrote over the
+              * commands ahead of it. */
++#ifdef PS3_NATIVE_STRICT
++            { why = "flip"; break; }
++#endif
+             if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES)
+                 { why = "flip"; break; }
+             continue;
+@@ -2846,14 +3171,16 @@
+                 s_report_hold_pass = 1;
+                 break;
+             }
+-            if (subch == 0 && (method == 0x64u || method == 0x68u || method == 0x6Cu)) {
++            if (subch == 0 && (method == 0x60u || method == 0x64u || method == 0x68u || method == 0x6Cu)) {
+                 int sem_blocked = 0;
+                 for (u32 i = 0; i < count; i++) {
+                     u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
+                     if (!dea) break;
+                     u32 m = (type == 0) ? method + i * 4 : method;
+                     u32 v = vm_read32(dea);
+-                    u32 la = GCM_LABEL_GUEST_BASE + (s_sema_offset & 0xFFFFu);
++                    if (m == 0x60u) { s_sema_context = v; continue; }
++                    if (m == 0x64u) { s_sema_offset = v; continue; }
++                    u32 la = gcm_fifo_semaphore_address(s_sema_offset);
+                     { static int sn = 0, recdbg = -1; if (recdbg < 0) recdbg = getenv("GCM_RECDBG") ? 1 : 0;
+                       if (recdbg && PS3_LOG_FIRST(sn, 12))
+                         fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
+@@ -2862,8 +3189,28 @@
+                         ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
+                         s_ft_sema_t0 = 0;
+                     }
+-                    if (m == 0x64u)      s_sema_offset = v;
+-                    else if (m == 0x6Cu) {
++                    if (m == 0x6Cu) {
++#ifdef PS3_NATIVE_STRICT
++                        if (cellGcm_syscall_context_bound() && la == VM_RSX_DEVICE_BASE + 0x30) {
++                            FLIP_LOCK();
++                            const int valid = !v && s_video_clock.initialized && s_prepared.active && s_prepared.kernel && s_prepared.ready && !s_prepared.ack_wait;
++                            if (valid) {
++                                s_prepared.ack_wait = 1; s_prepared.ack_edge = 0;
++                                const u64 now = ppu_timebase_now();
++                                if (now < s_video_clock.epoch) {
++                                    fprintf(stderr, "[native-blocked] display acknowledgement precedes the RSX clock epoch\n");
++                                    fflush(stderr); ps3_native_stop();
++                                }
++                                s_prepared.ack_after = (now - s_video_clock.epoch) / (PS3_TIMEBASE_FREQ * 1001u / 60000u) + 1;
++                                if (s_prepared.ack_after <= s_video_clock.ordinal) s_prepared.ack_after = s_video_clock.ordinal + 1;
++                            }
++                            FLIP_UNLOCK();
++                            if (!valid) {
++                                fprintf(stderr, "[native-blocked] device display semaphore release has no completed queue request\n");
++                                fflush(stderr); ps3_native_stop();
++                            }
++                        }
++#endif
+                         /* The RSX has fetched past a RELEASE before its
+                          * semaphore write lands, so a guest that sees the
+                          * label must also see `get` past the command. `get`
+@@ -2886,8 +3233,12 @@
+              * ever writes would wedge the drain permanently, and RELEASE on
+              * its own is the half that unblocks a waiting guest. */
+             static int blk = -1; static unsigned blk_ms;
++#ifdef PS3_NATIVE_STRICT
++            blk = 1; blk_ms = 0;
++#else
+             if (blk < 0) { const char* e = getenv("GCM_SEMA_ACQUIRE"); blk = e ? atoi(e) : 0;
+                            const char* t = getenv("GCM_SEMA_ACQUIRE_MS"); blk_ms = t ? (unsigned)atoi(t) : 0; }
++#endif
+             if (blk) {
+                 /* GCM_SEMA_ACQUIRE_MS=<ms>: a bounded wait. The hardware waits
+                  * for ever; an emulated producer that never comes (a boot-time
+@@ -3461,11 +3812,24 @@
+     if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
++#ifdef PS3_NATIVE_STRICT
++    if (!width || !height || (pitch & 3) || width > pitch / 4 ||
++        (u64)offset + (u64)(height - 1) * pitch + (u64)width * 4 > s_config.localSize)
++        return CELL_GCM_ERROR_INVALID_VALUE;
++    FLIP_LOCK();
++    if (s_prepared.active && s_prepared.buffer == bufferId) {
++        fprintf(stderr, "[native-blocked] queued display buffer metadata changed before completion\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
+     s_display_buffers[bufferId].offset = offset;
+     s_display_buffers[bufferId].pitch  = pitch;
+     s_display_buffers[bufferId].width  = width;
+     s_display_buffers[bufferId].height = height;
+     s_display_buffer_set[bufferId] = 1;
++#ifdef PS3_NATIVE_STRICT
++    FLIP_UNLOCK();
++#endif
+ 
+     /* Tell the live engine too, or it has no registered scanout to present and
+      * falls back to whatever surface happens to be current. Display buffers are
+@@ -3682,33 +4046,53 @@
+ /* NID: 0xA2478CA3 */
+ s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
+ {
+-    (void)ctx;  /* command buffer context -- not used in HLE */
+-
+-    if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
+-        return CELL_GCM_ERROR_INVALID_VALUE;
+-
+-    if (!s_display_buffer_set[bufferId])
+-        return CELL_GCM_ERROR_INVALID_VALUE;
+-
+-    printf("[cellGcmSys] SetPrepareFlip(bufferId=%u)\n", bufferId);
+-
+-    gcm_set_current_display_buffer(bufferId);
+-    s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+-    s_flip_request_count++;
+-    s_last_flip_time = ps3_system_time_us();
+-
+-    /* Invoke the guest flip handler via OPD resolution -- s_flip_handler holds
+-     * the raw guest OPD (e.g. 0x530D70); calling it as a host function pointer
+-     * jumps into guest code and crashes. See cellGcmSetFlipCommand for why
+-     * GCM_FLIPCB_ONTICK exists. */
+-    if (s_flip_handler_opd && g_ps3_guest_caller && !gcm_flipcb_on_tick_only())
+-        g_ps3_guest_caller(s_flip_handler_opd, 0, 0, 0, 0, 0, 0, 0, 0);
+-
+-    /* The buffer id, not CELL_OK: a title can keep this and later pass it to
+-     * cellGcmSetFlipImmediate. MLB The Show 16 does, so with 0 here every
+-     * flip named buffer 0 while it rendered into 0 and 1 in turn, and the
+-     * picture stepped back to the older buffer. */
++    const u32 context = (u32)(uintptr_t)ctx;
++#ifdef PS3_NATIVE_STRICT
++    if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM || !s_display_buffer_set[bufferId]) return CELL_GCM_ERROR_FAILURE;
++    extern int ps3_native_guest_range_backed(u32, u32);
++    if (!context || (context != s_gcm_context_ea && !ps3_native_guest_range_backed(context, 16))) {
++        fprintf(stderr, "[native-blocked] prepared flip context is not backed\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    FLIP_LOCK();
++    if (s_prepared.active || s_flip_pending || s_flip_direct_pending ||
++        s_fifo_flips_queued != s_fifo_flips_completed) {
++        /* shortcut: one prepared frame until the backend retains each display buffer independently. */
++        fprintf(stderr, "[native-blocked] multiple prepared display frames require retained surfaces\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    s_prepared.active = 1; s_prepared.ready = s_prepared.requested = s_prepared.kernel = 0;
++    FLIP_UNLOCK();
++    if (!context || !gcm_ctx_room(context, 16)) {
++        FLIP_LOCK(); s_prepared.active = 0; FLIP_UNLOCK(); return CELL_GCM_ERROR_FAILURE;
++    }
++    const u32 cursor = vm_read32(context + 8);
++    if (cursor > UINT32_MAX - 7u || gcm_ea2io(cursor) == 0xFFFFFFFFu || gcm_ea2io(cursor + 4) == 0xFFFFFFFFu) {
++        FLIP_LOCK(); s_prepared.active = 0; FLIP_UNLOCK(); return CELL_GCM_ERROR_FAILURE;
++    }
++    FLIP_LOCK();
++    s_prepare_tail = (s_prepare_tail + 1) & 7u;
++    const u32 index = s_prepare_tail;
++    s_prepared.index = s_prepare_tail; s_prepared.buffer = bufferId; s_prepared.command = cursor;
++    FLIP_UNLOCK();
++    vm_write32(cursor, 0x0004E944u); vm_write32(cursor + 4, bufferId);
++    vm_write32(context + 8, cursor + 8);
++    if (context == s_gcm_context_ea) {
++        atomic_thread_fence(memory_order_release);
++        vm_write32(GCM_CONTROL_GUEST_ADDR, vm_read32(GCM_CONTROL_GUEST_ADDR) + 8);
++    }
++    return (s32)index;
++#else
++    if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM ||
++        !gcm_flip_into_fifo(context, bufferId)) return CELL_GCM_ERROR_FAILURE;
++    s32 result = gcm_flip_request(bufferId, 1);
++    if (result != CELL_OK) return result;
++    if (context == s_gcm_context_ea) {
++        atomic_thread_fence(memory_order_release);
++        vm_write32(GCM_CONTROL_GUEST_ADDR, vm_read32(GCM_CONTROL_GUEST_ADDR) + 4);
++    }
+     return (s32)bufferId;
++#endif
+ }
+ 
+ /* NID: 0x1BFAB6EE */
+@@ -3853,6 +4237,9 @@
+         return CELL_OK;
+     }
+ 
++#ifdef PS3_NATIVE_STRICT
++    return CELL_GCM_ERROR_FAILURE; /* An address conversion cannot create a missing IO mapping. */
++#endif
+     /* Auto-map unmapped main memory. On real hardware PSL1GHT pre-maps its
+      * whole RSX heap in gcmInitBody, so its libraries never call MapMainMemory
+      * before handing an EA to the RSX (Tiny3D's command ring lives in an
+@@ -4250,12 +4637,16 @@
+     if (index >= CELL_GCM_MAX_REPORT_COUNT)
+         return 0;
+ 
++#ifdef PS3_NATIVE_STRICT
++    return __atomic_load_n(&s_report_data[index].timestamp, __ATOMIC_ACQUIRE);
++#else
+     /*
+      * On real hardware this reads the RSX timestamp for a given report index.
+      * We return the host timestamp in nanoseconds as a reasonable approximation.
+      */
+     s_report_data[index].timestamp = get_timestamp_ns();
+     return s_report_data[index].timestamp;
++#endif
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -4263,16 +4654,19 @@
+  * -----------------------------------------------------------------------*/
+ 
+ /* NID: 0x0B4B62D5 */
+-s32 cellGcmSetTile(u8 index, u8 location, u32 offset, u32 size,
+-                   u32 pitch, u8 comp, u16 base, u8 bank)
+-{
+-    if (index >= CELL_GCM_MAX_TILE_COUNT)
++static s32 gcm_set_tile(u8 index, u8 location, u32 offset, u32 size,
++                   u32 pitch, u8 comp, u16 base, u8 bank, int bind)
++{
++    if (index >= CELL_GCM_MAX_TILE_COUNT || base >= 2048 || bank >= 4)
+         return CELL_GCM_ERROR_INVALID_VALUE;
++    if ((offset & 0xFFFF) || (size & 0xFFFF) || (pitch & 0xFF)) return CELL_GCM_ERROR_INVALID_ALIGNMENT;
++    if (location >= 2 || (comp && (comp < 7 || comp > 12))) return CELL_GCM_ERROR_INVALID_ENUM;
+ 
+     if (ps3_log_verbose())
+         printf("[cellGcmSys] SetTile(index=%u, loc=%u, offset=0x%X, size=0x%X, pitch=%u)\n",
+                index, location, offset, size, pitch);
+ 
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].offset = offset;
+     s_tiles[index].size   = size;
+     s_tiles[index].pitch  = pitch;
+@@ -4281,14 +4675,18 @@
+     s_tiles[index].bank   = bank;
+     /* SetTile binds too (as it does on RPCS3), so a
+      * title that never calls BindTile still has its tiles in force. */
+-    s_tiles[index].bound  = pitch > 0;
++    if (bind) s_tiles[index].bound = pitch > 0;
+ 
+     /* Build tile register value (simplified) */
+     s_tiles[index].tile  = (location << 0) | (pitch << 8);
+     s_tiles[index].limit = offset + size - 1;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
+ 
+     return CELL_OK;
++}
++s32 cellGcmSetTile(u8 index, u8 location, u32 offset, u32 size, u32 pitch, u8 comp, u16 base, u8 bank)
++{
++    return gcm_set_tile(index, location, offset, size, pitch, comp, base, bank, 1);
+ }
+ 
+ /* NID: 0x06EDEA25 */
+@@ -4304,20 +4702,9 @@
+         printf("[cellGcmSys] SetZcull(index=%u, offset=0x%X, %ux%u)\n",
+                index, offset, width, height);
+ 
+-    s_zcull[index].offset      = offset;
+-    s_zcull[index].width       = width;
+-    s_zcull[index].height      = height;
+-    s_zcull[index].cullStart   = cullStart;
+-    s_zcull[index].zFormat     = zFormat;
+-    s_zcull[index].aaFormat    = aaFormat;
+-    s_zcull[index].zcullDir    = zcullDir;
+-    s_zcull[index].zcullFormat = zcullFormat;
+-    s_zcull[index].sFunc       = sFunc;
+-    s_zcull[index].sRef        = sRef;
+-    s_zcull[index].sMask       = sMask;
+-    s_zcull[index].bound       = 0;
+-
+-    return CELL_OK;
++    const CellGcmZcullInfo region = {offset, width, height, cullStart, zFormat,
++        aaFormat, zcullDir, zcullFormat, sFunc, sRef, sMask, 0};
++    return rsx_zcull_set(index, &region, s_config.localSize);
+ }
+ 
+ /* NID: 0x2BB1F1E5 */
+@@ -4327,8 +4714,9 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] BindTile(index=%u)\n", index);
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].bound = 1;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4339,8 +4727,8 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] BindZcull(index=%u)\n", index);
+-    s_zcull[index].bound = 1;
+-    return CELL_OK;
++    CellGcmZcullInfo region = *rsx_zcull_get(index); region.bound = 1;
++    return rsx_zcull_set(index, &region, s_config.localSize);
+ }
+ 
+ /* NID: 0x75843042 */
+@@ -4350,8 +4738,9 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] UnbindTile(index=%u)\n", index);
++    const CellGcmTileInfo previous = s_tiles[index];
+     s_tiles[index].bound = 0;
+-    gcm_tile_publish(index);
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4362,8 +4751,8 @@
+         return CELL_GCM_ERROR_INVALID_VALUE;
+ 
+     if (ps3_log_verbose()) printf("[cellGcmSys] UnbindZcull(index=%u)\n", index);
+-    s_zcull[index].bound = 0;
+-    return CELL_OK;
++    CellGcmZcullInfo region = *rsx_zcull_get(index); region.bound = 0;
++    return rsx_zcull_set(index, &region, s_config.localSize);
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -4447,7 +4836,7 @@
+                        u32 pitch, u8 comp, u16 base, u8 bank)
+ {
+     /* Delegates to existing SetTile */
+-    return cellGcmSetTile(index, location, offset, size, pitch, comp, base, bank);
++    return gcm_set_tile(index, location, offset, size, pitch, comp, base, bank, 0);
+ }
+ 
+ /* Default FIFO size — configures command buffer size before init */
+@@ -4543,7 +4932,7 @@
+     printf("[cellGcmSys] Terminate\n");
+ 
+     s_gcm_initialized = 0;
+-    s_flip_mode   = CELL_GCM_DISPLAY_VSYNC;
++    s_flip_mode[0] = s_flip_mode[1] = CELL_GCM_DISPLAY_VSYNC;
+     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+     s_debug_level = CELL_GCM_DEBUG_LEVEL0;
+     s_vblank_count = 0;
+@@ -4558,9 +4947,8 @@
+     memset(&s_control, 0, sizeof(s_control));
+     memset(s_io_mappings, 0, sizeof(s_io_mappings));
+     __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
+-    memset(s_tiles, 0, sizeof(s_tiles));
+     gcm_tiles_publish();
+-    memset(s_zcull, 0, sizeof(s_zcull));
++    rsx_zcull_reset();
+     memset(s_report_data, 0, sizeof(s_report_data));
+     s_report_dma = 0xFEED0000u;
+     memset(s_labels, 0, sizeof(s_labels));
+@@ -4644,7 +5032,7 @@
+         printf("[cellGcmSys] WARNING: GetZcullInfo index %u out of range\n", index);
+         return NULL;
+     }
+-    return &s_zcull[index];
++    return rsx_zcull_get(index);
+ }
+ 
+ /* Return display buffer info by index */
+@@ -4727,7 +5115,20 @@
+ s32 cellGcmSetFlipImmediate(u32 bufferId)
+ {
+     printf("[cellGcmSys] SetFlipImmediate(bufferId=%u)\n", bufferId);
++#ifdef PS3_NATIVE_STRICT
++    FLIP_LOCK();
++    if (bufferId > 7 || !s_prepared.active || s_prepared.requested || s_prepared.index != bufferId) {
++        FLIP_UNLOCK(); return CELL_GCM_ERROR_FAILURE;
++    }
++    s_prepared.requested = 1;
++    s_flip_status = CELL_GCM_FLIP_STATUS_WAITING; s_flip_req_seq++; s_flip_request_count++;
++    s_last_flip_time = get_timestamp_ns();
++    gcm_prepared_publish_locked();
++    FLIP_UNLOCK();
++    return CELL_OK;
++#else
+     return cellGcmSetFlipCommand(bufferId);
++#endif
+ }
+ 
+ /* Set flip status directly */
+@@ -4790,8 +5191,9 @@
+ 
+     printf("[cellGcmSys] SetInvalidateTile(index=%u)\n", index);
+ 
+-    s_tiles[index].bound = 0;
++    const CellGcmTileInfo previous = s_tiles[index];
+     memset(&s_tiles[index], 0, sizeof(CellGcmTileInfo));
++    gcm_tile_publish(index, &previous);
+     return CELL_OK;
+ }
+ 
+@@ -4886,7 +5288,7 @@
+ u32 cellGcm_syscall_bringup(u32 local_size)
+ {
+     if (!s_gcm_initialized)
+-        cellGcmInit(0x10000, 0, 0);
++        if (cellGcmInit(0x10000, 0, 0) != CELL_OK) return 0;
+     if (local_size)
+         s_config.localSize = local_size;
+     s_gcm_syscall_mode = 1;
+@@ -4898,12 +5300,50 @@
+  * `lwz r3,0x18(r9)` / `addi r3,r3,64`), so the syscall returns this minus 0x40
+  * and the driver's own flushes land exactly where the walker reads. */
+ u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
++u32 cellGcm_syscall_sync_mode(u32 head) { return __atomic_load_n(&s_flip_mode[head], __ATOMIC_ACQUIRE); }
++int cellGcm_syscall_context_bound(void) { return __atomic_load_n(&s_kernel_control, __ATOMIC_ACQUIRE) != 0; }
++void cellGcm_syscall_set_sync_mode(u32 head, u32 mode) { __atomic_store_n(&s_flip_mode[head], mode, __ATOMIC_RELEASE); }
++int cellGcm_syscall_bind_context(u32 control, u32 reports)
++{
++    if (!control || !reports || s_kernel_control) return 0;
++    s_kernel_label_base = reports;
++    s_kernel_report_base = reports + 0x1400u;
++    __atomic_store_n(&s_kernel_control, control, __ATOMIC_RELEASE);
++    return 1;
++}
++u32 cellGcm_semaphore_address(u32 offset)
++{
++#ifdef PS3_NATIVE_STRICT
++    if (s_kernel_label_base && (offset > 0xFFCu || (offset & 3))) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] RSX semaphore offset exceeds context storage\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
++    return GCM_LABEL_GUEST_BASE + (offset & 0xFFFFFFu);
++}
+ 
+ /* sys_rsx_context_iomap / iounmap: the same 1MB-page offset table
+  * cellGcmMapEaIoAddress fills, which is what gcm_io2ea() and every offset
+  * resolution read. */
+ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
++    for (int i = 0; i < CELL_GCM_MAX_IO_MAPPINGS; ++i) {
++        const IoMapping* old = &s_io_mappings[i];
++        if (old->active && (((u64)io < (u64)old->io + old->size && (u64)old->io < (u64)io + size) ||
++            ((u64)ea < (u64)old->ea + old->size && (u64)old->ea < (u64)ea + size))) {
++            fprintf(stderr, "[native-blocked] overlapping RSX IO mappings require ordered remap support\n");
++            fflush(stderr); ps3_native_stop();
++        }
++    }
++    if (!find_free_mapping()) {
++        fprintf(stderr, "[native-blocked] RSX IO mapping table capacity exhausted\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
+     populate_offset_table(ea, io, size);
+     /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
+      * count then indexes a live slot. */
+@@ -4913,6 +5353,9 @@
+         s_io_mapping_count++;
+     }
+     if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
++#ifdef PS3_NATIVE_STRICT
++    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
++#endif
+ }
+ 
+ void cellGcm_syscall_iounmap(u32 io, u32 size)
+@@ -4926,10 +5369,72 @@
+ /* sys_rsx_context_attribute(0x001): the driver's explicit FIFO reset. Move the
+  * walker with it -- leaving s_fifo_getoff where it was makes the next drain walk
+  * from a stale offset through whatever the driver has since overwritten. */
++#ifdef PS3_NATIVE_STRICT
++static void gcm_syscall_require_idle(void)
++{
++    extern void ps3_native_stop(void);
++    rsx_backend* backend = rsx_get_backend();
++    if (s_fifo_getoff != vm_read32(GCM_CONTROL_GUEST_ADDR))
++        gcm_rsx_process_fifo_unlocked();
++    if (s_fifo_getoff != vm_read32(GCM_CONTROL_GUEST_ADDR) ||
++        (backend && (!backend->submit || !backend->submit(backend->userdata)))) {
++        fprintf(stderr, "[native-blocked] RSX context change would discard uncompleted commands get=0x%X put=0x%X\n",
++                s_fifo_getoff, vm_read32(GCM_CONTROL_GUEST_ADDR));
++        fflush(stderr); ps3_native_stop();
++    }
++}
++int cellGcm_syscall_tile(u32 index, u32 location, u32 offset, u32 size, u32 pitch, u32 comp, u32 base, u32 bank, int bound)
++{
++    if (bound) {
++        const u32 limit = location ? 0x10000000u : s_config.localSize;
++        if (!size || !pitch || cellGcmGetTiledPitchSize(pitch) != pitch || (u64)offset + size > limit) return CELL_EINVAL;
++        if (location) {
++            for (u32 page = offset & ~0xFFFFFu; (u64)page < (u64)offset + size; page += 0x100000)
++                if (!gcm_io2ea(page)) return CELL_EINVAL;
++        }
++    }
++    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
++    gcm_syscall_require_idle();
++    s32 result = bound ? gcm_set_tile((u8)index, (u8)location, offset, size, pitch, (u8)comp, (u16)base, (u8)bank, 1)
++                       : cellGcmUnbindTile((u8)index);
++    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
++    return result;
++}
++int cellGcm_syscall_zcull(u32 index, u64 packed_region, u64 packed_offset, u64 packed_status)
++{
++    const u32 region = (u32)(packed_region >> 32), size = (u32)packed_region;
++    const u32 status = (u32)(packed_status >> 32), enable = (u32)packed_status;
++    CellGcmZcullInfo candidate = {0};
++    candidate.width = (size >> 22) << 6; candidate.height = ((size >> 6) & 0x3FF) << 6;
++    candidate.offset = (u32)packed_offset; candidate.cullStart = (u32)(packed_offset >> 32);
++    candidate.zFormat = (region >> 4) & 15; candidate.aaFormat = (region >> 8) & 15;
++    candidate.zcullDir = (status >> 1) & 1; candidate.zcullFormat = (status >> 2) & 0x3FF;
++    candidate.sFunc = (status >> 12) & 15; candidate.sRef = (status >> 16) & 255; candidate.sMask = status >> 24;
++    candidate.bound = enable != 0;
++    if (index >= CELL_GCM_MAX_ZCULL_COUNT || (enable && enable != 0x00202000u) ||
++        (candidate.bound && !(region & 1)) ||
++        region != ((region & 1) | (candidate.zFormat << 4) | (candidate.aaFormat << 8)) ||
++        size != ((candidate.width >> 6) << 22 | (candidate.height >> 6) << 6) ||
++        status != ((candidate.zcullDir << 1) | (candidate.zcullFormat << 2) | (candidate.sFunc << 12) |
++            (candidate.sRef << 16) | (candidate.sMask << 24))) return -17;
++    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
++    gcm_syscall_require_idle();
++    const int result = rsx_zcull_set(index, &candidate, s_config.localSize);
++    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
++    return result;
++}
++#endif
+ void cellGcm_syscall_set_fifo(u32 put, u32 get)
+ {
++#ifdef PS3_NATIVE_STRICT
++    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
++    gcm_syscall_require_idle();
++#endif
+     vm_write32(GCM_CONTROL_GUEST_ADDR + 0, put);
+     vm_write32(GCM_CONTROL_GUEST_ADDR + 4, get);
+     s_fifo_getoff  = get;
+     s_fifo_calloff = 0;
+-}
++#ifdef PS3_NATIVE_STRICT
++    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
++#endif
++}
+--- a/libs/video/cellVideoOut.c
++++ b/libs/video/cellVideoOut.c
+@@ -24,6 +24,9 @@
+ static u8  s_color_format   = CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8R8G8B8;
+ static u8  s_aspect         = CELL_VIDEO_OUT_ASPECT_16_9;
+ static u32 s_pitch          = 1280 * 4;
++
++/* The native output advertises only progressive 720p at 60000/1001 Hz. */
++u16 cellVideoOut_get_refresh_rate(void) { return 1; }
+ 
+ static void get_resolution_wh(u32 resId, u16* w, u16* h);
+ 
+@@ -76,6 +79,11 @@
+ 
+ s32 cellVideoOutGetState(u32 videoOut, u32 deviceIndex, CellVideoOutState* state)
+ {
++    return cellVideoOutGetStateHost(videoOut,deviceIndex,GUEST_PTR(state,CellVideoOutState*));
++}
++
++s32 cellVideoOutGetStateHost(u32 videoOut, u32 deviceIndex, CellVideoOutState* state)
++{
+     printf("[cellVideoOut] GetState(videoOut=%u, deviceIndex=%u)\n",
+            videoOut, deviceIndex);
+ 
+@@ -84,8 +92,9 @@
+ 
+     if (videoOut != CELL_VIDEO_OUT_PRIMARY && videoOut != CELL_VIDEO_OUT_SECONDARY)
+         return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
+-
+-    state = GUEST_PTR(state, CellVideoOutState*);
++    if (deviceIndex || videoOut == CELL_VIDEO_OUT_SECONDARY)
++        return CELL_VIDEO_OUT_ERROR_PARAMETER_OUT_OF_RANGE; /* VSH 4.93 0x480924/0x48094C */
++
+     memset(state, 0, sizeof(CellVideoOutState));
+ 
+     if (videoOut == CELL_VIDEO_OUT_PRIMARY) {
+@@ -98,8 +107,8 @@
+         state->displayMode.resolutionId = (u8)s_resolution_id;
+         state->displayMode.scanMode     = CELL_VIDEO_OUT_SCAN_MODE_PROGRESSIVE;
+         state->displayMode.conversion   = 0;
+-        state->displayMode.aspect       = CELL_VIDEO_OUT_ASPECT_16_9;
+-        state->displayMode.refreshRates = ps3_bswap16(0x0001); /* 59.94Hz flag */
++        state->displayMode.aspect       = s_aspect;
++        state->displayMode.refreshRates = ps3_bswap16(cellVideoOut_get_refresh_rate());
+     } else {
+         state->state = 0; /* disabled */
+     }
+@@ -130,6 +139,17 @@
+ s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
+                             void* option, u32 waitForEvent)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if(option) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] video configuration option pointer requires audit\n");fflush(stderr);ps3_native_stop();
++    }
++#endif
++    return cellVideoOutConfigureHost(videoOut,GUEST_PTR(config,CellVideoOutConfiguration*),0,waitForEvent);
++}
++
++s32 cellVideoOutConfigureHost(u32 videoOut, const CellVideoOutConfiguration* config, u32 option, u32 waitForEvent)
++{
+     printf("[cellVideoOut] Configure(videoOut=%u)\n", videoOut);
+ 
+     if (!config)
+@@ -138,7 +158,18 @@
+     if (videoOut != CELL_VIDEO_OUT_PRIMARY)
+         return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
+ 
+-    config = GUEST_PTR(config, CellVideoOutConfiguration*);
++#ifdef PS3_NATIVE_STRICT
++    const u32 pitch=ps3_bswap32(config->pitch);
++    // This fixed native output can confirm its already active configuration.
++    // Changing mode needs backend reconfiguration and completion, never a stored flag.
++    if(option || waitForEvent || config->resolutionId!=s_resolution_id || config->format!=s_color_format ||
++        (config->aspect!=CELL_VIDEO_OUT_ASPECT_AUTO && config->aspect!=s_aspect) || (pitch && pitch!=s_pitch)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] video configuration differs from the active native output or has unaudited options\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    return CELL_OK;
++#endif
+     s_resolution_id = config->resolutionId;
+     s_color_format  = config->format;
+     s_aspect        = config->aspect;
+@@ -182,24 +213,46 @@
+ s32 cellVideoOutGetDeviceInfo(u32 videoOut, u32 deviceIndex,
+                                CellVideoOutDeviceInfo* info)
+ {
++    return cellVideoOutGetDeviceInfoHost(videoOut,deviceIndex,GUEST_PTR(info,CellVideoOutDeviceInfo*));
++}
++
++s32 cellVideoOutGetDeviceInfoHost(u32 videoOut, u32 deviceIndex, CellVideoOutDeviceInfo* info)
++{
+     printf("[cellVideoOut] GetDeviceInfo(videoOut=%u, deviceIndex=%u)\n",
+            videoOut, deviceIndex);
+ 
+     if (!info)
+         return CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER;
+ 
+-    if (videoOut != CELL_VIDEO_OUT_PRIMARY)
++    if (videoOut != CELL_VIDEO_OUT_PRIMARY && videoOut != CELL_VIDEO_OUT_SECONDARY)
+         return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
+-
+-    info = GUEST_PTR(info, CellVideoOutDeviceInfo*);
++    if (deviceIndex || videoOut == CELL_VIDEO_OUT_SECONDARY)
++        return CELL_VIDEO_OUT_ERROR_PARAMETER_OUT_OF_RANGE; /* 0x48149C */
++
+     memset(info, 0, sizeof(CellVideoOutDeviceInfo));
+ 
+     info->portType       = CELL_VIDEO_OUT_OUTPUT_HDMI;
+     info->colorSpace     = CELL_VIDEO_OUT_COLOR_SPACE_RGB;
+     info->latency        = 0;
+-    info->state          = 2; /* connected */
++    info->state          = 1; /* available */
+     info->rgbOutputRange = 1;
+ 
++    /* Report the configured native presentation mode, not hypothetical displays. */
++#ifdef PS3_NATIVE_STRICT
++    /* Native virtual output has no PS3 AV connector or protected KSV session.
++     * Retail 4.93 0x484AAC uses zero default latency; 0x1273DC..0x127414
++     * encodes unavailable colorimetry as eight FFFF coordinates / gamma FFFF. */
++    info->portType = 0;
++    memset(info->colorInfo,0xFF,16);
++    info->colorInfo[16]=0;info->colorInfo[17]=0;
++    info->colorInfo[18]=0xFF;info->colorInfo[19]=0xFF;
++    info->availableModeCount = 1;
++    info->availableModes[0].resolutionId = s_resolution_id;
++    info->availableModes[0].scanMode = CELL_VIDEO_OUT_SCAN_MODE_PROGRESSIVE;
++    info->availableModes[0].aspect = s_aspect;
++    info->availableModes[0].refreshRates = ps3_bswap16(cellVideoOut_get_refresh_rate());
++    return CELL_OK;
++#endif
+     /* Report supported modes */
+     int idx = 0;
+ 
+@@ -238,8 +291,7 @@
+ 
+     if (videoOut == CELL_VIDEO_OUT_PRIMARY)
+         return 1;
+-
+-    return 0;
++    return videoOut == CELL_VIDEO_OUT_SECONDARY ? 0 : CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
+ }
+ 
+ /* Is (resolutionId, aspect) available on this output? Return 1 (available) for
+@@ -248,6 +300,12 @@
+ s32 cellVideoOutGetResolutionAvailability(u32 videoOut, u32 resolutionId,
+                                           u32 aspect, u32 option)
+ {
++#ifdef PS3_NATIVE_STRICT
++    if (videoOut > CELL_VIDEO_OUT_SECONDARY) return CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT;
++    if (option) return CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER;
++    return videoOut == CELL_VIDEO_OUT_PRIMARY && resolutionId == s_resolution_id &&
++        (aspect == CELL_VIDEO_OUT_ASPECT_AUTO || aspect == s_aspect);
++#endif
+     (void)aspect; (void)option;
+     /* Stereoscopic 3D and dual-view modes have ids from 0x80 up (0x81 is 720p
+      * frame packing). Reporting them available tells the title a 3D TV is
+--- a/libs/video/cellVideoOut.h
++++ b/libs/video/cellVideoOut.h
+@@ -41,16 +41,16 @@
+ #define CELL_VIDEO_OUT_ASPECT_16_9   2
+ 
+ /* Output type */
+-#define CELL_VIDEO_OUT_OUTPUT_HDMI   5
++#define CELL_VIDEO_OUT_OUTPUT_HDMI   1
+ 
+ /* Color space */
+ #define CELL_VIDEO_OUT_COLOR_SPACE_RGB   0x01
+ #define CELL_VIDEO_OUT_COLOR_SPACE_YUV   0x02
+ 
+ /* Buffer color format */
+-#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8R8G8B8  1
+-#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8B8G8R8  2
+-#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT  10
++#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8R8G8B8  0
++#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8B8G8R8  1
++#define CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT  2
+ 
+ /* Display mode */
+ #define CELL_VIDEO_OUT_DISPLAY_MODE_720_480_59_94HZ    0x00000001
+@@ -63,14 +63,14 @@
+ /* ---------------------------------------------------------------------------
+  * Error codes
+  * -----------------------------------------------------------------------*/
+-#define CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED  (s32)(CELL_ERROR_BASE_VIDEO | 0x01)
+-#define CELL_VIDEO_OUT_ERROR_ILLEGAL_CONFIGURATION (s32)(CELL_ERROR_BASE_VIDEO | 0x02)
+-#define CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER (s32)(CELL_ERROR_BASE_VIDEO | 0x03)
+-#define CELL_VIDEO_OUT_ERROR_PARAMETER_OUT_OF_RANGE (s32)(CELL_ERROR_BASE_VIDEO | 0x04)
+-#define CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND (s32)(CELL_ERROR_BASE_VIDEO | 0x05)
+-#define CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT (s32)(CELL_ERROR_BASE_VIDEO | 0x06)
+-#define CELL_VIDEO_OUT_ERROR_UNSUPPORTED_DISPLAY_MODE (s32)(CELL_ERROR_BASE_VIDEO | 0x07)
+-#define CELL_VIDEO_OUT_ERROR_CONDITION_BUSY (s32)(CELL_ERROR_BASE_VIDEO | 0x08)
++#define CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED ((s32)0x8002B220u)
++#define CELL_VIDEO_OUT_ERROR_ILLEGAL_CONFIGURATION ((s32)0x8002B221u)
++#define CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER ((s32)0x8002B222u)
++#define CELL_VIDEO_OUT_ERROR_PARAMETER_OUT_OF_RANGE ((s32)0x8002B223u)
++#define CELL_VIDEO_OUT_ERROR_DEVICE_NOT_FOUND ((s32)0x8002B224u)
++#define CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT ((s32)0x8002B225u)
++#define CELL_VIDEO_OUT_ERROR_UNSUPPORTED_DISPLAY_MODE ((s32)0x8002B226u)
++#define CELL_VIDEO_OUT_ERROR_CONDITION_BUSY ((s32)0x8002B227u)
+ 
+ /* ---------------------------------------------------------------------------
+  * Structures
+@@ -91,7 +91,7 @@
+ } CellVideoOutDisplayModeBytes;
+ 
+ typedef struct CellVideoOutState {
+-    u8  state;          /* 0=disabled, 2=enabled */
++    u8  state;          /* 0=enabled, 1=disabled, 2=preparing */
+     u8  colorSpace;
+     u8  reserved[6];
+     /* SDK layout: an 8-byte CellVideoOutDisplayMode struct, NOT a u32 mode id.
+@@ -125,7 +125,9 @@
+     u8  state;
+     u8  rgbOutputRange;
+     u8  reserved[5];
++    u8  colorInfo[20]; /* Guest ABI colorimetry block. */
+     CellVideoOutDisplayMode availableModes[32];
++    u8  ksvList[168]; /* Guest ABI key list; absent for the native presentation output. */
+ } CellVideoOutDeviceInfo;
+ 
+ /* ---------------------------------------------------------------------------
+@@ -140,19 +142,23 @@
+  * -----------------------------------------------------------------------*/
+ 
+ s32 cellVideoOutGetState(u32 videoOut, u32 deviceIndex, CellVideoOutState* state);
++s32 cellVideoOutGetStateHost(u32 videoOut, u32 deviceIndex, CellVideoOutState* state);
+ 
+ s32 cellVideoOutGetResolution(u32 resolutionId, CellVideoOutResolution* resolution);
+ 
+ s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
+                             void* option, u32 waitForEvent);
++s32 cellVideoOutConfigureHost(u32 videoOut, const CellVideoOutConfiguration* config, u32 option, u32 waitForEvent);
+ 
+ s32 cellVideoOutGetConfiguration(u32 videoOut, CellVideoOutConfiguration* config,
+                                    void* option);
+ 
+ s32 cellVideoOutGetDeviceInfo(u32 videoOut, u32 deviceIndex,
+                                CellVideoOutDeviceInfo* info);
++s32 cellVideoOutGetDeviceInfoHost(u32 videoOut, u32 deviceIndex, CellVideoOutDeviceInfo* info);
+ 
+ s32 cellVideoOutGetNumberOfDevice(u32 videoOut);
++s32 cellVideoOutGetResolutionAvailability(u32 videoOut, u32 resolutionId, u32 aspect, u32 option);
+ 
+ #ifdef __cplusplus
+ }
+--- a/libs/video/rsx_commands.h
++++ b/libs/video/rsx_commands.h
+@@ -23,6 +23,7 @@
+ 
+ #include "ps3emu/ps3types.h"
+ #include "ps3emu/error_codes.h"
++#include "cellGcmSys.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -217,6 +218,10 @@
+ #define RSX_PRIMITIVE_LINE_LOOP          3
+ #define RSX_PRIMITIVE_LINE_STRIP         4
+ #define RSX_PRIMITIVE_TRIANGLES          5
++#define NV4097_SET_ZCULL_STATS_ENABLE           0x00001804
++#define NV4097_SET_RENDER_ENABLE                0x00001E98
++#define NV4097_SET_ZCULL_EN                     0x00001D84
++
+ #define RSX_PRIMITIVE_TRIANGLE_STRIP     6
+ #define RSX_PRIMITIVE_TRIANGLE_FAN       7
+ #define RSX_PRIMITIVE_QUADS              8
+@@ -298,6 +303,13 @@
+     int two_sided_stencil;
+     u32 back_stencil_func, back_stencil_ref, back_stencil_mask, back_stencil_write_mask;
+     u32 back_stencil_op_fail, back_stencil_op_zfail, back_stencil_op_zpass;
++
++    /* UINT32_MAX until the original command stream specifies collection. */
++    u32 zcull_stats_enable;
++    u32 zcull_enable;
++    int conditional_render_enabled;
++    u32 conditional_report_address;
++    int conditional_result_pending, conditional_render_passed;
+ 
+     /* Culling */
+     int cull_face_enable;
+@@ -457,7 +469,31 @@
+ 
+     /* Texture */
+     void (*bind_texture)(void* userdata, u32 unit, const rsx_texture_state* tex);
++    /* Ordered CLEAR_REPORT / ZPASS_ENABLE / GET_REPORT. Success means all
++     * preceding guest GPU work completed; GET returns actual samples and GPU ns.
++     * No presentation is implied. Zero means unsupported or failed. */
++    int (*report)(void* userdata, u32 method, u32 argument, u64* timestamp, u32* value);
++    /* Complete preceding GPU work without presenting a display buffer. */
++    int (*submit)(void* userdata);
++    /* Present this retained local RGB surface after completing GPU work.
++     * 1 = accepted and GPU complete, 0 = temporarily unavailable, -1 = unsupported. */
++    int (*scanout)(void* userdata, u32 offset, u32 pitch, u32 width, u32 height);
++    /* Apply a ZCULL region after completing prior GPU work. No implicit clear
++     * or presentation. Zero rejects; 2 additionally confirms that overlapping
++     * cull storage is still unused. Its first use requires verified invalidation. */
++    int (*set_zcull)(void* userdata, u32 index, const CellGcmZcullInfo* region);
++    /* Complete prior work, validate compressed-region lifetime and retain the
++     * previous contents. Zero rejects the transition before guest resumes. */
++    int (*set_tile)(void* userdata, u32 index, const CellGcmTileInfo* previous, const CellGcmTileInfo* next);
+ } rsx_backend;
++
++/* One RSX region table, shared by original kernel packets and GCM HLE. */
++CellGcmZcullInfo* rsx_zcull_get(u32 index);
++void rsx_zcull_reset(void);
++int rsx_zcull_set(u32 index, const CellGcmZcullInfo* region, u32 local_size);
++int rsx_zcull_find(u32 offset);
++/* The FIFO resolves the report DMA/offset; the RSX owns the condition. */
++int rsx_set_conditional_render(rsx_state* state, u32 mode, u32 report_address);
+ 
+ /* Register a backend. Call before any RSX processing. */
+ void rsx_set_backend(rsx_backend* backend);
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -17,6 +17,7 @@
+ #ifdef _WIN32
+ 
+ #include <time.h>
++#include <stddef.h>
+ #include <stdarg.h>
+ #include "ps3emu/log_first.h"
+ #include "rsx_d3d12_backend.h"
+@@ -140,6 +141,8 @@
+     u32 rt_w, rt_h;     /* surface clip dims at record time (offscreen RT size) */
+     u32 rt_fmt;         /* RSX surface colour format (SET_SURFACE_FORMAT [4:0]) */
+     u32 zeta_off;       /* depth surface (SET_SURFACE_ZETA_OFFSET) when the surface has one */
++    int zcull_region;   /* canonical RSX region associated with this depth surface */
++    int compressed_tile;
+     int no_color;       /* colour target NONE with a depth surface: a depth-only pass */
+     /* Guest viewport rect at draw time (target pixels). Sub-viewport layouts
+      * (wave's debug tiles) position quads with this, not with constants --
+@@ -153,6 +156,8 @@
+     u32   clear_mask;   /* CLEAR_SURFACE bits: 0x01 depth, 0x02 stencil, 0xF0 colour */
+     float clear_z;
+     u8    clear_s;
++    D3D12_RECT clear_rect;
++    int clear_has_rect;
+     /* Indexed VP draw (upload_tris_vp_ix): ib_first/index_count are u32
+      * indices into vp_ib, relative to the vertex at vb_byte_offset. */
+     int   indexed;
+@@ -185,10 +190,11 @@
+     u32                   gen;         /* bumped by every draw or clear that writes it */
+     u32                   conv_gen;    /* gen its colour copy was made from */
+     u64                   last_frame;  /* frame_count of the last pass that bound it */
++    u32                   valid_w[2], valid_h[2]; /* guest-cleared depth/stencil rectangles at (0,0) */
+ } OffDS;
+-#define MAX_OFF_DS   6
++#define MAX_OFF_DS   8
+ #define RT_SRV_BASE  5   /* SRV heap slots 5..132 hold offscreen-RT SRVs */
+-#define DS_SRV_BASE  135 /* SRV heap slots 135..146 hold depth + stencil SRVs (2 per OffDS) */
++#define DS_SRV_BASE  135 /* SRV heap slots 135..150 hold depth + stencil SRVs (2 per OffDS) */
+ /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
+  * so multi-unit fragment programs see all their textures. */
+ #define DRAW_SRV_BASE 256
+@@ -295,6 +301,17 @@
+     ID3D12Resource*            render_targets[FRAME_COUNT];
+     ID3D12CommandAllocator*    cmd_allocators[FRAME_COUNT];
+     ID3D12GraphicsCommandList* cmd_list;
++    ID3D12QueryHeap* report_samples;
++    ID3D12QueryHeap* report_clock;
++    ID3D12Resource* report_readback;
++    u64 report_frequency;
++    u64 report_timestamp;
++    u64 report_completed_fence;
++    u32 report_value;
++    int report_enabled;
++    int report_timestamp_requested;
++    int zcull_geometry_seen;
++    int explicit_scanout, scanout_slot, last_present_succeeded;
+ 
+     /* Synchronization */
+     ID3D12Fence* fence;
+@@ -421,6 +438,40 @@
+ } D3D12State;
+ 
+ static D3D12State s_d3d;
++static void report_failure(const char* reason)
++{
++    fprintf(stderr, "[native-blocked] D3D12 report failure: %s\n", reason);
++    fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    ps3_native_stop();
++#else
++    abort();
++#endif
++}
++static void report_resources(void)
++{
++    if (s_d3d.report_readback) return;
++    D3D12_QUERY_HEAP_DESC query = {0};
++    query.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION; query.Count = MAX_DRAWS;
++    if (FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &query, &IID_ID3D12QueryHeap,
++            (void**)&s_d3d.report_samples))) report_failure("occlusion heap");
++    query.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; query.Count = 1;
++    if (FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &query, &IID_ID3D12QueryHeap,
++            (void**)&s_d3d.report_clock))) report_failure("timestamp heap");
++    if (FAILED(s_d3d.cmd_queue->lpVtbl->GetTimestampFrequency(s_d3d.cmd_queue, &s_d3d.report_frequency)) ||
++        !s_d3d.report_frequency || s_d3d.report_frequency > UINT64_MAX / 1000000000ull)
++        report_failure("timestamp frequency");
++    D3D12_HEAP_PROPERTIES heap = {0}; heap.Type = D3D12_HEAP_TYPE_READBACK;
++    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
++    D3D12_RESOURCE_DESC buffer = {0}; buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++    buffer.Width = (MAX_DRAWS + 1ull) * sizeof(u64); buffer.Height = 1;
++    buffer.DepthOrArraySize = buffer.MipLevels = buffer.SampleDesc.Count = 1;
++    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &heap, D3D12_HEAP_FLAG_NONE,
++            &buffer, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_d3d.report_readback)))
++        report_failure("readback allocation");
++}
+ char g_rsx_title_base[128] = "ps3recomp";
+ static u32 s_dbg_last_draws = 0;
+ static u64 s_req_verts = 0, s_req_draws = 0, s_drop_draws = 0;
+@@ -658,6 +709,12 @@
+ /* ---------------------------------------------------------------------------
+  * Win32 window
+  * -----------------------------------------------------------------------*/
++
++/* Submissions can run on a guest thread while the window owner waits for the
++ * FIFO. Publish text here; only the window message pump may send WM_SETTEXT. */
++static SRWLOCK s_window_title_lock = SRWLOCK_INIT;
++static char s_window_title[256];
++static int s_window_title_pending;
+ 
+ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ {
+@@ -1438,11 +1495,18 @@
+ {
+     u32 fi = s_d3d.frame_index;
+     s_d3d.fence_values[fi]++;
+-    s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, s_d3d.fence_values[fi]);
++    HRESULT signal_result = s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, s_d3d.fence_values[fi]);
++#ifdef PS3_NATIVE_STRICT
++    if (FAILED(signal_result) || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) == UINT64_MAX)
++        report_failure("queue fence signal or removed device");
++#endif
+ 
+     if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[fi]) {
+-        s_d3d.fence->lpVtbl->SetEventOnCompletion(
++        HRESULT event_result = s_d3d.fence->lpVtbl->SetEventOnCompletion(
+             s_d3d.fence, s_d3d.fence_values[fi], s_d3d.fence_event);
++#ifdef PS3_NATIVE_STRICT
++        if (FAILED(event_result)) report_failure("queue fence event");
++#endif
+         /* Wait for as long as the device is alive. Callers reset the command allocator, rewrite the upload rings and
+          * release evicted objects once this returns, so giving up on a GPU that is only slow (loaded, shared, a first
+          * use cache flush) corrupts the command stream under a batch that is still running. The one wait that must be
+@@ -1452,6 +1516,10 @@
+          * FIFO drain and the fence publication). A removed device is logged and carried on headless; every 2 s on a
+          * live device a STUCK line says what is being waited for. */
+         fence_wait_alive("wait_for_gpu", s_d3d.fence_values[fi]);
++#ifdef PS3_NATIVE_STRICT
++        const u64 completed = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
++        if (completed == UINT64_MAX || completed < s_d3d.fence_values[fi]) report_failure("queue fence did not complete");
++#endif
+     }
+ }
+ 
+@@ -3671,13 +3739,88 @@
+ 
+ /* The draw's depth surface (none when the surface format has no depth), and
+  * whether it is a depth-only pass: colour target NONE with a depth surface. */
++static int compressed_tile_range(u32 offset, u64 bytes)
++{
++    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; ++i) {
++        const CellGcmTileInfo* t = cellGcmGetTileInfo((u8)i);
++        if (t && t->bound && t->format && !(t->tile & 1u) && (u64)offset + bytes > t->offset &&
++            (u64)offset < (u64)t->offset + t->size) return (int)i;
++    }
++    return -1;
++}
++static u64 texture_storage_extent(const rsx_texture_state* t)
++{
++    rsx_tex_level levels[RSX_MAX_TEXTURE_LEVELS];
++    const u32 fmt = (t->format >> 8) & 255u;
++    const u32 w = t->image_rect >> 16, h = t->image_rect & 0xFFFFu;
++    const u32 count = rsx_texture_mip_chain(fmt, w, h, t->format >> 16, t->control3 & 0xFFFFFu, levels);
++    if (!count) return 0;
++    if (t->format & 4u) return (u64)rsx_texture_cube_face_stride(fmt, w, h, count, t->control3 & 0xFFFFFu) * 6;
++    const u32 depth = ((t->format >> 4) & 15u) == 3 ? t->control3 >> 20 : 1;
++    return ((u64)levels[count - 1].offset + levels[count - 1].tl.face_bytes) * (depth ? depth : 1);
++}
+ static void rec_zeta(D3D12DrawRecord* dr)
+ {
+     const rsx_state* st = s_d3d.current_rsx_state;
+     dr->zeta_off = 0;
++    dr->zcull_region = -1;
++    dr->compressed_tile = -1;
+     dr->no_color = 0;
++#ifdef PS3_NATIVE_STRICT
++    if (st) {
++        for (u32 i = 0; i < 4; ++i)
++            if ((st->color_target & (1u << i)) && compressed_tile_range(st->surface_color_offset[i],
++                (u64)st->surface_color_pitch[i] * ((u64)st->surface_clip_y + st->surface_clip_h)) >= 0)
++                report_failure("compressed colour alias needs verified conversion");
++        for (u32 i = 0; i < RSX_MAX_TEXTURES; ++i)
++            if ((st->textures[i].control0 & 0x80000000u) && (st->textures[i].format & 3u) == 1 &&
++                compressed_tile_range(st->textures[i].offset, texture_storage_extent(&st->textures[i])) >= 0)
++                report_failure("compressed texture alias needs verified conversion");
++        for (u32 i = 0; i < RSX_MAX_VERTEX_TEXTURES; ++i)
++            if ((st->vertex_textures[i].control0 & 0x80000000u) && (st->vertex_textures[i].format & 3u) == 1 &&
++                compressed_tile_range(st->vertex_textures[i].offset, texture_storage_extent(&st->vertex_textures[i])) >= 0)
++                report_failure("compressed vertex texture alias needs verified conversion");
++    }
++#endif
+     if (!st || !((st->surface_format >> 5) & 7u)) return;
+     dr->zeta_off = st->surface_zeta_offset;
++    dr->compressed_tile = compressed_tile_range(dr->zeta_off,
++        (u64)st->surface_zeta_pitch * ((u64)st->surface_clip_y + st->surface_clip_h));
++#ifdef PS3_NATIVE_STRICT
++    if (dr->compressed_tile >= 0) {
++        const CellGcmTileInfo* t = cellGcmGetTileInfo((u8)dr->compressed_tile);
++        const u64 width = (u64)st->surface_clip_x + st->surface_clip_w;
++        const u64 height = (u64)st->surface_clip_y + st->surface_clip_h;
++        if (dr->zeta_off < t->offset || t->format != 9 || ((st->surface_format >> 5) & 7u) != 2 ||
++            ((st->surface_format >> 12) & 15u) || st->surface_zeta_pitch != t->pitch ||
++            width * 4 > t->pitch || !height || (u64)dr->zeta_off + (height - 1) * t->pitch + width * 4 > (u64)t->offset + t->size)
++            report_failure("compressed depth format, pitch or extent unsupported");
++    }
++#endif
++    dr->zcull_region = rsx_zcull_find(dr->zeta_off);
++    if (dr->zcull_region >= 0) {
++        const CellGcmZcullInfo* region = rsx_zcull_get((u32)dr->zcull_region);
++        for (u32 i = 0; i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
++            const CellGcmZcullInfo* other = rsx_zcull_get(i);
++            if (i != (u32)dr->zcull_region && other->bound &&
++                (u64)region->cullStart < (u64)other->cullStart + (u64)other->width * other->height &&
++                (u64)other->cullStart < (u64)region->cullStart + (u64)region->width * region->height) {
++                // An unused region has no depth history to invalidate. Account
++                // for recorded work too: its generation advances only at submit.
++                int used = 0;
++                for (u32 z = 0; z < MAX_OFF_DS; ++z)
++                    if (s_d3d.off_ds[z].res && s_d3d.off_ds[z].off == other->offset && s_d3d.off_ds[z].gen) used = 1;
++                for (u32 d = 0; !used && d < s_d3d.draw_count; ++d)
++                    if (s_d3d.draws[d].zeta_off == other->offset) used = 1;
++                if (used) report_failure("overlapping ZCULL use needs verified invalidation");
++            }
++        }
++        if (((st->surface_format >> 5) & 7u) != region->zFormat ||
++            ((st->surface_format >> 12) & 15u) != region->aaFormat ||
++            (u64)st->surface_clip_x + st->surface_clip_w > region->width ||
++            (u64)st->surface_clip_y + st->surface_clip_h > region->height)
++            report_failure("ZCULL binding does not cover the depth surface format or extent");
++    }
+     dr->no_color = st->color_target == 0 && dr->zeta_off != 0;
+ }
+ 
+@@ -3719,6 +3862,19 @@
+                 st->surface_format, st->color_target, st->surface_color_offset[0], st->surface_color_offset[1],
+                 st->surface_zeta_offset, st->surface_clip_w, st->surface_clip_h,
+                 cellGcmOffsetIsDisplay(raw), cellGcmOffsetIsDisplay(raw) ? 0 : raw); } } }
++#ifdef PS3_NATIVE_STRICT
++    extern int cellGcm_syscall_context_bound(void);
++    if (cellGcm_syscall_context_bound()) {
++        if (out_w) *out_w = st->surface_clip_w;
++        if (out_h) *out_h = st->surface_clip_h;
++        if (out_mrt) {
++            const int count = st->color_target >= 0x1F ? 3 : st->color_target >= 0x17 ? 2 : st->color_target >= 0x13 ? 1 : 0;
++            for (int i = 0; i < count; ++i) if (!out_mrt[i]) out_mrt[i] = 0x7FFFFFFFu;
++        }
++        /* Internal cache key only: guest local offset zero is a real surface. */
++        return raw ? raw : 0x7FFFFFFFu;
++    }
++#endif
+     if (cellGcmOffsetIsDisplay(raw)) return 0;
+     /* RT_DISPLAY_BY_SIZE=1: also treat a single-target surface whose clip
+      * exactly matches the display resolution as the backbuffer.
+@@ -3757,6 +3913,10 @@
+ 
+ static int off_rt_find(u32 off)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int cellGcm_syscall_context_bound(void);
++    if (!off && cellGcm_syscall_context_bound()) off = 0x7FFFFFFFu;
++#endif
+     if (!off) return -1;
+     for (int i = 0; i < MAX_OFF_RTS; i++)
+         if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) return i;
+@@ -3795,6 +3955,10 @@
+         for (int i = 0; i < MAX_OFF_RTS; i++)
+             if (!s_d3d.off_rt[i].res) { slot = i; break; }
+         if (slot < 0) {   /* evict an entry not used this frame */
++#ifdef PS3_NATIVE_STRICT
++            extern int cellGcm_syscall_context_bound(void);
++            if (cellGcm_syscall_context_bound()) report_failure("retained RSX surface capacity");
++#endif
+             for (int i = 0; i < MAX_OFF_RTS; i++)
+                 if (!s_d3d.off_rt[i].used) { slot = i; break; }
+             if (slot < 0) return -1;
+@@ -3839,7 +4003,18 @@
+                   (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
+                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
+         u32 pitch = (w * bpp + 255) & ~255u;
+-        u32 src = cellGcmResolveOffset(off);
++        u32 src = cellGcmResolveOffset(off == 0x7FFFFFFFu ? 0 : off);
++#ifdef PS3_NATIVE_STRICT
++        extern int cellGcm_syscall_context_bound(void);
++        extern int ps3_native_guest_range_backed(u32, u32);
++        if (cellGcm_syscall_context_bound()) {
++            const u32 local = off == 0x7FFFFFFFu ? 0 : off;
++            const u64 bytes = (u64)w * h * bpp;
++            if (local >= 0x10000000u || bytes > UINT32_MAX ||
++                !ps3_native_guest_range_backed(0xC0000000u + local, (u32)bytes)) report_failure("unbacked retained local surface");
++            src = 0xC0000000u + local;
++        }
++#endif
+         if (vm_base && src != 0xFFFFFFFFu) {
+             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+             D3D12_RESOURCE_DESC bd = {0};
+@@ -4024,13 +4199,20 @@
+         OffDS* z = &s_d3d.off_ds[i];
+         z->last_frame = s_d3d.frame_count;
+         if (w <= z->w && h <= z->h) return i;
++#ifdef PS3_NATIVE_STRICT
++        if (z->gen) return -1; /* Resizing must not discard guest depth/stencil contents. */
++#endif
+         if (z->w > w) w = z->w;
+         if (z->h > h) h = z->h;
+     } else {
+         for (i = 0; i < MAX_OFF_DS && s_d3d.off_ds[i].res; i++) {}
+         if (i >= MAX_OFF_DS) {
++#ifdef PS3_NATIVE_STRICT
++            return -1; /* Unbound surfaces still own guest-visible depth/stencil data. */
++#else
+             for (i = 0; i < MAX_OFF_DS && s_d3d.off_ds[i].last_frame == s_d3d.frame_count; i++) {}
+             if (i >= MAX_OFF_DS) return -1;
++#endif
+         }
+     }
+     if (s_d3d.off_ds[i].res) {
+@@ -4064,6 +4246,7 @@
+     z->off = off; z->w = w; z->h = h;
+     z->st = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+     z->cleared = 0; z->gen = 0; z->conv_gen = 0xFFFFFFFFu;
++    memset(z->valid_w, 0, sizeof z->valid_w); memset(z->valid_h, 0, sizeof z->valid_h);
+     z->last_frame = s_d3d.frame_count;
+     D3D12_DEPTH_STENCIL_VIEW_DESC dv = {0};
+     dv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+@@ -4186,6 +4369,7 @@
+  * render-to-texture pass) must still run -- it is what fills the texture a
+  * later batch samples -- but presenting it would show a half-built frame. */
+ static int s_present_this_frame = 1;
++static int s_pending_display_content;
+ 
+ /* Resolve a DRAW_*_TEX value: a hex raw offset, or the literal "duck" for the
+  * content-identified duck texture. */
+@@ -4593,6 +4777,12 @@
+ {
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+     u32 fi = s_d3d.frame_index;
++    u32 report_count = 0;
++#ifdef PS3_NATIVE_STRICT
++    for (u32 i = 0; i < s_d3d.draw_count; ++i)
++        if (!s_d3d.draws[i].is_clear && !s_d3d.draws[i].is_vp)
++            report_failure("draw lacks original vertex program");
++#endif
+ 
+     /* Drain the GPU before touching shared upload resources (vp_vb vertices,
+      * vp_cb constants, per-frame texture staging): the previous frame's draws
+@@ -4873,8 +5063,12 @@
+         for (int _m = 0; _m < 3; _m++)
+             if (dr->is_vp && dr->rt_mrt[_m])
+                 off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
+-        if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
+-            off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
++        if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color || dr->zcull_region >= 0 || dr->compressed_tile >= 0)) {
++            const int depth = off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
++#ifdef PS3_NATIVE_STRICT
++            if (depth < 0) report_failure("depth surface capacity or preserving resize is unsupported");
++#endif
++        }
+         for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
+     }
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+@@ -5116,6 +5310,8 @@
+     /* Set render target + depth */
+     s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
+ 
++    /* Strict batches keep prior contents; guest clears are ordered records. */
++#ifndef PS3_NATIVE_STRICT
+     /* Clear color and depth */
+     s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(
+         s_d3d.cmd_list, rtv_handle, s_d3d.clear_color, 0, NULL);
+@@ -5123,6 +5319,7 @@
+         s_d3d.cmd_list, dsv_handle,
+         D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+         1.0f, 0, 0, NULL);
++#endif
+ 
+     /* Set viewport and scissor */
+     D3D12_VIEWPORT viewport = {0, 0, (float)s_d3d.width, (float)s_d3d.height, 0.0f, 1.0f};
+@@ -5233,14 +5430,18 @@
+                 last_topo = dr->topology;
+             }
+             u32 start_vert = dr->vb_byte_offset / VERTEX_STRIDE;
++            if (s_d3d.report_enabled) s_d3d.cmd_list->lpVtbl->BeginQuery(s_d3d.cmd_list,
++                s_d3d.report_samples, D3D12_QUERY_TYPE_OCCLUSION, report_count);
+             s_d3d.cmd_list->lpVtbl->DrawInstanced(
+                 s_d3d.cmd_list, dr->vertex_count, 1, start_vert, 0);
++            if (s_d3d.report_enabled) s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list,
++                s_d3d.report_samples, D3D12_QUERY_TYPE_OCCLUSION, report_count++);
+         }
+     }
+ 
+     /* VP pass: real decompiled vertex program + atlas alpha-test PS. Feeds raw
+      * float4 attrib0 from vp_vb and the vp_c[] constant bank. */
+-    if (s_d3d.vp_ready && s_d3d.draw_count > 0) {
++    if (s_d3d.draw_count > 0) {
+         int any = 0;
+         for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++)
+             if (s_d3d.draws[d].is_vp) { any = 1; break; }
+@@ -5250,6 +5451,10 @@
+             (s_d3d.tex_ready && s_d3d.pipeline_state_vp) ? s_d3d.pipeline_state_vp
+                                                          : s_d3d.pipeline_state_vp_color;
+         if (!vpso) vpso = s_d3d.pipeline_state_vp;
++#ifdef PS3_NATIVE_STRICT
++        for (u32 i = 0; i < s_d3d.draw_count; ++i)
++            if (!s_d3d.draws[i].is_clear && (!s_d3d.vp_ready || !vpso)) report_failure("vertex shader unavailable");
++#endif
+         { static int cap = -1, n = 0;
+           if (cap < 0) { const char* e = getenv("VP_SUBMIT"); cap = e ? atoi(e) : 0; }
+           if (cap && n < cap) { n++;
+@@ -5261,9 +5466,11 @@
+             fprintf(stderr, "[VPPASS] records=%u is_vp=%u clears=%u any=%d vpso=%p rootsig=%p\n",
+                     s_d3d.draw_count, nvp, nclr, any,
+                     (void*)vpso, (void*)s_d3d.vp_root_sig); } }
+-        if (any && vpso) {
++        int has_clear = 0;
++        for (u32 i = 0; i < s_d3d.draw_count; ++i) has_clear |= s_d3d.draws[i].is_clear;
++        if (any && (vpso || has_clear)) {
+             s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
+-            s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, vpso);
++            if (vpso) s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, vpso);
+             s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+             s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 0,
+                 s_d3d.vp_cb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_cb));
+@@ -5335,7 +5542,7 @@
+                     wantm[_m] = (dr->rt_mrt[_m] && !dr->no_color) ? off_rt_find(dr->rt_mrt[_m]) : -1;
+                 /* The draw's own depth surface, or the shared buffer for a pass
+                  * without one (and for display targets, as before). */
+-                const int wantz = (dr->zeta_off && (want >= 0 || dr->no_color))
++                const int wantz = (dr->zeta_off && (want >= 0 || dr->no_color || dr->zcull_region >= 0 || dr->compressed_tile >= 0))
+                                 ? off_ds_find(dr->zeta_off) : -1;
+                 if (want != cur_rt || wantm[0] != cur_m[0] ||
+                     wantm[1] != cur_m[1] || wantm[2] != cur_m[2] ||
+@@ -5369,6 +5576,7 @@
+                                                                dr->no_color ? NULL : rh, FALSE, &cur_dsv);
+                     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
+                     s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &sc);
++#ifndef PS3_NATIVE_STRICT
+                     if (wantz >= 0) {
+                         /* A depth surface keeps its contents across passes; the
+                          * guest clears it when it wants it cleared. */
+@@ -5382,6 +5590,7 @@
+                         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, dsv_handle,
+                             D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+                     }
++#endif
+                     cur_z = wantz; cur_nc = dr->no_color; force_rebind = 0;
+                     /* RT_CLEARDBG=2: magenta-clear the surface the DRAWS bind,
+                      * at the moment they bind it. The guest's own clears may go
+@@ -5429,6 +5638,7 @@
+                     for (int _m = 0; _m < 3; _m++) cur_m[_m] = wantm[_m];
+                 }
+                 if (dr->is_clear) {
++                    if (dr->clear_has_rect && (dr->clear_rect.left >= dr->clear_rect.right || dr->clear_rect.top >= dr->clear_rect.bottom)) continue;
+                     D3D12_CPU_DESCRIPTOR_HANDLE rh =
+                         (cur_rt >= 0) ? off_rt_rtv(cur_rt) : rtv_handle;
+                     /* RT_CLEARDBG=1: clear offscreen targets to magenta rather
+@@ -5446,22 +5656,33 @@
+                             (((dr->clear_mask & 0x1u) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
+                              ((dr->clear_mask & 0x2u) ? D3D12_CLEAR_FLAG_STENCIL : 0));
+                         s_d3d.cmd_list->lpVtbl->ClearDepthStencilView(s_d3d.cmd_list, cur_dsv,
+-                            zf, dr->clear_z, dr->clear_s, 0, NULL);
+-                        if (cur_z >= 0) { s_d3d.off_ds[cur_z].cleared = 1; s_d3d.off_ds[cur_z].gen++; }
++                            zf, dr->clear_z, dr->clear_s, dr->clear_has_rect ? 1 : 0, dr->clear_has_rect ? &dr->clear_rect : NULL);
++                        if (cur_z >= 0) {
++                            OffDS* z = &s_d3d.off_ds[cur_z]; z->cleared = 1; z->gen++;
++                            const D3D12_RECT rect = dr->clear_has_rect ? dr->clear_rect : (D3D12_RECT){0,0,(LONG)z->w,(LONG)z->h};
++                            for (u32 plane = 0; plane < 2; ++plane)
++                                if ((dr->clear_mask & (1u << plane)) && !rect.left && !rect.top &&
++                                    rect.right >= (LONG)z->valid_w[plane] && rect.bottom >= (LONG)z->valid_h[plane]) {
++                                    z->valid_w[plane] = (u32)rect.right; z->valid_h[plane] = (u32)rect.bottom;
++                                }
++                        }
+                     }
+                     if (!(dr->clear_mask & 0xF0u) || dr->no_color)
+                         continue;
++                    if (cur_rt < 0) s_pending_display_content = 1;
+                     { static int cd = -1;
+                       if (cd < 0) { const char* e = getenv("RT_CLEARDBG"); cd = e ? atoi(e) : 0; }
+                       if (cd && cur_rt >= 0) {
+                           const float mag[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+                           s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rh, mag, 0, NULL);
+                       } else
+-                          s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rh, dr->cc, 0, NULL); }
++                          s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rh, dr->cc,
++                              dr->clear_has_rect ? 1 : 0, dr->clear_has_rect ? &dr->clear_rect : NULL); }
+                     for (int _m = 0; _m < 3; _m++)
+                         if (cur_m[_m] >= 0) {
+                             D3D12_CPU_DESCRIPTOR_HANDLE rhm = off_rt_rtv(cur_m[_m]);
+-                            s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rhm, dr->cc, 0, NULL);
++                            s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rhm, dr->cc,
++                                dr->clear_has_rect ? 1 : 0, dr->clear_has_rect ? &dr->clear_rect : NULL);
+                         }
+                     continue;
+                 }
+@@ -5479,9 +5700,22 @@
+                                                 unnorm_mask, unnorm_dim, dr->zs_key) : NULL;
+                 if (dpso) s_d3d12_stats.vp_guest_fp++;
+                 else s_d3d12_stats.vp_fallback_ps++;   /* no guest FP, or its PSO failed */
++#ifdef PS3_NATIVE_STRICT
++                if (!s_d3d.vp_ready || !dr->fp_addr || !dpso) report_failure("draw lacks compiled original shaders");
++#endif
+                 s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list,
+                                                          dpso ? dpso : vpso);
+                 s_d3d.cmd_list->lpVtbl->OMSetStencilRef(s_d3d.cmd_list, dr->stencil_ref & 0xFFu);
++#ifdef PS3_NATIVE_STRICT
++                if ((dr->zcull_region >= 0 || dr->compressed_tile >= 0) && cur_z >= 0) {
++                    const OffDS* z = &s_d3d.off_ds[cur_z];
++                    for (u32 plane = 0; plane < 2; ++plane)
++                        if ((dr->zs_key & (plane ? 1u << 5 : 1u)) &&
++                            (dr->rt_w > z->valid_w[plane] || dr->rt_h > z->valid_h[plane]))
++                            report_failure(dr->compressed_tile >= 0 ? "compressed surface needs guest depth/stencil initialization" :
++                                "bound ZCULL surface needs guest depth/stencil initialization");
++                }
++#endif
+                 if (cur_z >= 0 && (dr->zs_key & (2u | (1u << 5)))) s_d3d.off_ds[cur_z].gen++;
+                 /* Per-draw viewport: the guest rect when sane, else the
+                  * full target. Scissor tracks the same rect. */
+@@ -5576,6 +5810,8 @@
+                       s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
+                           s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
+                   } }
++                if (s_d3d.report_enabled) s_d3d.cmd_list->lpVtbl->BeginQuery(s_d3d.cmd_list,
++                    s_d3d.report_samples, D3D12_QUERY_TYPE_OCCLUSION, report_count);
+                 if (dr->indexed) {
+                     if (!ib_bound) {
+                         D3D12_INDEX_BUFFER_VIEW ibv;
+@@ -5591,6 +5827,9 @@
+                 } else
+                 s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list,
+                     dr->vertex_count, 1, dr->vb_byte_offset / 256, 0);
++                if (cur_rt < 0 && !dr->no_color && dr->cmask) s_pending_display_content = 1;
++                if (s_d3d.report_enabled) s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list,
++                    s_d3d.report_samples, D3D12_QUERY_TYPE_OCCLUSION, report_count++);
+                 /* VP_SUBMIT=<N>: prove the VP pass actually reaches the GPU.
+                  * "records exist" and "draws were submitted" are different
+                  * claims, and every blank-output investigation conflates them. */
+@@ -5798,6 +6037,7 @@
+         }
+       } }
+ 
++    const int dump_skip_this_present = s_present_this_frame && s_d3d.dump_skip_left > 0;
+     /* CELLMARK_DUMP_MINDRAWS=<N>: only consider frames carrying at least N draw
+      * records. Most render_frame calls come from the guest flip with a batch the
+      * clear boundary already drained, so they present an empty backbuffer -- and
+@@ -5809,13 +6049,29 @@
+       /* draw_count is already reset by here; s_dbg_last_draws holds the
+        * count this frame actually rendered. */
+       if (mind > 0 && s_dbg_last_draws < (u32)mind) goto skip_dump_consider; }
+-    if (s_d3d.dump_skip_left > 0 && s_d3d.dump_frames_left > 0) s_d3d.dump_skip_left--;
++    if (dump_skip_this_present && s_d3d.dump_frames_left > 0) s_d3d.dump_skip_left--;
+ skip_dump_consider: ;
+-    guest_fb_present(fi);
+-    scanout_auto_present(fi);
+-    composite_present(fi);
+-    int dumping = (s_d3d.dump_frames_left > 0 && s_d3d.readback_buf
+-                   && s_d3d.dump_skip_left == 0);
++    if (s_present_this_frame && s_d3d.explicit_scanout) {
++        const int slot = s_d3d.scanout_slot;
++        off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
++        D3D12_RESOURCE_BARRIER copy = {0}; copy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        copy.Transition.pResource = s_d3d.render_targets[fi];
++        copy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++        copy.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        copy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
++        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &copy);
++        s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, s_d3d.render_targets[fi], s_d3d.off_rt[slot].res);
++        copy.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++        copy.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &copy);
++        off_rt_transition(slot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    } else if (s_present_this_frame && !s_pending_display_content) {
++        guest_fb_present(fi);
++        scanout_auto_present(fi);
++        composite_present(fi);
++    }
++    int dumping = (s_present_this_frame && s_d3d.dump_frames_left > 0 && s_d3d.readback_buf
++                   && s_d3d.dump_skip_left == 0 && !dump_skip_this_present);
+     { static int mind2 = -1;
+       if (mind2 < 0) { const char* e = getenv("CELLMARK_DUMP_MINDRAWS");
+                        mind2 = e ? atoi(e) : 0; }
+@@ -5864,9 +6120,41 @@
+     }
+ 
+     /* Close and execute */
+-    s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
++    if (report_count) s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list,
++        s_d3d.report_samples, D3D12_QUERY_TYPE_OCCLUSION, 0, report_count, s_d3d.report_readback, 0);
++    if (s_d3d.report_timestamp_requested) {
++        s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_d3d.report_clock, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++        s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_d3d.report_clock,
++            D3D12_QUERY_TYPE_TIMESTAMP, 0, 1, s_d3d.report_readback, MAX_DRAWS * sizeof(u64));
++    }
++    HRESULT close_result = s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
++#ifdef PS3_NATIVE_STRICT
++    if (FAILED(close_result)) report_failure("command list close");
++#endif
+     ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
++    if (report_count || s_d3d.report_timestamp_requested) {
++        wait_for_gpu();
++        s_d3d.report_completed_fence = s_d3d.fence_values[s_d3d.frame_index];
++        void* mapped = NULL;
++        D3D12_RANGE read = {0, (MAX_DRAWS + 1u) * sizeof(u64)};
++        if (FAILED(s_d3d.report_readback->lpVtbl->Map(s_d3d.report_readback, 0, &read, &mapped)) || !mapped)
++            report_failure("map completed queries");
++        const u64* values = (const u64*)mapped;
++        for (u32 i = 0; i < report_count; ++i) {
++            if (values[i] > UINT32_MAX - s_d3d.report_value) report_failure("ZPASS overflow requires hardware audit");
++            s_d3d.report_value += (u32)values[i];
++        }
++        if (s_d3d.report_timestamp_requested) {
++            const u64 ticks = values[MAX_DRAWS], hz = s_d3d.report_frequency;
++            if (ticks / hz > UINT64_MAX / 1000000000ull) report_failure("timestamp conversion overflow");
++            const u64 whole = ticks / hz * 1000000000ull, part = ticks % hz * 1000000000ull / hz;
++            if (whole > UINT64_MAX - part) report_failure("timestamp addition overflow");
++            s_d3d.report_timestamp = whole + part;
++        }
++        D3D12_RANGE written = {0, 0};
++        s_d3d.report_readback->lpVtbl->Unmap(s_d3d.report_readback, 0, &written);
++    }
+ 
+     /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
+      * frame. The legacy (is_vp=0) DrawInstanced path silently produced ZERO
+@@ -6021,11 +6309,17 @@
+     /* Present, on the vblank unless D3D12_VSYNC=0: that one is for measuring a
+      * title past the display's rate. Skipped for an offscreen-only batch. */
+     if (s_present_this_frame) {
++        s_d3d.last_present_succeeded = 0;
++        HRESULT present_hr;
+         if (!d3d12_vsync_off())
+-            s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
++            present_hr = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
+         else
+-            s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
++            present_hr = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
+                                               s_d3d.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
++#ifdef PS3_NATIVE_STRICT
++        if (FAILED(present_hr)) report_failure("swap chain present failed");
++#endif
++        if (present_hr == S_OK) { s_pending_display_content = 0; s_d3d.last_present_succeeded = 1; }
+     }
+     rdoc_frame_end();
+ 
+@@ -6038,7 +6332,7 @@
+     {
+         static ULONGLONG s_tt0 = 0;
+         static u64 s_tframes = 0;
+-        s_tframes++;
++        if (s_present_this_frame) s_tframes++;
+         ULONGLONG tnow = GetTickCount64();
+         if (s_tt0 == 0) s_tt0 = tnow;
+         if (tnow - s_tt0 >= 1000 && s_d3d.hwnd) {
+@@ -6048,7 +6342,10 @@
+                      g_rsx_title_base,
+                      s_tframes * 1000.0 / (double)(tnow - s_tt0),
+                      s_dbg_last_draws, s_d3d.width, s_d3d.height);
+-            SetWindowTextA(s_d3d.hwnd, tb);
++            AcquireSRWLockExclusive(&s_window_title_lock);
++            memcpy(s_window_title, tb, sizeof tb);
++            s_window_title_pending = 1;
++            ReleaseSRWLockExclusive(&s_window_title_lock);
+             s_tframes = 0;
+             s_tt0 = tnow;
+         }
+@@ -6114,7 +6411,7 @@
+      * it would strobe the bare backbuffer clear. Keep accumulating -- the
+      * composite draw that targets the display presents the whole chain, in
+      * order, in one command list. Empty batches still present (boot/idle). */
+-    int flip_has_display = (s_d3d.draw_count == 0);
++    int flip_has_display = s_pending_display_content || (s_d3d.draw_count == 0);
+     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
+         if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
+             flip_has_display = 1;
+@@ -6153,6 +6450,7 @@
+ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
+ {
+     (void)ud;
++    if (!(flags & 0xF3u)) return;
+ 
+     /* Convert RSX ARGB u32 to float[4] RGBA */
+     float cc[4];
+@@ -6170,6 +6468,28 @@
+ 
+     u32 rt_w = 0, rt_h = 0, mrt[3] = {0, 0, 0};
+     u32 rt = current_rt_off(&rt_w, &rt_h, mrt);
++#ifdef PS3_NATIVE_STRICT
++    if ((flags & 0xF0u) && (flags & 0xF0u) != 0xF0u) report_failure("partial color clear requires shader clear");
++    const rsx_state* state = s_d3d.current_rsx_state;
++    if (!state || state->surface_clip_x || state->surface_clip_y || ((state->surface_format >> 12) & 15u))
++        report_failure("clear surface origin or multisampling requires audit");
++    if (s_d3d.draw_count >= MAX_DRAWS) report_failure("ordered clear capacity");
++    D3D12DrawRecord* clear = &s_d3d.draws[s_d3d.draw_count++];
++    memset(clear, 0, sizeof(*clear));
++    clear->is_vp = clear->is_clear = 1; clear->tex_slot = -1;
++    clear->rt_off = rt; memcpy(clear->rt_mrt, mrt, sizeof mrt); rec_zeta(clear);
++    clear->rt_w = rt_w; clear->rt_h = rt_h;
++    clear->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
++    memcpy(clear->cc, cc, sizeof cc);
++    clear->clear_mask = flags; clear->clear_z = depth; clear->clear_s = stencil;
++    clear->clear_has_rect = 1;
++    clear->clear_rect.left = state->scissor_x < rt_w ? state->scissor_x : rt_w;
++    clear->clear_rect.top = state->scissor_y < rt_h ? state->scissor_y : rt_h;
++    const u64 right = (u64)state->scissor_x + state->scissor_w, bottom = (u64)state->scissor_y + state->scissor_h;
++    clear->clear_rect.right = right < rt_w ? (LONG)right : (LONG)rt_w;
++    clear->clear_rect.bottom = bottom < rt_h ? (LONG)bottom : (LONG)rt_h;
++    return;
++#endif
+ 
+     /* An OFFSCREEN clear is just an ordered op in the current frame's pass
+      * chain (demosaic clears each effect pass's surface) -- record it, don't
+@@ -7274,6 +7594,9 @@
+ 
+ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
+ {
++    /* Disabling collection preserves earlier observations until explicit reset. */
++    if (count && (!s_d3d.current_rsx_state || s_d3d.current_rsx_state->zcull_stats_enable))
++        s_d3d.zcull_geometry_seen = 1;
+     /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
+      * carries no draw batches" can be checked against "the backend is told
+      * to draw" in the same run. */
+@@ -7541,6 +7864,9 @@
+ 
+ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
+ {
++    /* Disabling collection preserves earlier observations until explicit reset. */
++    if (count && (!s_d3d.current_rsx_state || s_d3d.current_rsx_state->zcull_stats_enable))
++        s_d3d.zcull_geometry_seen = 1;
+     /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
+      * carries no draw batches" can be checked against "the backend is told
+      * to draw" in the same run. */
+@@ -7936,6 +8262,114 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static rsx_backend s_d3d12_backend = {0};
++static int d3d12_submit(void* user)
++{
++    (void)user;
++    if (!s_d3d.initialized) return 0;
++    const int saved_present = s_present_this_frame;
++    s_present_this_frame = 0;
++    if (s_d3d.draw_count) render_frame();
++    wait_for_gpu();
++    s_present_this_frame = saved_present;
++    return 1;
++}
++static int d3d12_set_zcull(void* user, u32 index, const CellGcmZcullInfo* region)
++{
++    if (!s_d3d.initialized || index >= CELL_GCM_MAX_ZCULL_COUNT || !region ||
++        (region->bound && (!region->offset || region->zFormat != 2 || region->aaFormat || region->zcullFormat != 1))) return 0;
++    if (!d3d12_submit(user)) return 0;
++    if (region->bound && off_ds_get(region->offset, region->width, region->height) < 0) return 0;
++    int unused_alias = 0;
++    for (u32 i = 0; region->bound && i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
++        const CellGcmZcullInfo* other = rsx_zcull_get(i);
++        if (i == index || !other->bound || (u64)region->cullStart >= (u64)other->cullStart + (u64)other->width * other->height ||
++            (u64)other->cullStart >= (u64)region->cullStart + (u64)region->width * region->height) continue;
++        const int a = off_ds_find(region->offset), b = off_ds_find(other->offset);
++        if (other->offset == region->offset || a < 0 || b < 0 || s_d3d.off_ds[a].gen || s_d3d.off_ds[b].gen) return 0;
++        unused_alias = 1;
++    }
++    // 4.93 LV1 215FD0 validates bounds and writes the region's seven registers;
++    // it does not reject overlapping cull storage or initialize depth contents.
++    return unused_alias ? 2 : 1;
++}
++static int d3d12_set_tile(void* user, u32 index, const CellGcmTileInfo* previous, const CellGcmTileInfo* next)
++{
++    if (!s_d3d.initialized || index >= CELL_GCM_MAX_TILE_COUNT || !previous || !next || !d3d12_submit(user)) return 0;
++    if (next->bound && (next->format != 9 || (next->tile & 1u))) return 0;
++    if (!memcmp(previous, next, offsetof(CellGcmTileInfo, bound) + sizeof next->bound)) return 1;
++    // No physical import/export is verified yet. Never reinterpret or discard
++    // existing depth contents, including an overlapping view with another pitch.
++    for (u32 i = 0; i < MAX_OFF_DS; ++i)
++        if (s_d3d.off_ds[i].res && s_d3d.off_ds[i].gen) return 0;
++    if (next->bound) for (u32 i = 0; i < MAX_OFF_RTS; ++i) {
++        const OffRT* r = &s_d3d.off_rt[i];
++        if (r->res && (u64)r->off < (u64)next->offset + next->size &&
++            (u64)next->offset < (u64)r->off + (((u64)r->w * 16 + 255) & ~255ull) * r->h) return 0;
++    }
++    return 1;
++}
++static int d3d12_report(void* user, u32 method, u32 argument, u64* timestamp, u32* value)
++{
++    (void)user;
++    /* NV47's four packed statistic payloads are not defined by a host
++     * occlusion query. Even their reset payload needs a hardware reference. */
++    if (!s_d3d.initialized || (method != 0x17C8 && method != 0x17CC && method != 0x1800) ||
++        (method == 0x17C8 && (!argument || argument > 3)) || (method == 0x17CC && argument > 1) ||
++        (method == 0x1800 && ((argument >> 24) != 1 || !timestamp || !value))) return 0;
++    report_resources();
++    const int saved_present = s_present_this_frame;
++    s_present_this_frame = 0;
++    s_d3d.report_timestamp_requested = method == 0x1800;
++    if (s_d3d.draw_count || s_d3d.report_timestamp_requested) render_frame();
++    s_d3d.report_timestamp_requested = 0;
++    s_present_this_frame = saved_present;
++    if (method == 0x17C8) {
++        if (argument & 1) s_d3d.report_value = 0;
++        if (argument & 2) s_d3d.zcull_geometry_seen = 0;
++    }
++    if (method == 0x17CC) s_d3d.report_enabled = argument != 0;
++    if (method == 0x1800) {
++        if (!timestamp || !value) return 0;
++        *timestamp = s_d3d.report_timestamp; *value = s_d3d.report_value;
++    }
++    return 1;
++}
++
++static int d3d12_scanout(void* user, u32 offset, u32 pitch, u32 width, u32 height)
++{
++    extern int cellGcmOffsetIsDisplay(u32);
++    if (!s_d3d.initialized || width != s_d3d.width || height != s_d3d.height ||
++        !cellGcmOffsetIsDisplay(offset) || (u64)pitch != (u64)width * 4 || !d3d12_submit(user)) return -1;
++    int slot = off_rt_find(offset);
++    const int imported_pixels = slot < 0;
++    if (slot < 0) {
++        /* A registered display buffer with no GPU writes still contains its
++         * actual local-memory pixels. Import through the existing RT path. */
++        const u32 fi = s_d3d.frame_index;
++        if (FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
++            FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL))) report_failure("scanout import command reset");
++        slot = off_rt_get(offset ? offset : 0x7FFFFFFFu, width, height, 0x08);
++        if (slot < 0 || FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) report_failure("scanout local-memory import");
++        ID3D12CommandList* list = (ID3D12CommandList*)s_d3d.cmd_list;
++        s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, &list);
++        wait_for_gpu();
++    }
++    if (slot < 0 || s_d3d.off_rt[slot].w != width || s_d3d.off_rt[slot].h != height ||
++        s_d3d.off_rt[slot].dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) return -1;
++    s_d3d.scanout_slot = slot; s_d3d.explicit_scanout = 1;
++    s_d3d.last_present_succeeded = 0;
++    const int saved_present = s_present_this_frame;
++    s_present_this_frame = 1; render_frame(); s_present_this_frame = saved_present;
++    s_d3d.explicit_scanout = 0;
++    wait_for_gpu();
++    if (imported_pixels) {
++        /* CPU-only display memory remains authoritative between flips. */
++        OffRT* source = &s_d3d.off_rt[slot];
++        source->res->lpVtbl->Release(source->res); source->res = NULL;
++        if (source->up) { source->up->lpVtbl->Release(source->up); source->up = NULL; }
++    }
++    return s_d3d.last_present_succeeded;
++}
+ 
+ /* ---------------------------------------------------------------------------
+  * Public API
+@@ -7947,6 +8381,7 @@
+      * as always. */
+     if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
+     memset(&s_d3d, 0, sizeof(s_d3d));
++    s_pending_display_content = 0;
+     s_d3d.width = width;
+     s_d3d.height = height;
+     s_d3d.clear_color[0] = 0.0f;
+@@ -7992,6 +8427,10 @@
+     s_d3d12_backend.begin_frame       = d3d12_begin_frame;
+     s_d3d12_backend.end_frame         = d3d12_end_frame;
+     s_d3d12_backend.present           = d3d12_present;
++    s_d3d12_backend.submit            = d3d12_submit;
++    s_d3d12_backend.scanout           = d3d12_scanout;
++    s_d3d12_backend.set_zcull         = d3d12_set_zcull;
++    s_d3d12_backend.set_tile          = d3d12_set_tile;
+     s_d3d12_backend.clear             = d3d12_clear;
+     s_d3d12_backend.set_render_target = d3d12_set_render_target;
+     s_d3d12_backend.set_viewport      = d3d12_set_viewport;
+@@ -8002,6 +8441,7 @@
+     s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
+     s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
+     s_d3d12_backend.bind_texture      = d3d12_bind_texture;
++    s_d3d12_backend.report            = d3d12_report;
+ 
+     rsx_set_backend(&s_d3d12_backend);
+ 
+@@ -8019,6 +8459,9 @@
+     wait_for_gpu();
+ 
+     /* Release D3D12 resources */
++    if (s_d3d.report_readback) s_d3d.report_readback->lpVtbl->Release(s_d3d.report_readback);
++    if (s_d3d.report_samples) s_d3d.report_samples->lpVtbl->Release(s_d3d.report_samples);
++    if (s_d3d.report_clock) s_d3d.report_clock->lpVtbl->Release(s_d3d.report_clock);
+     if (s_d3d.vertex_buffer) {
+         s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
+         s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
+@@ -8052,6 +8495,14 @@
+ 
+ int rsx_d3d12_backend_pump_messages(void)
+ {
++    if (s_d3d.hwnd && GetWindowThreadProcessId(s_d3d.hwnd, NULL) == GetCurrentThreadId()) {
++        char title[sizeof s_window_title]; int pending;
++        AcquireSRWLockExclusive(&s_window_title_lock);
++        pending = s_window_title_pending;
++        if (pending) { memcpy(title, s_window_title, sizeof title); s_window_title_pending = 0; }
++        ReleaseSRWLockExclusive(&s_window_title_lock);
++        if (pending) SetWindowTextA(s_d3d.hwnd, title);
++    }
+     MSG msg;
+     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+         if (msg.message == WM_QUIT) return -1;
+@@ -8086,7 +8537,7 @@
+      * empty present is a flip/drain race and wipes the screen for a frame
+      * (wave: black flashes and layout flicker between frames). */
+     static int s_seen_content = 0;
+-    int has_display = (s_d3d.draw_count == 0 && !s_seen_content);
++    int has_display = s_pending_display_content || (s_d3d.draw_count == 0 && !s_seen_content);
+     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
+         if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
+             has_display = 1;
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -45,6 +45,92 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static rsx_backend* s_backend = NULL;
++static CellGcmZcullInfo s_zcull_regions[CELL_GCM_MAX_ZCULL_COUNT];
++
++int rsx_set_conditional_render(rsx_state* state, u32 mode, u32 address)
++{
++    if (!state || (mode != 1 && mode != 2)) return 0;
++    if (mode == 2) {
++        extern int ps3_native_guest_range_backed(u32, u32);
++        if (!address || (address & 15) || !ps3_native_guest_range_backed(address, 16)) return 0;
++    }
++    state->conditional_render_enabled = mode == 2;
++    state->conditional_report_address = mode == 2 ? address : 0;
++    state->conditional_result_pending = mode == 2;
++    state->conditional_render_passed = mode == 1;
++    return 1;
++}
++
++static int rsx_conditional_passes(rsx_state* state)
++{
++    if (!state->conditional_render_enabled) return 1;
++    if (!state->conditional_result_pending) return state->conditional_render_passed;
++    extern int ps3_native_guest_range_backed(u32, u32);
++    extern u32 vm_read32(u32);
++    if (!s_backend || !s_backend->submit || !s_backend->submit(s_backend->userdata) ||
++        !ps3_native_guest_range_backed(state->conditional_report_address, 16)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] conditional render report is unavailable\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    /* Prior GPU report writes are complete before this CPU-side predicate. */
++    state->conditional_render_passed = vm_read32(state->conditional_report_address + 8) != 0;
++    state->conditional_result_pending = 0;
++    return state->conditional_render_passed;
++}
++
++CellGcmZcullInfo* rsx_zcull_get(u32 index)
++{
++    return index < CELL_GCM_MAX_ZCULL_COUNT ? &s_zcull_regions[index] : NULL;
++}
++void rsx_zcull_reset(void) { memset(s_zcull_regions, 0, sizeof s_zcull_regions); }
++int rsx_zcull_find(u32 offset)
++{
++    for (u32 i = 0; i < CELL_GCM_MAX_ZCULL_COUNT; ++i)
++        if (s_zcull_regions[i].bound && s_zcull_regions[i].offset == offset) return (int)i;
++    return -1;
++}
++int rsx_zcull_set(u32 index, const CellGcmZcullInfo* region, u32 local_size)
++{
++    if (index >= CELL_GCM_MAX_ZCULL_COUNT || !region || region->bound > 1) return -17;
++    const u64 area = (u64)region->width * region->height;
++    if (region->bound && (!area || ((region->width | region->height) & 63) ||
++        region->width > 65535 || region->height > 65535 || (region->cullStart & 4095) ||
++        (u64)region->cullStart + area > 3u * 1024 * 1024 || (region->offset & 4095) ||
++        (region->zFormat != 1 && region->zFormat != 2) || region->aaFormat > 15 ||
++        region->zcullDir > 1 || region->zcullFormat > 1 || region->sFunc > 7 ||
++        region->sRef > 255 || region->sMask > 255 ||
++        (u64)region->offset + area * (region->zFormat == 1 ? 2 : 4) > local_size)) return -17;
++    int unused_alias_required = 0;
++    for (u32 i = 0; region->bound && i < CELL_GCM_MAX_ZCULL_COUNT; ++i) {
++        const CellGcmZcullInfo* old = &s_zcull_regions[i];
++        if (i == index || !old->bound) continue;
++        if (old->offset == region->offset) {
++#ifdef PS3_NATIVE_STRICT
++            extern void ps3_native_stop(void);
++            fprintf(stderr, "[native-blocked] overlapping ZCULL depth identity requires verified region priority new=%u old=%u offset=0x%X\n", index, i, region->offset);
++            fflush(stderr); ps3_native_stop();
++#else
++            return -17;
++#endif
++        }
++        if ((u64)region->cullStart < (u64)old->cullStart + (u64)old->width * old->height &&
++            (u64)old->cullStart < (u64)region->cullStart + area) unused_alias_required = 1;
++    }
++    const int applied = s_backend && s_backend->set_zcull ? s_backend->set_zcull(s_backend->userdata, index, region) : 0;
++    if (!applied || (unused_alias_required && applied != 2)) {
++#ifdef PS3_NATIVE_STRICT
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] backend cannot apply ZCULL region %u alias=%d offset=0x%X start=0x%X width=%u height=%u\n",
++                index, unused_alias_required, region->offset, region->cullStart, region->width, region->height);
++        fflush(stderr); ps3_native_stop();
++#else
++        if (s_backend) return -17;
++#endif
++    }
++    s_zcull_regions[index] = *region;
++    return 0;
++}
+ 
+ /* Last NV406E_SET_REFERENCE value seen in the FIFO. The title writes a
+  * reference then spins on the GCM control register's `ref` field until the RSX
+@@ -69,6 +155,7 @@
+ void rsx_state_init(rsx_state* state)
+ {
+     memset(state, 0, sizeof(rsx_state));
++    state->zcull_stats_enable = UINT32_MAX;
+     /* RSX reset value for the constant vertex attributes is (0,0,0,1); a zeroed
+      * struct would leave w at 0. */
+     for (int _i = 0; _i < RSX_MAX_VERTEX_ATTRIBS; _i++)
+@@ -457,6 +544,18 @@
+     { static int _rt=-1; if(_rt<0){ const char* e=getenv("RSX_TRACE");
+         _rt = e ? (atoi(e) > 1 ? atoi(e) : 250) : 0; }
+       if(_rt){ static int _m=0; if(PS3_LOG_FIRST(_m, _rt)) fprintf(stderr,"[rsxm] method=0x%04X data=0x%08X\n", method, data); } }
++    if (method == NV4097_SET_ZCULL_STATS_ENABLE) {
++        state->zcull_stats_enable = data;
++        return 0;
++    }
++    if (method == NV4097_SET_ZCULL_EN) {
++        state->zcull_enable = data;
++        return 0;
++    }
++    if (method == NV4097_SET_RENDER_ENABLE) {
++        /* Conditional offsets need the active DMA mapping, resolved by GCM. */
++        return (data >> 24) == 1 && rsx_set_conditional_render(state, 1, 0) ? 0 : -1;
++    }
+     /* Vertex-program constants and microcode are most of a frame's method
+      * stream (God of War HD: about 140k constant vec4s and 70k microcode
+      * headers a second), and their handlers sat behind every check below.
+@@ -541,6 +640,15 @@
+           s_sem_ctx = data;
+       }
+       if (method == 0x1D6C) { s_sem_off = data; return 0; }
++#ifdef PS3_NATIVE_STRICT
++      if (method == 0x1D70 || method == 0x1D74) {
++        if (!s_backend || !s_backend->submit || !s_backend->submit(s_backend->userdata)) {
++            extern void ps3_native_stop(void);
++            fprintf(stderr, "[native-blocked] RSX backend semaphore requires verified GPU completion\n");
++            fflush(stderr); ps3_native_stop();
++        }
++      }
++#endif
+       if ((method == 0x1D70 || method == 0x1D74) && s_sem_ctx == 0xFEED0001u) {
+         extern void vm_write32(uint32_t a, uint32_t v);
+         extern u32 gcm_io_offset_to_ea(u32 io);
+@@ -564,17 +672,19 @@
+          * 0x00010000 != 1 and spun forever (gcm/cube sample hang after init).
+          * Apply the same swap the hardware does so the pre-swap cancels out. */
+         u32 val = (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
+-        vm_write32(VM_HLE_INJECT_BASE + (s_sem_off & 0x00FFFFFFu), val);
++        extern u32 cellGcm_semaphore_address(u32);
++        vm_write32(cellGcm_semaphore_address(s_sem_off), val);
+         { static u32 seen[64]; static int ns = 0; int k = 0;   /* TEMP: distinct release offsets */
+           for (; k < ns; k++) if (seen[k] == s_sem_off) break;
+           if (k == ns && ns < 64) { seen[ns++] = s_sem_off;
+               fprintf(stderr, "[RSX] first back-end release @off 0x%X val 0x%08X\n", s_sem_off, val); } }
+-        { static int _l=0; if(PS3_LOG_FIRST(_l, 8)) fprintf(stderr,"[RSX] label write @0x%08X = 0x%08X (sync fence, raw 0x%08X)\n", VM_HLE_INJECT_BASE+(s_sem_off&0xFFFFFF), val, data); }
++        { static int _l=0; if(PS3_LOG_FIRST(_l, 8)) fprintf(stderr,"[RSX] label write @0x%08X = 0x%08X (sync fence, raw 0x%08X)\n", cellGcm_semaphore_address(s_sem_off), val, data); }
+         return 0;
+       }
+       if (method == 0x1D74) {
+         extern void vm_write32(uint32_t a, uint32_t v);
+-        vm_write32(VM_HLE_INJECT_BASE + (s_sem_off & 0x00FFFFFFu), data);
++        extern u32 cellGcm_semaphore_address(u32);
++        vm_write32(cellGcm_semaphore_address(s_sem_off), data);
+         return 0;
+       } }
+     if ((method >= 0x200 && method <= 0x23C) ||
+@@ -675,7 +785,10 @@
+               if (!_first) fprintf(stderr, "[RSX] CLEAR_SURFACE new mask=0x%X color=0x%08X\n",
+                                    data, state->color_clear_value); } }
+         if (s_backend && s_backend->clear) {
+-            float depth = (float)(state->zstencil_clear_value >> 8) / (float)0xFFFFFF;
++            if (s_backend->set_render_target) s_backend->set_render_target(s_backend->userdata, state);
++            const u32 zeta = (state->surface_format >> 5) & 7u;
++            float depth = zeta == 1 ? (float)(state->zstencil_clear_value & 0xFFFFu) / 65535.0f :
++                (float)(state->zstencil_clear_value >> 8) / (float)0xFFFFFF;
+             u8 stencil = state->zstencil_clear_value & 0xFF;
+             s_backend->clear(s_backend->userdata, data,
+                            state->color_clear_value, depth, stencil);
+@@ -935,7 +1048,7 @@
+             }
+         }
+         ps3_ms("rsx:draw_arrays");
+-        if (s_backend && s_backend->draw_arrays)
++        if (s_backend && s_backend->draw_arrays && rsx_conditional_passes(state))
+             s_backend->draw_arrays(s_backend->userdata, state->primitive_type, first, count);
+         return 0;
+     }
+@@ -961,7 +1074,7 @@
+         u32 count = ((data >> 24) & 0xFF) + 1;
+         { static int _d=0; if (PS3_LOG_FIRST(_d, 8)) fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n", state->primitive_type, first, count, state->index_array_offset, state->index_array_dma); }
+         ps3_ms("rsx:draw_indexed");
+-        if (s_backend && s_backend->draw_indexed)
++        if (s_backend && s_backend->draw_indexed && rsx_conditional_passes(state))
+             s_backend->draw_indexed(s_backend->userdata, state->primitive_type,
+                                     first, count);
+         return 0;
+--- a/libs/video/sys_rsx.c
++++ b/libs/video/sys_rsx.c
+@@ -59,8 +59,37 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef PS3_NATIVE_STRICT
++_Noreturn void ps3_native_stop(void);
++#endif
+ 
+ #include "../../runtime/syscalls/sys_event.h"
++
++static int s_device_mapped;
++static u32 s_local_address, s_local_bytes, s_local_handle;
++static u32 s_context_id;
++static int s_context_ready;
++static u32 s_primary_vblank_frequency;
++#ifdef _WIN32
++static SRWLOCK s_device_lock = SRWLOCK_INIT;
++static void device_lock(void) { AcquireSRWLockExclusive(&s_device_lock); }
++static void device_unlock(void) { ReleaseSRWLockExclusive(&s_device_lock); }
++#else
++#include <pthread.h>
++static pthread_mutex_t s_device_lock = PTHREAD_MUTEX_INITIALIZER;
++static void device_lock(void) { pthread_mutex_lock(&s_device_lock); }
++static void device_unlock(void) { pthread_mutex_unlock(&s_device_lock); }
++#endif
++int sys_rsx_guest_range_backed(u32 address, u32 size)
++{
++    if (!size) return 0;
++    const u32 local_size = __atomic_load_n(&s_local_bytes, __ATOMIC_ACQUIRE);
++    return (__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE) &&
++        address >= VM_RSX_DEVICE_BASE && (u64)address + size <= (u64)VM_RSX_DEVICE_BASE + VM_RSX_DEVICE_SIZE) ||
++        (__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) && address >= VM_RSX_CONTEXT_BASE &&
++            (u64)address + size <= (u64)VM_RSX_CONTEXT_BASE + VM_RSX_CONTEXT_SIZE) ||
++        (local_size && address >= s_local_address && (u64)address + size <= (u64)s_local_address + local_size);
++}
+ 
+ /* RsxDriverInfo fields libgcm's interrupt thread depends on. Offsets confirmed
+  * against RPCS3's struct RsxDriverInfo (Emu/Cell/lv2/sys_rsx.h).
+@@ -121,8 +150,13 @@
+  * it with a 24-bit offset), so +0x30000 onward is ours.
+  * -----------------------------------------------------------------------*/
+ #define RSX_DEVICE_EA       (VM_HLE_INJECT_BASE + 0x30000u)   /* dev_id 8 page */
++#ifdef PS3_NATIVE_STRICT
++#define RSX_DRIVER_INFO_EA  (VM_RSX_CONTEXT_BASE + 0x100000u)
++#define RSX_REPORTS_EA      (VM_RSX_CONTEXT_BASE + 0x200000u)
++#else
+ #define RSX_DRIVER_INFO_EA  (VM_HLE_INJECT_BASE + 0x31000u)   /* RsxDriverInfo  */
+ #define RSX_REPORTS_EA      (VM_HLE_INJECT_BASE + 0x38000u)   /* report/label   */
++#endif
+ #define RSX_DRIVER_INFO_SZ  0x7000u
+ #define RSX_REPORTS_SZ      0x8000u
+ 
+@@ -185,6 +219,7 @@
+  * -----------------------------------------------------------------------*/
+ 
+ static uint32_t s_isr_qid = 0;
++static uint32_t s_isr_port;
+ 
+ /* Push one RSX event, filtered by the handler mask gcm publishes at +0x12C0,
+  * exactly as rsx::thread::send_event does. Sending an unmasked event is not
+@@ -196,7 +231,57 @@
+     uint32_t mask = vm_read32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS);
+     flags &= (uint64_t)mask;
+     if (!flags) return;
++#ifdef PS3_NATIVE_STRICT
++    ppu_context event = {0};
++    event.gpr[3] = s_isr_port; event.gpr[5] = flags;
++    if (sys_event_port_send(&event) != CELL_OK) {
++        fprintf(stderr, "[native-blocked] RSX interrupt could not enter its event queue\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#else
+     sys_event_queue_push_by_id(s_isr_qid, 0, 0, flags, 0);
++#endif
++}
++
++int rsx_display_queue(u32 head, u32 buffer)
++{
++    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) || head != 1 || buffer >= 8) return 0;
++    device_lock();
++    const u32 flags = RSX_DRIVER_INFO_EA + RSX_DI_HEAD_BASE + head * RSX_DI_HEAD_STRIDE + RSX_DI_HEAD_FLIPFLAGS;
++    vm_write32(flags, vm_read32(flags) | 0x40000000u | (1u << buffer));
++    device_unlock();
++    rsx_send_event(SYS_RSX_EVENT_QUEUE_BASE << head);
++    return 1;
++}
++
++void rsx_video_vblank(u64 timebase)
++{
++    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE)) return;
++    device_lock();
++    if (s_primary_vblank_frequency == 4) { device_unlock(); return; }
++    /* Original primary getters select head 1 and convert raw timebase values. */
++    const u32 head = RSX_DRIVER_INFO_EA + RSX_DI_HEAD_BASE + RSX_DI_HEAD_STRIDE;
++    vm_write32(head + 0x1C, (u32)timebase);
++    vm_write32(head + 0x3C, (u32)(timebase >> 32));
++    vm_write64(head + 0x20, timebase);
++    vm_write64(head + 0x30, vm_read64(head + 0x30) + 1);
++    device_unlock();
++    rsx_send_event(SYS_RSX_EVENT_VBLANK);
++}
++
++int rsx_display_completed(u32 head, u32 buffer, u64 timebase)
++{
++    extern void ppu_write_coherent(u32, const void*, u32);
++    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) || head != 1 || buffer >= 8) return 0;
++    device_lock();
++    const u32 info = RSX_DRIVER_INFO_EA + RSX_DI_HEAD_BASE + head * RSX_DI_HEAD_STRIDE;
++    vm_write64(info, timebase);
++    vm_write32(info + 0x10, buffer);
++    const u8 cleared[16] = {0}; ppu_write_coherent(RSX_REPORTS_EA + 0x10, cleared, sizeof cleared);
++    vm_write32(info + 8, vm_read32(info + 8) | 0x80000000u);
++    device_unlock();
++    rsx_send_event(SYS_RSX_EVENT_FLIP_BASE << head);
++    return 1;
+ }
+ 
+ /* The RSX raises this when the FIFO executes GCM_SET_USER_COMMAND (method
+@@ -252,6 +337,34 @@
+  * take it from there rather than inventing a second one. */
+ static int64_t sc_rsx_memory_allocate(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    if (ctx->gpr[3] > UINT32_MAX || ctx->gpr[4] > UINT32_MAX ||
++        !ps3_native_guest_range_backed((u32)ctx->gpr[3], 4) ||
++        !ps3_native_guest_range_backed((u32)ctx->gpr[4], 8)) return CELL_EFAULT;
++    const u64 size = ctx->gpr[5];
++    if (!size || ctx->gpr[6] != 0x80000 || ctx->gpr[7] != 0x300000 || ctx->gpr[8] != 15 || ctx->gpr[9] != 8) {
++        fprintf(stderr, "[native-blocked] RSX memory query or allocation attributes require audit\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    if ((size & 0xFFFFFu) || size > 0x10000000u) return -17; /* LV1_ILLEGAL_PARAMETER_VALUE */
++    const u32 handle_ea = (u32)ctx->gpr[3], address_ea = (u32)ctx->gpr[4];
++    if ((u64)handle_ea < (u64)address_ea + 8 && (u64)address_ea < (u64)handle_ea + 4) return CELL_EFAULT;
++    device_lock();
++    if (__atomic_load_n(&s_local_bytes, __ATOMIC_ACQUIRE)) { device_unlock(); return CELL_ENOMEM; }
++    const u32 local = cellGcm_syscall_bringup((u32)size);
++    if (!local || (u64)local + size > 0x100000000ull || vm_commit(local, (u32)size) != CELL_OK) {
++        device_unlock(); return CELL_ENOMEM;
++    }
++    memset(vm_base + local, 0, (size_t)size);
++    s_local_address = local;
++    s_local_handle = 1; /* One live local-memory object, identified by its table slot. */
++    __atomic_store_n(&s_local_bytes, (u32)size, __ATOMIC_RELEASE);
++    vm_write32(handle_ea, s_local_handle);
++    vm_write64(address_ea, local);
++    device_unlock();
++    return CELL_OK;
++#else
+     u32 h_ea    = (u32)ctx->gpr[3];
+     u32 addr_ea = (u32)ctx->gpr[4];
+     u32 size    = (u32)ctx->gpr[5];
+@@ -267,6 +380,7 @@
+                         "local=0x%08X handle=0x%08X\n",
+                 size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
+     return CELL_OK;
++#endif
+ }
+ 
+ static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
+@@ -276,6 +390,74 @@
+  *                               u64 mem_handle, u64 system_mode) */
+ static int64_t sc_rsx_context_allocate(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    extern int cellGcm_syscall_bind_context(u32, u32);
++    const u32 widths[4] = {4, 8, 8, 8};
++    for (unsigned i = 0; i < 4; ++i) {
++        const u64 a = ctx->gpr[3 + i];
++        if (a > UINT32_MAX || !ps3_native_guest_range_backed((u32)a, widths[i])) return CELL_EFAULT;
++        for (unsigned j = 0; j < i; ++j)
++            if (a < ctx->gpr[3 + j] + widths[j] && ctx->gpr[3 + j] < a + widths[i]) return CELL_EFAULT;
++    }
++    /* Retail 4.93 LV1 214F64/214FF8 selects masked notifications with
++     * bit 0x800; 213614 initializes the mask, and 2166F8 filters before
++     * raising the LV2 interrupt. rsx_send_event uses that same mask.
++     * Local FIFO (0x10) and other mode bits remain unaudited here. */
++    if (ctx->gpr[8] & ~UINT64_C(0x820)) {
++        fprintf(stderr, "[native-blocked] RSX context system mode requires audit value=0x%llX\n", (unsigned long long)ctx->gpr[8]);
++        fflush(stderr); ps3_native_stop();
++    }
++    device_lock();
++    if (!s_local_bytes || ctx->gpr[7] != s_local_handle) { device_unlock(); return CELL_EINVAL; }
++    if (s_context_id) {
++        fprintf(stderr, "[native-blocked] multiple RSX contexts require independent backend state\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    if (vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) != CELL_OK) { device_unlock(); return CELL_ENOMEM; }
++    memset(vm_base + VM_RSX_CONTEXT_BASE, 0, VM_RSX_CONTEXT_SIZE);
++    const u32 port = sys_event_port_create_direct(SYS_EVENT_PORT_LOCAL, 0);
++    const u32 queue = port ? sys_event_queue_create_direct(0, 32) : 0;
++    if (queue) g_sys_event_queues[queue - 1].protocol = 2; /* SYS_SYNC_PRIORITY */
++    ppu_context event = {0}; event.gpr[3] = port; event.gpr[4] = queue;
++    const int connected = queue && sys_event_port_connect_local(&event) == CELL_OK;
++    if (!connected || !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40u, RSX_REPORTS_EA)) {
++        if (connected) { event.gpr[3] = port; sys_event_port_disconnect(&event); }
++        if (queue) { event.gpr[3] = queue; event.gpr[4] = 0; sys_event_queue_destroy(&event); }
++        if (port) { event.gpr[3] = port; sys_event_port_destroy(&event); }
++        device_unlock(); return CELL_ENOMEM;
++    }
++    /* Layout and nominal console rates are the original driver interface. */
++    vm_write32(RSX_DRIVER_INFO_EA, RSX_DRIVER_VERSION);
++    vm_write32(RSX_DRIVER_INFO_EA + 4, RSX_GPU_VERSION);
++    vm_write32(RSX_DRIVER_INFO_EA + 8, s_local_bytes);
++    vm_write32(RSX_DRIVER_INFO_EA + 0x10, 500000000u);
++    vm_write32(RSX_DRIVER_INFO_EA + 0x14, 650000000u);
++    vm_write32(RSX_DRIVER_INFO_EA + 0x2C, 0x1000);
++    vm_write32(RSX_DRIVER_INFO_EA + 0x34, 0x1400);
++    vm_write32(RSX_DRIVER_INFO_EA + 0x54, (u32)ctx->gpr[8]);
++    vm_write32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS, (ctx->gpr[8] & 0x800) ? 0 : UINT32_MAX);
++    vm_write32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLER_QUEUE, queue);
++    for (u32 i = 0; i < 64; ++i) vm_write64(RSX_REPORTS_EA + 0x1000 + i * 16, UINT64_MAX);
++    for (u32 i = 0; i < 2048; ++i) {
++        vm_write64(RSX_REPORTS_EA + 0x1400 + i * 16, UINT64_MAX);
++        vm_write32(RSX_REPORTS_EA + 0x140C + i * 16, UINT32_MAX);
++    }
++    s_context_id = s_local_handle + 1;
++    s_isr_port = port; s_isr_qid = queue;
++    /* Retail LV1 223FF0 initializes both frequency bytes to scanout (2). */
++    s_primary_vblank_frequency = 2;
++    /* The first context starts the device with an empty display queue. */
++    if (__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE))
++        vm_write32(VM_RSX_DEVICE_BASE + 0x30, 1);
++    __atomic_store_n(&s_context_ready, 1, __ATOMIC_RELEASE);
++    vm_write32((u32)ctx->gpr[3], s_context_id);
++    vm_write64((u32)ctx->gpr[4], VM_RSX_CONTEXT_BASE);
++    vm_write64((u32)ctx->gpr[5], RSX_DRIVER_INFO_EA);
++    vm_write64((u32)ctx->gpr[6], RSX_REPORTS_EA);
++    device_unlock();
++    return CELL_OK;
++#else
+     u32 id_ea  = (u32)ctx->gpr[3];
+     u32 dma_ea = (u32)ctx->gpr[4];
+     u32 di_ea  = (u32)ctx->gpr[5];
+@@ -306,6 +488,7 @@
+             RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
+             (unsigned long long)ctx->gpr[8]);
+     return CELL_OK;
++#endif
+ }
+ 
+ static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
+@@ -315,11 +498,26 @@
+  * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
+ static int64_t sc_rsx_context_iomap(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int sys_memory_range_backed(u32, u32);
++    const u64 io64 = ctx->gpr[4], ea64 = ctx->gpr[5], bytes = ctx->gpr[6];
++    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) || ctx->gpr[3] != s_context_id || !bytes ||
++        (io64 & 0xFFFFF) || (ea64 & 0xFFFFF) || (bytes & 0xFFFFF) ||
++        io64 > 0x10000000ull || bytes > 0x10000000ull - io64 ||
++        ea64 > UINT32_MAX || bytes > 0x100000000ull - ea64 ||
++        !sys_memory_range_backed((u32)ea64, (u32)bytes)) return CELL_EINVAL;
++    if (ctx->gpr[7] != 0xE000000000000800ull) {
++        fprintf(stderr, "[native-blocked] RSX IO mapping attributes require audit\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
+     u32 io   = (u32)ctx->gpr[4];
+     u32 ea   = (u32)ctx->gpr[5];
+     u32 size = (u32)ctx->gpr[6];
+ 
++    device_lock();
+     cellGcm_syscall_iomap(ea, io, size);
++    device_unlock();
+     if (rsx_dbg())
+         fprintf(stderr, "[sys_rsx] iomap io=0x%08X <- ea=0x%08X size=0x%X\n",
+                 io, ea, size);
+@@ -336,15 +534,91 @@
+ /* 674: sys_rsx_context_attribute(u32 ctx, u32 packet_id, u64 a3..a6) */
+ static int64_t sc_rsx_context_attribute(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern u32 gcm_io_offset_to_ea(u32);
++    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) || ctx->gpr[3] != s_context_id) return CELL_EINVAL;
++    if (ctx->gpr[4] == 0x104) {
++        if (ctx->gpr[5] > 7 || ctx->gpr[8]) return -17;
++        return cellGcmSetDisplayBuffer((u32)ctx->gpr[5], (u32)ctx->gpr[7], (u32)(ctx->gpr[7] >> 32),
++            (u32)(ctx->gpr[6] >> 32), (u32)ctx->gpr[6]);
++    }
++    if (ctx->gpr[4] == 0x301) {
++        extern int cellGcm_syscall_zcull(u32, u64, u64, u64);
++        if (ctx->gpr[5] > UINT32_MAX) return -17;
++        return cellGcm_syscall_zcull((u32)ctx->gpr[5], ctx->gpr[6], ctx->gpr[7], ctx->gpr[8]);
++    }
++    if (ctx->gpr[4] == 0x300) {
++        extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
++        const u64 tile = ctx->gpr[6], format = ctx->gpr[7];
++        const u32 descriptor = (u32)(tile >> 32), limit = (u32)tile;
++        if (ctx->gpr[5] >= CELL_GCM_MAX_TILE_COUNT || ctx->gpr[8]) return -17;
++        if (!(descriptor & 3)) return cellGcm_syscall_tile((u32)ctx->gpr[5], 0, 0, 0, 0, 0, 0, 0, 0);
++        const u32 location = (descriptor & 3) - 1, offset = descriptor & 0x7FFF0000u;
++        const u32 end = (limit & 0x7FFF0000u) + 0x10000u;
++        const u32 pitch = (u32)(format >> 32), comp = ((u32)format >> 26) & 15;
++        const u32 base = (u32)format & 0x7FFu, bank = (descriptor >> 4) & 3;
++        if (location > 1 || end <= offset || (pitch & 0xFF) || !pitch || base + ((end - offset - 1) >> 16) >= 2048 ||
++            descriptor != (offset | (bank << 4) | (location + 1) | (location << 31)) ||
++            limit != ((end - 0x10000) | (location << 31)) ||
++            (u32)format != (base | ((base + ((end - offset - 1) >> 16)) << 13) | (comp << 26) | (1u << 30))) return -17;
++        if (comp && comp != 9) {
++            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated compression semantics index=%u location=%u offset=0x%X size=0x%X pitch=0x%X comp=%u base=%u bank=%u\n",
++                    (u32)ctx->gpr[5], location, offset, end - offset, pitch, comp, base, bank);
++            fflush(stderr); ps3_native_stop();
++        }
++        return cellGcm_syscall_tile((u32)ctx->gpr[5], location, offset, end - offset, pitch, comp, base, bank, 1);
++    }
++    if (ctx->gpr[4] == 0x101) {
++        extern void cellGcm_syscall_set_sync_mode(u32, u32);
++        if (ctx->gpr[5] > 1 || ctx->gpr[6] < 1 || ctx->gpr[6] > 4) return -17;
++        if (ctx->gpr[6] != CELL_GCM_DISPLAY_VSYNC || ctx->gpr[7] || ctx->gpr[8]) {
++            fprintf(stderr, "[native-blocked] RSX scanout sync mode needs backend timing support\n");
++            fflush(stderr); ps3_native_stop();
++        }
++        cellGcm_syscall_set_sync_mode((u32)ctx->gpr[5], (u32)ctx->gpr[6]);
++        return CELL_OK;
++    }
++    if (ctx->gpr[4] == 0x108) {
++        /* LV1 2114CC truncates these arguments; 2238C4 validates and switches
++         * the interrupt source without resetting driver counters or timestamps. */
++        const u32 head = (u32)ctx->gpr[5], frequency = (u32)ctx->gpr[6], source = (u32)ctx->gpr[7];
++        if (head > 1 || frequency < 1 || frequency > 4 || source < 1 || source > 2) return -17;
++        if (head != 1 || source != 1 || (frequency != 2 && frequency != 4)) {
++            fprintf(stderr, "[native-blocked] RSX VBlank source requires verified clock head=%u frequency=%u source=%u\n",
++                    head, frequency, source);
++            fflush(stderr); ps3_native_stop();
++        }
++        device_lock();
++        s_primary_vblank_frequency = frequency;
++        device_unlock();
++        return CELL_OK;
++    }
++    if (ctx->gpr[4] == 0x10A) {
++        if (ctx->gpr[5] >= 2 || ctx->gpr[6] > UINT32_MAX || ctx->gpr[7] > UINT32_MAX) return -17;
++        device_lock();
++        const u32 address = RSX_DRIVER_INFO_EA + RSX_DI_HEAD_BASE + (u32)ctx->gpr[5] * RSX_DI_HEAD_STRIDE + RSX_DI_HEAD_FLIPFLAGS;
++        vm_write32(address, (vm_read32(address) & (u32)ctx->gpr[6]) | (u32)ctx->gpr[7]);
++        device_unlock(); return CELL_OK;
++    }
++    if (ctx->gpr[4] != 1) {
++        fprintf(stderr, "[native-blocked] RSX context attribute requires audit packet=0x%llX args=%llX,%llX,%llX,%llX\n",
++            (unsigned long long)ctx->gpr[4], (unsigned long long)ctx->gpr[5], (unsigned long long)ctx->gpr[6],
++            (unsigned long long)ctx->gpr[7], (unsigned long long)ctx->gpr[8]);
++        fflush(stderr); ps3_native_stop();
++    }
++    const u64 get = ctx->gpr[5], put = ctx->gpr[6];
++    if (get > UINT32_MAX || put > UINT32_MAX || ((get | put) & 3) ||
++        !gcm_io_offset_to_ea((u32)get) || !gcm_io_offset_to_ea((u32)put)) return CELL_EINVAL;
++#endif
+     u32 pkt = (u32)ctx->gpr[4];
+     uint64_t a3 = ctx->gpr[5], a4 = ctx->gpr[6], a5 = ctx->gpr[7];
+ 
+     switch (pkt) {
+-    case 0x001:                       /* FIFO: a3 = put, a4 = get (IO offsets) */
+-        cellGcm_syscall_set_fifo((u32)a3, (u32)a4);
++    case 0x001:                       /* FIFO: a3 = get, a4 = put (IO offsets) */
++        cellGcm_syscall_set_fifo((u32)a4, (u32)a3);
+         if (rsx_dbg())
+             fprintf(stderr, "[sys_rsx] FIFO put=0x%08X get=0x%08X\n",
+-                    (u32)a3, (u32)a4);
++                    (u32)a4, (u32)a3);
+         return CELL_OK;
+ 
+     case 0x104: {                     /* display buffer set */
+@@ -382,6 +656,24 @@
+  * unmap) and copes with a failure, so report only the device we have. */
+ static int64_t sc_rsx_device_map(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    if (ctx->gpr[3] > UINT32_MAX || ctx->gpr[4] > UINT32_MAX ||
++        !ps3_native_guest_range_backed((u32)ctx->gpr[3], 8) ||
++        (ctx->gpr[4] && !ps3_native_guest_range_backed((u32)ctx->gpr[4], 8))) return CELL_EFAULT;
++    if (ctx->gpr[5] != 8) return CELL_EINVAL;
++    device_lock();
++    if (!__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE)) {
++        if (vm_commit(VM_RSX_DEVICE_BASE, VM_RSX_DEVICE_SIZE) != CELL_OK) {
++            device_unlock(); return CELL_ENOMEM;
++        }
++        memset(vm_base + VM_RSX_DEVICE_BASE, 0, VM_RSX_DEVICE_SIZE);
++        __atomic_store_n(&s_device_mapped, 1, __ATOMIC_RELEASE);
++    }
++    vm_write64((u32)ctx->gpr[3], VM_RSX_DEVICE_BASE);
++    device_unlock();
++    return CELL_OK;
++#else
+     u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
+     uint64_t dev = ctx->gpr[5];
+ 
+@@ -396,10 +688,32 @@
+     if (rsx_dbg())
+         fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
+     return CELL_OK;
++#endif
+ }
+ 
+ static int64_t sc_rsx_device_unmap(ppu_context* ctx) { (void)ctx; return CELL_OK; }
+-static int64_t sc_rsx_attribute(ppu_context* ctx)    { (void)ctx; return CELL_OK; }
++static int64_t sc_rsx_attribute(ppu_context* ctx)
++{
++#ifdef PS3_NATIVE_STRICT
++    extern u32 cellGcm_syscall_sync_mode(u32);
++    if (ctx->gpr[3] == 2 && !ctx->gpr[5] && !ctx->gpr[6] && !ctx->gpr[7]) {
++        if (ctx->gpr[4] > 1) return -17;
++        /* LV1 222EEC clears the alternate timing flag; it is only sampled in modes 1/3 (224948). */
++        if (cellGcm_syscall_sync_mode((u32)ctx->gpr[4]) == CELL_GCM_DISPLAY_VSYNC) return CELL_OK;
++    }
++    /* Original LV2 E9C20 -> LV1 210814/223454 reads the per-head sync mode. */
++    if (ctx->gpr[3] == 0x202 && ctx->gpr[5] == 1 && !ctx->gpr[6] && !ctx->gpr[7]) {
++        if (ctx->gpr[4] > 1) return 255;
++        return cellGcm_syscall_sync_mode((u32)ctx->gpr[4]);
++    }
++    fprintf(stderr, "[native-blocked] RSX device attribute requires audit packet=0x%llX args=%llX,%llX,%llX,%llX\n",
++        (unsigned long long)ctx->gpr[3], (unsigned long long)ctx->gpr[4], (unsigned long long)ctx->gpr[5],
++        (unsigned long long)ctx->gpr[6], (unsigned long long)ctx->gpr[7]);
++    fflush(stderr); ps3_native_stop();
++#else
++    (void)ctx; return CELL_OK;
++#endif
++}
+ 
+ /* ---------------------------------------------------------------------------
+  * Registration

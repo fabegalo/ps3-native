@@ -136,7 +136,10 @@ host adapters. Their current ownership and approval rules are in [AGENTS.md](AGE
 
 The submodule base and `deps.lock.json` fix ps3recomp to
 **`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`** (upstream HEAD inspected on
-2026-11-29, after v0.20.0). A hash-locked generic patch adds strict stops for missing direct/
+2026-11-29, after v0.20.0). Nine hash-locked subsystem patches separate AOT codegen, PPU, SPU, memory/processes,
+LV2 services, RSX/D3D12, host devices, firmware clients and session/host integration.
+Their source files do not overlap; every patch and before/after file hash is locked.
+These adaptations add strict stops for missing direct/
 indirect PPU targets, unhandled LV2 and SPU interpretation, gates HLE dispatch
 to audited services, retains registered process-spawn callbacks, uses live
 memory accounting and correct UTC wall time on Windows. No runtime
