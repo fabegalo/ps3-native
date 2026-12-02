@@ -1,6 +1,7 @@
 #include "native_sysutil.h"
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
+#include "memory_recomp.h"
 #include "guest_process.h"
 #include "ps3emu/nid.h"
 #include "ps3emu/error_codes.h"
@@ -270,6 +271,60 @@ static std::atomic<bool> scheduler_low_started{false},scheduler_high_started{fal
 static std::atomic<uint64_t> scheduler_counter{0};
 static std::atomic<int32_t> scheduler_restored{-1};
 static bool scheduler_pi=false;
+static std::atomic<bool> process_worker_ready[2]{},process_workers_release{false};
+static void process_worker(ppu_context* c,unsigned index) {
+    const u32 expected=0x1234A000+index;
+    if(!guest_process_current() || vm_read32(0x31000)!=expected) std::abort();
+    const auto output=c->gpr[3];
+    for(unsigned i=0;i<256;++i) vm_write8(0x36000+i,u8(1+index*32+i));
+    c->gpr[3]=0x36000;own_memory_func_00031070(c);
+    const u32 scalar=0x01020304u+index*0x20202020u;
+    if(c->gpr[4]!=scalar) {
+        fprintf(stderr,"scalar AOT process=%llu actual=%08X expected=%08X\n",
+            (unsigned long long)guest_process_current(),(u32)c->gpr[4],scalar);std::abort();
+    }
+    c->gpr[3]=0x36100;own_memory_func_00031080(c);
+    if(vm_read32(0x36100)!=scalar) std::abort();
+    auto* vector=reinterpret_cast<u8*>(&c->vr[2]);
+    for(unsigned offset=0;offset<16;++offset) {
+        c->gpr[3]=0x36000+offset;own_memory_func_00031000(c);
+        for(unsigned i=0;i<16;++i) if(vector[i]!=(i+offset<16 ? u8(1+index*32+i+offset) : 0)) {
+            fprintf(stderr,"lvlx process=%llu offset=%u byte=%u actual=%u expected=%u\n",
+                (unsigned long long)guest_process_current(),offset,i,vector[i],i+offset<16 ? u8(1+index*32+i+offset) : 0);
+            std::abort();
+        }
+        own_memory_func_00031010(c);
+        for(unsigned i=0;i<16;++i) if(vector[i]!=(i>=16-offset ? u8(1+index*32+i-(16-offset)) : 0)) std::abort();
+        for(unsigned i=0;i<32;++i) vm_write8(0x36100+i,0xA5);
+        for(unsigned i=0;i<16;++i) vector[i]=u8(0x80+i);
+        c->gpr[3]=0x36100+offset;own_memory_func_00031020(c);
+        for(unsigned i=0;i<32;++i) if(vm_read8(0x36100+i)!=(i>=offset && i<16 ? u8(0x80+i-offset) : 0xA5)) std::abort();
+        for(unsigned i=0;i<32;++i) vm_write8(0x36100+i,0xA5);
+        own_memory_func_00031030(c);
+        for(unsigned i=0;i<32;++i) if(vm_read8(0x36100+i)!=(i<offset ? u8(0x80+16-offset+i) : 0xA5)) std::abort();
+    }
+    c->gpr[3]=0x36007;own_memory_func_00031040(c);
+    for(unsigned i=0;i<16;++i) if(vector[i]!=u8(1+index*32+i)) std::abort();
+    c->gpr[3]=0x36107;own_memory_func_00031050(c);
+    for(unsigned i=0;i<16;++i) if(vm_read8(0x36100+i)!=u8(1+index*32+i)) std::abort();
+    for(unsigned i=0;i<130;++i) vm_write8(0x361FF+i,0xA5);
+    c->gpr[3]=0x36207;own_memory_func_00031060(c);
+    for(unsigned i=0;i<130;++i) if(vm_read8(0x361FF+i)!=(i==0 || i==129 ? 0xA5 : 0)) std::abort();
+    c->reserve_addr=0x36200;c->reserve_value=0;c->reserve_valid=1;
+    own_memory_func_00031060(c);
+    if(c->reserve_addr==0x36200) std::abort();
+    c->reserve_valid=0;
+    c->gpr[3]=output;
+    vm_write32(c->gpr[3],expected);
+    vm_write64(c->gpr[1]-16,0x1122334455667700ull+index);
+    process_worker_ready[index]=true;
+    while(!process_workers_release.load()) std::this_thread::yield();
+    c->gpr[3]=0x1122334455667700ull+index;
+    c->gpr[11]=41;lv2_syscall(c);
+    std::abort();
+}
+static void process_worker_first(ppu_context* c) { process_worker(c,0); }
+static void process_worker_second(ppu_context* c) { process_worker(c,1); }
 static uint32_t scheduler_mutex=0;
 static uint32_t scheduled_call(ppu_context* c,uint32_t number,uint64_t a,uint64_t b=0) {
     c->gpr[11]=number;c->gpr[3]=a;c->gpr[4]=b;lv2_syscall(c);return (u32)c->gpr[3];
@@ -1408,6 +1463,114 @@ int main(int argc, char** argv) {
         if(invoke(129,q,0) || invoke(129,q2,0)) return 18;
         vm_shutdown();puts("Single storage catalog: Unicode backing, three VFS paths, real I/O, root permissions, initial media, remount ordering, stable context and stale queue rejection");return 0;
     }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"process_threads")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        lv2_init_syscalls();ppu_install_thread_trampoline();ppu_thread_register_main();
+        if(ppu_mm_take().ld_span<=0 || ppu_mm_take().st_span<=0) return 21;
+        ppu_context root_memory{};root_memory.thread_id=1;root_memory.gpr[3]=0x36000;
+        vm_write32(0x36000,0x87654321);own_memory_func_00031070(&root_memory);
+        if(root_memory.gpr[4]!=0x87654321) return 22;
+        root_memory.gpr[3]=0x36100;own_memory_func_00031080(&root_memory);
+        if(vm_read32(0x36100)!=0x87654321) return 23;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        root_memory.gpr[3]=0x36007;own_memory_func_00031040(&root_memory);
+        const auto* root_vector=reinterpret_cast<const u8*>(&root_memory.vr[2]);
+        for(unsigned i=0;i<16;++i)
+            if(root_vector[i]!=(i<4 ? u8(0x87654321u>>(24-i*8)) : 0)) return 24;
+        root_memory.gpr[3]=0x36107;own_memory_func_00031050(&root_memory);
+        if(vm_read32(0x36100)!=0x87654321 || vm_read32(0x3610C)) return 25;
+        vm_write32(0x34000,0xDEADBEEF);
+        const auto root_pid=(u32)sys_process_getpid();
+        guest_process_id processes[]={guest_process_create(),guest_process_create()};u64 ids[2]{},mains[2]{};u32 stacks[2]{},pids[2]{};
+        for(unsigned i=0;i<2;++i) {
+            if(!processes[i] || !guest_process_bind(processes[i]) || !guest_process_map_private(0x10000,0x30000)) return 2;
+            mains[i]=ppu_thread_register_main_priority(1000+i);
+            if(!mains[i] || mains[i]==1 || ppu_thread_register_main()!=mains[i]) return 15;
+            if(argc==3) {
+                ppu_context invalid{};invalid.thread_id=mains[i];
+                invalid.gpr[3]=!strcmp(argv[2],"raw_unmapped") ? 0x50000000 : UINT64_C(0x100036000);
+                if(!strcmp(argv[2],"raw_store_wrap")) own_memory_func_00031050(&invalid);
+                else own_memory_func_00031000(&invalid);
+                return 17;
+            }
+            ppu_register_function(0x12400,i ? process_worker_second : process_worker_first);
+            const u8 control[32]{};if(!ppu_process_set_control(control,sizeof control)) return 18;
+            vm_write32(0x31000,0x1234A000+i);
+            vm_write32(0x31200,0x12400);vm_write32(0x31204,0x12340000+i);
+            ppu_context c{};c.thread_id=mains[i];c.gpr[11]=1;lv2_syscall(&c);
+            pids[i]=(u32)c.gpr[3];if(!pids[i] || pids[i]==root_pid || pids[i]!=(u32)sys_process_getpid()) return 19;
+            vm_write32(0x31220,0x31200);vm_write32(0x31224,0x3F000);
+            c.gpr[11]=52;c.gpr[3]=0x32000;c.gpr[4]=0x31220;c.gpr[5]=0x34000;
+            c.gpr[6]=0;c.gpr[7]=1000;c.gpr[8]=0x4000;c.gpr[9]=1;c.gpr[10]=0;
+            lv2_syscall(&c);if(c.gpr[3]) return 3;
+            ids[i]=vm_read64(0x32000);if(!ids[i] || ids[i]>PPU_THREAD_MAX) return 4;
+            c.gpr[11]=53;c.gpr[3]=ids[i];lv2_syscall(&c);if(c.gpr[3]) return 20;
+            stacks[i]=g_ppu_threads[ids[i]-1].stack_addr;
+            if(!guest_process_range_backed(stacks[i],0x4000) ||
+               guest_process_range_backed(stacks[i]-vm_host_page_size(),vm_host_page_size()) ||
+               !ppu_thread_stack_range_backed(stacks[i],0x4000)) return 5;
+        }
+        if(ids[0]==ids[1] || pids[0]==pids[1] || !guest_process_bind(0) || (u32)sys_process_getpid()!=root_pid) return 6;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while((!process_worker_ready[0] || !process_worker_ready[1]) && std::chrono::steady_clock::now()<deadline) std::this_thread::yield();
+        if(!process_worker_ready[0] || !process_worker_ready[1] || vm_read32(0x34000)!=0xDEADBEEF) return 7;
+        if(guest_process_destroy(processes[0]) || guest_process_destroy(processes[1])) return 8;
+        if(!guest_process_bind(processes[1])) return 9;
+        ppu_context c{};c.thread_id=mains[1];
+        for(auto number:{44,48,45}) {
+            c.gpr[11]=number;c.gpr[3]=ids[0];c.gpr[4]=0x35000;lv2_syscall(&c);
+            if((u32)c.gpr[3]!=(u32)CELL_ESRCH) return 10;
+        }
+        if(ppu_thread_stack_range_backed(stacks[0],16)) return 10;
+        int32_t priority;if(!ppu_thread_priority(ids[0],&priority) || priority!=1000) return 11;
+        process_workers_release=true;
+        for(unsigned i=0;i<2;++i) {
+            if(!guest_process_bind(processes[i])) return 12;
+            c={};c.thread_id=mains[i];c.gpr[11]=44;c.gpr[3]=ids[i];c.gpr[4]=0x35000;lv2_syscall(&c);
+            if(c.gpr[3] || vm_read64(0x35000)!=0x1122334455667700ull+i ||
+               vm_read32(0x34000)!=0x1234A000+i || guest_process_range_backed(stacks[i],16)) return 13;
+            if(!ppu_thread_unregister_main(mains[i])) return 16;
+        }
+        if(!guest_process_bind(0) || !guest_process_destroy(processes[0]) || !guest_process_destroy(processes[1]) ||
+           guest_process_release(processes[0]) || guest_process_retain(processes[0]) || vm_read32(0x34000)!=0xDEADBEEF) return 14;
+        vm_shutdown();puts("PPU workers inherit guest address spaces, dispatch equal PCs independently, retain process/stack lifetimes and reject foreign IDs");return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"process_scheduler")) {
+        if(vm_init()) return 1;
+        const auto first=guest_process_create(),second=guest_process_create();
+        if(!first || !second) return 2;
+        ppu_scheduler_begin();int32_t priorities[]={10,30,20};
+        for(unsigned i=0;i<3;++i) {
+            const auto process=i==2 ? second : first;
+            if(!guest_process_bind(process)) return 3;
+            if(i!=1 && !guest_process_map_private(0x30000,0x10000)) return 4;
+            ppu_scheduler_register(i+1,&priorities[i]);ppu_scheduler_start(i+1);
+        }
+        if(!guest_process_bind(0)) return 5;
+        std::atomic<bool> entered[3]{},release{false},failed{false};std::thread workers[3];
+        for(unsigned i=0;i<3;++i) workers[i]=std::thread([&,i] {
+            const auto process=i==2 ? second : first;
+            if(!guest_process_bind(process)) std::abort();
+            ppu_scheduler_attach(i+1);ppu_scheduler_checkpoint(i+1);
+            vm_write32(0x30000+(i==1?4:0),0x12340000+i);entered[i]=true;
+            while(!release.load()) {
+                if(guest_process_current()!=process) failed=true;
+                ppu_scheduler_checkpoint(i+1);std::this_thread::yield();
+            }
+            ppu_scheduler_finish(i+1);
+            if(!guest_process_bind(0)) std::abort();
+        });
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while((!entered[0] || !entered[2]) && std::chrono::steady_clock::now()<deadline) std::this_thread::yield();
+        const bool admitted=entered[0] && entered[2] && !entered[1];
+        const bool retained=!guest_process_destroy(first) && !guest_process_destroy(second);
+        release=true;for(auto& worker:workers) worker.join();
+        if(!admitted || !retained || failed || !entered[1]) return 6;
+        if(!guest_process_bind(first) || vm_read32(0x30000)!=0x12340000 || vm_read32(0x30004)!=0x12340001 ||
+           !guest_process_bind(second) || vm_read32(0x30000)!=0x12340002 || vm_read32(0x30004) ||
+           !guest_process_bind(0) || !guest_process_destroy(first) || !guest_process_destroy(second)) return 7;
+        vm_shutdown();puts("Guest processes share two PPE contexts and priority admission while retaining isolated memory and host-worker ownership");return 0;
+    }
     if (argc>=2 && (!strcmp(argv[1],"scheduler") || !strcmp(argv[1],"scheduler_pi") || !strcmp(argv[1],"scheduler_privileged"))) {
         scheduler_pi=!strcmp(argv[1],"scheduler_pi");
         const bool privileged=!strcmp(argv[1],"scheduler_privileged");
@@ -1428,6 +1591,7 @@ int main(int argc, char** argv) {
         }
         ppu_register_function(0x12400,scheduler_low);ppu_register_function(0x12500,scheduler_high);
         ppu_thread_scheduler_begin();
+        if(ppu_thread_unregister_main(c.thread_id)) return 18;
         if (argc==3 && !strcmp(argv[2],"foreign")) {
             std::thread foreign([] { ppu_scheduler_checkpoint(1); });foreign.join();return 12;
         }
@@ -2281,6 +2445,9 @@ int main(int argc, char** argv) {
         }
         if (direct(348,0x10000,0x200,0x31010) || direct(324,0x31014,0x400000)) return 3;
         const u32 root_address=vm_read32(0x31010), parent=vm_read32(0x31014);
+        if (!sys_memory_range_backed(root_address,0x10000) ||
+            sys_memory_range_backed(root_address,0x10001) ||
+            sys_memory_range_backed(root_address,0)) return 31;
         if ((parent & 0xFFFF0000u) != 0x3F000000u) return 21;
         vm_write32(root_address,0xABCD1234);
         if (direct(352,0x31000)) return 4;
@@ -3131,6 +3298,8 @@ int main(int argc, char** argv) {
         if (invoke(337,region,ids[1],0x40000,0x31008) || vm_read32(0x31008)!=region+0x10000 ||
             invoke(337,region,ids[2],0x40000,0x3100C) || vm_read32(0x3100C)!=region+0x100000 ||
             !sys_memory_range_backed(region+0x10000,0x10000) ||
+            !sys_memory_range_backed(region,0x20000) ||
+            sys_memory_range_backed(region,0x20001) ||
             !sys_memory_range_backed(region+0x100000,0x100000) || vm_read32(region)!=0x12345678) return 7;
         const u32 large=vm_read32(0x3100C);
         if (vm_read32(large) || vm_read32(large+0xFFFFC)) return 8;

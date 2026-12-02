@@ -170,3 +170,19 @@ with (out / 'nonlocal_recomp.h').open('w') as header:
     header.write('#ifdef __cplusplus\n}\n#endif\n')
 own_nl.header_name = 'nonlocal_recomp.h'
 (out / 'nonlocal_recomp.cpp').write_text(own_nl.emit_source())
+
+# Memory instructions execute at the same guest PCs in independently bound processes.
+own_memory=PPULifter(prefix='own_memory_')
+for base,xo,vector in [(0x31000,519,True),(0x31010,551,True),
+                       (0x31020,647,True),(0x31030,679,True),
+                       (0x31040,103,True),(0x31050,231,True),(0x31060,1014,False)]:
+    word=(31<<26)|((2 if vector else 0)<<21)|(3<<11)|(xo<<1)
+    own_memory.lift_function([decode(word,base),decode(0x4E800020,base+4)],base,base+8)
+for base,word in ((0x31070,(32<<26)|(4<<21)|(3<<16)),(0x31080,(36<<26)|(4<<21)|(3<<16))):
+    own_memory.lift_function([decode(word,base),decode(0x4E800020,base+4)],base,base+8)
+with (out/'memory_recomp.h').open('w') as header:
+    header.write('#pragma once\n#include "ppu_recomp.h"\nextern "C" {\n')
+    for function in own_memory.functions: header.write(f'void {function.name}(ppu_context*);\n')
+    header.write('}\n')
+own_memory.header_name='memory_recomp.h'
+(out/'memory_recomp.cpp').write_text(own_memory.emit_source())

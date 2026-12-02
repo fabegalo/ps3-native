@@ -227,9 +227,17 @@ originais aguarda a área IPC nomeada que o VSH inicializa; a execução limitad
 tamanho, páginas, quotas e erros de objetos ausentes, sem fabricar uma página de
 sistema. VSH e jogo carregam em `0x10000`. Memória e tabelas AOT por processo,
 com aliases reais de memória compartilhada, passam nos testes sintéticos do
-mesmo runtime. HLE, LV2/SPU/RSX e PRX originais ainda não têm sua responsabilidade
-integrada nesses processos isolados e param explicitamente. A execução simultânea
-de VSH e jogo originais permanece pendente.
+mesmo runtime. Workers PPU preservam seu processo, memória e pilha; chamadas reais
+LV2 de criação, partida, join e saída de threads e os PIDs agora mantêm o isolamento.
+Inicialização e exports PRX preparados têm estado separado em endereços iguais.
+Controles negativos reproduziram acessos escalares e vetoriais à memória raiz.
+O AOT estrito restringe o intervalo inline ao processo raiz; mapeamentos privados
+usam os acessores do runtime com validação e coerência.
+Operações vetoriais regeneradas e limpeza de linha usam o mesmo caminho coerente.
+Pilhas e heaps registrados são consultados antes das alocações gerais; a busca
+para assim que comprova a cobertura do intervalo.
+Os demais HLE/LV2, SPU/RSX e a partida pelo CRT original continuam bloqueados
+nesses processos. A execução simultânea de VSH e jogo originais permanece pendente.
 Frames originais continuam sem verificação.
 
 Outro diagnóstico limitado compilou todas as 12.116 funções do ELF original
@@ -335,7 +343,9 @@ continuam bloqueados. O VSH real agora passa pela mudança ao vivo da prioridade
 da thread 12 de 500 para 1. O mesmo runtime controla a admissão PPU nos checkpoints
 AOT preparados offline, bloqueios/despertares e herança de prioridade dos mutexes;
 prioridades privilegiadas usam o predicado do SELF original. Nenhum quantum de
-timer é presumido; escalonar processos guest filhos isolados continua bloqueado.
+timer é presumido. Workers sintéticos em processos distintos agora compartilham
+os mesmos dois slots PPE e a ordem por prioridade; a partida completa de um
+processo filho original permanece pendente.
 O boot também passa pela busca/mapeamento de memória compartilhada, criação das
 ACLs originais, grupo SPU residente de sistema e seu descritor original, criação
 de event flag nomeada e pela worker de áudio de prioridade -200. Os parâmetros
@@ -597,7 +607,8 @@ concorrente reproduziu leituras incompletas de 128 bytes antes da correção.
 O boot real passa pela antiga assertiva SPU, entrega callbacks de troféus, inicia
 threads de carregamento e consome a consulta do estado de áudio nativo. Apresenta
 seu indicador de carregamento em 1280×720 nas capturas reais do D3D12. O último
-boot rastreado não encontra a fila do serviço de áudio MIOS2 e depois para num
+boot rastreado alcança esse ponto em 13,7 segundos após corrigir varreduras excessivas
+de validação de memória, não encontra a fila do serviço de áudio MIOS2 e depois para num
 ponteiro nulo de mutex. Menu e gameplay não foram verificados.
 God of War I abre `gow1.psarc`, carrega os módulos
 NP/vídeo originais e autentica seu contexto de troféus. Joins pendentes de grupos SPU
@@ -610,7 +621,7 @@ contexto e handle. Em seguida chega à configuração gráfica e para num tile m
 `C32_2X1`: o contrato de compressão física e disposição das amostras ainda não foi
 verificado. Menu e gameplay não foram verificados. O boot seguro do VSH original continua
 como caminho separado não resolvido. Cargas repetidas, unload/rollback e opções de início sem suporte
-continuam parando explicitamente. A validação Windows x64 Release passa 92 CTests,
+continuam parando explicitamente. A validação Windows x64 Release passa 94 CTests,
 incluindo regressões D3D12 com GPU real, ciclo de vida IPC e controles negativos
 dos metadados de processo, no ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 Rede/TLS em uso, áudio decodificado, menu e gameplay ainda não foram verificados.

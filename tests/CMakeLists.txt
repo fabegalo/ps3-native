@@ -8,6 +8,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/isolated/spu_recomp.c" "${gen}/isolated/spu_recomp.h"
     "${gen}/lle_bridge.cpp" "${gen}/lle_recomp.cpp"
     "${gen}/nonlocal_recomp.cpp" "${gen}/nonlocal_recomp.h"
+    "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
     DEPENDS generate_fixtures.py lle_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py" ${tools})
@@ -103,7 +104,7 @@ add_test(NAME spu.aot.dma.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURR
     $<TARGET_FILE:ps3-native-spu> corrupt-input)
 set_tests_properties(ppu.aot spu.aot.dma spu.aot.variants PROPERTIES TIMEOUT 30)
 set_tests_properties(ppu.aot.negative spu.aot.dma.negative PROPERTIES TIMEOUT 35)
-add_executable(ps3-native-contracts native_contracts.cpp "${gen}/thread/spu_recomp.c" "${gen}/isolated/spu_recomp.c")
+add_executable(ps3-native-contracts native_contracts.cpp "${gen}/thread/spu_recomp.c" "${gen}/isolated/spu_recomp.c" "${gen}/memory_recomp.cpp")
 target_include_directories(ps3-native-contracts PRIVATE "${PS3RECOMP_DIR}/libs/input")
 target_compile_definitions(ps3-native-contracts PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-contracts PRIVATE fixture_ppu)
@@ -120,6 +121,10 @@ add_test(NAME runtime.boot_services COMMAND ps3-native-contracts)
 add_test(NAME spu.aot.stack_reset COMMAND ps3-native-contracts spu_stack_reset)
 set_tests_properties(spu.aot.stack_reset PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.scheduler COMMAND ps3-native-contracts scheduler)
+add_test(NAME runtime.scheduler.processes COMMAND ps3-native-contracts process_scheduler)
+add_test(NAME runtime.threads.processes COMMAND ps3-native-contracts process_threads)
+set_tests_properties(runtime.threads.processes PROPERTIES TIMEOUT 10)
+set_tests_properties(runtime.scheduler.processes PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.lwcond.queue COMMAND ps3-native-contracts lwcond_queue)
 set_tests_properties(runtime.lwcond.queue PROPERTIES TIMEOUT 10)
 add_test(NAME runtime.scheduler.spu_join COMMAND ps3-native-contracts spu_join_scheduler)

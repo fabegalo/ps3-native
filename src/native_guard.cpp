@@ -29,13 +29,14 @@ static bool guest_backed(uint32_t address, uint32_t size) {
     if (guest_process_current()) return guest_process_range_backed(address, size) != 0;
     const uint64_t end = (uint64_t)address + size;
     return end <= 0x100000000ull &&
-        (sys_memory_range_backed(address, size) || ps3_sysprx_heap_range_backed(address, size) ||
-         ppu_thread_stack_range_backed(address, size) ||
+        ((address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size) ||
          ppu_callback_stack_range_backed(address, size) ||
+         ppu_thread_stack_range_backed(address, size) ||
+         ps3_sysprx_heap_range_backed(address, size) ||
+         sys_memory_range_backed(address, size) ||
          cellAudioGuestRangeBacked(address, size) ||
          sys_rsx_guest_range_backed(address, size) ||
-         ps3_native_rsxaudio_range_backed(address,size) ||
-         (address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size));
+         ps3_native_rsxaudio_range_backed(address,size));
 }
 extern "C" int ps3_native_guest_range_backed(uint32_t address, uint32_t size) {
     ps3_native_gpu_access(address, size);
@@ -400,6 +401,9 @@ extern "C" void ps3_native_hle_gate(uint32_t nid, ppu_context* ctx) {
 }
 extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (guest_process_current()) {
+        const auto n=ctx->gpr[11];
+        // These handlers use the calling address space and enforce thread ownership.
+        if(n==1 || n==41 || n==43 || n==44 || n==45 || n==47 || n==48 || n==52 || n==53) return;
         std::fprintf(stderr, "[native-blocked] isolated process LV2/SPU/RSX ownership is not integrated\n");
         std::fflush(stderr); ps3_native_stop();
     }

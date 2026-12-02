@@ -252,7 +252,6 @@ extern "C" int ps3_native_lle_named(const char* name) {
     return 0;
 }
 extern "C" int ps3_native_lle_start(const char* library, ppu_context* ctx) {
-    require_root_process();
     for (size_t i = 0; library && ctx && i < loaded_count.load(std::memory_order_acquire); ++i) {
         auto& entry = loaded[i]; const auto* m = entry.module;
         if (!has_library(m, library)) continue;
@@ -292,7 +291,6 @@ extern "C" int ps3_native_lle_start(const char* library, ppu_context* ctx) {
     return 0;
 }
 extern "C" int ps3_native_lle_defer_start(const char* library) {
-    require_root_process();
     for (size_t i = 0; library && i < loaded_count.load(std::memory_order_acquire); ++i)
         if (has_library(loaded[i].module, library)) {
             if (loaded[i].started.load(std::memory_order_acquire) != 0) return 0;
@@ -301,7 +299,6 @@ extern "C" int ps3_native_lle_defer_start(const char* library) {
     return 0;
 }
 extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
-    require_root_process();
     const NativeLleModule* m = nullptr; const NativeLleExport* e = nullptr;
     for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i) {
         if (const auto* found = find_export(loaded[i].module, nid)) {

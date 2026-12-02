@@ -221,9 +221,18 @@ named IPC area initialized by VSH; the bounded 30-second run did not reach a men
 LV2 named mapper operations now honor create/open modes, geometry, quotas and
 missing-object errors, without substituting a fabricated system page. VSH and the
 game both load at `0x10000`. Process-owned VM/AOT tables and real shared-memory
-aliases pass synthetic isolation tests in the same runtime; HLE, LV2/SPU/RSX and
-original PRX ownership are not yet integrated for these isolated processes and
-stop explicitly. Simultaneous original VSH/game execution remains pending.
+aliases pass synthetic isolation tests in the same runtime. PPU workers retain
+their owning address spaces and stacks; actual LV2 thread create/start/join/exit
+calls and process IDs now preserve isolation. Prepared PRX initialization and
+exports retain separate state at equal addresses. A negative control exposed
+scalar and vector accesses to the root process. Strict AOT restricts the existing
+inline memory span to the root process; private mappings use runtime accessors
+with validation and coherence. Regenerated vector operations and cache-line
+clearing use the same memory/coherence path. Registered stacks and heaps are
+checked before scanning general allocations; a covered range stops the scan.
+Other HLE/LV2,
+SPU/RSX and original process-CRT integration still stop explicitly. Simultaneous
+original VSH/game execution remains pending.
 Original game frames remain unverified.
 
 A separate bounded diagnostic compiled all 12,116 functions of the original
@@ -321,7 +330,9 @@ device arrays; unverified permission profiles and device forwarding stay blocked
 The real VSH now passes thread 12's live priority change from 500 to 1. The same
 runtime owns PPU admission at offline AOT checkpoints, blocking/wakeups and mutex
 priority inheritance; privileged priorities use the original SELF predicate.
-No timer quantum is guessed; scheduling isolated child processes remains blocked.
+No timer quantum is guessed. Synthetic workers in separate address spaces now
+share the same two PPE admission slots and priority order; full original child
+startup remains pending.
 The boot also passes shared-memory search/mapping, original memory ACL creation,
 the resident system SPU group and its original thread descriptor, named event-flag
 creation, and the priority -200 audio worker. System SPU switch parameters are
@@ -567,7 +578,8 @@ hold the same line lock as writers; a concurrent negative control reproduced tor
 128-byte snapshots before this fix. The real boot passes the former SPU assertion,
 delivers trophy callbacks, starts loading threads and consumes the native audio
 state query. It presents its loading indicator at 1280×720 in real D3D12 readbacks.
-The latest traced boot finds no MIOS2 audio-service queue, then stops on a null
+The latest traced boot reaches this in 13.7 seconds after correcting excessive
+memory-validation scans, finds no MIOS2 audio-service queue, then stops on a null
 mutex pointer. Menu and gameplay are not verified. God of War I now opens `gow1.psarc`, loads the original
 NP/video modules and authenticates its trophy context. Pending SPU-group joins
 release their PPE permits; original lwcond waits now share the existing mutex
@@ -579,7 +591,7 @@ It then reaches graphics setup and stops on a mode-7 `C32_2X1` tile: the physica
 compression and sample-layout contract is not verified. No menu or gameplay is verified.
 The original VSH secure
 startup remains a separate unresolved path. Repeated loads, unload/rollback and unsupported start options
-still stop explicitly. Windows x64 Release validation passes 92 CTests, including
+still stop explicitly. Windows x64 Release validation passes 94 CTests, including
 real D3D12 GPU regressions, IPC lifecycle and process-metadata negative controls,
 at ps3recomp `e85647a33ce5f9391788f0e3f52ab395a7fe6a89`.
 No network/TLS exchange, decoded audio, menu or gameplay has

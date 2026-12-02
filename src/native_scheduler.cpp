@@ -15,7 +15,7 @@ struct Thread {
     State state=vacant;
     int32_t* base=nullptr;
     int32_t effective=0;
-    uint64_t sequence=0, waits_for=0, wait_key=0;
+    uint64_t sequence=0, waits_for=0, wait_key=0, process=0;
     std::thread::id owner;
 };
 std::array<Thread,64> threads;
@@ -25,6 +25,7 @@ std::mutex mutex;
 std::condition_variable changed;
 uint64_t sequence=0;
 thread_local uint64_t current=0;
+thread_local uint64_t current_process=0;
 thread_local bool permit=false;
 [[noreturn]] void stop(const char* reason) {
     std::fprintf(stderr,"[native-blocked] PPU scheduler: %s\n",reason);
@@ -65,6 +66,7 @@ void owner(Thread& t,uint64_t id) {
     const auto host=std::this_thread::get_id();
     if (t.owner==std::thread::id{}) stop("unattached host worker");
     if (t.owner!=host || (current && current!=id)) stop("guest identity crossed host workers");
+    if (t.process!=guest_process_current()) stop("guest thread crossed process ownership");
     current=id;
 }
 }
@@ -72,7 +74,7 @@ extern "C" int ppu_scheduler_enabled(void) { return enabled.load(std::memory_ord
 extern "C" void ppu_scheduler_begin(void) {
     std::lock_guard lock(mutex);
     if (enabled.load()) stop("session already owns a scheduler");
-    threads={}; sequence=0; current=0; permit=false;
+    threads={}; sequence=0; current=0; current_process=0; permit=false;
     enabled.store(true,std::memory_order_release);
 }
 extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
@@ -81,11 +83,12 @@ extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
     if (!id || id>threads.size() || !base) stop("invalid thread registration");
     auto& t=threads[id-1];
     if (t.state!=vacant && t.state!=exited) stop("live thread slot reused");
-    t={}; t.state=dormant; t.base=base; update();
+    t={}; t.state=dormant; t.base=base; t.process=guest_process_current(); update();
 }
 extern "C" void ppu_scheduler_start(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
     std::lock_guard lock(mutex); auto& t=get(id);
+    if (t.process!=guest_process_current()) stop("thread start crossed process ownership");
     if (t.state!=dormant) stop("thread start state mismatch");
     t.state=ready; t.sequence=++sequence; update();
 }
@@ -95,17 +98,19 @@ extern "C" void ppu_scheduler_attach(uint64_t id) {
     const auto host=std::this_thread::get_id();
     if ((t.owner!=std::thread::id{} && t.owner!=host) || (current && current!=id))
         stop("guest identity crossed host workers");
-    t.owner=host;current=id;
+    if (t.process!=guest_process_current()) stop("guest thread crossed process ownership");
+    t.owner=host;current=id;current_process=t.process;
 }
 extern "C" void ppu_scheduler_cancel_start(uint64_t id,int abandon) {
     if (!ppu_scheduler_enabled()) return;
     std::lock_guard lock(mutex); auto& t=get(id);
+    if (t.process!=guest_process_current()) stop("thread cancellation crossed process ownership");
     if (t.state!=ready || t.owner!=std::thread::id{}) stop("started worker cannot be cancelled");
     t.state=abandon ? exited : dormant; update();
 }
 extern "C" void ppu_scheduler_checkpoint(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
-    if (guest_process_current()) stop("isolated process scheduling requires integration");
+    if (current && current_process!=guest_process_current()) stop("guest thread crossed process ownership");
     if (!id || id>threads.size()) stop("unregistered thread identity");
     if (current==id && permit && !preempt[id-1].load(std::memory_order_acquire)) return;
     std::unique_lock lock(mutex); auto& t=get(id); owner(t,id);
@@ -164,6 +169,11 @@ extern "C" void ppu_scheduler_finish(uint64_t id) {
     std::lock_guard lock(mutex); auto& t=get(id); owner(t,id);
     for (const auto& other:threads) if (other.waits_for==id) stop("thread exited while owning an inherited dependency");
     t.state=exited; t.waits_for=0; current=0; permit=false; update();
+}
+extern "C" int ppu_scheduler_thread_finished(uint64_t id) {
+    if(!ppu_scheduler_enabled()) return 1;
+    std::lock_guard lock(mutex);
+    return id && id<=threads.size() && threads[id-1].state==exited;
 }
 extern "C" void ppu_scheduler_set_priority(uint64_t id,int32_t* base,int32_t value) {
     std::lock_guard lock(mutex);

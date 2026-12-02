@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-strict-aot-execution.patch",
-        "sha256": "2214d4b378d92969e2dd9276ab07c618ee95624af63433784e95c2424c0f21a5",
+        "sha256": "0f22714cfcd69ee333196e8a3d7f57f2175b1b1838e2e8ca3e76a52a79d9fd0e",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -17,7 +17,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "ec2da086f71e471f2ef96a99ce1898c526e21d927c18bdd1251834746d5385fd"
+            "after": "7baabdd91c62e6bea7b9e65b0456b798f3f5329cc41d2827ddb20278e9cae233"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -33,7 +33,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.c": {
             "before": "56a619b7a98e5d15d917f30c496f77792ab92b7748866130e062af5ffaeb5ec4",
-            "after": "3de049ebc31c0762d28f78736e0f0b738923d3c133d8262ede6c9c5d785162a9"
+            "after": "94aae88b0ffb3ac625cefde221adb0e8bd11772783f91c79f6710e7832d7b623"
           },
           "libs/filesystem/edat.c": {
             "before": "3d72cf6398fcb134a753173bbfe29976f97642faff7bbfbb8fb52307ceb8dea2",
@@ -69,7 +69,7 @@
           },
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "b1e5af392443ebd018024c163dd66fceb81997f555ba7120d9ad9e67905ff9d7"
+            "after": "0bedd90df3600b260bfda3c16b19affdab38cdb6db015f83ee9bfe4b1bd0f832"
           },
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
@@ -77,7 +77,7 @@
           },
           "libs/system/sysPrxForUser.c": {
             "before": "463546f9b063be0e7cf59d3987d984f6fa25fc75c6c2c403839d4e03cae30ae7",
-            "after": "c8eca1fa547275ab533a1fd6b00d732fed404175a28c031a999a0dd253aac685"
+            "after": "11acefc11b315a65c971477b2999568a0ab7903c5be6e2a6368ec7a7bed6cb0c"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -109,7 +109,7 @@
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
-            "after": "6c9db2a31a3f4a364e0252869bdbcbc3118bb77494505cbb7a42352a21f026c6"
+            "after": "5d889e3ee400b04e9bc900cf8378fc42300274877954626f2bf7904047803da8"
           },
           "runtime/spu/spu_helpers.h": {
             "before": "9ddb25db73ac1b941f0a9994fc158b7956901d665e98046e84616eec668b3bff",
@@ -125,7 +125,7 @@
           },
           "runtime/syscalls/sys_ppu_thread.h": {
             "before": "73f608cc2c494de6982e0b0336164c76aa67ec51608ec3bb45c70a65d9cde287",
-            "after": "379f361a361c05648f7b17ed20252ec2ef7a8469a80a288db13d7dd3c6fa0c57"
+            "after": "3dae15e1a7a40e7134ef225cce790e8fc9853ae698be21e6c52499342498e64d"
           },
           "runtime/syscalls/sdk_version_weak.c": {
             "before": "3fbd90fffb4ef47256a48f3fd375b167f44e110ecb811c4b33ecef4041d717ca",
@@ -265,15 +265,15 @@
           },
           "tools/ppu_lifter.py": {
             "before": "471c73de98e35df4255cdab7bd6a4bb7cab59c70164565d0453a6281f384947d",
-            "after": "81c980f2a18b0ec25e655726e721967355eb4e590dcc21a271d53e0535f00956"
+            "after": "98d42ddd3b04d4efb3d90c54d73ec09ffe843600796b7448ecdbb7b738897992"
           },
           "runtime/memory/guest_process.h": {
             "before": null,
-            "after": "8ece757c923ac2c68aedbd8286876148f17e3c787d8d6181d2a533e4fef997d8"
+            "after": "4086e51a1d9df1b8b0cfef409288dfa3000f6cd5d17ad08e98b9748d42a466b8"
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
-            "after": "736956cfd2292ca8fd8b743dc72c6d823692ffdad1053e94e1cf589fa841a8dc"
+            "after": "9914580bba5d78bfc025ce2a8331d8752083946b510f93b750d02a7bc14112aa"
           },
           "tools/lift_prx.py": {
             "before": "39b66d5bd5c08a8720d6839f483aecc7586f18ad8c1bd3a79dbe39e827a44bc5",

@@ -5,6 +5,10 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode in ('raw_wrap','raw_store_wrap','raw_unmapped'):
+    result=subprocess.run([sys.argv[1],'process_threads',mode],capture_output=True,timeout=5)
+    if result.returncode!=86 or b'raw PPU memory range' not in result.stderr:
+        raise AssertionError(('isolated AOT memory range',mode,result.returncode,result.stderr[-2000:]))
 for mode in ('command_connect','command_bad_pid','command_bad_port','command_container','command_malformed','command_no_queue','command_second_bank','command_repeat'):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     expected=0 if mode=='command_connect' else 86
@@ -199,7 +203,7 @@ if result.returncode!=86 or b'verified scheduling and notifications parameters=2
     raise AssertionError(('system SPU switching',result.returncode,result.stderr[-2000:]))
 
 for mode,message in [('foreign',b'crossed host workers'),('unregistered',b'inactive thread identity'),
-                     ('process',b'isolated process scheduling requires integration')]:
+                     ('process',b'crossed process ownership')]:
     result=subprocess.run([sys.argv[1],'scheduler',mode],capture_output=True,timeout=15)
     if result.returncode!=86 or message not in result.stderr:
         raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
