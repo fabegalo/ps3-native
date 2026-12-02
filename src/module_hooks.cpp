@@ -30,6 +30,7 @@ extern "C" int ps3_sysprx_heap_range_backed(uint32_t, uint32_t);
 extern "C" __attribute__((weak)) const NativeLleModule* ps3_native_firmware_definition(void) { return nullptr; }
 extern "C" __attribute__((weak)) const NativeLleModule* ps3_native_firmware_extra(size_t) { return nullptr; }
 extern "C" __attribute__((weak)) const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*) { return nullptr; }
+extern "C" __attribute__((weak)) const NativeAudioServiceDefinition* ps3_native_audio_format_definition(void) { return nullptr; }
 extern "C" s32 sys_ppu_thread_once(u32, u32);
 extern "C" s32 sys_process_is_stack(u32);
 extern "C" s32 sys_process_get_paramsfo(void*);
@@ -637,7 +638,7 @@ struct RegisterAdapters {
 } registration;
 }
 extern "C" void ps3_load_prx_modules(void) {
-    ps3_native_rsxaudio_install(nullptr);
+    ps3_native_rsxaudio_install(ps3_native_audio_format_definition());
     const char* boot=getenv("PS3_BOOT_PATH");
     if(boot && strcmp(boot,"/dev_flash/vsh/module/vsh.self")) ps3_native_sysutil_start();
     extern const char* ppu_vfs_root;

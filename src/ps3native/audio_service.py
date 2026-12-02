@@ -1,6 +1,7 @@
 """Build the supervisor's own AOT bootstrap for the original audio service."""
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -19,6 +20,28 @@ def dma_contract(receipt):
             '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'):
         return 0xB0704, 0xB0A2C
     return 0, 0
+
+
+def generate_mapped(root, audio, symbol, output):
+    """Describe an original provider already loaded by VSH; no service bootstrap."""
+    root, audio, output = map(Path, (root, audio, output))
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', symbol):
+        raise ValueError('Invalid original audio module symbol')
+    firmware_artifacts(root, audio)
+    receipt = json.loads((audio / 'receipt.json').read_text(encoding='utf-8'))
+    if receipt['library'] != '_cellAudio':
+        raise ValueError('Expected the original system audio provider')
+    dma = dma_contract(receipt)
+    source = '\n'.join([
+        '#include "native_service.h"',
+        f'extern "C" const NativeLleModule* {symbol}(void);',
+        'extern "C" const NativeAudioServiceDefinition* ps3_native_audio_format_definition(void) {',
+        'static const NativeAudioServiceDefinition definition{nullptr,0,nullptr,' + symbol +
+        '(),{},0,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '}};',
+        'return &definition;', '}', ''])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not output.exists() or output.read_text(encoding='utf-8') != source:
+        output.write_text(source, encoding='utf-8', newline='\n')
 
 
 def program(paths):
@@ -131,4 +154,7 @@ def generate(root, audio, io, output):
 
 
 if __name__ == '__main__':
-    generate(*sys.argv[1:])
+    if sys.argv[1:2] == ['--mapped']:
+        generate_mapped(*sys.argv[2:])
+    else:
+        generate(*sys.argv[1:])

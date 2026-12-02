@@ -29,6 +29,33 @@ def own_self():
 
 
 class SessionTests(unittest.TestCase):
+    def test_mapped_audio_reuses_verified_dma_without_a_service_bootstrap(self):
+        import json
+        from ps3native.audio_service import generate_mapped
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            receipt = {'library': '_cellAudio',
+                       'key': {'source_sha256': '5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653'},
+                       'outputs': {'relocated/sys_audio_image.bin': '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'}}
+            (root / 'receipt.json').write_text(json.dumps(receipt))
+            output = root / 'format.cpp'
+            with patch('ps3native.audio_service.firmware_artifacts') as verify:
+                generate_mapped(root, root, 'own_audio', output)
+                verify.assert_called_once_with(root, root)
+                source = output.read_text()
+                self.assertIn('nullptr,0,nullptr,own_audio()', source)
+                self.assertIn('0xB0704u,0xB0A2Cu', source)
+                with self.assertRaisesRegex(ValueError, 'symbol'):
+                    generate_mapped(root, root, 'own_audio();', output)
+                receipt['library'] = 'other_library'
+                (root / 'receipt.json').write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, 'provider'):
+                    generate_mapped(root, root, 'own_audio', output)
+                verify.side_effect = ValueError('tampered original')
+                with self.assertRaisesRegex(ValueError, 'tampered'):
+                    generate_mapped(root, root, 'own_audio', output)
+                self.assertEqual(output.read_text(), source)
+
     def test_audio_dma_contract_requires_both_audited_image_hashes(self):
         from ps3native.audio_service import dma_contract
         receipt = {
