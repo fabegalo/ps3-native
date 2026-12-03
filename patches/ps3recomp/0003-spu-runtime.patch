@@ -1569,7 +1569,23 @@
  
  #ifdef __cplusplus
  extern "C" {
-@@ -40,6 +41,9 @@
+@@ -28,18 +29,19 @@
+ #  define SPU_ALIGN16 __attribute__((aligned(16)))
+ #endif
+ 
+-/* Out-of-line debug probes: keep them out of the hot path. MSVC C has no
+- * __attribute__ spelling (CI covers Windows with clang-cl, which accepts
+- * both), so the MSVC dialect is __declspec(noinline) and drops `cold`. */
+-#if defined(_MSC_VER)
++/* clang-cl accepts GNU cold attributes; native MSVC only has noinline. */
++#if defined(__clang__) || defined(__GNUC__)
++#  define SPU_NOINLINE_COLD __attribute__((noinline, cold))
++#else
+ #  define SPU_NOINLINE_COLD __declspec(noinline)
+-#else
+-#  define SPU_NOINLINE_COLD __attribute__((noinline, cold))
+ #endif
+ 
  /* Local store size: 256 KB */
  #define SPU_LS_SIZE         (256 * 1024)
  #define SPU_LS_MASK         (SPU_LS_SIZE - 1)
@@ -1579,7 +1595,7 @@
  
  /* ---------------------------------------------------------------------------
   * Reusable env-driven LS watchpoint (mini-debugger, no rebuild to retarget).
-@@ -306,11 +310,15 @@
+@@ -306,11 +308,15 @@
           * (spu_overlay_register_region_reloc): its functions are registered at
           * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
          uint32_t canon;
@@ -1596,7 +1612,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +447,63 @@
+@@ -439,7 +445,63 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1640,12 +1656,12 @@
 +    /* Adjacent lifetime/generation words form one bitwise cache key. */
 +    memcpy(&current_epoch, &ctx->dcache_id, sizeof current_epoch);
 +    memcpy(&cached_epoch, &cached->id, sizeof cached_epoch);
-+    if (!ctx->active_code || ctx->ls != ctx->ls_store ||
++    if (__builtin_expect(!ctx->active_code || ctx->ls != ctx->ls_store ||
 +        !size || size > 16 || ctx->dcache_residency == UINT32_MAX ||
 +        cached->context != ctx || cached_epoch != current_epoch ||
 +        cached->initial != ctx->initial_code_index ||
-+        lsa < cached->first || (uint64_t)lsa + size > cached->end) return 1;
-+    if (lsa < ctx->active_code_end && ctx->active_code_first < lsa + size) return 1;
++        lsa < cached->first || (uint64_t)lsa + size > cached->end, 0)) return 1;
++    if (__builtin_expect(lsa < ctx->active_code_end && ctx->active_code_first < lsa + size, 0)) return 1;
 +    if (cached->invalidate) {
 +        // Same dispatch revocation as the full guard; rollover takes its slow path.
 +        cached->generation = ++ctx->dcache_residency;
@@ -1660,7 +1676,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +583,25 @@
+@@ -519,14 +581,25 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -1680,7 +1696,7 @@
 -    p[2] = (uint8_t)(val >> 8);
 -    p[3] = (uint8_t)(val);
 +#ifdef PS3_NATIVE_STRICT
-+    if (!spu_code_write_needs_check(ctx, lsa, 4)) {
++    if (__builtin_expect(!spu_code_write_needs_check(ctx, lsa, 4), 1)) {
 +        spu_ls_store32_bytes(ctx->ls_store + lsa,val);
 +        return;
 +    }
@@ -1692,7 +1708,7 @@
  }
  
  /* Local-store quadword access.
-@@ -683,13 +758,12 @@
+@@ -683,13 +756,12 @@
      return v;
  }
  
@@ -1707,7 +1723,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +811,7 @@
+@@ -737,7 +809,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -1716,7 +1732,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +823,7 @@
+@@ -749,7 +821,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -1725,7 +1741,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +831,8 @@
+@@ -757,10 +829,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -1738,7 +1754,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +851,23 @@
+@@ -779,8 +849,23 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -1749,7 +1765,7 @@
 +#ifdef PS3_NATIVE_STRICT
 +    /* The cache proves managed LS ownership before this store: the fixed array
 +     * cannot alias GPRs. Every reclaimed-code store still revokes dispatch. */
-+    if (!spu_code_write_needs_check(ctx,lsa,16)) spu_ls_store128_bytes(ctx->ls_store + lsa,val);
++    if (__builtin_expect(!spu_code_write_needs_check(ctx,lsa,16), 1)) spu_ls_store128_bytes(ctx->ls_store + lsa,val);
 +    else {
 +        spu_ls_store128_bytes(ctx->ls + lsa,val);
 +        spu_code_write_check(ctx,lsa,16);
@@ -1763,7 +1779,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +967,11 @@
+@@ -880,7 +965,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1776,7 +1792,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +986,6 @@
+@@ -895,11 +984,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -1788,7 +1804,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1015,13 @@
+@@ -929,6 +1013,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
