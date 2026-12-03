@@ -131,6 +131,27 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "ls_loads")) {
+        static uint8_t external[SPU_LS_SIZE + 1];
+        spu_context_init(&ctx,0);
+        for (unsigned view=0;view<3;++view) {
+            ctx.ls=view ? external+(view-1) : ctx.ls_store;
+            ctx.image_id=1+(int)view;
+            for (uint32_t i=0;i<SPU_LS_SIZE;++i) ctx.ls[i]=(uint8_t)(i*37u+(i>>8));
+            for (uint32_t i=0;i<SPU_LS_SIZE;++i) {
+                const uint32_t raw=i | ((i&1u) ? 0xFFF00000u : 0u);
+                const uint32_t address=raw & SPU_LS_MASK & ~15u;
+                const u128 actual=spu_ls_read128(&ctx,raw);
+                for (unsigned word=0;word<4;++word) {
+                    const uint8_t* p=ctx.ls+address+word*4;
+                    const uint32_t expected=(uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3];
+                    if(actual._u32[word]!=expected) return 81;
+                }
+            }
+        }
+        puts("SPU LS loads preserve managed/external/unaligned views, wrap, alignment and endian order");
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "unsupported")) {
         spu_unsupported(0x100, "own-negative-control");
         return 1;

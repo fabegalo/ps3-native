@@ -148,6 +148,7 @@ if(WIN32)
 endif()
 add_test(NAME ppu.aot COMMAND ps3-native-ppu "${gen}/ppu.elf")
 add_test(NAME spu.aot.shuffle COMMAND ps3-native-spu shuffle)
+add_test(NAME spu.aot.ls_loads COMMAND ps3-native-spu ls_loads)
 add_test(NAME spu.aot.merged_contract COMMAND ps3-native-spu merged_contract)
 add_test(NAME spu.aot.tls COMMAND ps3-native-contracts spu_tls)
 add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
