@@ -145,6 +145,7 @@ if(WIN32)
 endif()
 add_test(NAME ppu.aot COMMAND ps3-native-ppu "${gen}/ppu.elf")
 add_test(NAME spu.aot.shuffle COMMAND ps3-native-spu shuffle)
+add_test(NAME spu.aot.tls COMMAND ps3-native-contracts spu_tls)
 add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_store_diagnostics.py" $<TARGET_FILE:ps3-native-spu>)
 add_test(NAME spu.aot.dma COMMAND ps3-native-spu)

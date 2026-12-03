@@ -132,6 +132,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (argc > 1 && !strcmp(argv[1], "shuffle")) {
+        for (int pos=-256;pos<256;++pos) {
+            u128 actual=spu_cbd_pos(pos), expected=spu_cbd_pos_ref(pos);
+            if (memcmp(&actual,&expected,sizeof actual)) return 71;
+        }
+        for (unsigned bits=0;bits<32;++bits) {
+            const int pos=(int)(UINT32_C(1)<<bits);
+            u128 actual=spu_cbd_pos(pos), expected=spu_cbd_pos_ref(pos);
+            if (memcmp(&actual,&expected,sizeof actual)) return 72;
+        }
         uint32_t random = 0xB174CAFE;
         for (unsigned iteration = 0; iteration < 200256; ++iteration) {
             u128 a, b, control;
@@ -388,6 +397,11 @@ int main(int argc, char** argv) {
     memcpy(ctx.ls + 0x3000, own_code, 4);
     if (!spu_overlay_bind_initial_image(&ctx)) return 4;
     spu_code_enter(&ctx, &segment, 0);
+    if (argc > 1 && !strcmp(argv[1], "code_entry_mutation")) {
+        ctx.ls[0x3003] ^= 1;
+        spu_code_enter(&ctx, &segment, 0);
+        return 73;
+    }
     if (argc > 1 && !strcmp(argv[1], "code_mutation")) {
         spu_ls_write32(&ctx, 0x3000, 0);
         return 5;

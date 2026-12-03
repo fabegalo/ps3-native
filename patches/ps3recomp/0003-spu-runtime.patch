@@ -445,7 +445,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2169,418 @@
+@@ -2024,17 +2169,422 @@
      return 1;
  }
  
@@ -552,10 +552,20 @@
 +    return 0;
 +}
 +#ifdef PS3_NATIVE_STRICT
-+static void spu_code_changed_stop(spu_context* ctx, int image, uint32_t lsa)
++static SPU_NOINLINE_COLD void spu_code_changed_stop(spu_context* ctx, int image, uint32_t lsa)
 +{
 +    fprintf(stderr, "[native-blocked] SPU compiled code changed image=%d active=%d lsa=0x%05X pc=0x%05X\n", image, ctx->image_id, lsa, ctx->pc);
 +    fflush(stderr); ps3_native_stop();
++}
++static SPU_NOINLINE_COLD void spu_code_enter_mismatch(spu_context* ctx, const spu_overlay_code_segment* code, int32_t delta)
++{
++    const int64_t address = (int64_t)code->lsa + delta;
++    unsigned offset = 0;
++    while (offset < code->size && ctx->ls[address + offset] == code->bytes[offset]) ++offset;
++    if (offset < code->size) fprintf(stderr, "[spu-code-mismatch] canonical=0x%05X delta=%d actual=0x%05llX size=0x%X first=0x%X expected=0x%02X actual=0x%02X link=0x%05X sp=0x%05X\n",
++        code->lsa, delta, (unsigned long long)address, code->size, offset,
++        code->bytes[offset], ctx->ls[address + offset], ctx->gpr[0]._u32[0], ctx->gpr[1]._u32[0]);
++    spu_code_changed_stop(ctx, ctx->image_id, code->lsa);
 +}
 +#endif
 +void spu_code_enter(spu_context* ctx, const spu_overlay_code_segment* code, int32_t delta)
@@ -565,14 +575,8 @@
 +    int64_t address = (int64_t)code->lsa + delta;
 +    if (address < 0 || address >= SPU_LS_SIZE || code->size > SPU_LS_SIZE - address)
 +        spu_code_changed_stop(ctx, ctx->image_id, code->lsa);
-+    if (memcmp(ctx->ls + address, code->bytes, code->size)) {
-+        unsigned offset = 0;
-+        while (offset < code->size && ctx->ls[address + offset] == code->bytes[offset]) ++offset;
-+        if (offset < code->size) fprintf(stderr, "[spu-code-mismatch] canonical=0x%05X delta=%d actual=0x%05llX size=0x%X first=0x%X expected=0x%02X actual=0x%02X link=0x%05X sp=0x%05X\n",
-+            code->lsa, delta, (unsigned long long)address, code->size, offset,
-+            code->bytes[offset], ctx->ls[address + offset], ctx->gpr[0]._u32[0], ctx->gpr[1]._u32[0]);
-+        spu_code_changed_stop(ctx, ctx->image_id, code->lsa);
-+    }
++    if (memcmp(ctx->ls + address, code->bytes, code->size))
++        spu_code_enter_mismatch(ctx, code, delta);
 +    ctx->active_code = code;
 +    ctx->active_code_delta = delta;
 +#else
@@ -865,7 +869,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2762,26 @@
+@@ -2216,11 +2766,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -893,7 +897,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2792,34 @@
+@@ -2231,6 +2796,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -928,7 +932,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2828,19 @@
+@@ -2239,19 +2832,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -955,7 +959,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2848,7 @@
+@@ -2259,7 +2852,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -964,7 +968,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3283,30 @@
+@@ -2694,6 +3287,30 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -995,7 +999,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3343,10 @@
+@@ -2730,6 +3347,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1006,7 +1010,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3483,19 @@
+@@ -2866,6 +3487,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1026,7 +1030,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4044,4 @@
+@@ -3414,4 +4048,4 @@
  
  #ifdef __cplusplus
  }
@@ -1360,6 +1364,44 @@
      u128 out; memcpy(&out, &r, 16); return out;
  }
  #elif defined(__ARM_NEON)
+@@ -1970,10 +1981,36 @@
+     u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
+     return r;
+ }
+-static inline u128 spu_cbd_pos(int pos) {
++static inline u128 spu_cbd_pos_ref(int pos) {
+     u128 r = spu__ctl_base();
+     r._u8[SPU_W(pos & 0xF)] = 0x03;                 /* a's preferred byte = SPU byte 3 */
+     return r;
++}
++static inline u128 spu_cbd_pos(int pos) {
++#if SPU_X86
++    /* Sixteen immutable selectors replace an indexed write to a stack vector. */
++    static const uint32_t patterns[16][4] = {
++        {0x03111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10031213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10110313u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111203u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x03151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14031617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14150317u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151603u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x03191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18031A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x1819031Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A03u, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x031D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C031E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D031Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E03u},
++    };
++    u128 r; memcpy(&r,patterns[(unsigned)pos & 15],sizeof r); return r;
++#else
++    return spu_cbd_pos_ref(pos);
++#endif
+ }
+ static inline u128 spu_chd_pos(int pos) {
+     u128 r = spu__ctl_base();
 --- a/runtime/spu/spu_lifted_thread.c
 +++ b/runtime/spu/spu_lifted_thread.c
 @@ -3,13 +3,33 @@
@@ -1551,7 +1593,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +446,57 @@
+@@ -439,7 +446,61 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1562,10 +1604,14 @@
 +    void* isolated_owner;
  } spu_context;
 +
-+#if defined(_MSC_VER)
++/* These SPU objects have constant initializers and no destructors. Clang's
++ * GNU spelling avoids dynamic-DLL TLS guards at every extern access. */
++#if defined(__clang__) || defined(__GNUC__)
++#  define SPU_THREAD_LOCAL __thread
++#elif defined(_MSC_VER)
 +#  define SPU_THREAD_LOCAL __declspec(thread)
 +#else
-+#  define SPU_THREAD_LOCAL __thread
++#  define SPU_THREAD_LOCAL _Thread_local
 +#endif
 +
 +#if defined(_MSC_VER)
@@ -1609,27 +1655,39 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,7 +576,8 @@
+@@ -519,14 +580,25 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
 -static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
 +void spu_code_write_check(spu_context*, uint32_t, uint32_t);
++SPU_STORE_INLINE void spu_ls_store32_bytes(uint8_t* p, uint32_t val)
++{
++    p[0] = (uint8_t)(val >> 24); p[1] = (uint8_t)(val >> 16);
++    p[2] = (uint8_t)(val >> 8); p[3] = (uint8_t)val;
++}
 +SPU_STORE_INLINE void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
  {
      lsa &= SPU_LS_MASK;
-     uint8_t* p = &ctx->ls[lsa];
-@@ -527,6 +585,9 @@
-     p[1] = (uint8_t)(val >> 16);
-     p[2] = (uint8_t)(val >> 8);
-     p[3] = (uint8_t)(val);
+-    uint8_t* p = &ctx->ls[lsa];
+-    p[0] = (uint8_t)(val >> 24);
+-    p[1] = (uint8_t)(val >> 16);
+-    p[2] = (uint8_t)(val >> 8);
+-    p[3] = (uint8_t)(val);
 +#ifdef PS3_NATIVE_STRICT
-+    if (spu_code_write_needs_check(ctx, lsa, 4)) spu_code_write_check(ctx, lsa, 4);
++    if (!spu_code_write_needs_check(ctx, lsa, 4)) {
++        spu_ls_store32_bytes(ctx->ls_store + lsa,val);
++        return;
++    }
++#endif
++    spu_ls_store32_bytes(ctx->ls + lsa,val);
++#ifdef PS3_NATIVE_STRICT
++    spu_code_write_check(ctx, lsa, 4);
 +#endif
  }
  
  /* Local-store quadword access.
-@@ -683,13 +744,12 @@
+@@ -683,13 +755,12 @@
      return v;
  }
  
@@ -1644,7 +1702,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +797,7 @@
+@@ -737,7 +808,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -1653,7 +1711,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +809,7 @@
+@@ -749,7 +820,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -1662,29 +1720,45 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,7 +817,7 @@
+@@ -757,10 +828,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
 -static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
-+SPU_STORE_INLINE void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
- {
-     lsa &= SPU_LS_MASK & ~0xFu;
-     uint8_t* p = &ctx->ls[lsa];
-@@ -779,8 +839,11 @@
+-{
+-    lsa &= SPU_LS_MASK & ~0xFu;
+-    uint8_t* p = &ctx->ls[lsa];
++SPU_STORE_INLINE void spu_ls_store128_bytes(uint8_t* p, u128 val)
++{
+ #if defined(__ARM_NEON)
+     vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
+ #elif SPU_LS_VEC
+@@ -779,8 +848,23 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
++}
++SPU_STORE_INLINE void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
++{
++    lsa &= SPU_LS_MASK & ~0xFu;
 +#ifdef PS3_NATIVE_STRICT
-+    if (spu_code_write_needs_check(ctx, lsa, 16)) spu_code_write_check(ctx, lsa, 16);
++    /* The cache proves managed LS ownership before this store: the fixed array
++     * cannot alias GPRs. Every reclaimed-code store still revokes dispatch. */
++    if (!spu_code_write_needs_check(ctx,lsa,16)) spu_ls_store128_bytes(ctx->ls_store + lsa,val);
++    else {
++        spu_ls_store128_bytes(ctx->ls + lsa,val);
++        spu_code_write_check(ctx,lsa,16);
++    }
++#else
++    spu_ls_store128_bytes(ctx->ls + lsa,val);
 +#endif
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
 -        spu_ls_write_diag(ctx, lsa, val);
-+        spu_ls_write_diag(ctx, lsa, val._u32[0]);
++        spu_ls_write_diag(ctx,lsa,val._u32[0]);
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +943,11 @@
+@@ -880,7 +964,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1697,7 +1771,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +962,6 @@
+@@ -895,11 +983,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -1709,7 +1783,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +991,13 @@
+@@ -929,6 +1012,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);

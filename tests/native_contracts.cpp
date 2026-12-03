@@ -411,6 +411,41 @@ extern void own_trophy_signature(uint8_t*);
 #endif
 extern "C" int64_t sys_timer_usleep(ppu_context*);
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "spu_tls")) {
+        const auto original_fn=g_spu_trampoline_fn;
+        const auto original_ppu=g_active_ctx;
+        ppu_context main_context{};
+        g_active_ctx=&main_context;
+        const auto original_count=g_spu_pch_n, original_pc=g_spu_pch[0];
+        g_spu_trampoline_fn=nullptr; g_spu_pch_n=99; g_spu_pch[0]=0x1234;
+        std::atomic<unsigned> tls_failures{0};
+        for (unsigned batch=0;batch<2;++batch) {
+            std::atomic<unsigned> ready{0}; std::atomic<bool> release{false};
+            std::thread workers[4];
+            for (unsigned index=0;index<4;++index) workers[index]=std::thread([&,index] {
+                ppu_context worker_context{};
+                if (g_active_ctx) ++tls_failures;
+                g_active_ctx=&worker_context;
+                if (g_spu_trampoline_fn || g_spu_pch_n || g_spu_pch[0]) ++tls_failures;
+                g_spu_trampoline_fn=spu_indirect_branch;
+                g_spu_pch_n=index+1; g_spu_pch[0]=0x100+index;
+                ready.fetch_add(1,std::memory_order_release);
+                while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+                if (g_spu_trampoline_fn!=spu_indirect_branch || g_spu_pch_n!=index+1 ||
+                    g_spu_pch[0]!=0x100+index) ++tls_failures;
+                if (g_active_ctx!=&worker_context) ++tls_failures;
+            });
+            while (ready.load(std::memory_order_acquire)!=4) std::this_thread::yield();
+            release.store(true,std::memory_order_release);
+            for (auto& worker:workers) worker.join();
+            if (g_spu_trampoline_fn || g_spu_pch_n!=99 || g_spu_pch[0]!=0x1234) ++tls_failures;
+            if (g_active_ctx!=&main_context) ++tls_failures;
+        }
+        g_spu_trampoline_fn=original_fn; g_spu_pch_n=original_count; g_spu_pch[0]=original_pc;
+        g_active_ctx=original_ppu;
+        printf("PPU/SPU constant TLS: initialization, isolation and fresh thread lifetimes; %u failures\n",tls_failures.load());
+        return tls_failures.load() ? 1 : 0;
+    }
 #ifdef _WIN32
     if (argc==2 && !strcmp(argv[1],"timer_wait")) {
         ppu_context context{};
