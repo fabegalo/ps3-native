@@ -148,16 +148,22 @@ int main(int argc, char** argv) {
         const uint32_t canon = 0x10000, source = 0x40000;
         const spu_overlay_code_segment segments[] = {
             {canon, 0x14, own_reloc_bytes}, {canon + 0x20, 0x10, own_reloc_bytes + 0x20}};
+        const spu_overlay_code_segment alternate[] = {
+            segments[1], segments[0], {canon + 4, 8, own_reloc_bytes + 4}};
+        const int overlapping = strstr(argv[1], "overlap") != NULL;
+        const int unsorted = strstr(argv[1], "unsorted") != NULL;
+        const spu_overlay_code_segment* registration = overlapping || unsorted ? alternate : segments;
+        const unsigned registration_count = overlapping ? 3 : 2;
         const spu_overlay_code_segment outside = {canon + 0x58, 0x10, own_reloc_bytes};
         if (spu_overlay_register_verified_reloc(source, 0, 0x60, 126, segments, 2) ||
             spu_overlay_register_verified_reloc(source, canon, 0x60, 126, &outside, 1) ||
             spu_overlay_register_verified_reloc(source, 0x3FFF0, 0x60, 126, segments, 2) ||
-            !spu_overlay_register_verified_reloc(source, canon, 0x60, 126, segments, 2)) return 40;
+            !spu_overlay_register_verified_reloc(source, canon, 0x60, 126, registration, registration_count)) return 40;
         spu_begin_image(126); own_reloc_spu_recomp_register(); spu_begin_image(0);
         spu_context_init(&ctx, 0); ctx.image_id = 123;
         (void)spu_lifted_lookup(&ctx, 0x3FFF0);
         spu_code_write_check(&ctx, 0x3FFF0, 16); /* Prime empty residency before subsequent DMA/code mutation. */
-        const uint32_t placements[] = {0x23400, 0x6000, 0x30000, 0x8000, 0xA000, 0xC000};
+        const uint32_t placements[] = {0x23400, 0x6000, 0x30000, 0x8000, 0xA000, 0xC000, 0xE060};
         const unsigned placement_count = sizeof placements / sizeof placements[0];
         for (unsigned cycle = 0; cycle < placement_count; ++cycle) {
             const uint32_t place = placements[cycle];
@@ -170,11 +176,21 @@ int main(int argc, char** argv) {
             spu_overlay_note_get(&ctx, source + 8, ctx.ls + place + 8, sizeof own_reloc_bytes - 8);
             if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 42;
             spu_ls_write32(&ctx, place - 4, 0x11223344);
+            spu_ls_write32(&ctx, place + 0x30, 0x11223344);
             spu_ls_write32(&ctx, place + 0x60, 0x55667788);
+            spu_ls_write32(&ctx, place + 0x100, 0xAABBCCDD);
             if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 59;
-            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_boundary_mutation")) {
+            if (cycle + 1 == placement_count && strstr(argv[1], "boundary_mutation")) {
                 ctx.ls[place] ^= 1;
                 spu_code_write_check(&ctx, place - 4, 8); return 60;
+            }
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_gap_mutation")) {
+                ctx.ls[place + 0x23] ^= 1;
+                spu_code_write_check(&ctx, place + 0x14, 0x10); return 61;
+            }
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_end_mutation")) {
+                ctx.ls[place + 0x2F] ^= 1;
+                spu_code_write_check(&ctx, place + 0x2F, 2); return 62;
             }
             ctx.reloc_delta = 7;
             if (spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000 || ctx.reloc_delta != delta) return 43;
@@ -203,9 +219,14 @@ int main(int argc, char** argv) {
                 ctx.gpr[11]._u32[0] != 52 + cycle) return 49;
             /* Reclaiming inactive code preserves only unchanged prepared targets. */
             spu_code_enter(&ctx, &segments[0], delta);
+            const uint32_t previous_cache_id = ctx.dcache_id;
+            const int wrap = cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_wrap");
+            if (wrap) ctx.dcache_residency = UINT32_MAX;
             spu_ls_write32(&ctx, place + 0x20, 0);
+            if (wrap && ctx.dcache_id) return 63;
             if (spu_lifted_lookup(&ctx, place + 0x20) ||
                 spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 50;
+            if (wrap && previous_cache_id && (!ctx.dcache_id || ctx.dcache_id == previous_cache_id)) return 64;
             spu_ls_write32(&ctx, place + 0x20, 0x3380060B);
             if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 51;
         }
