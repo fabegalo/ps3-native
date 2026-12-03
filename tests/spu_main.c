@@ -149,6 +149,15 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (vm_init() != 0) return 1;
+    if (argc > 1 && !strcmp(argv[1], "store_diagnostics")) {
+        spu_context_init(&ctx,0); ctx.image_id=2; ctx.policy_mode=1;
+        u128 value; value._u32[0]=0x12340; value._u32[1]=0x55667788;
+        value._u32[2]=0x99AABBCC; value._u32[3]=0xDDEEFF00;
+        spu_ls_write128(&ctx,0x1320,value);
+        const uint8_t expected[]={0,1,0x23,0x40,0x55,0x66,0x77,0x88,0x99,0xAA,0xBB,0xCC,0xDD,0xEE,0xFF,0};
+        if (memcmp(ctx.ls+0x1320,expected,sizeof expected)) return 70;
+        vm_shutdown(); return 0;
+    }
     if (argc > 1 && (!strcmp(argv[1], "mfc_protected_get") || !strcmp(argv[1], "mfc_protected_put"))) {
         extern int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
         if (vm_commit(0xC0100000, 0x10000) || !ps3_native_gpu_protect(2, 0xC0100000, 0x10000)) return 1;
