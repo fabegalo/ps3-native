@@ -227,8 +227,21 @@ int main(int argc, char** argv) {
             if (spu_lifted_lookup(&ctx, place + 0x20) ||
                 spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 50;
             if (wrap && previous_cache_id && (!ctx.dcache_id || ctx.dcache_id == previous_cache_id)) return 64;
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_reclaimed_active_mutation")) {
+                spu_ls_write32(&ctx, place, 0); return 68;
+            }
+            /* Repeated writes and data gaps cannot resurrect a reclaimed target. */
+            spu_ls_write32(&ctx, place + 0x40, 75 + cycle);
+            spu_ls_write32(&ctx, place + 0x20, 0);
+            if (spu_lifted_lookup(&ctx, place + 0x20) ||
+                spu_lifted_lookup(&ctx, place) != own_reloc_spu_func_00010000) return 65;
             spu_ls_write32(&ctx, place + 0x20, 0x3380060B);
             if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 51;
+            /* A restored target may be cached, then must be revoked again. */
+            spu_ls_write32(&ctx, place + 0x20, 0);
+            if (spu_lifted_lookup(&ctx, place + 0x20)) return 66;
+            spu_ls_write32(&ctx, place + 0x20, 0x3380060B);
+            if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 67;
         }
         unsigned residents = 0;
         for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)

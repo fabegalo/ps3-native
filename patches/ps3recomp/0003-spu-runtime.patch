@@ -445,7 +445,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2169,373 @@
+@@ -2024,17 +2169,418 @@
      return 1;
  }
  
@@ -563,9 +563,16 @@
 +#ifdef PS3_NATIVE_STRICT
 +    if (!code || !code->bytes || !code->size) spu_code_changed_stop(ctx, ctx->image_id, ctx->pc);
 +    int64_t address = (int64_t)code->lsa + delta;
-+    if (address < 0 || address >= SPU_LS_SIZE || code->size > SPU_LS_SIZE - address ||
-+        memcmp(ctx->ls + address, code->bytes, code->size))
++    if (address < 0 || address >= SPU_LS_SIZE || code->size > SPU_LS_SIZE - address)
 +        spu_code_changed_stop(ctx, ctx->image_id, code->lsa);
++    if (memcmp(ctx->ls + address, code->bytes, code->size)) {
++        unsigned offset = 0;
++        while (offset < code->size && ctx->ls[address + offset] == code->bytes[offset]) ++offset;
++        if (offset < code->size) fprintf(stderr, "[spu-code-mismatch] canonical=0x%05X delta=%d actual=0x%05llX size=0x%X first=0x%X expected=0x%02X actual=0x%02X link=0x%05X sp=0x%05X\n",
++            code->lsa, delta, (unsigned long long)address, code->size, offset,
++            code->bytes[offset], ctx->ls[address + offset], ctx->gpr[0]._u32[0], ctx->gpr[1]._u32[0]);
++        spu_code_changed_stop(ctx, ctx->image_id, code->lsa);
++    }
 +    ctx->active_code = code;
 +    ctx->active_code_delta = delta;
 +#else
@@ -573,6 +580,43 @@
 +#endif
 +}
 +#ifdef PS3_NATIVE_STRICT
++SPU_THREAD_LOCAL spu_code_store_cache g_spu_code_store_cache;
++static void spu_code_store_cache_prime(const spu_context* ctx, uint32_t lsa, uint32_t size)
++{
++    if (!ctx->active_code || ctx->ls != ctx->ls_store || !ctx->dcache_id || !size ||
++        size > 16 || lsa >= SPU_LS_SIZE || size > SPU_LS_SIZE - lsa) return;
++    uint32_t first = 0, end = SPU_LS_SIZE;
++    int invalidate = 0;
++    // Bound this write by every owner, including the original initial image.
++    for (unsigned index = 0; index <= SPU_RESIDENT_CODE_CAPACITY; ++index) {
++        const spu_ovl_src* source;
++        int32_t delta = 0;
++        int modified = 0;
++        if (index == SPU_RESIDENT_CODE_CAPACITY) {
++            if (!ctx->initial_code_index) continue;
++            source = &s_ovl_src[ctx->initial_code_index - 1];
++        } else {
++            if (!ctx->resident_code[index].image_id || !ctx->resident_code[index].verify_state) continue;
++            source = &s_ovl_src[ctx->resident_code[index].source_index];
++            delta = source->canon ? (int32_t)ctx->resident_code[index].lsa - (int32_t)source->canon : 0;
++            modified = ctx->resident_code[index].verify_state == SPU_OVERLAY_MODIFIED;
++        }
++        const int64_t begin = (int64_t)source->load_lsa + delta, last = begin + source->span;
++        if (begin < 0 || last > SPU_LS_SIZE || last <= begin) return;
++        if (last <= lsa) { if ((uint32_t)last > first) first = (uint32_t)last; }
++        else if (begin >= (uint64_t)lsa + size) { if ((uint32_t)begin < end) end = (uint32_t)begin; }
++        else {
++            // A second overlapping owner, or unverified code, requires the full guard.
++            if (!modified || invalidate) return;
++            invalidate = 1;
++            if ((uint32_t)begin > first) first = (uint32_t)begin;
++            if ((uint32_t)last < end) end = (uint32_t)last;
++        }
++    }
++    if (lsa < first || (uint64_t)lsa + size > end) return;
++    g_spu_code_store_cache = (spu_code_store_cache){ctx,ctx->dcache_id,ctx->dcache_residency,
++        (uint32_t)ctx->initial_code_index,first,end,invalidate};
++}
 +static uint32_t spu_code_write_slots(const spu_context* ctx)
 +{
 +    _Static_assert(SPU_RESIDENT_CODE_CAPACITY <= 32, "code slot mask must cover every resident slot");
@@ -624,6 +668,7 @@
 +                ? SPU_OVERLAY_MODIFIED : SPU_OVERLAY_REJECTED;
 +        spu_dcache_residency_changed(ctx);
 +    }
++    spu_code_store_cache_prime(ctx, lsa, size);
 +#else
 +    (void)ctx; (void)lsa; (void)size;
 +#endif
@@ -820,7 +865,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2717,26 @@
+@@ -2216,11 +2762,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -848,7 +893,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2747,34 @@
+@@ -2231,6 +2792,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -883,7 +928,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2783,19 @@
+@@ -2239,19 +2828,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -910,7 +955,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2803,7 @@
+@@ -2259,7 +2848,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -919,7 +964,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3238,30 @@
+@@ -2694,6 +3283,30 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -950,7 +995,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3298,10 @@
+@@ -2730,6 +3343,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -961,7 +1006,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3438,19 @@
+@@ -2866,6 +3483,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -981,7 +1026,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +3999,4 @@
+@@ -3414,4 +4044,4 @@
  
  #ifdef __cplusplus
  }
@@ -1479,7 +1524,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +446,15 @@
+@@ -439,7 +446,57 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1490,40 +1535,93 @@
 +    void* isolated_owner;
  } spu_context;
 +
++#if defined(_MSC_VER)
++#  define SPU_THREAD_LOCAL __declspec(thread)
++#else
++#  define SPU_THREAD_LOCAL __thread
++#endif
++
++#if defined(_MSC_VER)
++#define SPU_STORE_INLINE static __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define SPU_STORE_INLINE static inline __attribute__((always_inline))
++#else
++#define SPU_STORE_INLINE static inline
++#endif
++
++#ifdef PS3_NATIVE_STRICT
++/* Derived host metadata; guest context layout and code ownership stay unchanged. */
++typedef struct {
++    const spu_context* context;
++    uint32_t id, generation, initial, first, end;
++    int invalidate;
++} spu_code_store_cache;
++extern SPU_THREAD_LOCAL spu_code_store_cache g_spu_code_store_cache;
++SPU_STORE_INLINE int spu_code_write_needs_check(spu_context* ctx, uint32_t lsa, uint32_t size)
++{
++    spu_code_store_cache* cached = &g_spu_code_store_cache;
++    if (!ctx->active_code || ctx->ls != ctx->ls_store || !ctx->dcache_id ||
++        !size || size > 16 || ctx->dcache_residency == UINT32_MAX ||
++        cached->context != ctx || cached->id != ctx->dcache_id ||
++        cached->generation != ctx->dcache_residency || cached->initial != ctx->initial_code_index ||
++        lsa < cached->first || (uint64_t)lsa + size > cached->end) return 1;
++    const spu_overlay_code_segment* active = ctx->active_code;
++    const int64_t first = (int64_t)active->lsa + ctx->active_code_delta;
++    if ((int64_t)lsa < first + active->size && first < (int64_t)((uint64_t)lsa + size)) return 1;
++    if (cached->invalidate) {
++        // Same dispatch revocation as the full guard; rollover takes its slow path.
++        cached->generation = ++ctx->dcache_residency;
++    }
++    return 0;
++}
++#endif
++
++
 +enum { SPU_EXECUTION_GAMEOS=0, SPU_EXECUTION_ISOLATED=1 };
 +enum { SPU_ISOLATED_TRAP_HALT=0, SPU_ISOLATED_TRAP_RESUME=1 };
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,6 +534,7 @@
+@@ -519,7 +576,8 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
+-static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
 +void spu_code_write_check(spu_context*, uint32_t, uint32_t);
- static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
++SPU_STORE_INLINE void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
  {
      lsa &= SPU_LS_MASK;
-@@ -527,6 +543,9 @@
+     uint8_t* p = &ctx->ls[lsa];
+@@ -527,6 +585,9 @@
      p[1] = (uint8_t)(val >> 16);
      p[2] = (uint8_t)(val >> 8);
      p[3] = (uint8_t)(val);
 +#ifdef PS3_NATIVE_STRICT
-+    spu_code_write_check(ctx, lsa, 4);
++    if (spu_code_write_needs_check(ctx, lsa, 4)) spu_code_write_check(ctx, lsa, 4);
 +#endif
  }
  
  /* Local-store quadword access.
-@@ -779,6 +798,9 @@
+@@ -757,7 +818,7 @@
+     g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
+ }
+ 
+-static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
++SPU_STORE_INLINE void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
+ {
+     lsa &= SPU_LS_MASK & ~0xFu;
+     uint8_t* p = &ctx->ls[lsa];
+@@ -778,6 +839,9 @@
+         p[i*4 + 2] = (uint8_t)(w >>  8);
          p[i*4 + 3] = (uint8_t)w;
      }
- #endif
-+#ifdef PS3_NATIVE_STRICT
-+    spu_code_write_check(ctx, lsa, 16);
 +#endif
++#ifdef PS3_NATIVE_STRICT
++    if (spu_code_write_needs_check(ctx, lsa, 16)) spu_code_write_check(ctx, lsa, 16);
+ #endif
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
          spu_ls_write_diag(ctx, lsa, val);
- }
-@@ -880,7 +902,11 @@
+@@ -880,7 +944,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1536,7 +1634,19 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -929,6 +955,13 @@
+@@ -895,11 +963,6 @@
+  * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
+  * in later milestones.
+  * -----------------------------------------------------------------------*/
+-#if defined(_MSC_VER)
+-#  define SPU_THREAD_LOCAL __declspec(thread)
+-#else
+-#  define SPU_THREAD_LOCAL __thread
+-#endif
+ 
+ /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
+  * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
+@@ -929,6 +992,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
