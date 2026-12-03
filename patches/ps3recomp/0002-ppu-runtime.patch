@@ -532,26 +532,34 @@
  #define PPU_TLS_IMG   VM_PPU_TLS_BASE
  #define PPU_TLS_TP    (PPU_TLS_IMG + 0x7000u)
  
-@@ -1522,6 +1765,18 @@
+@@ -1520,8 +1763,26 @@
+  * worth ~19% of frame rate on that title. Windows backs the whole 32-bit guest
+  * space, so ppu_vm_size is 0 there and this reduces to one predictable
   * compare; POSIX keeps the real range check. */
++#ifdef PS3_NATIVE_STRICT
++[[noreturn]] __attribute__((noinline)) static void vm_invalid_range(uint32_t a, uint32_t n)
++{
++    fprintf(stderr, "[native-blocked] unmapped low or wrapping PPU access ea=0x%08X bytes=%u lr=0x%08X\n",
++        a, n, g_active_ctx ? (uint32_t)g_active_ctx->lr : 0);
++    fflush(stderr); ps3_native_stop();
++}
++#endif
++__attribute__((noinline)) static int vm_process_oob(uint32_t a, uint32_t n)
++{
++    if (guest_process_range_backed(a, n)) return 0;
++    fprintf(stderr, "[native-blocked] unmapped process PPU access ea=0x%08X bytes=%u\n", a, n);
++    fflush(stderr); ps3_native_stop();
++}
  static inline int vm_oob(uint32_t a, uint32_t n)
  {
 +#ifdef PS3_NATIVE_STRICT
-+    if (a < 0x10000u || (uint64_t)a + n > 0x100000000ull) {
-+        fprintf(stderr, "[native-blocked] unmapped low or wrapping PPU access ea=0x%08X bytes=%u lr=0x%08X\n",
-+            a, n, g_active_ctx ? (uint32_t)g_active_ctx->lr : 0);
-+        fflush(stderr); ps3_native_stop();
-+    }
++    if (__builtin_expect(a < 0x10000u || (uint64_t)a + n > 0x100000000ull, 0)) vm_invalid_range(a, n);
 +#endif
-+    if (guest_process_current()) {
-+        if (guest_process_range_backed(a, n)) return 0;
-+        fprintf(stderr, "[native-blocked] unmapped process PPU access ea=0x%08X bytes=%u\n", a, n);
-+        fflush(stderr); ps3_native_stop();
-+    }
++    if (__builtin_expect(guest_process_current() != 0, 0)) return vm_process_oob(a, n);
      if (__builtin_expect(ppu_vm_size == 0, 1)) return 0;
      if (__builtin_expect((uint64_t)a + n <= ppu_vm_size, 1)) return 0;
      return vm_oob_report(a, n);
-@@ -1720,11 +1975,11 @@
+@@ -1720,11 +1981,11 @@
      do {                                                                      \
          if (spu_coh_line_reserved((uint32_t)(a))) {                           \
              spu_lockline_lock();                                              \
@@ -565,7 +573,7 @@
          }                                                                     \
      } while (0)
  
-@@ -1760,7 +2015,7 @@
+@@ -1760,7 +2021,7 @@
           * wrong. */
          uint32_t v = 0;
          if (!vm_oob(a, (uint32_t)width)) {
@@ -574,7 +582,7 @@
              v = __builtin_bswap32(t) >> ((4 - width) * 8);
          }
          fprintf(stderr, "[rwatch] n=%lu read%d 0x%08X = 0x%X guest-fn=0x%08X\n",
-@@ -1869,12 +2124,12 @@
+@@ -1869,12 +2130,12 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) {
            fprintf(stderr, "[HOTREAD8] spinning on 0x%08X val=0x%02X tid=%lu guest-fn=0x%08X\n",
@@ -590,7 +598,7 @@
      { static PPU_THREAD_LOCAL uint32_t last=0xFFFFFFFFu; static PPU_THREAD_LOCAL uint32_t n=0;
        if ((uint32_t)a==last) { if (++n==200000) { fprintf(stderr, "[HOTREAD16] spinning on 0x%08X\n", (uint32_t)a); n=0; } } else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap16(v); }
-@@ -1904,7 +2159,7 @@
+@@ -1904,7 +2165,7 @@
      if ((uint32_t)a == (VM_HLE_INJECT_BASE + 0x2008u)) { static int _rp=-1;
          if(_rp<0){ const char* e=getenv("GCM_REFPOLL"); _rp=(e&&*e=='0')?0:1; }
          if(_rp){ extern void cellGcm_ref_on_poll(void); cellGcm_ref_on_poll(); } }
@@ -599,7 +607,7 @@
      g_last_rd_addr = (uint32_t)a; g_last_rd_val = __builtin_bswap32(v);
  #ifdef _WIN32
      /* PT report: the hunted truncated value is being READ BACK from a slot we saw
-@@ -1963,10 +2218,10 @@
+@@ -1963,10 +2224,10 @@
                 * WHOLE block: put vs get says whether the RSX side is behind or
                 * whether the guest never submitted, which is the difference
                 * between a stalled pump and a command that never arrived. */
@@ -613,7 +621,7 @@
                    pu = ((uint32_t)c[0]<<24)|((uint32_t)c[1]<<16)|((uint32_t)c[2]<<8)|c[3];
                    ge = ((uint32_t)c[4]<<24)|((uint32_t)c[5]<<16)|((uint32_t)c[6]<<8)|c[7];
                    rf = ((uint32_t)c[8]<<24)|((uint32_t)c[9]<<16)|((uint32_t)c[10]<<8)|c[11];
-@@ -1992,7 +2247,7 @@
+@@ -1992,7 +2253,7 @@
        else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap32(v); }
  uint64_t vm_read64(uint64_t a) { if (vm_oob((uint32_t)a,8)) return 0; vm_hotmap((uint32_t)a,8);
@@ -622,7 +630,7 @@
  #ifdef VM_SAMPLE_READS
      { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read64 0x%08X\n", (uint32_t)a); }
  #endif
-@@ -2192,7 +2447,7 @@
+@@ -2192,7 +2453,7 @@
  #ifdef _WIN32
      /* PT detector: does this byte-write turn its word into the hunted truncated value? */
      { if(g_pt_val==-2){const char*e=getenv("PT"); g_pt_val=e?(int64_t)strtoul(e,0,16):-1;}
@@ -631,7 +639,7 @@
          uint32_t shift=(3-((uint32_t)a & 3))*8; uint32_t nw=(cur & ~(0xFFu<<shift))|((uint32_t)v<<shift);
          if(nw==(uint32_t)g_pt_val && cur!=(uint32_t)g_pt_val) pt_record(wa);
          else if(((uint32_t)a&3)==0 && v!=0) pt_restore(wa); /* MSB byte set non-zero = restored */ } }
-@@ -2230,6 +2485,42 @@
+@@ -2230,6 +2491,42 @@
      v = __builtin_bswap64(v); VM_WRITE_COH(a, &v, 8); }
  }
  
@@ -674,7 +682,7 @@
  /* ---- malloc allocation tracker (PS3_ALLOCTAG) -------------------------------
   * Records recent guest malloc results {ptr,size,lr,id} in a ring so we can ask,
   * for a garbage object, which allocation it belongs to and where it came from --
-@@ -2264,6 +2555,77 @@
+@@ -2264,6 +2561,77 @@
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
  extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx = nullptr;
@@ -752,7 +760,7 @@
  
  /* Caller LR of the guest function currently in an HLE call (for HLE-side
   * diagnostics: pin which lifted function invoked us). 0 if none. */
-@@ -2293,10 +2655,16 @@
+@@ -2293,10 +2661,16 @@
  static ppu_fn   g_fn[PPU_HASH_SIZE];
  static uint32_t g_fn_count = 0;
  static uint32_t g_fn_gen = 0;   /* bumped by every registration; see ppu_lookup_icall */
@@ -769,7 +777,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      /* Bounded probe: never loop past the whole table. A full table (function
       * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
-@@ -2323,6 +2691,8 @@
+@@ -2323,6 +2697,8 @@
  static uint32_t ppu_prof_resolve_host_slow(void* ra);
  extern "C" uint32_t ppu_prof_resolve_host(void* ra)
  {
@@ -778,7 +786,7 @@
      /* Every lv2 syscall and HLE call stamps its caller for the sampling
       * profiler, and the binary search below missed the cache on most of its
       * steps: in God of War HD gameplay it was a third of lv2_syscall. Call
-@@ -2367,18 +2737,21 @@
+@@ -2367,18 +2743,21 @@
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -804,7 +812,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
          if (g_fn[i] == nullptr) return nullptr;
-@@ -2388,7 +2761,210 @@
+@@ -2388,7 +2767,210 @@
      return nullptr;
  }
  
@@ -1016,7 +1024,7 @@
  
  /* Correct native memmove override for the game's hand-optimized memmove at
   * guest 0x0036FA74. The lifted 1306-instruction version is mis-lifted (flagged
-@@ -2406,14 +2982,14 @@
+@@ -2406,14 +2988,14 @@
      /* Diagnostic: if this copy covers 0x400240A8 (the clobbered vtable slot),
       * log dst/src/size + the source value landing there, so we can tell a
       * legitimate copy (src already holds 0x520BE4) from a size overrun. */
@@ -1034,7 +1042,7 @@
      /* r3 (dst) is preserved as the return value. */
  }
  
-@@ -2463,8 +3039,14 @@
+@@ -2463,8 +3045,14 @@
   * read into a commit; on POSIX it is a SIGSEGV, and the diagnostic takes the
   * title down with it. Off Windows, ask the kernel first: write() from an
   * unreadable page fails with EFAULT instead of faulting. */
@@ -1049,7 +1057,7 @@
      if (vm_oob(ea, n)) return false;
  #ifdef _WIN32
      return true;
-@@ -2473,8 +3055,8 @@
+@@ -2473,8 +3061,8 @@
      static const bool s_have_probe = pipe(s_probe) == 0;
      if (!s_have_probe) return true;           /* cannot probe: read as before */
      const uintptr_t pg    = (uintptr_t)vm_host_page_size();
@@ -1060,7 +1068,7 @@
      for (uintptr_t a = first; a <= last; a += pg) {
          char c;
          if (write(s_probe[1], (const void*)a, 1) != 1) return false;
-@@ -2486,7 +3068,7 @@
+@@ -2486,7 +3074,7 @@
  
  extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
  {
@@ -1069,7 +1077,7 @@
      uint32_t sp = (uint32_t)ctx->gpr[1];
      /* also show cia/lr and a few key regs (r3/r31 = likely 'this'/object) + raw stack */
      /* r13 too: it is the thread pointer, so it says WHICH TLS block this
-@@ -2514,7 +3096,7 @@
+@@ -2514,7 +3102,7 @@
            fprintf(stderr, "%s\n", gr);
        } }
      if (ppu_dump_readable(sp,4)) { char rw[600]; int rp=snprintf(rw,sizeof rw,"      rawstk:");
@@ -1078,7 +1086,7 @@
          fprintf(stderr,"%s\n",rw); }
      /* Identify the worker's dispatched method: func_000750A8 vcalls
       * [[arg+0xC]+0] (code) with toc [[arg+0xC]+4]. Dump for the known thread
-@@ -2524,11 +3106,11 @@
+@@ -2524,11 +3112,11 @@
        for (int j=0;j<2;j++){ uint32_t o=args[j];
          if (!ppu_dump_readable(o+0xC,8)) continue;
          uint32_t vt, code, toc; { uint32_t t;
@@ -1093,7 +1101,7 @@
            fprintf(stderr,"      ARG[0x%08X] vtbl=0x%08X -> method code=0x%08X toc=0x%08X (worker body?)\n", o, vt, code, toc); }
        } }
      /* The real frame chain FIRST, then the scan.
-@@ -2547,10 +3129,10 @@
+@@ -2547,10 +3135,10 @@
        uint32_t f = sp;
        for (int d = 0; d < 24 && bp < 820; d++) {
            if (!ppu_dump_readable(f, 8)) break;
@@ -1106,7 +1114,7 @@
            uint32_t ra = __builtin_bswap32(t);
            if (ra >= 0x10000 && ra < ppu_code_hi()) {
                uint32_t bg = 0;
-@@ -2566,7 +3148,7 @@
+@@ -2566,7 +3154,7 @@
      uint32_t last = 0;
      for (int i = 0; i < 700 && gp < 1100; i++) {
          uint32_t a = sp + i*4; if (!ppu_dump_readable(a,4)) break;
@@ -1115,7 +1123,7 @@
          if (w < 0x10000 || w >= ppu_code_hi()) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2593,14 +3175,14 @@
+@@ -2593,14 +3181,14 @@
      ppu_context* ctx = (ppu_context*)vctx;
      fprintf(stderr, "\n[ALLOCPROBE] size=0x%08X (%d) obj=0x%08X sp=0x%08X lr=0x%08X bswap(size)=0x%08X\n",
              size, (int)size, obj, sp, (uint32_t)ctx->lr, __builtin_bswap32(size));
@@ -1132,7 +1140,7 @@
          if (w < 0x10000 || w >= 0x900000) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2749,6 +3331,9 @@
+@@ -2749,6 +3337,9 @@
  static PPU_THREAD_LOCAL uint32_t g_icall_target;
  static PPU_THREAD_LOCAL int      g_icall_target_set;
  extern "C" void ps3_indirect_call(ppu_context* ctx);
@@ -1142,7 +1150,7 @@
  extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
  {
      g_icall_target = target;
-@@ -2758,6 +3343,12 @@
+@@ -2758,6 +3349,12 @@
  
  extern "C" void ps3_indirect_call(ppu_context* ctx)
  {
@@ -1155,7 +1163,7 @@
      static int on = -1;
      if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
      { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
-@@ -2785,7 +3376,7 @@
+@@ -2785,7 +3382,7 @@
  
  static void ps3_indirect_call_impl(ppu_context* ctx)
  {
@@ -1164,7 +1172,7 @@
      /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
       * anything that can name a moment dump them. A render path built out of
       * function pointers and vtables -- a scene graph -- cannot be mapped from
-@@ -2811,6 +3402,9 @@
+@@ -2811,6 +3408,9 @@
  #endif
      uint32_t addr = (uint32_t)ctx->ctr;
      if (g_icall_target_set) { addr = g_icall_target; g_icall_target_set = 0; }
@@ -1174,7 +1182,7 @@
      /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
       * generic visibility into vtable/callback dispatch (e.g. which job body a
       * JobManager worker runs). */
-@@ -2875,7 +3469,7 @@
+@@ -2875,7 +3475,7 @@
         * A probe, not a fix: pass the config the object already holds and see
         * whether the engine then binds a screen target and draws. Scoped to the
         * exact call (target + null arg) so nothing else can be affected. */
@@ -1183,7 +1191,7 @@
            static int _ff = -1;
            static uint32_t _fixed = 0;
            if (_ff < 0) { const char* e = getenv("FLOW_FORCE_RTCFG");
-@@ -2887,14 +3481,14 @@
+@@ -2887,14 +3487,14 @@
                               _fixed = (uint32_t)strtoul(e, 0, 16); }
            if (_ff) {
                uint32_t obj = (uint32_t)ctx->gpr[29];
@@ -1200,7 +1208,7 @@
                      m += snprintf(b+m, sizeof b-m, " %08X", w);
                  }
                  snprintf(b+m, sizeof b-m, "\n"); fputs(b, stderr); fflush(stderr); }
-@@ -2975,8 +3569,8 @@
+@@ -2975,8 +3575,8 @@
          {   static int _rec = -1;
              if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
              uint32_t _opd = (uint32_t)ctx->gpr[12];
@@ -1211,7 +1219,7 @@
                  if (_c && (_c & 3) == 0) {
                      static int _n2 = 0;
                      if (PS3_LOG_FIRST(_n2, 8))
-@@ -2998,7 +3592,7 @@
+@@ -2998,7 +3598,7 @@
               * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
               * import was never resolved or was resolved and later clobbered. */
              uint32_t opd = (uint32_t)ctx->gpr[12];
@@ -1220,7 +1228,7 @@
              fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
                      "(r3=0x%08X r4=0x%08X "
                      "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
-@@ -3037,6 +3631,27 @@
+@@ -3037,6 +3637,27 @@
      }
  
      ppu_fn fn = ppu_lookup_icall(addr);
@@ -1248,7 +1256,7 @@
      if (!fn) {
          /* OPD-swap clobber fixup: a malformed memcpy (game func_0036FA74) writes
           * some handler/vtable OPDs as {TOC, func} (code & toc SWAPPED), so lifted
-@@ -3065,6 +3680,12 @@
+@@ -3065,6 +3686,12 @@
                  fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
              return;
          }
@@ -1261,7 +1269,7 @@
          s_depth++;
          /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
           * called with. Tail-call trampoline links (`b target`) are intra-module, so
-@@ -3244,9 +3865,9 @@
+@@ -3244,9 +3871,9 @@
          /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
           * see where each link points (heap object vs game image vs garbage) and
           * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
@@ -1273,7 +1281,7 @@
              };
              uint32_t obj = (uint32_t)ctx->gpr[3];
              uint32_t vt  = g32(obj);
-@@ -3350,6 +3971,10 @@
+@@ -3350,6 +3977,10 @@
   * continue (the result is undefined, but it won't crash the link). */
  extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
  {
@@ -1284,7 +1292,7 @@
      (void)ctx;
      static int logged = 0;
      if (logged < 20) {
-@@ -3388,8 +4013,17 @@
+@@ -3388,8 +4019,17 @@
  /* GPIO device pin state (sys_gpio_set / sys_gpio_get). */
  static uint64_t s_gpio_dev[8] = { 0 };
  
@@ -1302,7 +1310,7 @@
      /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
       * waiting for a store watch to fire. Armed here because lv2_syscall runs
       * early and unconditionally; used to measure how far a guest block clear
-@@ -3407,7 +4041,9 @@
+@@ -3407,7 +4047,9 @@
       * writes it) and then spins in 0x13ACE8 on the ref register with
       * sys_timer_usleep only; it used to be rescued by another thread's HLE
       * call, and hung once that thread had nothing left to poll. */
@@ -1313,7 +1321,7 @@
      /* Milestone: which lv2 calls this title makes, in first-occurrence order.
       * Formatting the key each time is noise next to the profiler stamp below,
       * which resolves a host return address to a guest function. */
-@@ -3461,13 +4097,19 @@
+@@ -3461,13 +4103,19 @@
          fprintf(stderr,"[sc-caller] port_send(port=1) from func_%08X+0x%llX data=0x%08X/0x%08X/0x%08X\n",
                  bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
      switch (num) {
@@ -1338,7 +1346,7 @@
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
                     * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
-@@ -3481,6 +4123,11 @@
+@@ -3481,6 +4129,11 @@
                     * the allocate_memory bookkeeping (PSL1GHT maps its heap
                     * blocks this way; the old stub returned OK without writing
                     * alloc_addr -> the guest used a garbage pointer). */
@@ -1350,7 +1358,7 @@
          extern uint32_t ps3_mmapper_block_size(uint32_t mem_id);
          uint32_t start  = (uint32_t)ctx->gpr[3];
          uint32_t mem_id = (uint32_t)ctx->gpr[4];
-@@ -3500,6 +4147,11 @@
+@@ -3500,6 +4153,11 @@
      case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
                     * use this instead of 403. Same ABI. */
      case 403: {   /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
@@ -1362,7 +1370,7 @@
          uint32_t ch   = (uint32_t)ctx->gpr[3];
          uint32_t buf  = (uint32_t)ctx->gpr[4];
          uint32_t len  = (uint32_t)ctx->gpr[5];
-@@ -3523,7 +4175,7 @@
+@@ -3523,7 +4181,7 @@
          { static char last[128]; static unsigned long long run_len = 0;
            static int dedupe = -1;
            if (dedupe < 0) dedupe = getenv("TTY_NO_DEDUPE") ? 0 : 1;
@@ -1371,7 +1379,7 @@
                char cur[128]; uint32_t cn = wlen;
                for (uint32_t i = 0; i < cn; i++) cur[i] = (char)vm_read8(buf + i);
                cur[cn] = 0;
-@@ -3555,7 +4207,7 @@
+@@ -3555,7 +4213,7 @@
           *
           * The host chain is the useful half: link with /MAP and every RVA maps
           * straight back to a func_XXXXXXXX, i.e. a guest address. */
@@ -1380,7 +1388,7 @@
              static const char* pat = (const char*)1;
              if (pat == (const char*)1) pat = getenv("TTY_BT");
              if (pat && *pat) {
-@@ -3575,7 +4227,7 @@
+@@ -3575,7 +4233,7 @@
          /* POOL CORRUPTION TRACE: dump the host->guest call chain the first few
           * times the game's debug allocator reports a bad block / wrong pool /
           * zeroed sentinel, to locate who passed/corrupted the block. */
@@ -1389,7 +1397,7 @@
              char pt[260]; uint32_t pn = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < pn; i++) pt[i] = (char)vm_read8(buf + i);
              pt[pn] = 0;
-@@ -3590,7 +4242,7 @@
+@@ -3590,7 +4248,7 @@
           * PhyreEngine init-failure fragment, dump the HOST backtrace (RVAs vs
           * the exe base) so we can map the error-reporter's call chain through
           * build_boot/flow.map and locate the failing function. */
@@ -1398,7 +1406,7 @@
              char t[260]; uint32_t n = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < n; i++) t[i] = (char)vm_read8(buf + i);
              t[n] = 0;
-@@ -3694,6 +4346,10 @@
+@@ -3694,6 +4352,10 @@
                  return;
              }
          }
@@ -1409,7 +1417,7 @@
          static int logged = 0;
          if (logged < 30) {
              fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
-@@ -3723,32 +4379,127 @@
+@@ -3723,32 +4385,127 @@
  
  /* Loaded image ranges remain live during entry-stack construction and later
   * allocations. BSS is owned too, even though it has no file-backed bytes. */
@@ -1556,7 +1564,7 @@
      if (sz < 64 || memcmp(file, "\x7F""ELF", 4) != 0 || file[4] != 2 /*ELFCLASS64*/ || file[5] != 2 /*MSB*/) {
          fprintf(stderr, "[ppu] not a 64-bit big-endian ELF\n"); free(file); return 0;
      }
-@@ -3758,9 +4509,13 @@
+@@ -3758,9 +4515,13 @@
      uint16_t phentsize = be16(file + 54);
      uint16_t phnum = be16(file + 56);
  
@@ -1570,7 +1578,7 @@
      for (uint16_t i = 0; i < phnum; i++) {
          uint64_t ph_off = phoff + (uint64_t)i * phentsize;
          if (ph_off + 56 > fsz) break;   /* program header itself out of the file */
-@@ -3779,18 +4534,39 @@
+@@ -3779,18 +4540,39 @@
                      be32(param + 4) == 0x13BCC5F6u &&
                      priority >= 0 && priority <= 3071) {
                      g_ppu_primary_priority = priority;
@@ -1613,7 +1621,7 @@
              fprintf(stderr, "[ppu] PT_TLS template vaddr=0x%08X filesz=0x%X memsz=0x%X\n",
                      g_tls_vaddr, g_tls_filesz, g_tls_memsz);
              continue;
-@@ -3816,11 +4592,43 @@
+@@ -3816,11 +4598,43 @@
                      i, (unsigned long long)p_vaddr, (unsigned long long)p_memsz, ppu_vm_size);
              continue;
          }
@@ -1659,7 +1667,7 @@
      }
      free(file);
      fprintf(stderr, "[ppu] loaded %d PT_LOAD segments, entry OPD 0x%08X\n", loaded, entry);
-@@ -3851,7 +4659,7 @@
+@@ -3851,7 +4665,7 @@
       * gates behaviour on is often one byte inside a struct, and a 32-bit poke
       * would trample its neighbours. */
      { const char* pk8 = getenv("PPU_POKE8");
@@ -1668,7 +1676,7 @@
            static uint32_t ea8[8]; static uint8_t v8[8]; static int n8;
            const char* c = pk8;
            while (*c && n8 < 8) {
-@@ -3871,14 +4679,14 @@
+@@ -3871,14 +4685,14 @@
                  if (d && *d) Sleep((unsigned long)strtoul(d, 0, 0)); }
                for (;;) {
                    for (int i = 0; i < n8; i++)
@@ -1685,7 +1693,7 @@
            static uint32_t ea[8], val[8]; static int n;
            const char* c = pk;
            while (*c && n < 8) {
-@@ -3899,7 +4707,7 @@
+@@ -3899,7 +4713,7 @@
        } }
  
      { const char* ke = getenv("PPU_KEEP_EA");
@@ -1694,7 +1702,7 @@
            uint32_t kea = (uint32_t)strtoul(ke, 0, 16);
            const char* c = strchr(ke, ':');
            uint32_t klen = c ? (uint32_t)strtoul(c + 1, 0, 0) : 4096u;
-@@ -3907,14 +4715,14 @@
+@@ -3907,14 +4721,14 @@
                static uint8_t* keep; static uint32_t keep_ea, keep_len;
                keep = (uint8_t*)malloc(klen);
                if (keep) {
@@ -1712,7 +1720,7 @@
                                static int n = 0;
                                if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[keep] restored 0x%08X%c", keep_ea, 10);
                            }
-@@ -3925,6 +4733,27 @@
+@@ -3925,6 +4739,27 @@
            }
        } }
      return entry;
@@ -1740,7 +1748,7 @@
  }
  
  /* Resolve an OPD descriptor {u32 func, u32 toc}. */
-@@ -3969,6 +4798,31 @@
+@@ -3969,6 +4804,31 @@
   * exits, but the 1 MB window holds about 250 page-sized blocks (for a small
   * TLS image) and titles create their threads at boot and keep them. Reuse a
   * free list if a title ever churns threads. */
@@ -1772,7 +1780,7 @@
  static uint32_t ppu_tls_new_block(void)
  {
      if (!g_tls_memsz) return 0;                 /* no PT_TLS: nothing to copy */
-@@ -3976,28 +4830,39 @@
+@@ -3976,28 +4836,39 @@
       * (the guest addresses TLS as r13 - 0x7000 + off with off < memsz), not
       * storage: counting the 0x7000 in the size made every block 0x8000, so the
       * 1 MB window held 31 threads and the 32nd onwards shared the main block. */
@@ -1819,7 +1827,7 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve((uint32_t)ctx->cia, &code, &toc);
      if (toc) ctx->gpr[2] = toc;
-@@ -4007,11 +4872,28 @@
+@@ -4007,11 +4878,28 @@
      if (!fn) {
          fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                  code, (uint32_t)ctx->cia);
@@ -1850,7 +1858,7 @@
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4027,6 +4909,9 @@
+@@ -4027,6 +4915,9 @@
  extern "C" void ppu_install_thread_trampoline(void)
  {
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -1860,7 +1868,7 @@
  }
  
  /* Call a guest function by OPD with up to 4 integer args, on a private scratch
-@@ -4071,11 +4956,24 @@
+@@ -4071,11 +4962,24 @@
   * several per movie -- never runs out: only more than 64 host threads making
   * callbacks AT ONCE share a slot. */
  static std::atomic<uint64_t> s_cb_slots_used{0};
@@ -1886,7 +1894,7 @@
      }
  };
  static thread_local cb_slot_owner t_cb_slot;
-@@ -4103,11 +5001,18 @@
+@@ -4103,11 +5007,18 @@
              s_hi = s_lo + VM_CB_STACK_SIZE;
          } else {
              /* Out of slots: share the last one, and say so. */
@@ -1905,7 +1913,7 @@
      }
      if (active) {
          uint32_t sp = (uint32_t)active->gpr[1];
-@@ -4126,6 +5031,12 @@
+@@ -4126,6 +5037,12 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve(opd_addr, &code, &toc);
      ppu_fn fn = ppu_lookup(code);
@@ -1918,7 +1926,7 @@
      if (!fn) {  /* OPD code clobbered? fall back to a captured fixup */
          for (int i = 0; i < s_opd_fixup_n; i++)
              if (s_opd_fixups[i].opd == opd_addr) {
-@@ -4148,7 +5059,13 @@
+@@ -4148,7 +5065,13 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1933,7 +1941,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4176,14 +5093,6 @@
+@@ -4176,14 +5099,6 @@
   * callbacks whose OPD is captured at registration time and may later be
   * clobbered in guest memory (e.g. the GCM flip/vblank handler OPDs). Same
   * scratch-stack + trampoline-drain behaviour as ppu_guest_call. */
@@ -1948,7 +1956,7 @@
  
  extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
                                        uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-@@ -4194,7 +5103,12 @@
+@@ -4194,7 +5109,12 @@
      *result = 0;
      if (!code) return 0;
      ppu_fn fn = ppu_lookup(code);
@@ -1962,7 +1970,7 @@
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
-@@ -4202,7 +5116,12 @@
+@@ -4202,7 +5122,12 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -1976,7 +1984,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4241,6 +5160,29 @@
+@@ -4241,6 +5166,29 @@
  }
  
  extern "C" ppu_context* volatile g_ppu_main_ctx = nullptr;
@@ -2006,7 +2014,7 @@
  
  extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
  {
-@@ -4256,12 +5198,23 @@
+@@ -4256,12 +5204,23 @@
      ps3_stdio_init();
  
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -2030,7 +2038,7 @@
      memset(&ctx, 0, sizeof(ctx));
      ctx.gpr[1] = stack_top;   /* stack pointer */
      ctx.gpr[2] = toc;         /* TOC base (r2) */
-@@ -4271,16 +5224,31 @@
+@@ -4271,16 +5230,31 @@
       * owner stamps (0 -> LWM_TID collided with tid 1) and read as "free" in
       * sys_mutex -- LBP's main + bringup threads both held the GCM lock at once
       * and concurrently-emitted fences vanished (the boot-loading stall). */
@@ -2068,7 +2076,7 @@
  
      /* PS3 process-entry ABI: the loader hands _start register state the CRT
       * (_initialize) consumes directly:
-@@ -4292,7 +5260,7 @@
+@@ -4292,7 +5266,7 @@
       *             (observed: cellmark's memalign returns NULL, no sys_memory
       *             call is ever made). Values come from the ELF PT_TLS captured
       *             by ppu_load_elf. */
@@ -2077,7 +2085,7 @@
      ctx.gpr[8]  = g_tls_vaddr;     /* TLS segment vaddr  */
      ctx.gpr[9]  = g_tls_filesz;    /* TLS segment filesz */
      ctx.gpr[10] = g_tls_memsz;     /* TLS segment memsz  */
-@@ -4301,10 +5269,8 @@
+@@ -4301,10 +5275,8 @@
      /* Main-thread TLS: copy the PT_TLS template into the TLS image (zeroing the
       * BSS tail) and point r13 at TP. The CRT accesses thread-locals relative to
       * r13; without this they hit address ~0 and corrupt the boot. */
@@ -2090,7 +2098,7 @@
          ctx.gpr[13] = PPU_TLS_TP;
          fprintf(stderr, "[ppu] TLS image 0x%08X (r13/TP=0x%08X)\n", PPU_TLS_IMG, PPU_TLS_TP);
      }
-@@ -4318,7 +5284,8 @@
+@@ -4318,7 +5290,8 @@
           * (disc vs hdd). RPCS3 oracle: real argv[0]=/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN.
           * The old /dev_hdd0/NPUA80001 (another game's id) failed the compare ->
           * wrong boot branch -> init divergence/deadlock. $PS3_BOOT_PATH overrides. */
@@ -2100,7 +2108,7 @@
          if (!boot_path || !*boot_path) boot_path = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
  
          /* PS3_ARGV=<arg1>;<arg2>;... -- the arguments AFTER argv[0].
-@@ -4331,10 +5298,10 @@
+@@ -4331,10 +5304,10 @@
           * slots, NULL-terminated, then a NULL envp, strings 16-byte aligned after
           * the slots), verified against RPCS3 ppu_load_exe. For a single argument it
           * is byte-identical to what this produced before, so no port moves. */
@@ -2113,7 +2121,7 @@
          if (extra && *extra) {
              snprintf(argbuf, sizeof argbuf, "%s", extra);
              char* s = argbuf;
-@@ -4401,19 +5368,40 @@
+@@ -4401,19 +5374,40 @@
          /* Read back: demand-committed pages can swallow a write, and a silently
           * empty argv is hard to recognise from the guest side. */
          for (uint32_t a = 0; a < argc_n; a++) {

@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "bd1d1d508a6db876efd14f62c4edb2b89b107044b24b8aad92528e59c4b15977",
+        "sha256": "f9db02382a4331d9679cb4fe183d0427cc814817608fb3cc2b2f86a6fd6b3e2a",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -56,7 +56,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "b5ccddeaf07000c0797bf26857c763293b9cc467e843472fe93c1536b8152d24"
+            "after": "bff1ddd61865a74db2da0a2e34f4dd2ff68bc7ba2fb29b805d7866347c3b829c"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "57b3e3be53958234609c31f0ec7d143878f32dc8c05988b98feebfda8dc2f3fc",
+        "sha256": "303d103543cee3728836f082948d5b7c29cbb317bce2454cb92b26a947b0a374",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "789e230eed179d16b998a38274b6a196118e6152574af42eb4983f154715a39d"
+            "after": "618455addb152064e8313b2db236b2c163f3fe725c1f293a02be164da98fdf63"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -263,12 +263,12 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "d8b77ce58444aae51aaed817f51464e3161b2da61e4e6aa7504907e7a8b97e8b",
+        "sha256": "9a7f86f43a24b8998b06a7207f9683cc88bdd41393870a2d394e9b987ea0e5e3",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "f968e7314fc9f9d82b2f4c7f8bc180620323e66f0ba3feeeeecbee093d25155c"
+            "after": "8d8e236673e8b5dca8f24521f5801c404edeb8ebf300e94a558b4852e3045de3"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -284,7 +284,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "5ffa83f4123ce6e2f4c2a742e8d8864b232b6e9bc45d626b15ded54812df6aed"
+            "after": "c53a848557bca93cf7ae1c2d3d8101ff802e6c33c909741308e736f020fc6008"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",

@@ -107,6 +107,8 @@ void cellGcmVideoTick(u64);
 u64 ppu_timebase_now(void);
 u32 cellGcm_original_frames_presented(void);
 void ppu_gcm_pump(void);
+void* cellGcm_fifo_kick_event(void);
+int cellGcm_syscall_bind_context(uint32_t,uint32_t);
 int cellGcmOffsetIsDisplay(u32);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
@@ -408,6 +410,29 @@ extern int own_trophy_test();
 extern void own_trophy_signature(uint8_t*);
 #endif
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (argc==2 && !strcmp(argv[1],"gcm_fifo_wake")) {
+        const uint32_t control=VM_RSX_CONTEXT_BASE+0x40;
+        if (vm_init() || vm_commit(control,0x1000) ||
+            !cellGcm_syscall_bind_context(control,VM_RSX_CONTEXT_BASE+0x200000)) return 1;
+        const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
+        if (!kick) return 2;
+        ppu_gcm_pump();
+        if (WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 3;
+        vm_write32(control,0x100);vm_write32(control+8,0x12345678);
+        (void)WaitForSingleObject(kick,0);
+        ppu_gcm_pump();
+        if (WaitForSingleObject(kick,0)!=WAIT_OBJECT_0 || vm_read32(control)!=0x100 ||
+            vm_read32(control+4) || vm_read32(control+8)!=0x12345678) return 4;
+        const auto child=guest_process_create();
+        if (!child || !guest_process_bind(child)) return 5;
+        ppu_gcm_pump();
+        if (WaitForSingleObject(kick,0)!=WAIT_TIMEOUT || !guest_process_bind(0) || !guest_process_destroy(child)) return 6;
+        vm_write32(control+4,0x100);ppu_gcm_pump();
+        if (WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 7;
+        vm_shutdown();puts("Original GCM DMA pending work wakes its existing FIFO owner; empty queues and private processes do not");return 0;
+    }
+#endif
     if (argc==3 && !strcmp(argv[1],"memory_validation")) {
         if (vm_init()) return 1;
         uint8_t elf[232]={0x7F,'E','L','F',2,2};

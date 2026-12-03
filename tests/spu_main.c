@@ -155,6 +155,8 @@ int main(int argc, char** argv) {
             !spu_overlay_register_verified_reloc(source, canon, 0x60, 126, segments, 2)) return 40;
         spu_begin_image(126); own_reloc_spu_recomp_register(); spu_begin_image(0);
         spu_context_init(&ctx, 0); ctx.image_id = 123;
+        (void)spu_lifted_lookup(&ctx, 0x3FFF0);
+        spu_code_write_check(&ctx, 0x3FFF0, 16); /* Prime empty residency before subsequent DMA/code mutation. */
         const uint32_t placements[] = {0x23400, 0x6000, 0x30000, 0x8000, 0xA000, 0xC000};
         const unsigned placement_count = sizeof placements / sizeof placements[0];
         for (unsigned cycle = 0; cycle < placement_count; ++cycle) {
