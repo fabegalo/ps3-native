@@ -131,6 +131,23 @@ int main(int argc, char** argv) {
         spu_unsupported(0x100, "own-negative-control");
         return 1;
     }
+    if (argc > 1 && !strcmp(argv[1], "shuffle")) {
+        uint32_t random = 0xB174CAFE;
+        for (unsigned iteration = 0; iteration < 200256; ++iteration) {
+            u128 a, b, control;
+            for (unsigned byte = 0; byte < 16; ++byte) {
+                random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                a._u8[byte] = (uint8_t)random; b._u8[byte] = (uint8_t)(random >> 8);
+                control._u8[byte] = iteration < 256 ? (uint8_t)iteration : (uint8_t)(random >> 16);
+            }
+            u128 actual = spu_shufb(a,b,control), expected = spu_shufb_ref(a,b,control);
+            if (memcmp(&actual,&expected,sizeof actual)) {
+                fprintf(stderr,"SPU shuffle differs at case %u\n",iteration); return 1;
+            }
+        }
+        puts("SPU shuffle: all 256 selectors and 200000 mixed random vectors match scalar semantics");
+        return 0;
+    }
     if (vm_init() != 0) return 1;
     if (argc > 1 && (!strcmp(argv[1], "mfc_protected_get") || !strcmp(argv[1], "mfc_protected_put"))) {
         extern int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
