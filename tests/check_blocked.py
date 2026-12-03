@@ -534,6 +534,10 @@ result = subprocess.run([sys.argv[2], 'code_entry_mutation'], capture_output=Tru
 if (result.returncode != 86 or b'SPU compiled code changed' not in result.stderr or
         b'first=0x3 expected=0x83 actual=0x82' not in result.stderr):
     raise AssertionError(('SPU entry byte comparison and mismatch diagnostic', result.returncode, result.stderr[-2000:]))
+for mode in ('merged_active_mutation', 'merged_future_mutation'):
+    result = subprocess.run([sys.argv[2], mode], capture_output=True, timeout=15)
+    if result.returncode != 86 or b'SPU compiled code changed' not in result.stderr:
+        raise AssertionError(('merged SPU chunk byte verification', mode, result.returncode, result.stderr[-2000:]))
 result = subprocess.run([sys.argv[2], 'verified_reloc_reclaimed_active_mutation'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'SPU compiled code changed' not in result.stderr:
     raise AssertionError(('reclaimed SPU owner bypassed active-code protection', result.returncode, result.stderr[-1000:]))

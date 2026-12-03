@@ -6,6 +6,8 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/reloc/spu_recomp.c" "${gen}/reloc/spu_recomp.h" "${gen}/reloc/bytes.h"
+    "${gen}/merge/plain/spu_recomp.c" "${gen}/merge/plain/spu_recomp.h"
+    "${gen}/merge/joined/spu_recomp.c" "${gen}/merge/joined/spu_recomp.h" "${gen}/merge/bytes.h"
     "${gen}/thread/spu_recomp.c" "${gen}/thread/spu_recomp.h"
     "${gen}/isolated/spu_recomp.c" "${gen}/isolated/spu_recomp.h"
     "${gen}/lle_bridge.cpp" "${gen}/lle_recomp.cpp"
@@ -76,6 +78,7 @@ add_test(NAME ppu.aot.nonlocal COMMAND ps3-native-nonlocal)
 add_test(NAME ppu.aot.nonlocal.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_nonlocal.py" $<TARGET_FILE:ps3-native-nonlocal>)
 set_tests_properties(ppu.aot.nonlocal ppu.aot.nonlocal.negative PROPERTIES TIMEOUT 15)
 add_executable(ps3-native-spu spu_main.c "${gen}/spu_recomp.c" "${gen}/reloc/spu_recomp.c"
+    "${gen}/merge/plain/spu_recomp.c" "${gen}/merge/joined/spu_recomp.c"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c")
 target_compile_definitions(ps3-native-spu PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-spu PRIVATE fixture_ppu)
@@ -145,6 +148,7 @@ if(WIN32)
 endif()
 add_test(NAME ppu.aot COMMAND ps3-native-ppu "${gen}/ppu.elf")
 add_test(NAME spu.aot.shuffle COMMAND ps3-native-spu shuffle)
+add_test(NAME spu.aot.merged_contract COMMAND ps3-native-spu merged_contract)
 add_test(NAME spu.aot.tls COMMAND ps3-native-contracts spu_tls)
 add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_store_diagnostics.py" $<TARGET_FILE:ps3-native-spu>)

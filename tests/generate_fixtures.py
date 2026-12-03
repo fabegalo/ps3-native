@@ -105,6 +105,27 @@ for name in ('spu_recomp.h', 'spu_recomp.c'):
     path = reloc / name
     path.write_text(path.read_text().replace('../../runtime/spu/', ''), encoding='utf-8')
 
+# A later chunk may reclaim a completed chunk's code as LS data.
+merge = out / 'merge'
+merge.mkdir(exist_ok=True)
+merge_words = [0x40200000, 0x40200000, 0x40200000, 0x32000080,
+               0x40800004, 0x24000404, 0x102, 0x40200000]
+merge_raw = struct.pack('>8I', *merge_words)
+(merge / 'code.bin').write_bytes(merge_raw)
+(merge / 'functions.json').write_text(json.dumps([
+    {'start': '0x10000', 'end': '0x10010'}, {'start': '0x10010', 'end': '0x10020'}]))
+(merge / 'bytes.h').write_text('static const unsigned char own_merge_bytes[] = {' +
+    ','.join(str(b) for b in merge_raw) + '};\n')
+for kind in ('plain', 'joined'):
+    destination = merge / kind
+    destination.mkdir(exist_ok=True)
+    run('spu_lifter.py', merge / 'code.bin', '--base', '0x10000', '--functions', merge / 'functions.json',
+        '--symbol-prefix', f'own_{kind}_', '--output', destination,
+        *(['--merge-chunks'] if kind == 'joined' else []))
+    for name in ('spu_recomp.h', 'spu_recomp.c'):
+        path = destination / name
+        path.write_text(path.read_text().replace('../../runtime/spu/', ''), encoding='utf-8')
+
 # Independent LV2 thread: wait for a mailbox word, publish it as the exit status.
 thread_words = [(0x00d << 21) | (29 << 7) | 7, (0x10d << 21) | (28 << 7) | 7, 0x102, 0x40200000]
 thread = out / 'thread'

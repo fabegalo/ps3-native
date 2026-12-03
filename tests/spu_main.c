@@ -5,6 +5,7 @@
 #include "spu_interp.h"
 #include "spu_bytes.h"
 #include "reloc/bytes.h"
+#include "merge/bytes.h"
 #include "variants/meta.h"
 #include "vm.h"
 #include <stdio.h>
@@ -21,6 +22,9 @@ extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
 extern void own_reloc_spu_recomp_register(void);
 extern void own_reloc_spu_func_00010000(spu_context*);
 extern void own_reloc_spu_func_00010020(spu_context*);
+extern void own_plain_spu_recomp_register(void);
+extern void own_joined_spu_recomp_register(void);
+extern void own_joined_spu_func_00010000(spu_context*);
 static int continued_after_stop;
 static void terminal_leaf(spu_context* context) {
     context->stop_code = 0x102;
@@ -158,6 +162,36 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (vm_init() != 0) return 1;
+    if (argc > 1 && !strncmp(argv[1], "merged_", 7)) {
+        static spu_context plain, joined;
+        const spu_overlay_code_segment parts[] = {
+            {0x10000, 16, own_merge_bytes}, {0x10010, 16, own_merge_bytes + 16}};
+        for (unsigned which=0;which<2;++which) {
+            spu_context* current=which ? &joined : &plain;
+            const int image=127+(int)which;
+            spu_begin_image(image);
+            if (which) own_joined_spu_recomp_register(); else own_plain_spu_recomp_register();
+            spu_begin_image(0);
+            if (!spu_overlay_register_initial_image(image,parts,2)) return 76;
+            spu_context_init(current,which);
+            current->image_id=image;
+            memcpy(current->ls+0x10000,own_merge_bytes,sizeof own_merge_bytes);
+            if (!spu_overlay_bind_initial_image(current)) return 77;
+            const int future=which && !strcmp(argv[1],"merged_future_mutation");
+            uint32_t destination=which && !strcmp(argv[1],"merged_active_mutation") ? 0x10010 : 0x10000;
+            if (future) destination=0x20000;
+            current->gpr[8]=spu_splat_u32(destination);
+            if (future) current->ls[0x10013]^=1;
+            current->pc=0x10000; current->status=SPU_STATUS_RUNNING;
+            spu_run_with_halt(future ? own_joined_spu_func_00010000 : spu_indirect_branch,current);
+            if (current->status!=SPU_STATUS_STOPPED_BY_STOP || current->stop_code!=0x102) return 78;
+        }
+        if (strcmp(argv[1],"merged_contract")) return 79;
+        if (memcmp(plain.ls,joined.ls,SPU_LS_SIZE) || memcmp(plain.gpr,joined.gpr,sizeof plain.gpr) ||
+            plain.pc!=joined.pc || memcmp(joined.ls+0x10000,(uint8_t[16]){0},16)) return 80;
+        puts("SPU joined chunks preserve registers, LS, stop PC and reclaimed code boundaries");
+        vm_shutdown(); return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "store_diagnostics")) {
         spu_context_init(&ctx,0); ctx.image_id=2; ctx.policy_mode=1;
         u128 value; value._u32[0]=0x12340; value._u32[1]=0x55667788;
