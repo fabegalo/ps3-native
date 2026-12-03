@@ -13,11 +13,12 @@ set(nids "${CMAKE_CURRENT_BINARY_DIR}/module/ppu_hle_nids.cpp")
 file(GLOB_RECURSE hle_sources CONFIGURE_DEPENDS "${PS3RECOMP_DIR}/libs/*.c")
 add_custom_command(OUTPUT "${nids}" COMMAND "${Python3_EXECUTABLE}" "${PS3RECOMP_DIR}/tools/gen_hle_nids.py"
     --out "${nids}" --all DEPENDS ${hle_sources} "${PS3RECOMP_DIR}/tools/gen_hle_nids.py")
-add_executable(ps3-native-module ${lifted} "${nids}" src/native_guard.cpp src/module_hooks.cpp src/native_lle.cpp src/native_service.cpp
+set(native_host_sources src/native_guard.cpp src/module_hooks.cpp src/native_lle.cpp src/native_service.cpp
     "${PS3RECOMP_DIR}/templates/project/main.cpp"
     "${PS3RECOMP_DIR}/templates/project/port_extension.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp" "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp" "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp")
+add_executable(ps3-native-module ${lifted} "${nids}" ${native_host_sources})
 target_include_directories(ps3-native-module PRIVATE "${PS3_NATIVE_RECOMP_DIR}"
     "${PROJECT_SOURCE_DIR}/src"
     "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu" "${PS3RECOMP_DIR}/runtime/spu"
@@ -239,6 +240,13 @@ if(PS3_NATIVE_SPU_DIR)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PS3_NATIVE_SPU_DIR}/inventory.json")
 endif()
 target_compile_options(ps3-native-module PRIVATE -O1 -fwrapv -fno-strict-aliasing)
+set_property(SOURCE ${native_host_sources} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
+if(native_runtime_ipo)
+    set(native_ipo_sources ${native_host_sources})
+    list(REMOVE_ITEM native_ipo_sources src/module_hooks.cpp src/native_service.cpp)
+    set_property(SOURCE ${native_ipo_sources} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-flto=thin>")
+    target_link_options(ps3-native-module PRIVATE "$<$<CONFIG:Release>:/opt:lldltojobs=4>")
+endif()
 if(MSVC)
     target_compile_options(ps3-native-module PRIVATE /clang:-ffp-contract=off)
 else()

@@ -447,8 +447,22 @@ int main(int argc, char** argv) {
         const auto allocation=vm_read32(0x31000);
         if (!allocation || !ps3_native_guest_range_backed(allocation,0x10000) ||
             ps3_native_guest_range_backed(allocation+0xFFFF,2)) return 4;
+        c.gpr[3]=0x10000;
+        if (sys_memory_allocate(&c)) return 11;
+        const auto next=vm_read32(0x31000);
+        if (next!=allocation+0x10000 || !sys_memory_range_backed(allocation+0xFFFF,2) ||
+            !sys_memory_range_backed(next,0x10000)) return 12;
+        const auto child=guest_process_create();
+        if (!child || !guest_process_bind(child) || sys_memory_range_backed(next,1) ||
+            sys_memory_range_backed(0x20000,1) || !ppu_register_image_region(0x90000,0x10) ||
+            !sys_memory_range_backed(0x90000,0x10) || !guest_process_bind(0) ||
+            sys_memory_range_backed(0x90000,1) || !sys_memory_range_backed(next,1) ||
+            !guest_process_destroy(child)) return 13;
         c.gpr[3]=allocation;
-        if (sys_memory_free(&c) || ps3_native_guest_range_backed(allocation,4)) return 5;
+        if (sys_memory_free(&c) || ps3_native_guest_range_backed(allocation,4) ||
+            sys_memory_range_backed(allocation+0xFFFF,2) || !sys_memory_range_backed(next,0x10000)) return 5;
+        c.gpr[3]=next;
+        if (sys_memory_free(&c) || sys_memory_range_backed(next,1)) return 14;
         g_ppu_main_stack_addr=VM_STACK_BASE;g_ppu_main_stack_size=0x10000;
         if (!ps3_native_guest_range_backed(VM_STACK_BASE+0xFFF0,16) ||
             ps3_native_guest_range_backed(VM_STACK_BASE+0xFFF0,32)) return 6;

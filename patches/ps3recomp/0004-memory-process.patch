@@ -827,7 +827,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +820,86 @@
+@@ -505,6 +820,94 @@
      }
  
      return CELL_OK;
@@ -878,6 +878,8 @@
 +    return size;
 +}
 +
++/* Only an index hint: live ownership and bounds are rechecked under bump_lock. */
++static unsigned s_range_alloc_hint;
 +int sys_memory_range_backed(uint32_t address, uint32_t size)
 +{
 +    uint64_t cursor = address, end = cursor + size;
@@ -886,11 +888,17 @@
 +    if (covered >= end) return 1;
 +    const uint64_t process = memory_process();
 +    bump_lock();
++    const sys_mem_alloc_info* hint = &g_sys_mem_allocs[s_range_alloc_hint];
++    if (hint->active && hint->process == process && hint->addr <= cursor &&
++        end <= (uint64_t)hint->addr + hint->size) { bump_unlock(); return 1; }
 +    while (cursor < end) {
 +        for (int i = 0; i < SYS_MEMORY_ALLOC_MAX && covered < end; ++i) {
 +            const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
 +            uint64_t limit = (uint64_t)a->addr + a->size;
-+            if (a->active && a->process == process && a->addr <= cursor && cursor < limit && limit > covered) covered = limit;
++            if (a->active && a->process == process && a->addr <= cursor && cursor < limit && limit > covered) {
++                covered = limit;
++                s_range_alloc_hint = (unsigned)i;
++            }
 +        }
 +#ifdef PS3_NATIVE_STRICT
 +        for (unsigned i=0;i<s_mapper_mapping_end && covered<end;++i) {
@@ -914,7 +922,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,41 +967,300 @@
+@@ -572,41 +975,300 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1229,7 +1237,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1277,10 @@
+@@ -623,6 +1285,10 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
