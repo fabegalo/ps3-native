@@ -435,6 +435,17 @@ int main(int argc, char** argv) {
             sys_memory_range_backed(0x60000,1) || !ppu_unregister_image_region(0x70000,0x10) ||
             sys_memory_range_backed(0x70000,1) || !sys_memory_range_backed(0x50000,0x20) ||
             !ppu_unregister_image_region(0x50000,0x20) || sys_memory_range_backed(0x50000,1)) return 10;
+        for (unsigned i=0;i<4;++i) {
+            const uint32_t address=0xA0000+i*0x10000;
+            if (!ppu_register_image_region(address,0x10)) return 15;
+            bool valid=false;
+            std::thread([&] { valid=sys_memory_range_backed(address,0x10) &&
+                !sys_memory_range_backed(address-1,2) && !sys_memory_range_backed(address+0xF,2) &&
+                !sys_memory_range_backed(address-0x10000,1); }).join();
+            if (!valid || !ppu_unregister_image_region(address,0x10)) return 16;
+            std::thread([&] { valid=!sys_memory_range_backed(address,1); }).join();
+            if (!valid) return 17;
+        }
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         if (!ps3_native_guest_range_backed(0x20010,4) ||
             !ps3_native_guest_range_backed(0x3FFF0,16) ||
