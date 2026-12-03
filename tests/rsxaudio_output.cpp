@@ -16,6 +16,8 @@ thread_local uint64_t fixture_process=1;
 std::atomic<unsigned> retained{0}, opened{0}, closed{0}, submitted{0}, attempts{0};
 std::atomic<int> accept{0};
 std::atomic<uint64_t> clock_value{5000};
+std::atomic<bool> realtime_clock{false};
+std::chrono::steady_clock::time_point clock_origin;
 std::thread::id output_thread;
 bool output_owned=false, output_open=false;
 std::array<float,256> last_pcm{};
@@ -39,14 +41,14 @@ bool backed(uint32_t address,uint32_t bytes) {
     }
     return true;
 }
-void make_device() {
+void make_device(unsigned count=4) {
     assert(ps3_native_rsxaudio_initialize(0x21000)==0);
     device=vm_read32(0x21000);
     assert(ps3_native_rsxaudio_import(device,0x21008)==0);
     for(unsigned i=0;i<3;++i) put(VM_AUDIO_BASE+0x1C694+i*0x14,i+1);
     assert(ps3_native_rsxaudio_connect(device)==0);
     assert(ps3_native_rsxaudio_prepare(device)==0);
-    put(ring,1);put(ring+0x10,4);put(ring+0x18,2);
+    put(ring,1);put(ring+0x10,count);put(ring+0x18,2);
     assert(ps3_native_rsxaudio_start(device)==0);
 }
 void retire_device() {
@@ -107,7 +109,14 @@ uint32_t vm_read32(uint64_t address) {
     uint32_t value=0;for(unsigned i=0;i<4;++i) value=(value<<8)|vm_base[address+i];return value;
 }
 uint64_t vm_read64(uint64_t address) { return (uint64_t(vm_read32(address))<<32)|vm_read32(address+4); }
-uint64_t ppu_timebase_now(void) { return clock_value.fetch_add(1000); }
+uint64_t ppu_timebase_now(void) {
+    if(realtime_clock.load()) {
+        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-clock_origin).count();
+        return 5000+uint64_t(ns)*798/10000;
+    }
+    return clock_value.fetch_add(1000);
+}
 uint64_t sys_event_queue_owned_generation(uint32_t queue) { return fixture_process==1 && queue && queue<=3?queue_epoch:0; }
 int32_t sys_event_queue_push_generation(uint32_t queue,uint64_t generation,uint64_t source,uint64_t a,uint64_t b,uint64_t c) {
     assert(fixture_process==1);
@@ -192,6 +201,30 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     assert(submitted==final_submitted && !consumer.joinable());
     assert(ps3_native_rsxaudio_finalize(device)==0 && !retained && !output_owned);
+
+    // Two ready DMA buffers must sustain 48 kHz even at the default Windows timer resolution.
+    clock_origin=std::chrono::steady_clock::now();realtime_clock=true;
+    make_device(2);
+    std::atomic<bool> producer_done{false};
+    std::thread producer([&] {
+        uint64_t tag=100;
+        while(!producer_done.load()) {
+            {
+                std::lock_guard lock(mutex);
+                for(unsigned i=0;i<2;++i)
+                    if(!(vm_read32(ring+0x30+i*0x20)&1)) fill(i,tag++);
+            }
+            std::this_thread::yield();
+        }
+    });
+    const unsigned pace_begin=submitted;
+    const auto pace_start=std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-pace_start).count();
+    const double rate=double(submitted.load()-pace_begin)*128/seconds;
+    producer_done=true;producer.join();retire_device();realtime_clock=false;
+    std::fprintf(stderr,"[fixture] real-time DMA rate %.1f frames/s\n",rate);
+    assert(rate>=40000 && rate<=52000);
     ps3_native_rsxaudio_shutdown();
     assert(VirtualFree(vm_base,0,MEM_RELEASE));vm_base=nullptr;
     puts("Verified synthetic DMA PCM, pending/full/error, actual TBL ordering, event cadence, format gates, owner binding and joined restart/revocation");

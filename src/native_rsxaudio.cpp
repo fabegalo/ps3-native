@@ -157,6 +157,12 @@ int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
 void consume(uint64_t process,uint64_t generation) {
     if(!guest_process_bind(process)) stop("cannot bind the DMA owner process");
     if(ps3_audio_output_original_open()<0) stop("cannot open the existing host output");
+#ifdef _WIN32
+    std::unique_ptr<void,decltype(&CloseHandle)> poll_timer(
+        CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_MODIFY_STATE|SYNCHRONIZE),&CloseHandle);
+    if(!poll_timer) stop("cannot create the high-resolution DMA poll timer");
+#endif
     uint64_t due=0;
     uint64_t frames=0;
     bool nonzero_reported=false,consumption_reported=false;
@@ -182,9 +188,21 @@ void consume(uint64_t process,uint64_t generation) {
                 }
                 continue;
             }
+#ifdef _WIN32
+            // A sub-ms condition-variable wait rounds to the Windows timer tick.
+            // Keep polling precise; transfer_one still checks the actual guest deadline.
+            LARGE_INTEGER interval;interval.QuadPart=-5000;
+            if(!SetWaitableTimer(poll_timer.get(),&interval,0,nullptr,nullptr,FALSE))
+                stop("cannot arm the DMA poll timer");
+            lock.unlock();
+            const DWORD waited=WaitForSingleObject(poll_timer.get(),INFINITE);
+            lock.lock();
+            if(waited!=WAIT_OBJECT_0) stop("DMA poll timer wait failed");
+#else
             wake.wait_for(lock,std::chrono::microseconds(500),[&] {
                 return consumer_cancel || generation!=consumer_generation;
             });
+#endif
         }
     }
     if(ps3_audio_output_original_close()<0) stop("cannot stop the existing host output");
