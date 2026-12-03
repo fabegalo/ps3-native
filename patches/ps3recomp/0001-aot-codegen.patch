@@ -853,7 +853,7 @@
 +            return ['#ifdef PS3_NATIVE_STRICT', '{',
 +                'static const uint8_t expected[] = {' + ','.join(f'0x{b:02X}' for b in blob) + '};',
 +                f'static const spu_overlay_code_segment code = {{{first}, {len(blob)}, expected}};',
-+                f'spu_code_enter(ctx, &code, {"ctx->reloc_delta" if self.reloc else "0"});', '}', '#endif']
++                f'spu_code_enter_inline(ctx, &code, {"ctx->reloc_delta" if self.reloc else "0"});', '}', '#endif']
 +
 +        original_end = self.original_bounds.get(start, end)
 +        func.body_lines += verify_chunk(start, original_end)

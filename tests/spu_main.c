@@ -131,6 +131,33 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if (argc > 1 && !strncmp(argv[1], "inline_guard", 12)) {
+        static const uint8_t bytes[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+        static const spu_overlay_code_segment code={0x10000,16,bytes};
+        static const spu_overlay_code_segment edge={SPU_LS_SIZE-16,16,bytes};
+        static const spu_overlay_code_segment empty={0x10000,0,bytes};
+        spu_context_init(&ctx,0);
+        memcpy(ctx.ls+0x12000,bytes,sizeof bytes);
+        if(!strcmp(argv[1],"inline_guard_first")) ctx.ls[0x12000]^=1;
+        if(!strcmp(argv[1],"inline_guard_middle")) ctx.ls[0x12008]^=1;
+        if(!strcmp(argv[1],"inline_guard_last")) ctx.ls[0x1200F]^=1;
+        if(!strcmp(argv[1],"inline_guard_negative")) spu_code_enter_inline(&ctx,&code,INT32_MIN);
+        if(!strcmp(argv[1],"inline_guard_bounds")) spu_code_enter_inline(&ctx,&edge,1);
+        if(!strcmp(argv[1],"inline_guard_null")) spu_code_enter_inline(&ctx,NULL,0);
+        if(!strcmp(argv[1],"inline_guard_empty")) spu_code_enter_inline(&ctx,&empty,0);
+        spu_code_enter_inline(&ctx,&code,0x2000);
+        if(ctx.active_code!=&code || ctx.active_code_delta!=0x2000 ||
+            ctx.active_code_first!=0x12000 || ctx.active_code_end!=0x12010) return 84;
+        if(!strcmp(argv[1],"inline_guard_reentry")) {
+            ctx.ls[0x1200F]^=1;spu_code_enter_inline(&ctx,&code,0x2000);
+            return 85;
+        }
+        memcpy(ctx.ls+SPU_LS_SIZE-16,bytes,sizeof bytes);
+        spu_code_enter_inline(&ctx,&edge,0);
+        if(ctx.active_code!=&edge || ctx.active_code_end!=SPU_LS_SIZE) return 85;
+        puts("Inline SPU entry preserves exact bytes, relocation, bounds and active-code metadata");
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "ls_loads")) {
         static uint8_t external[SPU_LS_SIZE + 1];
         spu_context_init(&ctx,0);

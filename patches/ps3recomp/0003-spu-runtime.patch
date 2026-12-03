@@ -557,7 +557,7 @@
 +    fprintf(stderr, "[native-blocked] SPU compiled code changed image=%d active=%d lsa=0x%05X pc=0x%05X\n", image, ctx->image_id, lsa, ctx->pc);
 +    fflush(stderr); ps3_native_stop();
 +}
-+static SPU_NOINLINE_COLD void spu_code_enter_mismatch(spu_context* ctx, const spu_overlay_code_segment* code, int32_t delta)
++SPU_NOINLINE_COLD void spu_code_enter_mismatch(spu_context* ctx, const spu_overlay_code_segment* code, int32_t delta)
 +{
 +    const int64_t address = (int64_t)code->lsa + delta;
 +    unsigned offset = 0;
@@ -1534,7 +1534,7 @@
  
  /* Register a streamed code overlay by its DMA source EA, like
   * spu_overlay_register_region, plus the code bytes its lifted functions were
-@@ -28,6 +29,24 @@
+@@ -28,6 +29,25 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code,
      unsigned count);
@@ -1555,6 +1555,7 @@
 +int spu_overlay_aot_owner_bound(const struct spu_context*, int owner_image);
 +void spu_code_write_check(struct spu_context*, uint32_t lsa, uint32_t size);
 +void spu_code_enter(struct spu_context*, const spu_overlay_code_segment*, int32_t delta);
++void spu_code_enter_mismatch(struct spu_context*, const spu_overlay_code_segment*, int32_t delta);
 +void spu_thread_decrementer_init(struct spu_context*, uint32_t option);
  
  #ifdef __cplusplus
@@ -1612,7 +1613,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +445,63 @@
+@@ -439,7 +445,79 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1642,6 +1643,22 @@
 +#endif
 +
 +#ifdef PS3_NATIVE_STRICT
++/* Constant descriptors let the compiler specialize every byte comparison.
++ * No verification cache: a direct LS mutation must fail at the next entry. */
++SPU_STORE_INLINE void spu_code_enter_inline(spu_context* ctx,const spu_overlay_code_segment* code,int32_t delta)
++{
++    if(!code || !code->bytes || !code->size) { spu_code_enter(ctx,code,delta); return; }
++    const int64_t address=(int64_t)code->lsa+delta;
++    if(address<0 || address>=SPU_LS_SIZE || code->size>SPU_LS_SIZE-address) {
++        spu_code_enter(ctx,code,delta); return;
++    }
++    if(memcmp(ctx->ls+address,code->bytes,code->size)) {
++        spu_code_enter_mismatch(ctx,code,delta); return;
++    }
++    ctx->active_code=code;ctx->active_code_delta=delta;
++    ctx->active_code_first=(uint32_t)address;
++    ctx->active_code_end=(uint32_t)address+code->size;
++}
 +/* Derived host metadata; guest context layout and code ownership stay unchanged. */
 +typedef struct {
 +    const spu_context* context;
@@ -1676,7 +1693,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +581,25 @@
+@@ -519,14 +597,25 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -1708,7 +1725,7 @@
  }
  
  /* Local-store quadword access.
-@@ -683,13 +756,12 @@
+@@ -683,13 +772,12 @@
      return v;
  }
  
@@ -1723,7 +1740,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +809,7 @@
+@@ -737,7 +825,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -1732,7 +1749,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +821,7 @@
+@@ -749,7 +837,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -1741,7 +1758,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +829,8 @@
+@@ -757,10 +845,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -1754,7 +1771,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +849,23 @@
+@@ -779,8 +865,23 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -1779,7 +1796,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +965,11 @@
+@@ -880,7 +981,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1792,7 +1809,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +984,6 @@
+@@ -895,11 +1000,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -1804,7 +1821,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1013,13 @@
+@@ -929,6 +1029,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
