@@ -409,8 +409,42 @@ static void own_reset_outer(spu_context* c) {
 extern int own_trophy_test();
 extern void own_trophy_signature(uint8_t*);
 #endif
+extern "C" int64_t sys_timer_usleep(ppu_context*);
 int main(int argc, char** argv) {
 #ifdef _WIN32
+    if (argc==2 && !strcmp(argv[1],"timer_wait")) {
+        ppu_context context{};
+        for (uint64_t usec : {0,1,50,400,999,1000,2000}) {
+            context.gpr[3]=usec;
+            const auto start=std::chrono::steady_clock::now();
+            if (sys_timer_usleep(&context) || std::chrono::steady_clock::now()-start<std::chrono::microseconds(usec)) return 1;
+        }
+        context.gpr[3]=UINT64_MAX;
+        if ((int32_t)sys_timer_usleep(&context)!=(int32_t)CELL_EINVAL) return 2;
+        HANDLE probe=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_MODIFY_STATE|SYNCHRONIZE);
+        const bool high_resolution=probe!=nullptr;
+        if (probe) CloseHandle(probe);
+        auto cpu=[]() {
+            FILETIME created{},exited{},kernel{},user{};
+            if (!GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)) std::abort();
+            return ((uint64_t(kernel.dwHighDateTime)<<32)|kernel.dwLowDateTime)+
+                ((uint64_t(user.dwHighDateTime)<<32)|user.dwLowDateTime);
+        };
+        DWORD handles_before{},handles_after{};
+        if (!GetProcessHandleCount(GetCurrentProcess(),&handles_before)) return 3;
+        const auto cpu_before=cpu();
+        const auto start=std::chrono::steady_clock::now();
+        for (unsigned i=0;i<512;++i) {
+            context.gpr[3]=400;
+            if (sys_timer_usleep(&context)) return 4;
+        }
+        const auto wall=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+        const auto used=(cpu()-cpu_before)/10;
+        if (!GetProcessHandleCount(GetCurrentProcess(),&handles_after) || handles_before!=handles_after) return 5;
+        std::printf("512 short waits: wall=%lldus thread_cpu=%lluus high_resolution=%d; deadlines and handle lifetime verified\n",
+            (long long)wall,(unsigned long long)used,high_resolution);
+        return high_resolution && used>(uint64_t)wall/2 ? 9 : 0;
+    }
     if (argc==2 && !strcmp(argv[1],"gcm_fifo_wake")) {
         const uint32_t control=VM_RSX_CONTEXT_BASE+0x40;
         if (vm_init() || vm_commit(control,0x1000) ||
