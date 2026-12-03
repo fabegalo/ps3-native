@@ -6483,6 +6483,20 @@ int main(int argc, char** argv) {
     if (std::memcmp(vm_base + bulk, own_host_payload, sizeof own_host_payload) ||
         reserved_ppu.reserve_addr <= UINT32_MAX || reserved_spu.resv_valid || !(reserved_spu.event_status & SPU_EVENT_LR)) return 210;
     spu_coh_unregister(&reserved_spu);
+    static ppu_context untouched_ppu{};
+    ppu_resv_register(&untouched_ppu);
+    const u32 shard_bulk=reserved_a+0xB3F8;
+    for (const u32 size : {1u,127u,128u,129u,1025u,16385u}) {
+        const u32 last_line=(shard_bulk+size-1)&~127u;
+        vm_write8(shard_bulk-1,0x12);vm_write8(shard_bulk+size,0x34);
+        reserved_ppu.reserve_addr=last_line+80;
+        untouched_ppu.reserve_addr=last_line+128;
+        ctx.gpr[4]=0x6D;ctx.gpr[5]=size;call(ctx,"_sys_memset",shard_bulk);
+        if (ctx.gpr[3]!=shard_bulk || reserved_ppu.reserve_addr<=UINT32_MAX ||
+            untouched_ppu.reserve_addr!=last_line+128 || vm_read8(shard_bulk-1)!=0x12 ||
+            vm_read8(shard_bulk+size)!=0x34) return 211;
+        for (u32 i=0;i<size;++i) if (vm_read8(shard_bulk+i)!=0x6D) return 212;
+    }
     vm_shutdown();
     std::puts("Verified first-callback retention, real mutual exclusion and monotonic clock");
     return 0;

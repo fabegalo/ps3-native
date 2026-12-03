@@ -26,21 +26,28 @@ extern "C" int sys_rsx_guest_range_backed(uint32_t, uint32_t);
 extern "C" int ps3_native_rsxaudio_range_backed(uint32_t,uint32_t);
 extern "C" uint32_t g_ppu_main_stack_addr, g_ppu_main_stack_size;
 extern "C" void ps3_native_gpu_access(uint64_t, uint64_t);
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static bool guest_backed_other(uint32_t address, uint32_t size) {
+    return ppu_callback_stack_range_backed(address, size) ||
+         ppu_thread_stack_range_backed(address, size) ||
+         ps3_sysprx_heap_range_backed(address, size) ||
+         ((uint64_t)address + size > VM_HLE_HEAP_BASE && sys_memory_range_backed(address, size)) ||
+         cellAudioGuestRangeBacked(address, size) ||
+         sys_rsx_guest_range_backed(address, size) ||
+         ps3_native_rsxaudio_range_backed(address,size);
+}
 static bool guest_backed(uint32_t address, uint32_t size) {
     if (guest_process_current()) return guest_process_range_backed(address, size) != 0;
     const uint64_t end = (uint64_t)address + size;
-    // Images and ordinary LV2 allocations dominate low-address accesses.
-    const bool allocations_first = end <= VM_HLE_HEAP_BASE;
-    return end <= 0x100000000ull &&
-        ((address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size) ||
-         (allocations_first && sys_memory_range_backed(address, size)) ||
-         ppu_callback_stack_range_backed(address, size) ||
-         ppu_thread_stack_range_backed(address, size) ||
-         ps3_sysprx_heap_range_backed(address, size) ||
-         (!allocations_first && sys_memory_range_backed(address, size)) ||
-         cellAudioGuestRangeBacked(address, size) ||
-         sys_rsx_guest_range_backed(address, size) ||
-         ps3_native_rsxaudio_range_backed(address,size));
+    if (end > 0x100000000ull) return false;
+    if (address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size) return true;
+    // Keep infrequent providers out of the image/allocation access path.
+    if (end <= VM_HLE_HEAP_BASE && sys_memory_range_backed(address, size)) return true;
+    return guest_backed_other(address, size);
 }
 extern "C" int ps3_native_guest_range_backed(uint32_t address, uint32_t size) {
     ps3_native_gpu_access(address, size);
