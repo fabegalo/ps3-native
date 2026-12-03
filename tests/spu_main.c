@@ -277,6 +277,13 @@ int main(int argc, char** argv) {
             if (spu_lifted_lookup(&ctx, place + 0x20)) return 66;
             spu_ls_write32(&ctx, place + 0x20, 0x3380060B);
             if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 67;
+            if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_switch_active_mutation")) {
+                spu_ls_write32(&ctx, place + 0x40, 99);
+                if (spu_code_write_needs_check(&ctx, place + 0x20, 4)) return 75;
+                spu_code_enter(&ctx, &segments[1], delta);
+                spu_ls_write32(&ctx, place + 0x20, 0);
+                return 74;
+            }
         }
         unsigned residents = 0;
         for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot)
