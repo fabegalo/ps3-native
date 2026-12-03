@@ -205,8 +205,22 @@ int main(int argc, char** argv) {
             if (memcmp(&actual,&expected,sizeof actual)) {
                 fprintf(stderr,"SPU shuffle differs at case %u\n",iteration); return 1;
             }
+            for(unsigned byte=0;byte<16;++byte) control._u8[byte]&=0x7F;
+            actual=spu_shufb(a,b,control);expected=spu_shufb_ref(a,b,control);
+            if(memcmp(&actual,&expected,sizeof actual)) return 73;
         }
-        puts("SPU shuffle: all 256 selectors and 200000 mixed random vectors match scalar semantics");
+        for (unsigned pair=0;pair<65536;++pair) {
+            u128 a,b,control;
+            for (unsigned byte=0;byte<16;++byte) {
+                a._u8[byte]=(uint8_t)(byte*13+5);b._u8[byte]=(uint8_t)(byte*7+83);
+                control._u8[byte]=(uint8_t)(pair >> ((byte&1)*8));
+            }
+            u128 actual=spu_shufb(a,b,control),expected=spu_shufb_ref(a,b,control);
+            if(memcmp(&actual,&expected,sizeof actual)) {
+                fprintf(stderr,"SPU shuffle adjacent selectors differ at 0x%04X\n",pair);return 1;
+            }
+        }
+        puts("SPU shuffle: 256 selectors, 65536 adjacent pairs and ordinary/mixed random vectors match scalar semantics");
         return 0;
     }
     if (vm_init() != 0) return 1;

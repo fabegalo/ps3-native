@@ -1339,7 +1339,7 @@
      static int warned;
      if (warned < 64) {
          warned++;
-@@ -463,14 +477,11 @@
+@@ -463,22 +477,21 @@
   *   otherwise           -> concat{a,b}[sel & 0x1F] */
  #if defined(__SSE4_1__)
  #include <smmintrin.h>
@@ -1352,21 +1352,30 @@
      __m128i A, B, C; memcpy(&A, &a, 16); memcpy(&B, &b, 16); memcpy(&C, &c, 16);
 -    A = _mm_shuffle_epi8(A, sw); B = _mm_shuffle_epi8(B, sw); C = _mm_shuffle_epi8(C, sw);
 -    const __m128i idx = _mm_and_si128(C, _mm_set1_epi8(0x0F));
-+    // Host byte j is SPU byte j^3: adjust selectors instead of swapping all operands/results.
-+    const __m128i idx = _mm_and_si128(_mm_xor_si128(C, _mm_set1_epi8(3)), _mm_set1_epi8(0x0F));
-     const __m128i fromb = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8(0x10)), _mm_set1_epi8(0x10));
-     __m128i r = _mm_blendv_epi8(_mm_shuffle_epi8(A, idx), _mm_shuffle_epi8(B, idx), fromb);
-     /* Special selectors: 10x -> 0x00, 110 -> 0xFF, 111 -> 0x80. */
-@@ -478,7 +489,7 @@
-     const __m128i mC0 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8((char)0xC0)), _mm_set1_epi8((char)0xC0));
-     const __m128i mE0 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8((char)0xE0)), _mm_set1_epi8((char)0xE0));
-     const __m128i special = _mm_blendv_epi8(mC0, _mm_set1_epi8((char)0x80), mE0);
+-    const __m128i fromb = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8(0x10)), _mm_set1_epi8(0x10));
+-    __m128i r = _mm_blendv_epi8(_mm_shuffle_epi8(A, idx), _mm_shuffle_epi8(B, idx), fromb);
+-    /* Special selectors: 10x -> 0x00, 110 -> 0xFF, 111 -> 0x80. */
+-    const __m128i m80 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8((char)0x80)), _mm_set1_epi8((char)0x80));
+-    const __m128i mC0 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8((char)0xC0)), _mm_set1_epi8((char)0xC0));
+-    const __m128i mE0 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8((char)0xE0)), _mm_set1_epi8((char)0xE0));
+-    const __m128i special = _mm_blendv_epi8(mC0, _mm_set1_epi8((char)0x80), mE0);
 -    r = _mm_shuffle_epi8(_mm_blendv_epi8(r, special, m80), sw);
-+    r = _mm_blendv_epi8(r, special, m80);
++    // Host byte j is SPU byte j^3: adjust selectors instead of swapping all operands/results.
++    /* PSHUFB ignores bits 4..6 and zeros special selectors through bit 7. */
++    const __m128i idx = _mm_xor_si128(C, _mm_set1_epi8(3));
++    const __m128i ordinary = _mm_blendv_epi8(_mm_shuffle_epi8(A, idx),
++        _mm_shuffle_epi8(B, idx), _mm_slli_epi16(C, 3));
++    __m128i r = ordinary;
++    if (_mm_movemask_epi8(C)) {
++        /* Mask the word shift so the adjacent byte cannot affect this selector. */
++        const __m128i high = _mm_and_si128(_mm_srli_epi16(C, 4), _mm_set1_epi8(15));
++        const __m128i table = _mm_setr_epi8(0,0,0,0,0,0,0,0,0,0,0,0,-1,-1,(char)0x80,(char)0x80);
++        r = _mm_or_si128(ordinary, _mm_shuffle_epi8(table, high));
++    }
      u128 out; memcpy(&out, &r, 16); return out;
  }
  #elif defined(__ARM_NEON)
-@@ -1970,10 +1981,36 @@
+@@ -1970,10 +1983,36 @@
      u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
      return r;
  }
