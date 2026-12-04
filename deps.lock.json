@@ -263,16 +263,16 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "6b3801e9a6cfb34afd0758053a78c12fcfba237c0c698f2b24dcaa5a6cbaf0af",
+        "sha256": "75b808cd72257899b1bc922d87b618357e77f112777e4006a5aec11eda0ea17b",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "9ec4caa6824e4884d8f6156197cac3f4faa388e5be18937125e7013fa0528543"
+            "after": "5ef16b0aa3a0a133f4ec72327eb1b002cf21a845fbf14958319c596e9eb69c45"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
-            "after": "11a48354d8566a9639d2f72461e1acd1f0a88294930fc919c56279f7b81eb276"
+            "after": "ca3e5e9109b2a509b63e243b29bcdc4212722966e3ac3157c2897263d0e5241d"
           },
           "libs/video/cellVideoOut.h": {
             "before": "ce3110ca421c73ff4322574d523f7f722dd6ee1caef12ad166f9c61ee30a2860",
@@ -280,11 +280,11 @@
           },
           "libs/video/rsx_commands.h": {
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
-            "after": "8d8f751c54319eb5ab2ac82f8eac103d513871a23ced4eb21313caf89a1e023e"
+            "after": "745305c1dac3802b85fccec9f1ea6a82b263279f1fc5de3196cffd39eba7ddca"
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "46ab8e87ffae4fc680f9e1e2561ea6422cd2b8af136f9ef6d95c6662027b3da8"
+            "after": "134ad70c949812d69490e357fbc986127a6c2af8f7f09e91e231ac6043e7762d"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
@@ -292,7 +292,7 @@
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
-            "after": "e61aac0dc3eb3a1121641a169744689ab16316265d98b0ce93c77a5aa9b19cfd"
+            "after": "6f6c619ea9353841c13ff994ded585069ce272b3d16a36983548a13a948f846a"
           }
         }
       },

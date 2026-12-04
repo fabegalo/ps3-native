@@ -38,6 +38,8 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "sys_event.h"
 extern "C" {
 u32 cellGcm_syscall_alternate_timing(u32);
+void cellGcm_syscall_set_alternate_timing(u32,u32);
+u64 cellGcmVideoHsyncDeadline(u64,u32);
 uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
 void ppu_process_set_authority(uint64_t);
@@ -178,6 +180,7 @@ static bool synthetic_semaphore_early;
 static u32 synthetic_scanout_reports, synthetic_scanout_driver;
 static unsigned synthetic_scanout_calls;
 static int synthetic_scanout_result;
+static u32 synthetic_scanout_mode=2;
 static bool synthetic_scanout_early;
 static bool synthetic_queue_delay;
 static u64 synthetic_queue_completed;
@@ -195,7 +198,8 @@ static int synthetic_zcull(void*, u32 index, const CellGcmZcullInfo*) {
 }
 static unsigned synthetic_reference_checks;
 static bool synthetic_reference_early;
-static int synthetic_scanout(void*, u32 offset, u32 pitch, u32 width, u32 height) {
+static int synthetic_scanout(void*, u32 offset, u32 pitch, u32 width, u32 height, u32 sync_mode) {
+    if(sync_mode!=synthetic_scanout_mode) return -1;
     ++synthetic_scanout_calls;
     if (offset != 0x10000 || pitch != 256 || width != 64 || height != 64 ||
         vm_read32(synthetic_scanout_reports + 0x10) != UINT32_MAX ||
@@ -4695,7 +4699,7 @@ int main(int argc, char** argv) {
                 alternate_timing(0,0) || alternate_timing(1,0) ||
                 cellGcm_syscall_alternate_timing(0) || cellGcm_syscall_alternate_timing(1)) return 21;
             if (!strcmp(argv[1], "rsx_context_alternate_timing")) return 0;
-            if (!strcmp(argv[1], "rsx_context_sync_mode")) { attribute(id, 0x101, 1, 1); return 2; }
+            if (!strcmp(argv[1], "rsx_context_sync_mode")) { attribute(id, 0x101, 1, 3); return 2; }
             if (attribute(id, 0x101, 1, 2) || sync_mode(1, 1) != 2 ||
                 attribute(id, 0x101, 2, 2) != (u32)-17) return 22;
             const u64 tile_range = (1ull << 32) | 0xF0000, tile_format = (0x200ull << 32) | 0x4001E000;
@@ -4803,7 +4807,20 @@ int main(int argc, char** argv) {
             synthetic_scanout_reports = reports; synthetic_scanout_driver = driver;
             u64 edge = 0;
             const u64 epoch = ppu_timebase_now(), period = 1331330;
+            if(cellGcmVideoHsyncDeadline(epoch,1)) return 80;
             if (cellGcmVideoNext(epoch, &edge) || attribute(id, 1, 0x1000, 0x104C)) return 39;
+            if(cellGcmVideoHsyncDeadline(epoch-1,1) || cellGcmVideoHsyncDeadline(epoch,2) ||
+               cellGcmVideoHsyncDeadline(epoch,1)!=epoch+4260) return 81;
+            cellGcm_syscall_set_alternate_timing(1,1);
+            if(cellGcmVideoHsyncDeadline(epoch,1)!=epoch+53250 ||
+               cellGcmVideoHsyncDeadline(epoch+period/2,1)!=epoch+period/2+4260 ||
+               cellGcmVideoHsyncDeadline(epoch+period,1)!=epoch+period+53250) return 82;
+            cellGcm_syscall_set_alternate_timing(1,0);
+            const bool hsync=!strcmp(argv[1],"rsx_context_hsync");
+            if(hsync) {
+                synthetic_scanout_mode=1;
+                if(attribute(id,0x101,1,1) || sync_mode(1,16)!=1 || sync_mode(1,1)!=2) return 83;
+            }
             const unsigned before_queue = synthetic_submits;
             synthetic_queue_delay = true;
             if (!strcmp(argv[1], "rsx_context_queue_backend")) semaphore_backend.submit = nullptr;
@@ -4837,10 +4854,20 @@ int main(int argc, char** argv) {
             if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1044 || synthetic_scanout_calls != 1 ||
                 vm_read32(reports + 0x10) != UINT32_MAX || (vm_read32(driver + 0x1100) & 0x80000000u) ||
                 cellGcm_original_frames_presented()) return 44;
+            if(hsync) {
+                for(unsigned poll=0;poll<9;++poll) cellGcm_rsx_process_fifo();
+                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1044 || cellGcm_original_frames_presented()) return 84;
+                while(ppu_timebase_now()<edge) std::this_thread::yield();
+            }
+            const u64 scanout_start=ppu_timebase_now();
             synthetic_scanout_result = 1; cellGcm_rsx_process_fifo();
-            if (!receive(0x10) || synthetic_scanout_calls != 2 || synthetic_scanout_early ||
+            if(hsync) {
+                const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+                while(!cellGcm_original_frames_presented() && std::chrono::steady_clock::now()<limit) cellGcm_rsx_process_fifo();
+            }
+            if (!receive(0x10) || synthetic_scanout_calls != (hsync?11u:2u) || synthetic_scanout_early ||
                 vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x104C || vm_read32(driver + 0x1108) != 1 ||
-                vm_read64(driver + 0x10F8) != edge || vm_read32(driver + 0x1100) != 0xC0000002 ||
+                (hsync ? vm_read64(driver+0x10F8)<scanout_start+4260 : vm_read64(driver+0x10F8)!=edge) || vm_read32(driver + 0x1100) != 0xC0000002 ||
                 cellGcm_original_frames_presented() != 1) return 45;
             for (u32 i = 0; i < 16; i += 4) if (vm_read32(reports + 0x10 + i)) return 46;
             if (attribute(id, 1, 0, 0)) return 47;

@@ -699,7 +699,7 @@ int main(int argc, char** argv)
     for (u32 i = 0; i < 5; ++i) {
         if (i == 4) for (u32 pixel = 0; pixel < 64 * 64; ++pixel) word(0xC0040000u + pixel * 4, 0xFFFFFF00);
         s_d3d.dump_frames_left = 1;
-        if (d3d12_scanout(NULL, i >= 3 ? 0x40000 : i == 1 ? 0x10000 : 0, 256, 64, 64) != 1) return 22;
+        if (d3d12_scanout(NULL, i >= 3 ? 0x40000 : i == 1 ? 0x10000 : 0, 256, 64, 64, (i&1) && s_d3d.tearing ? CELL_GCM_DISPLAY_HSYNC : CELL_GCM_DISPLAY_VSYNC) != 1) return 22;
         void* mapped = NULL; D3D12_RANGE read = {0, (SIZE_T)s_d3d.readback_pitch * 64};
         if (FAILED(s_d3d.readback_buf->lpVtbl->Map(s_d3d.readback_buf, 0, &read, &mapped)) || !mapped) return 23;
         const u8* pixel = (const u8*)mapped + 32 * s_d3d.readback_pitch + 32 * 4;
@@ -709,8 +709,10 @@ int main(int argc, char** argv)
         if (!correct) return 24;
     }
     s_dump_name = NULL;
+    printf("[fixture] native HSYNC scanout %s\n",s_d3d.tearing?"tested with real tearing capability":"unsupported by this adapter");
     if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &presents_before)) ||
-        d3d12_scanout(NULL, 0x20000, 256, 64, 64) != -1 || d3d12_scanout(NULL, 0, 252, 64, 64) != -1 ||
+        d3d12_scanout(NULL, 0x20000, 256, 64, 64, CELL_GCM_DISPLAY_VSYNC) != -1 || d3d12_scanout(NULL, 0, 252, 64, 64, CELL_GCM_DISPLAY_HSYNC) != -1 ||
+        d3d12_scanout(NULL, 0, 256, 64, 64, 99) != -1 ||
         FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &presents_after)) || presents_before != presents_after) return 25;
     method(NV4097_SET_COLOR_CLEAR_VALUE, 0xFF00FFFF); method(NV4097_CLEAR_SURFACE, 0xF0);
     const u64 reference_fence = s_d3d.fence_values[s_d3d.frame_index];
