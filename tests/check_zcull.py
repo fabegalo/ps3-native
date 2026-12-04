@@ -27,3 +27,16 @@ for mode, reason in (('inline_constants_object', b'unaudited RSX image object'),
     if result.returncode != 86 or reason not in result.stderr:
         raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
 print('GPU/FIFO: rejected uninitialized/incompatible depth, invalid report addresses and conditional modes')
+
+for mode,reason in [('compressed_cpu_read',b'compressed RSX memory access'),
+                    ('compressed_cpu_write',b'compressed RSX memory access'),
+                    ('compressed_copy',b'compressed RSX memory access'),
+                    ('compressed_alias',b'compressed tile alias'),
+                    ('compressed_pitch',b'compressed depth format'),
+                    ('compressed_aa',b'clear surface origin or multisampling requires audit'),
+                    ('compressed_uninitialized',b'needs guest depth/stencil initialization'),
+                    ('compressed_dirty_unbind',b'compressed RSX tiles need validated ownership transition')]:
+    result=subprocess.run([sys.argv[1],mode,'10'],capture_output=True,timeout=20)
+    if result.returncode!=86 or reason not in result.stderr:
+        raise AssertionError(('mode10',mode,result.returncode,result.stderr[-2000:]))
+print('Mode 10: physical bytes/aliases, incompatible geometry, missing initialization and dirty export remain blocked')

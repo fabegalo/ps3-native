@@ -104,7 +104,7 @@
 +    }
 +    if ((t->bound && t->format) || (previous->bound && previous->format)) {
 +        const rsx_backend* backend = rsx_get_backend();
-+        if ((t->bound && (t->format != 9 || (t->tile & 1u))) || !backend || !backend->set_tile ||
++        if ((t->bound && ((t->format != 9 && t->format != 10) || (t->tile & 1u))) || !backend || !backend->set_tile ||
 +            !backend->set_tile(backend->userdata, index, previous, t)) {
 +            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated ownership transition tile=%u comp=%u\n", index, t->format);
 +            fflush(stderr); ps3_native_stop();
@@ -2049,7 +2049,7 @@
 +        const CellGcmTileInfo* t = cellGcmGetTileInfo((u8)dr->compressed_tile);
 +        const u64 width = (u64)st->surface_clip_x + st->surface_clip_w;
 +        const u64 height = (u64)st->surface_clip_y + st->surface_clip_h;
-+        if (dr->zeta_off < t->offset || t->format != 9 || ((st->surface_format >> 5) & 7u) != 2 ||
++        if (dr->zeta_off < t->offset || (t->format != 9 && t->format != 10) || ((st->surface_format >> 5) & 7u) != 2 ||
 +            ((st->surface_format >> 12) & 15u) || st->surface_zeta_pitch != t->pitch ||
 +            width * 4 > t->pitch || !height || (u64)dr->zeta_off + (height - 1) * t->pitch + width * 4 > (u64)t->offset + t->size)
 +            report_failure("compressed depth format, pitch or extent unsupported");
@@ -2659,7 +2659,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7936,6 +8340,116 @@
+@@ -7936,6 +8340,120 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend s_d3d12_backend = {0};
@@ -2696,7 +2696,11 @@
 +static int d3d12_set_tile(void* user, u32 index, const CellGcmTileInfo* previous, const CellGcmTileInfo* next)
 +{
 +    if (!s_d3d.initialized || index >= CELL_GCM_MAX_TILE_COUNT || !previous || !next || !d3d12_submit(user)) return 0;
-+    if (next->bound && (next->format != 9 || (next->tile & 1u))) return 0;
++    // NV4x modes 9/10 both hold lossless Z24S8; mode 10 adds gradient
++    // compression with one sample (envytools nvhw/comp.c at f102b823).
++    // Only initialized GPU depth/stencil is exposed here. Physical encoding,
++    // CPU access, aliases and export remain guarded by the same contract.
++    if (next->bound && ((next->format != 9 && next->format != 10) || (next->tile & 1u))) return 0;
 +    if (!memcmp(previous, next, offsetof(CellGcmTileInfo, bound) + sizeof next->bound)) return 1;
 +    // No physical import/export is verified yet. Never reinterpret or discard
 +    // existing depth contents, including an overlapping view with another pitch.
@@ -2776,7 +2780,7 @@
  
  /* ---------------------------------------------------------------------------
   * Public API
-@@ -7947,6 +8461,7 @@
+@@ -7947,6 +8465,7 @@
       * as always. */
      if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
      memset(&s_d3d, 0, sizeof(s_d3d));
@@ -2784,7 +2788,7 @@
      s_d3d.width = width;
      s_d3d.height = height;
      s_d3d.clear_color[0] = 0.0f;
-@@ -7960,6 +8475,17 @@
+@@ -7960,6 +8479,17 @@
          const char* dv = getenv("CELLMARK_DUMP");
          int n = dv ? atoi(dv) : 0;
          s_d3d.dump_frames_left = dv ? (n > 1 ? n : 24) : 0;
@@ -2802,7 +2806,7 @@
          /* CELLMARK_DUMP_SKIP=N: ignore the first N presents before dumping.
           * The opening frames are the loading screen; the interesting content
           * only appears once the sim SPUs have advanced the scene. */
-@@ -7992,6 +8518,10 @@
+@@ -7992,6 +8522,10 @@
      s_d3d12_backend.begin_frame       = d3d12_begin_frame;
      s_d3d12_backend.end_frame         = d3d12_end_frame;
      s_d3d12_backend.present           = d3d12_present;
@@ -2813,7 +2817,7 @@
      s_d3d12_backend.clear             = d3d12_clear;
      s_d3d12_backend.set_render_target = d3d12_set_render_target;
      s_d3d12_backend.set_viewport      = d3d12_set_viewport;
-@@ -8002,6 +8532,7 @@
+@@ -8002,6 +8536,7 @@
      s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
      s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
      s_d3d12_backend.bind_texture      = d3d12_bind_texture;
@@ -2821,7 +2825,7 @@
  
      rsx_set_backend(&s_d3d12_backend);
  
-@@ -8019,6 +8550,9 @@
+@@ -8019,6 +8554,9 @@
      wait_for_gpu();
  
      /* Release D3D12 resources */
@@ -2831,7 +2835,7 @@
      if (s_d3d.vertex_buffer) {
          s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
          s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
-@@ -8052,6 +8586,14 @@
+@@ -8052,6 +8590,14 @@
  
  int rsx_d3d12_backend_pump_messages(void)
  {
@@ -2846,7 +2850,7 @@
      MSG msg;
      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
          if (msg.message == WM_QUIT) return -1;
-@@ -8086,7 +8628,7 @@
+@@ -8086,7 +8632,7 @@
       * empty present is a flip/drain race and wipes the screen for a frame
       * (wave: black flashes and layout flicker between frames). */
      static int s_seen_content = 0;
@@ -3463,7 +3467,7 @@
 +            descriptor != (offset | (bank << 4) | (location + 1) | (location << 31)) ||
 +            limit != ((end - 0x10000) | (location << 31)) ||
 +            (u32)format != (base | ((base + ((end - offset - 1) >> 16)) << 13) | (comp << 26) | (1u << 30))) return -17;
-+        if (comp && comp != 9) {
++        if (comp && comp != 9 && comp != 10) {
 +            fprintf(stderr, "[native-blocked] compressed RSX tiles need validated compression semantics index=%u location=%u offset=0x%X size=0x%X pitch=0x%X comp=%u base=%u bank=%u\n",
 +                    (u32)ctx->gpr[5], location, offset, end - offset, pitch, comp, base, bank);
 +            fflush(stderr); ps3_native_stop();

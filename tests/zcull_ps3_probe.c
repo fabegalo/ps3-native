@@ -71,19 +71,19 @@ static int tile_capture(unsigned kind, const char* name, uint32_t mode, uint32_t
     for (unsigned i = 0; i < 4096; ++i) printf("%02x", depth[i]);
     puts("\"}"); fflush(stdout); return 1;
 }
-static int tile9_probe(void) {
-    // Observe the same depth/stencil operations with compression off and mode 9.
+static int tile_depth_probe(unsigned compression) {
+    // Observe the same depth/stencil operations with compression off and mode 9/10.
     // Raw CPU bytes are evidence; no NV40 layout is assumed to be an NV47 oracle.
-    for (unsigned mode = 0; mode <= 9; mode += 9) {
+    for (unsigned mode = 0; mode <= compression; mode += compression) {
         if (!complete()) return 0;
         for (unsigned i = 0; i < 0x10000; ++i) local[0x100000 + i] = (unsigned char)(i * 37u + 19u);
         __sync_synchronize();
         if (gcmSetTileInfo(2, 0, base_offset + 0x100000, 0x10000, 512, mode, 0, 0) || gcmBindTile(2)) return 0;
         zcull_probe_scene(emit, store, base_offset);
         emit(0x22C, 512); emit(0x1D8C, 0xF123455A); emit(0x1D94, 3);
-        if (!tile_capture(9, "clear", mode, 0, 0x100000)) return 0;
+        if (!tile_capture(compression, "clear", mode, 0, 0x100000)) return 0;
         probe_draw(emit);
-        if (!tile_capture(9, "draw", mode, 0, 0x100000) || gcmUnbindTile(2)) return 0;
+        if (!tile_capture(compression, "draw", mode, 0, 0x100000) || gcmUnbindTile(2)) return 0;
     }
     puts("{\"probe_complete\":true,\"compression_semantics_verified\":false}");
     return 1;
@@ -108,12 +108,12 @@ static int tile7_probe(void) {
     return 1;
 }
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile7"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
-    if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile9_probe()) ? 0 : 2;
+    if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile_depth_probe(!strcmp(argv[1],"--tile10")?10:9)) ? 0 : 2;
     printf("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"ps3\",\"local_base\":%u,"
            "\"width\":64,\"height\":64,\"samples\":1}\n", base_offset);
     zcull_probe_scene(emit, store, base_offset);

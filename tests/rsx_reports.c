@@ -456,19 +456,22 @@ int main(int argc, char** argv)
         puts("Verified real GPU ZPASS 4096 then 0: unused ZCULL aliases preserve depth across submissions");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
-    if (argc == 2 && !strncmp(argv[1], "compressed_", 11)) {
+    if ((argc == 2 || argc == 3) && !strncmp(argv[1], "compressed_", 11)) {
+        const u32 compression=argc==3 && !strcmp(argv[2],"10") ? 10 : 9;
+        if(argc==3 && compression!=10) return 98;
         extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
         local_word(0x100000, 0x12345678);
-        if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1) ||
-            cellGcmGetTileInfo(2)->format != 9 || !cellGcmGetTileInfo(2)->bound ||
-            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1) ||
+        if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, compression, 16, 0, 1) ||
+            cellGcmGetTileInfo(2)->format != compression || !cellGcmGetTileInfo(2)->bound ||
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, compression, 16, 0, 1) ||
             cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0) || guest_word(0xC0100000) != 0x12345678 ||
-            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 9, 16, 0, 1)) return 90;
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, compression, 16, 0, 1)) return 90;
         if (!strcmp(argv[1], "compressed_cpu_read")) return *(volatile u32*)(vm_base + 0xC0100000);
         if (!strcmp(argv[1], "compressed_cpu_write")) { *(volatile u32*)(vm_base + 0xC0100000) = 1; return 91; }
         if (!strcmp(argv[1], "compressed_copy")) { memcpy(vm_base + 0x10000000, vm_base + 0xC0100000, 64); return 91; }
         if (!strcmp(argv[1], "compressed_alias")) { cellGcm_syscall_tile(3, 0, 0x100000, 0x10000, 512, 0, 16, 0, 1); return 91; }
         if (strcmp(argv[1], "compressed_pitch")) method(NV4097_SET_SURFACE_PITCH_Z, 512);
+        if (!strcmp(argv[1],"compressed_aa")) method(NV4097_SET_SURFACE_FORMAT,0x3148);
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF5A);
         if (strcmp(argv[1], "compressed_uninitialized")) method(NV4097_CLEAR_SURFACE, 3);
         u64 stamp = 0; u32 samples = 0;
@@ -486,7 +489,7 @@ int main(int argc, char** argv)
             if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 96;
             draw(); if (!report(&stamp, &samples) || samples != (ref == 0x5A ? 4096 : 0)) return 97;
         }
-        puts("Verified mode-9 tile metadata, unmodified unused unbind, real GPU visible/hidden geometry and retained depth; physical memory remains guarded");
+        printf("Verified mode-%u tile metadata, unmodified unused unbind, real GPU visible/hidden geometry, retained depth and stencil; physical encoding remains unverified/guarded\n",compression);
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "probe")) {

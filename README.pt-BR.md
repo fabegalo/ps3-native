@@ -33,7 +33,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Tela inicial/menu, Classic 1-1 concluída com **29.850 pontos**, gravação de saves, progresso offline de troféus e carregamento da Classic 1-2 | Campanha completa, compatibilidade ampla e validação da fidelidade do áudio |
 | **God of War** | Boot original parcial | Gameplay; estatísticas ZCULL desconhecidas continuam bloqueadas |
-| **El Chavo** | Boot original com FIOS/UFS, 46 troféus, OVIS, seis workers SPU e configuração de áudio estéreo virtual | Tile RSX comprimido de modo 10, menu e gameplay |
+| **El Chavo** | Boot original com FIOS/UFS, 46 troféus, OVIS, seis workers SPU, áudio estéreo virtual e tile RSX protegido de modo 10 | Destino SPU ainda sem AOT em LS `0x04C00`, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
 | **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release | Evidência de execução em Linux, macOS, ARM64 e Steam Deck |
 
