@@ -460,7 +460,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
     if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339) return;
-    if (number == 817) return;
+    if (number == 817 || number == 822) return;
     if (number == 837) return;
     if (number == 675 || number == 668 || number == 670 || number == 672 || number == 674 || number == 677) return;
     // Reservation capability is classified by the upstream LV2 address/rights contract.

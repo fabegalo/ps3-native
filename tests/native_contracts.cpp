@@ -3152,7 +3152,28 @@ int main(int argc, char** argv) {
             memcmp(vm_base+0x31500,"cache-bytes",11) || invoke(804,reopened)) return 11;
         vm_write32(0x31200,0xA5A5A5A5);
         if(invoke(801,0x31000,0xC2,0x31200,0600)!=(u32)CELL_EEXIST || vm_read32(0x31200)!=0xA5A5A5A5) return 12;
-        puts("Mounted utility cache: owner mkdir, real write/read/seek/close, create without truncation and exclusive-open error verified");return 0;
+#ifdef _WIN32
+        u64 sector=0,allocation=0,logical=0;
+        if(ps3_native_storage_geometry("/dev_hdd1",&sector,&allocation,&logical) || !sector || allocation<sector || logical!=sector) return 13;
+        const auto reset=[&] { memset(vm_base+0x31600,0xA5,0x40); };
+        reset();
+        if(invoke(822,0x31000,0x31608,0x31618,0x31628) || vm_read64(0x31608)!=sector ||
+            vm_read64(0x31618)!=allocation || vm_read64(0x31628)!=logical) return 14;
+        for(unsigned i=0;i<0x40;++i) if((i<8 || (i>=16 && i<24) || (i>=32 && i<40) || i>=48) && vm_read8(0x31600+i)!=0xA5) return 15;
+        reset();
+        if(invoke(822,0x31000,0x31608,0,0x31628)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=sector ||
+            vm_read64(0x31618)!=UINT64_C(0xA5A5A5A5A5A5A5A5) || vm_read64(0x31628)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 16;
+        reset();
+        if(invoke(822,0x31000,0x31608,0x31618,0)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 17;
+        if(invoke(822,0x31000,0x31608,0x31618,0x40000)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=sector || vm_read64(0x31618)!=allocation) return 18;
+        reset();
+        if(invoke(822,UINT64_MAX,0x31608,0x31618,0x31628)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 19;
+        if(invoke(808,0x31000,0x31700) || vm_read64(0x31700+44)!=allocation) return 20;
+        u32 free_unit=0;u64 free_blocks=0;
+        if(ps3_native_storage_free_size("/dev_hdd1",&free_unit,&free_blocks) || free_unit!=allocation) return 21;
+        std::printf("Native geometry sector=%llu allocation=%llu logical=%llu\n",(unsigned long long)sector,(unsigned long long)allocation,(unsigned long long)logical);
+#endif
+        puts("Mounted utility cache: owner mkdir, real I/O, retained contents, measured block geometry and partial-copy bounds verified");return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;

@@ -205,8 +205,9 @@ extern "C" int ps3_native_storage_translate(const char* guest,char* out,size_t c
 extern "C" int ps3_native_storage_volume_path(const char* guest) try {
     return storage::volume(guest).first ? 1 : 0;
 } catch(const std::exception& e) { storage::blocked(e.what()); }
-extern "C" int32_t ps3_native_storage_free_size(const char* guest,uint32_t* unit,uint64_t* available) try {
-    if(!guest || !unit || !available) return int32_t(CELL_EFAULT);
+namespace storage {
+struct Allocation { uint64_t sector=0,available=0;uint32_t unit=0; };
+static int32_t measure_allocation(const char* guest,Allocation& out) {
     if(storage::volume(guest).first) storage::blocked("FAT free allocation query requires implementation");
     char translated[1100];
     if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOENT);
@@ -220,15 +221,35 @@ extern "C" int32_t ps3_native_storage_free_size(const char* guest,uint32_t* unit
     wchar_t volume[MAX_PATH];DWORD sectors,sector_bytes,free_clusters,total;
     if(!GetVolumePathNameW(path.c_str(),volume,MAX_PATH) ||
        !GetDiskFreeSpaceW(volume,&sectors,&sector_bytes,&free_clusters,&total)) return int32_t(CELL_EIO);
-    bytes=uint64_t(sectors)*sector_bytes;blocks=free_clusters;
+    out.sector=sector_bytes;bytes=uint64_t(sectors)*sector_bytes;blocks=free_clusters;
 #else
     struct statvfs measured{};
     if(statvfs(path.c_str(),&measured)) return int32_t(errno==EACCES?CELL_EACCES:CELL_EIO);
     bytes=measured.f_frsize;blocks=measured.f_bavail;
 #endif
     if(!bytes || bytes>UINT32_MAX) storage::blocked("host filesystem allocation unit exceeds the guest field");
-    *unit=uint32_t(bytes);*available=blocks;return 0;
+    out.unit=uint32_t(bytes);out.available=blocks;return 0;
+}
+}
+extern "C" int32_t ps3_native_storage_free_size(const char* guest,uint32_t* unit,uint64_t* available) try {
+    if(!guest || !unit || !available) return int32_t(CELL_EFAULT);
+    storage::Allocation measured;const auto status=storage::measure_allocation(guest,measured);
+    if(status) return status;
+    *unit=measured.unit;*available=measured.available;return 0;
 } catch(const std::exception&) { storage::blocked("host error while measuring free allocation units"); }
+extern "C" int32_t ps3_native_storage_geometry(const char* guest,uint64_t* sector,uint64_t* allocation,uint64_t* logical) try {
+    if(!guest || !sector || !allocation || !logical) return int32_t(CELL_EFAULT);
+    const auto hdd=[](const char* path,const char* prefix) { return !std::strncmp(path,prefix,9) && (!path[9] || path[9]=='/'); };
+    if(!hdd(guest,"/dev_hdd0") && !hdd(guest,"/dev_hdd1")) storage::blocked("block geometry outside native directory HDD mounts requires audit");
+    storage::Allocation measured;const auto status=storage::measure_allocation(guest,measured);
+    if(status) return status;
+    if(!measured.sector) storage::blocked("host logical sector size is unavailable on this platform");
+    // 4.93: backend getter +0x58 -> mount +0x18 -> sys_fs_get_block_size's third output.
+    *sector=measured.sector;*allocation=measured.unit;*logical=measured.sector;
+    std::fprintf(stderr,"[storage] native virtual geometry '%s' sector=%llu allocation=%u logical=%llu\n",guest,
+        (unsigned long long)measured.sector,measured.unit,(unsigned long long)measured.sector);
+    return 0;
+} catch(const std::exception&) { storage::blocked("host error while measuring block geometry"); }
 extern "C" int32_t ps3_native_storage_volume_stat(const char* guest,uint8_t* output) try {
     const auto [volume,path]=storage::volume(guest);
     if(!volume) storage::blocked("FAT stat without a volume binding");

@@ -9,6 +9,7 @@ extern "C" int32_t ps3_native_install_open(const char*, uint32_t, FILE**);
 extern "C" void ps3_native_install_charge(uint64_t);
 extern "C" int32_t ps3_native_fs_existing_mount(const char*,const char*,const char*,const char*);
 extern "C" int ps3_native_storage_translate(const char*,char*,size_t,const char*);
+extern "C" int32_t ps3_native_storage_geometry(const char*,uint64_t*,uint64_t*,uint64_t*);
 extern "C" int32_t ps3_native_storage_free_size(const char*,uint32_t*,uint64_t*);
 extern "C" int32_t ps3_native_storage_medium(uint32_t,uint32_t,uint64_t);
 extern "C" int32_t ps3_native_storage_info(uint64_t,uint64_t);

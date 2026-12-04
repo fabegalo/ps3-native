@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import re
 
 with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
     root = Path(temporary).resolve()
@@ -25,6 +26,19 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
         result=subprocess.run([sys.argv[1],mode,str(root)],env=env,capture_output=True,timeout=15)
         if result.returncode!=expected or (expected==86 and b'mkdir caller write rights require audit' not in result.stderr):
             raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+        if mode=='storage_cache_write' and os.name=='nt':
+            import ctypes
+            volume=ctypes.create_unicode_buffer(32768)
+            sectors=ctypes.c_ulong();size=ctypes.c_ulong();free=ctypes.c_ulong();total=ctypes.c_ulong()
+            api=ctypes.windll.kernel32
+            api.GetVolumePathNameW.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_ulong]
+            api.GetDiskFreeSpaceW.argtypes=[ctypes.c_wchar_p]+[ctypes.POINTER(ctypes.c_ulong)]*4
+            if not api.GetVolumePathNameW(str(root),volume,len(volume)) or not api.GetDiskFreeSpaceW(volume,
+                ctypes.byref(sectors),ctypes.byref(size),ctypes.byref(free),ctypes.byref(total)):
+                raise ctypes.WinError()
+            measured=re.search(rb'Native geometry sector=(\d+) allocation=(\d+) logical=(\d+)',result.stdout)
+            if not measured or tuple(map(int,measured.groups()))!=(size.value,sectors.value*size.value,size.value):
+                raise AssertionError(('Geometry differs from actual host volume',result.stdout))
     cache=root/'cache/caches/TEST00001_own-cache'
     assert (cache/'own-dir').is_dir() and not (cache/'foreign').exists()
     assert (cache/'own-dir/cache.idx').read_bytes()==b'cache-bytes'
