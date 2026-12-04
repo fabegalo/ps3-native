@@ -3552,7 +3552,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1672,187 @@
+@@ -1217,6 +1672,201 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -3631,7 +3631,8 @@
 +    const auto slash=path.find('/',1);
 +    const auto mount=path.substr(0,slash);
 +    const bool fat=mount=="/dev_flash2" || mount=="/dev_flash3" || mount=="/dev_hdd1";
-+    if (!canonical || (mount!="/dev_bdvd" && !fat)) {
++    const bool ufs=mount=="/dev_hdd0";
++    if (!canonical || (mount!="/dev_bdvd" && !fat && !ufs)) {
 +        fprintf(stderr, "[native-blocked] filesystem control C0000006 mount requires audit path='%s'\n",path.c_str());
 +        fflush(stderr); ps3_native_stop();
 +    }
@@ -3646,7 +3647,20 @@
 +    // FAT 4.93 factory 0x1DF98C/0x1DF930 uses vtable 0x35EF98. Its +D8
 +    // dispatch (0x1D3D64) rejects C0000006 with status 1; 0x1CC0D8 maps that
 +    // status to EINVAL (0x1CC2E8). It leaves the auxiliary ID at its initial 0.
-+    const uint8_t result[8] = {0x80, 1, 0, (uint8_t)(fat ? 2 : 0x37), 0, 0, 0, 0};
++    uint32_t status=fat ? (uint32_t)CELL_EINVAL : (uint32_t)CELL_ENOTSUP;
++    if(ufs) {
++        // 4.93 UFS vtable 0x368AC0+D8 -> 0x2BBD90: this opcode returns its path lookup status; auxiliary ID stays 0.
++        char mapped[1100];host_path(mapped,sizeof mapped,path.c_str());directory_path_safe(path.c_str(),mapped);
++        fs_stat64_t info{};
++        if(!FS_STAT64(mapped,&info)) status=0;
++        else switch(errno) {
++            case ENOENT:status=(uint32_t)CELL_ENOENT;break;
++            case ENOTDIR:status=(uint32_t)CELL_ENOTDIR;break;
++            case EACCES:status=(uint32_t)CELL_EACCES;break;
++            default:fprintf(stderr,"[native-blocked] UFS control lookup error requires audit\n");fflush(stderr);ps3_native_stop();
++        }
++    }
++    const uint8_t result[8] = {(uint8_t)(status>>24),(uint8_t)(status>>16),(uint8_t)(status>>8),(uint8_t)status,0,0,0,0};
 +    ppu_write_coherent(a + 0x18, result, sizeof result);
 +    return CELL_OK;
 +}

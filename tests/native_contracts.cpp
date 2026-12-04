@@ -3186,10 +3186,11 @@ int main(int argc, char** argv) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
+        const bool ufs=argc==3 && (!strcmp(argv[2],"hdd0") || !strcmp(argv[2],"hdd0_missing"));
         const bool cache=argc==3 && !strcmp(argv[2],"cache");
         const bool fat=cache || (argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3")));
-        const char* path = cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
-            argc == 3 && !strcmp(argv[2], "mount") ? "/dev_hdd0/own" : "/dev_bdvd/PS3_GAME/own";
+        const char* path = ufs ? (!strcmp(argv[2],"hdd0_missing") ? "/dev_hdd0/missing" : "/dev_hdd0/own") : cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
+            argc == 3 && !strcmp(argv[2], "mount") ? "/dev_usb000/own" : "/dev_bdvd/PS3_GAME/own";
         memcpy(vm_base + 0x31200, path, strlen(path) + 1);
         memset(vm_base + 0x31000, 0xA5, 0x28);
         vm_write32(0x31004, 0x20); vm_write32(0x31008, 0x10); vm_write32(0x3100C, 0x18);
@@ -3200,7 +3201,7 @@ int main(int argc, char** argv) {
             c.gpr[5] = argument; c.gpr[6] = 0x20; lv2_syscall(&c); return (u32)c.gpr[3];
         };
         if (query(UINT64_MAX) != (u32)CELL_EFAULT || query(0x31004) ||
-            vm_read32(0x3101C) != (fat ? (u32)CELL_EINVAL : 0x80010037u) || vm_read32(0x31020) ||
+            vm_read32(0x3101C) != (ufs ? (!strcmp(argv[2],"hdd0_missing") ? (u32)CELL_ENOENT : 0u) : fat ? (u32)CELL_EINVAL : 0x80010037u) || vm_read32(0x31020) ||
             vm_read32(0x31000) != 0xA5A5A5A5 || vm_read32(0x31024) != 0xA5A5A5A5 ||
             vm_read32(0x31004) != 0x20 || vm_read32(0x31014) != 0x31200) return 2;
         vm_write32(0x31014, 0x3FFFF);
