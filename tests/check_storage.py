@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
             measured=re.search(rb'Native geometry sector=(\d+) allocation=(\d+) logical=(\d+)',result.stdout)
             if not measured or tuple(map(int,measured.groups()))!=(size.value,sectors.value*size.value,size.value):
                 raise AssertionError(('Geometry differs from actual host volume',result.stdout))
+            capacity=re.search(rb'Native capacity bytes=(\d+)',result.stdout)
+            if not capacity or int(capacity.group(1))!=total.value*sectors.value*size.value:
+                raise AssertionError(('Capacity differs from actual host volume',result.stdout))
     cache=root/'cache/caches/TEST00001_own-cache'
     assert (cache/'own-dir').is_dir() and not (cache/'foreign').exists()
     assert (cache/'own-dir/cache.idx').read_bytes()==b'cache-bytes'

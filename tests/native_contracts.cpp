@@ -3171,6 +3171,13 @@ int main(int argc, char** argv) {
         if(invoke(808,0x31000,0x31700) || vm_read64(0x31700+44)!=allocation) return 20;
         u32 free_unit=0;u64 free_blocks=0;
         if(ps3_native_storage_free_size("/dev_hdd1",&free_unit,&free_blocks) || free_unit!=allocation) return 21;
+        strcpy((char*)vm_base+0x31000,"/dev_hdd1");reset();
+        if(invoke(840,0x31000,0x31608,0x31618) || !vm_read64(0x31608) || vm_read64(0x31618)>vm_read64(0x31608) ||
+            vm_read64(0x31608)%allocation || vm_read64(0x31618)%allocation) return 22;
+        const u64 capacity=vm_read64(0x31608);reset();
+        if(invoke(840,0x31000,0x31608,0x40000)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=capacity ||
+            vm_read64(0x31618)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 23;
+        std::printf("Native capacity bytes=%llu\n",(unsigned long long)capacity);
         std::printf("Native geometry sector=%llu allocation=%llu logical=%llu\n",(unsigned long long)sector,(unsigned long long)allocation,(unsigned long long)logical);
 #endif
         puts("Mounted utility cache: owner mkdir, real I/O, retained contents, measured block geometry and partial-copy bounds verified");return 0;

@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "ffbfbc4812dac2b49b3e29c357b92ea3aabc7a32144a69094cb4461207d61b34",
+        "sha256": "c1977c34e9b77c5b2d6bdb81249db64b7d000b32b9d2ecfab83498e424643048",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -64,7 +64,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "89ce8d64d0cd6d9fb914b50b2f06be49ab8d8db4c5b0f30d91b8806aa03149c0"
+            "after": "24b75cf7d313e8b5f76fb4582af371161088168fd68791b0a0a5f30119217996"
           }
         }
       },
@@ -192,7 +192,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "cf6c88402b6dffc68743f9a4a9c7f110f0f10acb1e208b3ff718b125b9f0edfd",
+        "sha256": "15cef1ac8a287ef7195e33f3902a276e46c549a20fd5a805fb253c07200aa50b",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -205,7 +205,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "638d087c94744d908de010dedd0ce1f86d62b704d8011249bf3340e42189f9e0"
+            "after": "5dc3180fe670cdb22b6b96425a8108f410f05ae14bcc250374a930af1ccb3d4a"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",

@@ -206,7 +206,7 @@ extern "C" int ps3_native_storage_volume_path(const char* guest) try {
     return storage::volume(guest).first ? 1 : 0;
 } catch(const std::exception& e) { storage::blocked(e.what()); }
 namespace storage {
-struct Allocation { uint64_t sector=0,available=0;uint32_t unit=0; };
+struct Allocation { uint64_t sector=0,available=0,total=0;uint32_t unit=0; };
 static int32_t measure_allocation(const char* guest,Allocation& out) {
     if(storage::volume(guest).first) storage::blocked("FAT free allocation query requires implementation");
     char translated[1100];
@@ -216,19 +216,19 @@ static int32_t measure_allocation(const char* guest,Allocation& out) {
     if(error==std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) return int32_t(CELL_ENOENT);
     if(error==std::errc::permission_denied) return int32_t(CELL_EACCES);
     if(error) return int32_t(CELL_EIO);
-    uint64_t bytes,blocks;
+    uint64_t bytes,blocks,total_blocks;
 #ifdef _WIN32
     wchar_t volume[MAX_PATH];DWORD sectors,sector_bytes,free_clusters,total;
     if(!GetVolumePathNameW(path.c_str(),volume,MAX_PATH) ||
        !GetDiskFreeSpaceW(volume,&sectors,&sector_bytes,&free_clusters,&total)) return int32_t(CELL_EIO);
-    out.sector=sector_bytes;bytes=uint64_t(sectors)*sector_bytes;blocks=free_clusters;
+    out.sector=sector_bytes;bytes=uint64_t(sectors)*sector_bytes;blocks=free_clusters;total_blocks=total;
 #else
     struct statvfs measured{};
     if(statvfs(path.c_str(),&measured)) return int32_t(errno==EACCES?CELL_EACCES:CELL_EIO);
-    bytes=measured.f_frsize;blocks=measured.f_bavail;
+    bytes=measured.f_frsize;blocks=measured.f_bavail;total_blocks=measured.f_blocks;
 #endif
     if(!bytes || bytes>UINT32_MAX) storage::blocked("host filesystem allocation unit exceeds the guest field");
-    out.unit=uint32_t(bytes);out.available=blocks;return 0;
+    out.unit=uint32_t(bytes);out.available=blocks;out.total=total_blocks;return 0;
 }
 }
 extern "C" int32_t ps3_native_storage_free_size(const char* guest,uint32_t* unit,uint64_t* available) try {
@@ -250,6 +250,17 @@ extern "C" int32_t ps3_native_storage_geometry(const char* guest,uint64_t* secto
         (unsigned long long)measured.sector,measured.unit,(unsigned long long)measured.sector);
     return 0;
 } catch(const std::exception&) { storage::blocked("host error while measuring block geometry"); }
+extern "C" int32_t ps3_native_storage_disk_free(const char* guest,uint64_t* capacity,uint64_t* available) try {
+    if(!guest || !capacity || !available) return int32_t(CELL_EFAULT);
+    if(std::strcmp(guest,"/dev_hdd0") && std::strcmp(guest,"/dev_hdd1")) storage::blocked("native disk space query requires an audited HDD mount name");
+    storage::Allocation measured;const auto result=storage::measure_allocation(guest,measured);
+    if(result) return result;
+    if(measured.total>UINT64_MAX/measured.unit || measured.available>measured.total) storage::blocked("host allocation counts exceed the guest disk space contract");
+    // FAT 4.93 0x1E143C..0x1E1458: capacity=(used+free)*unit; available=free*unit.
+    *capacity=measured.total*measured.unit;*available=measured.available*measured.unit;
+    std::fprintf(stderr,"[storage] native virtual disk '%s' capacity=%llu available=%llu\n",guest,(unsigned long long)*capacity,(unsigned long long)*available);
+    return 0;
+} catch(const std::exception&) { storage::blocked("host error while measuring disk space"); }
 extern "C" int32_t ps3_native_storage_volume_stat(const char* guest,uint8_t* output) try {
     const auto [volume,path]=storage::volume(guest);
     if(!volume) storage::blocked("FAT stat without a volume binding");
