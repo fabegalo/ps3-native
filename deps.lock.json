@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "ed93af4a81393d3b1cf5b64be40ba3c9eeac53e68fa130c67b4ab3785bfc07b2",
+        "sha256": "71486cbf28a8e5f3289b9cbeb41811c07b2306780e0692c6afa9e8d0e0f33ef6",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -64,7 +64,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "e8f6bf4993adaa32dda272b045fd199f7f4f3612e6ae5dca144d5fcd9cf178dc"
+            "after": "8d5aaa103d7d2934d839ca18ab3b289ae8d7128c4814186cb6252d83ee6b73e9"
           }
         }
       },
@@ -192,7 +192,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "15cef1ac8a287ef7195e33f3902a276e46c549a20fd5a805fb253c07200aa50b",
+        "sha256": "e19242ae3f551c9ecb6ed500f4b828018079e2f62eeda5d14f77c0e0f80afb7d",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -205,7 +205,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "5dc3180fe670cdb22b6b96425a8108f410f05ae14bcc250374a930af1ccb3d4a"
+            "after": "a27238009f4d333d997f190ce26c60c068be0beafc5857e06df790e1b3d4ec21"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -329,7 +329,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "e99f4fbab52733ce969556149c173e6f3cc3e1c83d778a32e3ceb83a5460fb63",
+        "sha256": "288641615c2e84d3f2fdbb1b2c08186ccbe379ef2e2acc69cbfb7b566e8db705",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -342,7 +342,7 @@
           },
           "libs/system/cellGame.c": {
             "before": "9335bec993e67bf8ec52c1686d044a6a7945bc935e45f069c39bbf7379f5b39d",
-            "after": "cfde646ea0e963b972f8e9b937f20ecb8cb695c3748287ffd739b109eb1d2bfe"
+            "after": "88502ad979dc5c888ab7191cf00437d49322493a418094329ba59959b4d05d5b"
           },
           "libs/system/sysPrxForUser.c": {
             "before": "463546f9b063be0e7cf59d3987d984f6fa25fc75c6c2c403839d4e03cae30ae7",

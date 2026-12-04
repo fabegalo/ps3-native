@@ -51,6 +51,19 @@ std::vector<Mount> mounts;
 uint64_t generation=0;
 struct CacheMount { fs::path base,root;std::string id;uint64_t owner=0; } cache_mount;
 std::mutex cache_operation;
+std::map<uint64_t,fs::path> content_roots;
+fs::path writable_content_root(const char* guest) {
+    if(!guest) return {};
+    const auto grant=content_roots.find(guest_process_current());
+    if(grant==content_roots.end()) return {};
+    for(const auto& mount:mounts) if(mount.name=="/dev_hdd0" && !mount.readonly) {
+        const auto relative=grant->second.lexically_relative(mount.root);
+        if(relative.empty() || *relative.begin()=="..") return {};
+        const auto prefix=std::string("/dev_hdd0/")+relative.generic_string();
+        if(!strncmp(guest,prefix.c_str(),prefix.size()) && guest[prefix.size()]=='/') return grant->second;
+    }
+    return {};
+}
 fs::path base;
 std::map<uint32_t,uint64_t> medium_queues;
 uint32_t medium_source=0;
@@ -432,9 +445,10 @@ static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) 
     char translated[1100];
     if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOTMOUNTED);
     const auto path=std::filesystem::u8path(translated);
-    std::filesystem::path root;bool own_cache=false;
+    std::filesystem::path root;bool own_cache=false,own_content=false;
     {
         std::lock_guard lock(storage::catalog_mutex);
+        own_content=!storage::writable_content_root(guest).empty();
         for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
                 (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
             if(mount.readonly) return int32_t(CELL_EROFS);
@@ -446,7 +460,7 @@ static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) 
     }
     if(root.empty()) storage::blocked("mkdir has no writable mount authority");
     // The utility cache is writable by its mounting process (4.93 mkdir 0x1966C4 -> FAT 0x1D2174).
-    if(!system_cache && !own_cache && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
+    if(!system_cache && !own_cache && !own_content && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
     // The existing adapter ignored mode; only the verified owner-private contract is enabled.
     if(mode!=0700) storage::blocked("mkdir mode requires a verified permission mapping");
     auto current=root;const auto relative=path.lexically_relative(root);
@@ -526,18 +540,22 @@ extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint
         auto file=std::make_unique<storage::File>();file->volume=volume;file->flags=flags;file->entry=volume->open(path,flags,mode);
         *result=reinterpret_cast<FILE*>(file.release());return CELL_OK;
     }
-    std::filesystem::path cache_root;
+    std::filesystem::path cache_root;const char* writable_namespace="/dev_hdd1";
     {
         std::lock_guard lock(storage::catalog_mutex);
         if(guest && !std::strncmp(guest,"/dev_hdd1/",10) && !storage::cache_mount.root.empty() &&
            storage::cache_mount.owner==guest_process_current()) cache_root=storage::cache_mount.root;
+        if(cache_root.empty()) {
+            cache_root=storage::writable_content_root(guest);
+            if(!cache_root.empty()) writable_namespace="/dev_hdd0";
+        }
     }
     if(!cache_root.empty()) {
         const uint32_t access=flags&3;
         if((flags&~0x6C3u) || access==3) return (int32_t)CELL_EINVAL;
         if(!access || ((flags&0x80) && !(flags&0x40)) || ((flags&0x40) ? mode!=0600 : mode!=0))
             storage::blocked("cache open flags or private mode require audit");
-        for(const auto& part:std::filesystem::u8path(guest).lexically_relative("/dev_hdd1")) {
+        for(const auto& part:std::filesystem::u8path(guest).lexically_relative(writable_namespace)) {
             const auto text=part.u8string();
             if(!file_component(std::string((const char*)text.data(),text.size()))) storage::blocked("invalid cache file component");
         }
@@ -669,6 +687,22 @@ extern "C" int ps3_native_install_validate(const char* name) {
     try { return contained(root, root / "game" / fs::u8path(name) / "PARAM.SFO"); }
     catch (const fs::filesystem_error&) { return 0; }
 }
+extern "C" void ps3_native_storage_content_permit(const char* name) try {
+    // The offline content service already validated the game-data metadata before closing its transaction.
+    if(!name || !component(name) || std::strcmp(name,cellGame_get_title_id())) stop("game-data write identity requires audit");
+    auto root=root_path();const auto user=root/"game"/fs::u8path(name)/"USRDIR";
+    if(!contained(root,user) || !fs::is_directory(user)) stop("permitted game-data directory is missing or escaping");
+    for(auto path=user;path!=root;path=path.parent_path()) {
+        if(fs::is_symlink(fs::symlink_status(path))) stop("permitted game-data path contains a link");
+#ifdef _WIN32
+        const auto attributes=GetFileAttributesW(path.c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES || (attributes&FILE_ATTRIBUTE_REPARSE_POINT)) stop("permitted game-data path contains a reparse point");
+#endif
+    }
+    std::lock_guard lock(storage::catalog_mutex);
+    storage::content_roots[guest_process_current()]=user;
+    std::fprintf(stderr,"[storage] game-data USRDIR writes permitted for process %llu\n",(unsigned long long)guest_process_current());
+} catch(const std::exception&) { stop("game-data write permission validation failed"); }
 extern "C" int32_t ps3_native_install_create(const char* name, const uint8_t* init, char* info, char* usrdir) try {
     std::lock_guard lock(install_lock);
     if (!name || !component(name) || !init) return param;

@@ -147,6 +147,13 @@ class FilesystemTests(unittest.TestCase):
             (data / 'PARAM.SFO').write_bytes(sfo('GD'))
             check('fs_data_present')
             check('fs_data_size')
+            (data / 'USRDIR').mkdir()
+            for mode, expected in (('fs_data_content', 0), ('fs_data_content_foreign', 86), ('fs_data_content_escape', 86)):
+                result = subprocess.run([str(exe), mode, str(root)], capture_output=True, timeout=20, env=env)
+                self.assertEqual(result.returncode, expected, (mode, result.stdout, result.stderr))
+            self.assertEqual((data / 'USRDIR/ação/cache.idx').read_bytes(), b'own-data')
+            self.assertFalse((data / 'USRDIR/foreign').exists())
+            self.assertFalse((hdd / 'game/TEST00002').exists())
             (data / 'PARAM.SFO').write_bytes(sfo('DG'))
             check('fs_data_broken')
             (data / 'PARAM.SFO').write_bytes(b'\0PSF' + bytes(16))

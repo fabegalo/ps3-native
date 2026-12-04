@@ -298,7 +298,7 @@
      }
  
      s_boot_checked = 1;
-@@ -422,11 +499,48 @@
+@@ -422,11 +499,52 @@
      strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
      s_check_dir[sizeof(s_check_dir) - 1] = '\0';
      printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
@@ -324,6 +324,10 @@
 +        snprintf(user, sizeof user, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
 +    }
 +    if (!result) {
++        if (!s_check_is_disc && info[0]) {
++            extern void ps3_native_storage_content_permit(const char*);
++            ps3_native_storage_content_permit(s_check_dir);
++        }
 +        if (contentInfoPath) memcpy(contentInfoPath, info, strlen(info) + 1);
 +        if (usrdirPath) memcpy(usrdirPath, user, strlen(user) + 1);
 +    }
@@ -347,7 +351,7 @@
      printf("[cellGame] ContentPermit() -> %s\n",
             s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
  
-@@ -467,11 +581,82 @@
+@@ -467,11 +585,82 @@
          memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
      }
  
@@ -430,7 +434,7 @@
      /* dirName is a GUEST address -- translate BEFORE any use. The old code
       * printf'd the raw EA as a host char* and crashed (LBP: read fault at
       * 0x94AEA0 = the guest EA of its dir string). */
-@@ -654,6 +839,15 @@
+@@ -654,6 +843,15 @@
   * and expects to read it back on the next run. */
  s32 cellGameSetParamString(s32 id, const char* buf)
  {
@@ -446,7 +450,7 @@
      /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
       * dereference here faults. See [[guest-pointer-abi]]. */
      uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
-@@ -744,6 +938,25 @@
+@@ -744,6 +942,25 @@
  s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
                              char* tmp_usrdirPath)
  {

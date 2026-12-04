@@ -3137,6 +3137,19 @@ int main(int argc, char** argv) {
             ctx.gpr[11]=number;ctx.gpr[3]=a;ctx.gpr[4]=b;ctx.gpr[5]=d;ctx.gpr[6]=e;ctx.gpr[7]=ctx.gpr[8]=0;
             lv2_syscall(&ctx);return (u32)ctx.gpr[3];
         };
+        strcpy((char*)vm_base+0x31000,"/dev_hdd1/control-dir");
+        memset(vm_base+0x31600,0xA5,0x30);
+        vm_write32(0x31604,0x28);vm_write32(0x31608,0x10);vm_write32(0x3160C,0x20);
+        vm_write32(0x31610,(u32)strlen((char*)vm_base+0x31000));vm_write32(0x31614,0x31000);
+        vm_write32(0x3161C,0700);
+        if(invoke(817,UINT64_MAX,0xE0000005,0x31604,0x28) || vm_read32(0x31624) ||
+           !ps3_native_storage_directory_mode("/dev_hdd1/control-dir",&mode) || mode!=0700 ||
+           vm_read32(0x31600)!=0xA5A5A5A5 || vm_read32(0x31620)!=0xA5A5A5A5 ||
+           vm_read32(0x31618)!=0xA5A5A5A5 || vm_read32(0x31628)!=0xA5A5A5A5 || vm_read32(0x3162C)!=0xA5A5A5A5) return 40;
+        if(invoke(817,UINT64_MAX,0xE0000005,0x31604,0x28) || vm_read32(0x31624)!=(u32)CELL_EEXIST) return 41;
+        vm_write32(0x31614,0x3FFFF);vm_write32(0x31624,0xA5A5A5A5);
+        if(invoke(817,UINT64_MAX,0xE0000005,0x31604,0x28)!=(u32)CELL_EFAULT ||
+           vm_read32(0x31624)!=0xA5A5A5A5 || invoke(817,UINT64_MAX,0xE0000005,UINT64_MAX,0x28)!=(u32)CELL_EFAULT) return 42;
         strcpy((char*)vm_base+0x31000,"/dev_hdd1/own-dir/cache.idx");
         vm_write32(0x31200,0xA5A5A5A5);
         if(invoke(801,0x31000,0x43,0x31200,0600)!=(u32)CELL_EINVAL || vm_read32(0x31200)!=0xA5A5A5A5 ||
@@ -3145,7 +3158,7 @@ int main(int argc, char** argv) {
         if(invoke(803,fd,0x31400,11,0x31208) || vm_read64(0x31208)!=11 ||
             invoke(818,fd,0,0,0x31210) || vm_read64(0x31210) ||
             invoke(802,fd,0x31500,11,0x31208) || vm_read64(0x31208)!=11 || memcmp(vm_base+0x31500,"cache-bytes",11) ||
-            invoke(804,fd)) return 9;
+            invoke(820,fd,UINT64_MAX) || invoke(804,fd) || invoke(820,fd)!=(u32)CELL_EBADF) return 9;
         if(invoke(801,0x31000,0x42,0x31200,0600)) return 10;
         const u32 reopened=vm_read32(0x31200);
         if(invoke(802,reopened,0x31500,11,0x31208) || vm_read64(0x31208)!=11 ||
@@ -3207,6 +3220,25 @@ int main(int argc, char** argv) {
         vm_write32(0x31014, 0x3FFFF);
         vm_write32(0x3101C, 0xA5A5A5A5);
         if (query(0x31004) != (u32)CELL_EFAULT || vm_read32(0x3101C) != 0xA5A5A5A5) return 3;
+        if(ufs) {
+            c.gpr[11]=808;c.gpr[3]=0x31200;c.gpr[4]=0x31400;lv2_syscall(&c);
+            const u32 status=(u32)c.gpr[3];
+            memset(vm_base+0x31080,0xA5,0x58);
+            vm_write32(0x31084,0x50);vm_write32(0x31088,0x10);vm_write32(0x3108C,0x18);
+            vm_write32(0x31090,(u32)strlen(path));vm_write32(0x31094,0x31200);
+            // The kernel copies exactly count bytes and appends its own terminator.
+            vm_write8(0x31200+(u32)strlen(path),'X');
+            auto stat_control=[&](u64 packet) {
+                c.gpr[11]=817;c.gpr[3]=UINT64_MAX;c.gpr[4]=0xE0000001;c.gpr[5]=packet;c.gpr[6]=0x50;
+                lv2_syscall(&c);return (u32)c.gpr[3];
+            };
+            if(stat_control(0x31084) || vm_read32(0x3109C)!=status ||
+               (!status && memcmp(vm_base+0x310A0,vm_base+0x31400,52)) ||
+               vm_read32(0x31080)!=0xA5A5A5A5 || vm_read32(0x310D4)!=0xA5A5A5A5 ||
+               vm_read32(0x31098)!=0xA5A5A5A5 || stat_control(UINT64_MAX)!=(u32)CELL_EFAULT) return 4;
+            vm_write32(0x31094,0x3FFFF);vm_write32(0x3109C,0xA5A5A5A5);
+            if(stat_control(0x31084)!=(u32)CELL_EFAULT || vm_read32(0x3109C)!=0xA5A5A5A5) return 5;
+        }
         vm_shutdown(); puts("Original filesystem control result, endian layout, pointer bounds and untouched fields verified");
         return 0;
     }
@@ -5227,10 +5259,12 @@ int main(int argc, char** argv) {
         }
         if (!strncmp(argv[1], "fs_data", 7)) {
             ps3_load_prx_modules();
+            cellGame_set_title_id("TEST00001");
             g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
             const bool broken = !strcmp(argv[1], "fs_data_broken");
             const bool escape = !strcmp(argv[1], "fs_data_escape");
-            const bool present = !strcmp(argv[1], "fs_data_present") || !strcmp(argv[1], "fs_data_size");
+            const bool content=!strncmp(argv[1],"fs_data_content",15);
+            const bool present = content || !strcmp(argv[1], "fs_data_present") || !strcmp(argv[1], "fs_data_size");
             std::strcpy((char*)vm_base + 0x30300, escape ? "../outside" : "TEST00001");
             std::memset(vm_base + 0x30400, 0xA5, 20);
             ctx.gpr[4] = 0x30300; ctx.gpr[5] = !strcmp(argv[1], "fs_data_present") ? 0 : 0x30404;
@@ -5250,6 +5284,28 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "fs_data_permit")) {
                 ctx.gpr[4] = 0x30600; call(ctx, "cellGameContentPermit", 0x30500);
                 return ctx.gpr[3] || vm_read8(0x30500) || vm_read8(0x30600) ? 4 : 0;
+            }
+            if(content) {
+                u8 attributes[32]{};if(!ppu_process_set_control(attributes,sizeof attributes)) return 40;
+                char info[128]{},user[128]{};
+                if(cellGameContentPermitHost(info,user) || strcmp(user,"/dev_hdd0/game/TEST00001/USRDIR")) return 41;
+                if(!strcmp(argv[1],"fs_data_content_foreign")) {
+                    const auto process=guest_process_create();if(!process || !guest_process_bind(process) ||
+                        !ppu_process_set_control(attributes,sizeof attributes)) return 42;
+                    ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/foreign",0700);return 43;
+                }
+                if(!strcmp(argv[1],"fs_data_content_escape")) {
+                    ps3_native_storage_mkdir("/dev_hdd0/game/TEST00002/USRDIR/escape",0700);return 44;
+                }
+                if(ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação",0700)) return 45;
+                strcpy((char*)vm_base+0x30A00,"/dev_hdd0/game/TEST00001/USRDIR/ação/cache.idx");
+                ctx.gpr[11]=801;ctx.gpr[3]=0x30A00;ctx.gpr[4]=0x42;ctx.gpr[5]=0x30900;ctx.gpr[6]=0600;ctx.gpr[7]=ctx.gpr[8]=0;
+                lv2_syscall(&ctx);if(ctx.gpr[3]) return 46;
+                const u32 fd=vm_read32(0x30900);memcpy(vm_base+0x30B00,"own-data",8);
+                ctx.gpr[11]=803;ctx.gpr[3]=fd;ctx.gpr[4]=0x30B00;ctx.gpr[5]=8;ctx.gpr[6]=0x30C00;
+                lv2_syscall(&ctx);if(ctx.gpr[3] || vm_read64(0x30C00)!=8) return 47;
+                ctx.gpr[11]=804;ctx.gpr[3]=fd;lv2_syscall(&ctx);if(ctx.gpr[3]) return 48;
+                puts("Permitted game-data writes: actual private directory/file, process and title namespace isolation");return 0;
             }
             if (!strncmp(argv[1], "fs_data_install", 15)) {
                 std::memset(vm_base + 0x30700, 0, 212);
