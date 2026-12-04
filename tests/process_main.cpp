@@ -36,6 +36,7 @@ void ppu_resv_register(ppu_context*);
 extern ppu_context* volatile g_ppu_main_ctx;
 extern uint32_t g_ps3_sdk_version;
 extern int g_ps3_sdk_version_valid;
+int ps3_native_guest_range_backed(uint32_t,uint32_t);
 }
 static std::atomic<unsigned> failures{0};
 static const char* entry_mode="";
@@ -109,6 +110,71 @@ static void* process_state() {
     return guest_process_runtime_state(GUEST_PROCESS_PPU_STATE,create_state,destroy_state);
 }
 int main(int argc, char** argv) {
+    if(argc==2 && (!std::strcmp(argv[1],"rsx_memory") || !std::strcmp(argv[1],"rsx_slots") || !std::strcmp(argv[1],"rsx_origin"))) {
+        vm_base=guest_process_root_reserve(GUEST_PROCESS_SHARED_BEGIN,GUEST_PROCESS_SHARED_END);
+        if(!vm_base || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_context c{};c.thread_id=1;
+        auto allocate=[&](u32 size,bool auxiliary=false) {
+            c.gpr[11]=668;c.gpr[3]=0x31000;c.gpr[4]=0x31010;c.gpr[5]=size;
+            c.gpr[6]=auxiliary?0x80000:0;c.gpr[7]=auxiliary?0x300000:0;
+            c.gpr[8]=auxiliary?15:0;c.gpr[9]=auxiliary?8:0;
+            lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        auto release=[&](u32 handle) {
+            c.gpr[11]=669;c.gpr[3]=handle;lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        if(!std::strcmp(argv[1],"rsx_origin")) {
+            CHECK(!allocate(0x200000,true));const auto first=vm_read32(0x31000);
+            CHECK(!allocate(0x300000) && !release(first) && !allocate(0x400000,true));
+            CHECK(vm_read64(0x31010)==0xC0500000);
+            c.gpr[11]=670;c.gpr[7]=vm_read32(0x31000);c.gpr[8]=0;
+            c.gpr[3]=0x31200;c.gpr[4]=0x31210;c.gpr[5]=0x31220;c.gpr[6]=0x31230;
+            lv2_syscall(&c);return 99;
+        }
+        if(!std::strcmp(argv[1],"rsx_slots")) {
+            u32 handles[16]{};
+            for(auto& h:handles) { CHECK(!allocate(0x100000));h=vm_read32(0x31000); }
+            vm_write32(0x31000,0xDEADBEEF);CHECK(allocate(0x100000)==u32(CELL_ENOMEM) && vm_read32(0x31000)==0xDEADBEEF);
+            for(unsigned i=16;i--;) CHECK(!release(handles[i]));
+            CHECK(release(handles[0])==u32(CELL_EINVAL));vm_shutdown();return failures ? 1 : 0;
+        }
+        CHECK(!allocate(0xF900000,true));const auto root_handle=vm_read32(0x31000);
+        const auto root_address=u32(vm_read64(0x31010));CHECK(root_address==0xC0000000);
+        vm_write32(root_address+0xF8FFFFC,0xCAFEFEED);
+        const auto a=guest_process_create(),b=guest_process_create();CHECK(a && b);
+        CHECK(guest_process_bind(a) && guest_process_map_private(0x30000,0x10000));
+        guest_process_execution_enter();CHECK(!allocate(0x500000));guest_process_execution_leave();
+        const auto child_handle=vm_read32(0x31000);const auto child_address=u32(vm_read64(0x31010));
+        CHECK(guest_process_current()==a && child_handle!=root_handle && child_address==0xCF900000);
+        CHECK(guest_process_range_backed(child_address,0x500000) && !guest_process_range_backed(root_address,4));
+        CHECK(!vm_read32(child_address) && !vm_read32(child_address+0x4FFFFC));
+        vm_write32(child_address,0x11223344);vm_write32(child_address+0x4FFFFC,0x55667788);
+        CHECK(guest_process_bind(0) && !ps3_native_guest_range_backed(child_address,4) &&
+            vm_read32(root_address+0xF8FFFFC)==0xCAFEFEED && !guest_process_destroy(a));
+#ifdef _WIN32
+        MEMORY_BASIC_INFORMATION view{};
+        CHECK(VirtualQuery(vm_base+child_address,&view,sizeof view) && view.State!=MEM_COMMIT);
+#endif
+        CHECK(guest_process_bind(b) && guest_process_map_private(0x30000,0x10000));
+        vm_write32(0x31000,0xDEADBEEF);CHECK(allocate(0x100000)==u32(CELL_ENOMEM) &&
+            vm_read32(0x31000)==0xDEADBEEF && release(child_handle)==u32(CELL_EINVAL));
+        CHECK(guest_process_bind(a) && vm_read32(child_address)==0x11223344 &&
+            vm_read32(child_address+0x4FFFFC)==0x55667788 && !release(child_handle) &&
+            !guest_process_range_backed(child_address,4));
+        CHECK(guest_process_bind(b) && !allocate(0x100000));
+        const auto other=vm_read32(0x31000);CHECK(other!=child_handle && vm_read64(0x31010)==child_address && !vm_read32(child_address));
+        CHECK(release(child_handle)==u32(CELL_EINVAL));
+        CHECK(guest_process_bind(0) && !release(root_handle) && !allocate(0x200000,true));
+        const auto replacement=vm_read32(0x31000);CHECK(vm_read64(0x31010)==root_address);
+        CHECK(!allocate(0x300000));const auto extra=vm_read32(0x31000);
+        CHECK(vm_read64(0x31010)==root_address+0x200000 && !release(replacement) && !allocate(0x400000,true));
+        CHECK(vm_read64(0x31010)==root_address+0x500000);
+        CHECK(!release(extra) && !release(vm_read32(0x31000)));
+        CHECK(guest_process_bind(b) && !release(other) && guest_process_bind(0));
+        CHECK(guest_process_destroy(a) && guest_process_destroy(b));
+        vm_shutdown();return failures ? 1 : 0;
+    }
     if(argc==2 && !std::strcmp(argv[1],"rsx_device")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
@@ -233,7 +299,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if(argc==3 && !std::strcmp(argv[1],"root_entry")) {
-        vm_base=guest_process_root_reserve(0x40000000u,UINT64_C(0xC0000000));
+        vm_base=guest_process_root_reserve(GUEST_PROCESS_SHARED_BEGIN,GUEST_PROCESS_SHARED_END);
         if(!vm_base || ppu_load_elf(argv[2])!=0x20000) return 1;
         lv2_init_syscalls();ppu_register_function(0x10000,root_entry);
         const auto top=ppu_thread_allocate_main_stack(ppu_primary_stack_size());

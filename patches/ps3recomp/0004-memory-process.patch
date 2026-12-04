@@ -1420,7 +1420,7 @@
  
 -#ifdef _WIN32
 +#ifdef PS3_NATIVE_STRICT
-+    vm_base=guest_process_root_reserve(0x40000000u,0xC0000000u);
++    vm_base=guest_process_root_reserve(GUEST_PROCESS_SHARED_BEGIN,GUEST_PROCESS_SHARED_END);
 +    if(!vm_base) return CELL_ENOMEM;
 +    if(!guest_process_root_commit(vm_base,VM_MAIN_MEM_BASE,VM_MAIN_MEM_SIZE) ||
 +       !guest_process_root_commit(vm_base,VM_STACK_BASE,VM_STACK_REGION)) {
@@ -1483,7 +1483,7 @@
  }
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,64 @@
 +/* ps3recomp - isolated guest address spaces in the existing host runtime. */
 +#ifndef PS3RECOMP_GUEST_PROCESS_H
 +#define PS3RECOMP_GUEST_PROCESS_H
@@ -1493,6 +1493,10 @@
 +#endif
 +typedef uint64_t guest_process_id;
 +typedef uint64_t guest_shared_id;
++
++/* Shared LV2/device/VRAM views end where the native stack region begins. */
++#define GUEST_PROCESS_SHARED_BEGIN UINT32_C(0x40000000)
++#define GUEST_PROCESS_SHARED_END UINT64_C(0xD0000000)
 +
 +/* Zero selects the legacy single-process session. Tokens are never reused. */
 +guest_process_id guest_process_create(void);

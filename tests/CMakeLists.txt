@@ -78,6 +78,13 @@ add_test(NAME runtime.process_state COMMAND ps3-native-process state)
 add_test(NAME runtime.process_rwlock COMMAND ps3-native-process rwlock)
 add_test(NAME runtime.process_rsx_device COMMAND ps3-native-process rsx_device)
 set_tests_properties(runtime.process_rsx_device PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_memory COMMAND ps3-native-process rsx_memory)
+add_test(NAME runtime.process_rsx_slots COMMAND ps3-native-process rsx_slots)
+set_tests_properties(runtime.process_rsx_memory runtime.process_rsx_slots PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_origin_unsupported COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_origin'],capture_output=True,timeout=10); assert r.returncode==86 and b'context memory origin/process requires independent backend state' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_rsx_origin_unsupported PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_tty COMMAND "${Python3_EXECUTABLE}" -c
     "import subprocess,sys; r=subprocess.run([sys.argv[1],'tty'],capture_output=True,timeout=10); assert r.returncode==0 and r.stdout.count(b'[own-child-tty]')==1 and b'[own-root-tty]' not in r.stdout,(r.returncode,r.stdout,r.stderr)"
     $<TARGET_FILE:ps3-native-process>)

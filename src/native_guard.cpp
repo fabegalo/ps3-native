@@ -423,6 +423,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if((n>=120 && n<=125) || n==127 || n==148) return;
         if(n==403) return;
         if(n==675) return;
+        if(n==668 || n==669) return;
         if(n==348 || n==349 || n==351 || n==352) return;
         if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
         if(n==330) {
@@ -465,7 +466,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339) return;
     if (number == 817 || number == 822 || number == 840) return;
     if (number == 837) return;
-    if (number == 675 || number == 668 || number == 670 || number == 672 || number == 673 || number == 674 || number == 677) return;
+    if (number == 675 || number == 668 || number == 669 || number == 670 || number == 672 || number == 673 || number == 674 || number == 677) return;
     // Reservation capability is classified by the upstream LV2 address/rights contract.
     if (number == 14) return;
     if (number == 90 && guest_backed((uint32_t)ctx->gpr[3], 4) &&

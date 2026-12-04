@@ -1372,16 +1372,32 @@
      return CELL_OK;
  }
  
-@@ -4886,7 +5447,7 @@
- u32 cellGcm_syscall_bringup(u32 local_size)
- {
+@@ -4883,14 +5444,21 @@
+ /* Bring the GCM state up the way cellGcmInit would, minus the IO window (the
+  * driver maps that itself with sys_rsx_context_iomap). Returns the guest base of
+  * RSX local memory, which is what sys_rsx_memory_allocate hands back. */
+-u32 cellGcm_syscall_bringup(u32 local_size)
+-{
++u32 cellGcm_syscall_bringup_at(u32 local_size,u32 local_address)
++{
++    if (local_address<0xC0000000u || (u64)local_address+local_size>UINT64_C(0xD0000000) ||
++        (local_address&0xFFFFFu) || (local_size&0xFFFFFu)) return 0;
      if (!s_gcm_initialized)
 -        cellGcmInit(0x10000, 0, 0);
 +        if (cellGcmInit(0x10000, 0, 0) != CELL_OK) return 0;
++    s_config.localAddress=local_address;
      if (local_size)
          s_config.localSize = local_size;
      s_gcm_syscall_mode = 1;
-@@ -4898,13 +5459,55 @@
+     return s_config.localAddress;
++}
++
++u32 cellGcm_syscall_bringup(u32 local_size) {
++    return cellGcm_syscall_bringup_at(local_size,s_config.localAddress ? s_config.localAddress : 0xC0000000u);
+ }
+ 
+ /* Guest EA of the put/get/ref triple. The driver gets this as
+@@ -4898,13 +5466,55 @@
   * `lwz r3,0x18(r9)` / `addi r3,r3,64`), so the syscall returns this minus 0x40
   * and the driver's own flushes land exactly where the walker reads. */
  u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
@@ -1437,7 +1453,7 @@
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
      IoMapping* m = find_free_mapping();
-@@ -4913,23 +5516,140 @@
+@@ -4913,23 +5523,140 @@
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -3321,7 +3337,7 @@
          return 0;
 --- a/libs/video/sys_rsx.c
 +++ b/libs/video/sys_rsx.c
-@@ -59,8 +59,50 @@
+@@ -59,8 +59,69 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
@@ -3339,6 +3355,14 @@
 +static u32 s_context_id;
 +static int s_context_ready;
 +static u32 s_primary_vblank_frequency;
++#ifdef PS3_NATIVE_STRICT
++/* Retail 4.93 LV1 212178: sixteen objects, first-fit MiB blocks; 211B80 reserves 2 MiB. */
++#define RSX_LOCAL_BASE 0xC0000000u
++#define RSX_LOCAL_CAPACITY 0x0FE00000u
++struct rsx_local_object { u32 handle,address,size;int auxiliary;guest_process_id process;guest_shared_id backing; };
++static struct rsx_local_object s_local_objects[16];
++static u32 s_next_local_handle=1;
++#endif
 +#ifdef _WIN32
 +static SRWLOCK s_device_lock = SRWLOCK_INIT;
 +static void device_lock(void) { AcquireSRWLockExclusive(&s_device_lock); }
@@ -3363,6 +3387,17 @@
 +{
 +    if (!size) return 0;
 +    const u32 local_size = __atomic_load_n(&s_local_bytes, __ATOMIC_ACQUIRE);
++#ifdef PS3_NATIVE_STRICT
++    if(address>=RSX_LOCAL_BASE && (u64)address+size<=UINT64_C(0xD0000000)) {
++        int found=0;device_lock();
++        for(unsigned i=0;i<16;++i) {
++            const struct rsx_local_object* o=&s_local_objects[i];
++            if(o->size && o->process==guest_process_current() && address>=o->address &&
++               (u64)address+size<=(u64)o->address+o->size) { found=1;break; }
++        }
++        device_unlock();return found;
++    }
++#endif
 +    return (__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE) &&
 +        address >= VM_RSX_DEVICE_BASE && (u64)address + size <= (u64)VM_RSX_DEVICE_BASE + VM_RSX_DEVICE_SIZE) ||
 +        (__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) && address >= VM_RSX_CONTEXT_BASE &&
@@ -3372,7 +3407,7 @@
  
  /* RsxDriverInfo fields libgcm's interrupt thread depends on. Offsets confirmed
   * against RPCS3's struct RsxDriverInfo (Emu/Cell/lv2/sys_rsx.h).
-@@ -121,8 +163,13 @@
+@@ -121,8 +182,13 @@
   * it with a 24-bit offset), so +0x30000 onward is ours.
   * -----------------------------------------------------------------------*/
  #define RSX_DEVICE_EA       (VM_HLE_INJECT_BASE + 0x30000u)   /* dev_id 8 page */
@@ -3386,7 +3421,7 @@
  #define RSX_DRIVER_INFO_SZ  0x7000u
  #define RSX_REPORTS_SZ      0x8000u
  
-@@ -185,18 +232,80 @@
+@@ -185,18 +251,80 @@
   * -----------------------------------------------------------------------*/
  
  static uint32_t s_isr_qid = 0;
@@ -3472,7 +3507,7 @@
  }
  
  /* The RSX raises this when the FIFO executes GCM_SET_USER_COMMAND (method
-@@ -211,6 +320,9 @@
+@@ -211,6 +339,9 @@
   * Called from the FIFO walker in cellGcmSys.c. */
  void rsx_raise_user_cmd(uint32_t arg)
  {
@@ -3482,7 +3517,7 @@
      { static unsigned long n = 0;
        /* Periodic, not just the first four: the question that matters is
         * whether these STOP. A freeze parks the R3000 waiting on spu4, spu4
-@@ -221,8 +333,24 @@
+@@ -221,8 +352,24 @@
            uint32_t mask = vm_read32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS);
            fprintf(stderr, "[usercmd] #%lu arg=0x%08X handlers=0x%X qid=%u\n",
                    n, arg, mask, s_isr_qid); fflush(stderr); } }
@@ -3507,7 +3542,7 @@
  }
  
  static void rsx_isr_queue_bringup(void)
-@@ -233,6 +361,7 @@
+@@ -233,6 +380,7 @@
          fprintf(stderr, "[sys_rsx] could not create the gcm ISR event queue\n");
          return;
      }
@@ -3515,7 +3550,7 @@
      vm_write32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLER_QUEUE, s_isr_qid);
      fprintf(stderr, "[sys_rsx] gcm ISR queue id=%u published at driver_info+0x12D0\n",
              s_isr_qid);
-@@ -252,6 +381,34 @@
+@@ -252,6 +400,69 @@
   * take it from there rather than inventing a second one. */
  static int64_t sc_rsx_memory_allocate(ppu_context* ctx)
  {
@@ -3525,40 +3560,100 @@
 +        !ps3_native_guest_range_backed((u32)ctx->gpr[3], 4) ||
 +        !ps3_native_guest_range_backed((u32)ctx->gpr[4], 8)) return CELL_EFAULT;
 +    const u64 size = ctx->gpr[5];
-+    if (!size || ctx->gpr[6] != 0x80000 || ctx->gpr[7] != 0x300000 || ctx->gpr[8] != 15 || ctx->gpr[9] != 8) {
++    const int auxiliary=ctx->gpr[6]==0x80000 && ctx->gpr[7]==0x300000 && ctx->gpr[8]==15 && ctx->gpr[9]==8;
++    const int plain=!ctx->gpr[6] && !ctx->gpr[7] && !ctx->gpr[8] && !ctx->gpr[9];
++    if (!size || (!auxiliary && !plain)) {
 +        fprintf(stderr, "[native-blocked] RSX memory query or allocation attributes require audit\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
-+    if ((size & 0xFFFFFu) || size > 0x10000000u) return -17; /* LV1_ILLEGAL_PARAMETER_VALUE */
++    /* LV2 EA344 translates failed LV1 allocation into ENOMEM, not a raw LV1 status. */
++    if ((size & 0xFFFFFu) || size > RSX_LOCAL_CAPACITY) return CELL_ENOMEM;
 +    const u32 handle_ea = (u32)ctx->gpr[3], address_ea = (u32)ctx->gpr[4];
 +    if ((u64)handle_ea < (u64)address_ea + 8 && (u64)address_ea < (u64)handle_ea + 4) return CELL_EFAULT;
++    const guest_process_id process=guest_process_current();
 +    device_lock();
-+    if (__atomic_load_n(&s_local_bytes, __ATOMIC_ACQUIRE)) { device_unlock(); return CELL_ENOMEM; }
-+    const u32 local = cellGcm_syscall_bringup((u32)size);
-+    if (!local || (u64)local + size > 0x100000000ull || vm_commit(local, (u32)size) != CELL_OK) {
-+        device_unlock(); return CELL_ENOMEM;
++    if(!s_local_bytes && process) {
++        fprintf(stderr,"[native-blocked] RSX primary context owner must initialize local memory first\n");
++        fflush(stderr);device_unlock();ps3_native_stop();
 +    }
-+    memset(vm_base + local, 0, (size_t)size);
-+    s_local_address = local;
-+    s_local_handle = 1; /* One live local-memory object, identified by its table slot. */
-+    __atomic_store_n(&s_local_bytes, (u32)size, __ATOMIC_RELEASE);
-+    vm_write32(handle_ea, s_local_handle);
-+    vm_write64(address_ea, local);
-+    device_unlock();
-+    return CELL_OK;
++    unsigned slot=16;u32 address=RSX_LOCAL_BASE;
++    for(unsigned i=0;i<16;++i) {
++        const struct rsx_local_object* o=&s_local_objects[i];
++        if(!o->size && slot==16) slot=i;
++        /* The full client requests all fifteen tile and eight ZCULL slots. */
++        if(auxiliary && o->size && o->auxiliary) { device_unlock();return CELL_ENOMEM; }
++    }
++    if(slot==16 || !s_next_local_handle) { device_unlock();return CELL_ENOMEM; }
++    for(;;) {
++        u32 next=address;
++        for(unsigned i=0;i<16;++i) {
++            const struct rsx_local_object* o=&s_local_objects[i];
++            if(o->size && address<o->address+o->size && o->address<(u64)address+size && o->address+o->size>next)
++                next=o->address+o->size;
++        }
++        if(next==address) break;
++        address=next;
++    }
++    if((u64)address+size>(u64)RSX_LOCAL_BASE+RSX_LOCAL_CAPACITY || !guest_process_retain(process)) {
++        device_unlock();return CELL_ENOMEM;
++    }
++    const guest_shared_id backing=guest_shared_create(size);
++    if(!backing || !guest_process_map_shared(backing,address,0,size)) {
++        if(backing) guest_shared_close(backing);
++        guest_process_release(process);device_unlock();return CELL_ENOMEM;
++    }
++    if(!s_local_bytes) {
++        if(cellGcm_syscall_bringup_at((u32)size,address)!=address) {
++            fprintf(stderr,"[native-blocked] RSX local configuration differs from its backing\n");fflush(stderr);ps3_native_stop();
++        }
++        s_local_address=address;s_local_handle=s_next_local_handle;
++        __atomic_store_n(&s_local_bytes,(u32)size,__ATOMIC_RELEASE);
++    }
++    struct rsx_local_object object={s_next_local_handle++,address,(u32)size,auxiliary,process,backing};
++    s_local_objects[slot]=object;
++    const u32 handle=ps3_bswap32(object.handle);const u64 local=ps3_bswap64((u64)address);
++    ppu_write_coherent(handle_ea,&handle,4);ppu_write_coherent(address_ea,&local,8);
++    fprintf(stderr,"[sys_rsx] local object=%u process=%llu address=%08X bytes=%08X auxiliary=%u\n",
++        object.handle,(unsigned long long)process,address,object.size,auxiliary);
++    device_unlock();return CELL_OK;
 +#else
      u32 h_ea    = (u32)ctx->gpr[3];
      u32 addr_ea = (u32)ctx->gpr[4];
      u32 size    = (u32)ctx->gpr[5];
-@@ -267,6 +424,7 @@
+@@ -267,15 +478,117 @@
                          "local=0x%08X handle=0x%08X\n",
                  size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
      return CELL_OK;
+-}
+-
+-static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
 +#endif
- }
++}
++
++static int64_t sc_rsx_memory_free(ppu_context* ctx) {
++#ifdef PS3_NATIVE_STRICT
++    device_lock();
++    for(unsigned i=0;i<16;++i) {
++        struct rsx_local_object* o=&s_local_objects[i];
++        if(!o->size || o->handle!=(u32)ctx->gpr[3] || o->process!=guest_process_current()) continue;
++        /* LV1 2134E4 rejects an object still referenced by a context; LV2 returns EINVAL. */
++        if(o->handle==s_local_handle && s_context_id) { device_unlock();return CELL_EINVAL; }
++        const struct rsx_local_object retired=*o;
++        if(!guest_process_unmap(retired.address,retired.size) || !guest_shared_close(retired.backing)) {
++            fprintf(stderr,"[native-blocked] RSX local object retirement lost a verified mapping\n");fflush(stderr);ps3_native_stop();
++        }
++        memset(o,0,sizeof *o);
++        if(retired.handle==s_local_handle) { s_local_handle=s_local_address=0;__atomic_store_n(&s_local_bytes,0,__ATOMIC_RELEASE); }
++        guest_process_release(retired.process);device_unlock();return CELL_OK;
++    }
++    device_unlock();return CELL_EINVAL;
++#else
++    (void)ctx;return CELL_OK;
++#endif
++}
  
- static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -276,6 +434,76 @@
+ /* 670: sys_rsx_context_allocate(u32* ctx_id, u64* lpar_dma_control,
+  *                               u64* lpar_driver_info, u64* lpar_reports,
   *                               u64 mem_handle, u64 system_mode) */
  static int64_t sc_rsx_context_allocate(ppu_context* ctx)
  {
@@ -3581,7 +3676,18 @@
 +        fflush(stderr); ps3_native_stop();
 +    }
 +    device_lock();
-+    if (!s_local_bytes || ctx->gpr[7] != s_local_handle) { device_unlock(); return CELL_EINVAL; }
++    if (!s_local_bytes || ctx->gpr[7] != s_local_handle) {
++        for(unsigned i=0;i<16;++i) if(s_local_objects[i].size && s_local_objects[i].handle==ctx->gpr[7] &&
++            s_local_objects[i].process==guest_process_current()) {
++            fprintf(stderr,"[native-blocked] additional RSX memory contexts require independent backend state\n");
++            fflush(stderr);device_unlock();ps3_native_stop();
++        }
++        device_unlock();return CELL_EINVAL;
++    }
++    if(s_local_address!=RSX_LOCAL_BASE || guest_process_current()) {
++        fprintf(stderr,"[native-blocked] RSX context memory origin/process requires independent backend state\n");
++        fflush(stderr);device_unlock();ps3_native_stop();
++    }
 +    if (s_context_id) {
 +        fprintf(stderr, "[native-blocked] multiple RSX contexts require independent backend state\n");
 +        fflush(stderr); ps3_native_stop();
@@ -3635,7 +3741,7 @@
      u32 id_ea  = (u32)ctx->gpr[3];
      u32 dma_ea = (u32)ctx->gpr[4];
      u32 di_ea  = (u32)ctx->gpr[5];
-@@ -306,6 +534,7 @@
+@@ -306,6 +619,7 @@
              RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
              (unsigned long long)ctx->gpr[8]);
      return CELL_OK;
@@ -3643,7 +3749,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,11 +544,26 @@
+@@ -315,11 +629,26 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -3670,7 +3776,7 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] iomap io=0x%08X <- ea=0x%08X size=0x%X\n",
                  io, ea, size);
-@@ -329,22 +573,119 @@
+@@ -329,22 +658,119 @@
  /* 673: sys_rsx_context_iounmap(u32 ctx, u32 io, u32 size) */
  static int64_t sc_rsx_context_iounmap(ppu_context* ctx)
  {
@@ -3793,7 +3899,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -382,6 +723,37 @@
+@@ -382,6 +808,37 @@
   * unmap) and copes with a failure, so report only the device we have. */
  static int64_t sc_rsx_device_map(ppu_context* ctx)
  {
@@ -3831,7 +3937,7 @@
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +768,43 @@
+@@ -396,10 +853,43 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;
@@ -3876,3 +3982,13 @@
  
  /* ---------------------------------------------------------------------------
   * Registration
+--- a/libs/video/cellGcmSys.h
++++ b/libs/video/cellGcmSys.h
+@@ -252,6 +252,7 @@
+  * A firmware module links libgcm statically and reaches RSX through the lv2
+  * syscalls, so no cellGcm* import ever runs. These let the syscall layer drive
+  * the same state the HLE path sets up. */
++u32  cellGcm_syscall_bringup_at(u32 local_size,u32 local_address);
+ u32  cellGcm_syscall_bringup(u32 local_size);   /* -> RSX local memory base */
+ u32  cellGcm_control_guest_addr(void);          /* put/get/ref triple EA */
+ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size);

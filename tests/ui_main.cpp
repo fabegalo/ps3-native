@@ -28,7 +28,9 @@ void ui_boot_func_00354C84(ppu_context* c) {
 }
 void ui_boot_func_005FBE3C(ppu_context* c) { check(c->gpr[3]==64);++calls[3];c->gpr[3]=!std::strcmp(mode,"no_memory")?0:0x6C0800; }
 void ui_boot_func_00357254(ppu_context* c) {
-    check(c->gpr[3]==0x6C0800 && c->gpr[4]==0x810100 && vm_read32(0x810100)==0x12345678);++calls[4];
+    check(c->gpr[3]==0x6C0800 && c->gpr[4]==0x810100 && vm_read32(0x810100)==0xA0000 &&
+        vm_read32(0x810104)==0x100000 && vm_read32(0x810108)==0xA0000 &&
+        vm_read32(0x81010C)==2 && vm_read32(0x810138)==0x50000);++calls[4];
     if(std::strcmp(mode,"bad_application")) vm_write32(0x73191C,uint32_t(c->gpr[3]));
 }
 int main(int argc,char** argv) {

@@ -5199,7 +5199,7 @@ int main(int argc, char** argv) {
         if (allocate(0x31000, 0x100031010ull, 0x100000) != (u32)CELL_EFAULT ||
             allocate(0x31000, 0x31000, 0x100000) != (u32)CELL_EFAULT) return 4;
         for (u64 invalid : {1ull, 0x100001ull, 0x10100000ull, 0x100000000ull})
-            if (allocate(0x31000, 0x31010, invalid) != (u32)-17 || vm_read32(0x31000) != 0xA5A5A5A5 ||
+            if (allocate(0x31000, 0x31010, invalid) != (u32)CELL_ENOMEM || vm_read32(0x31000) != 0xA5A5A5A5 ||
                 vm_read64(0x31010) != 0xA5A5A5A5A5A5A5A5ull) return 5;
         if (allocate(0x31000, 0x31010, 0x200000) || !vm_read32(0x31000)) return 6;
         const u64 local = vm_read64(0x31010);
@@ -5243,6 +5243,8 @@ int main(int argc, char** argv) {
                 cellGcm_control_guest_addr() != VM_RSX_CONTEXT_BASE + 0x40 ||
                 vm_read64(reports + 0x1400) != UINT64_MAX || vm_read32(reports + 0x1408) ||
                 vm_read32(reports + 0x140C) != UINT32_MAX) return 11;
+            memory.gpr[11]=669;memory.gpr[3]=handle;lv2_syscall(&memory);
+            if(u32(memory.gpr[3])!=u32(CELL_EINVAL) || vm_read32((u32)local+0x1FFFFC)!=0xCAFEBABE) return 312;
             rsx_state state{}; rsx_state_init(&state);
             rsx_backend semaphore_backend{}; semaphore_backend.submit = synthetic_submit;
             if (strcmp(argv[1], "rsx_context_semaphore_backend")) rsx_set_backend(&semaphore_backend);

@@ -48,6 +48,10 @@ def program():
     stage(3)
     words.extend([d(15, 3, 0, DATA >> 16), d(14, 3, 3, 0x100)])
     call(0x354C84)  # Original PAF default parameter constructor.
+    # VSH 0xD3A6C uses this compact profile; 0x4377FC requests its actual 5 MiB.
+    words.extend([d(15,9,0,DATA>>16),d(15,0,0,0xA),d(36,0,9,0x100),d(36,0,9,0x108),
+                  d(15,0,0,0x10),d(36,0,9,0x104),d(14,0,0,2),d(36,0,9,0x10C),
+                  d(15,0,0,5),d(36,0,9,0x138)])
     words.append(d(14, 3, 0, 64))
     call(0x5FBE3C)  # The original caller allocates a 64-byte application.
     words.extend([0x7C7E1B78, d(15, 9, 0, DATA >> 16), d(36, 3, 9, 0xC4),
@@ -220,7 +224,8 @@ def generate(root, original, generation, output, self_source):
     provenance = dict(stage='original-ui-service-aot', pin=lock['commit'], inputs=inputs,
                       outputs={name: digest(output / name) for name in files}, sources=sorted(sources),
                       functions=len(names), table_source=tables[0], original_ui_rendered=False,
-                      crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=CODE))
+                      crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=CODE),
+                      paf_parameters=dict(original_caller=0xD3A6C,mode=2,local_memory_bytes=5*1024*1024))
     (output / 'receipt.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
     return provenance
 
