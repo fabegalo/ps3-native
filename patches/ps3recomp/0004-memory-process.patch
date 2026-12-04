@@ -1525,7 +1525,7 @@
 +       (uint64_t)address>=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED)) return address;
 +    return guest_process_memory_key(guest_process_current(),address);
 +}
-+enum guest_process_state_slot { GUEST_PROCESS_PPU_STATE, GUEST_PROCESS_LLE_STATE, GUEST_PROCESS_SPU_IMAGE_STATE, GUEST_PROCESS_STATE_COUNT };
++enum guest_process_state_slot { GUEST_PROCESS_PPU_STATE, GUEST_PROCESS_LLE_STATE, GUEST_PROCESS_SPU_IMAGE_STATE, GUEST_PROCESS_GCM_STATE, GUEST_PROCESS_RSX_STATE, GUEST_PROCESS_STATE_COUNT };
 +void* guest_process_runtime_state(enum guest_process_state_slot slot, void* (*create)(void), void (*destroy)(void*));
 +int guest_process_map_private(uint32_t address, uint64_t size);
 +int guest_process_range_backed(uint32_t address, uint64_t size);
@@ -2180,3 +2180,33 @@
 +        std::make_pair(reinterpret_cast<uintptr_t>(address), UINT32_MAX));
 +    return it == p.inverse.begin() ? 0 : std::prev(it)->second;
 +}
+--- a/runtime/ppu/ppu_memory.h
++++ b/runtime/ppu/ppu_memory.h
+@@ -14,6 +14,9 @@
+ #include "../../include/ps3emu/endian.h"
+ #include "ppu_context.h"
+ #include "../spu/spu_coh_bitmap.h"
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++#endif
+ 
+ #include <stdint.h>
+ #include <string.h>
+@@ -49,12 +52,16 @@
+  * alone does not fix endianness.
+  */
+ #ifndef GUEST_PTR
+-#define GUEST_PTR(p, T) ((T)((p) ? (void*)(vm_base + (uint32_t)(uintptr_t)(p)) : (void*)0))
++#define GUEST_PTR(p, T) ((T)((p) ? vm_translate((uint32_t)(uintptr_t)(p)) : (void*)0))
+ #endif
+ 
+ static inline void* vm_translate(uint32_t addr)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return (void*)((guest_process_current() ? guest_process_base() : vm_base) + addr);
++#else
+     return (void*)(vm_base + addr);
++#endif
+ }
+ 
+ static inline uint8_t* vm_ptr8(uint32_t addr)  { return (uint8_t*)vm_translate(addr); }

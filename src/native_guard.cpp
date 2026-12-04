@@ -423,7 +423,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if((n>=120 && n<=125) || n==127 || n==148) return;
         if(n==403) return;
         if(n==675) return;
-        if(n==668 || n==669) return;
+        if(n==668 || n==669 || n==670 || n==672) return;
+        if(n==674 && ctx->gpr[4]==1) return;
         if(n==348 || n==349 || n==351 || n==352) return;
         if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
         if(n==330) {

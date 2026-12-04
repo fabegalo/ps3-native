@@ -36,7 +36,7 @@ target_include_directories(fixture_ppu PUBLIC "${PROJECT_SOURCE_DIR}/src" "${gen
 target_link_libraries(fixture_ppu PUBLIC ps3recomp_runtime)
 add_executable(ps3-native-ppu ppu_main.cpp)
 target_link_libraries(ps3-native-ppu PRIVATE fixture_ppu)
-add_executable(ps3-native-process process_main.cpp)
+add_executable(ps3-native-process process_main.cpp process_memory.c)
 add_executable(ps3-native-event-backpressure event_backpressure.cpp)
 add_executable(ps3-native-save-crypto native_save_crypto.cpp)
 target_compile_features(ps3-native-save-crypto PRIVATE cxx_std_20)
@@ -75,6 +75,26 @@ set_tests_properties(runtime.service_nonresident PROPERTIES TIMEOUT 15)
 set_tests_properties(runtime.service_bootstrap PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_isolation COMMAND ps3-native-process)
 add_test(NAME runtime.process_state COMMAND ps3-native-process state)
+add_test(NAME runtime.process_gcm_state COMMAND ps3-native-process gcm_state)
+set_tests_properties(runtime.process_gcm_state PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_context COMMAND ps3-native-process rsx_context_process)
+set_tests_properties(runtime.process_rsx_context PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_pending COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_context_pending'],capture_output=True,timeout=10); assert r.returncode==86 and b'secondary RSX FIFO requires backend context selection' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_rsx_pending PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_nonempty COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_context_nonempty'],capture_output=True,timeout=10); assert r.returncode==86 and b'secondary RSX FIFO requires backend context selection' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_rsx_nonempty PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_aot_visit COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_context_aot_visit'],capture_output=True,timeout=10); assert r.returncode==86 and b'RSX host context visit crossed a live AOT frame' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_rsx_aot_visit PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_rsx_terminate COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_context_terminate'],capture_output=True,timeout=10); assert r.returncode==86 and b'HLE termination cannot retire a kernel-owned RSX context' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_rsx_terminate PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_rwlock COMMAND ps3-native-process rwlock)
 add_test(NAME runtime.process_rsx_device COMMAND ps3-native-process rsx_device)
 set_tests_properties(runtime.process_rsx_device PROPERTIES TIMEOUT 15)

@@ -3,6 +3,8 @@
 #include "guest_process.h"
 #include "native_lle.h"
 #include "native_scheduler.h"
+#include "cellGcmSys.h"
+#include "rsx_commands.h"
 #define PPU_CONTEXT_H
 #include "sys_rwlock.h"
 #include "sys_ppu_thread.h"
@@ -37,6 +39,21 @@ extern ppu_context* volatile g_ppu_main_ctx;
 extern uint32_t g_ps3_sdk_version;
 extern int g_ps3_sdk_version_valid;
 int ps3_native_guest_range_backed(uint32_t,uint32_t);
+uint32_t process_inline_read32(uint32_t);
+void process_inline_write32(uint32_t,uint32_t);
+void* process_inline_pointer(uint32_t);
+uint32_t cellGcm_syscall_bringup_at(uint32_t,uint32_t);
+int cellGcm_syscall_bind_context(uint32_t,uint32_t);
+int cellGcm_syscall_context_bound(void);
+uint32_t cellGcm_syscall_sync_mode(uint32_t);
+void cellGcm_syscall_set_sync_mode(uint32_t,uint32_t);
+void cellGcm_syscall_iomap(uint32_t,uint32_t,uint32_t);
+uint32_t gcm_io_offset_to_ea(uint32_t);
+uint32_t cellGcm_semaphore_address(uint32_t);
+CellGcmZcullInfo* rsx_zcull_get(uint32_t);
+void cellGcm_check_secondary_fifo(void);
+void sys_rsx_visit_contexts(void (*)(void*),void*);
+int sys_memory_bind_process(uint64_t,uint32_t);
 }
 static std::atomic<unsigned> failures{0};
 static const char* entry_mode="";
@@ -110,6 +127,110 @@ static void* process_state() {
     return guest_process_runtime_state(GUEST_PROCESS_PPU_STATE,create_state,destroy_state);
 }
 int main(int argc, char** argv) {
+    if(argc==2 && (!std::strcmp(argv[1],"rsx_context_process") || !std::strcmp(argv[1],"rsx_context_pending") ||
+        !std::strcmp(argv[1],"rsx_context_nonempty") || !std::strcmp(argv[1],"rsx_context_aot_visit") ||
+        !std::strcmp(argv[1],"rsx_context_terminate"))) {
+        CHECK(!vm_init());g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_context c{};c.thread_id=1;
+        auto memory=[&](u32 size,bool aux) {
+            c.gpr[11]=668;c.gpr[3]=0x31000;c.gpr[4]=0x31010;c.gpr[5]=size;
+            c.gpr[6]=aux?0x80000:0;c.gpr[7]=aux?0x300000:0;c.gpr[8]=aux?15:0;c.gpr[9]=aux?8:0;
+            lv2_syscall(&c);CHECK(!c.gpr[3]);return vm_read32(0x31000);
+        };
+        auto context=[&](u32 handle) {
+            c.gpr[11]=670;c.gpr[3]=0x31200;c.gpr[4]=0x31210;c.gpr[5]=0x31220;c.gpr[6]=0x31230;
+            c.gpr[7]=handle;c.gpr[8]=0x820;lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        CHECK(memory(0xF900000,true));
+        const auto root_handle=vm_read32(0x31000);CHECK(!context(root_handle));
+        const auto root_context=vm_read32(0x31200);
+        const auto info=u32(vm_read64(0x31220)),reports=u32(vm_read64(0x31230));
+        vm_write32(info+0x10B8+0x40+0x14,0xAABBCCDD);vm_write32(reports+0x20,0x12345678);
+        vm_write32(0xC0000000,0xDEADBEEF);
+        c.gpr[11]=675;c.gpr[3]=0x31400;c.gpr[4]=0x31410;c.gpr[5]=8;lv2_syscall(&c);CHECK(!c.gpr[3]);
+        vm_write32(VM_RSX_DEVICE_BASE+0x30,0);
+        const auto child=guest_process_create();CHECK(child && guest_process_bind(child) && guest_process_map_private(0x30000,0x10000));
+        CHECK(sys_memory_bind_process(0,UINT32_MAX));
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        const auto child_handle=memory(0x500000,false);
+        vm_write32(0x31200,0xA5A5A5A5);
+        CHECK(context(root_handle)==u32(CELL_EINVAL) && vm_read32(0x31200)==0xA5A5A5A5);
+        CHECK(!context(child_handle));const auto child_context=vm_read32(0x31200);
+        CHECK(child_context && child_context!=root_context && vm_read64(0x31210)==VM_RSX_CONTEXT_BASE &&
+            vm_read64(0x31220)==info && vm_read64(0x31230)==reports && vm_read32(info+8)==0x500000 &&
+            !vm_read32(info+0x10B8+0x40+0x14) && !vm_read32(reports+0x20));
+        const auto child_queue=vm_read32(info+0x12D0);CHECK(child_queue);
+        vm_write32(reports+0x20,0x87654321);
+        if(failures) return 2;
+        if(!std::strcmp(argv[1],"rsx_context_terminate")) { cellGcmTerminate();return 99; }
+        if(!std::strcmp(argv[1],"rsx_context_aot_visit")) {
+            guest_process_execution_enter();cellGcm_check_secondary_fifo();return 99;
+        }
+        unsigned visited=0;
+        sys_rsx_visit_contexts([](void* p) {
+            ++*static_cast<unsigned*>(p);
+            CHECK(vm_read32(VM_RSX_CONTEXT_BASE+0x200020)==(guest_process_current()?0x87654321:0x12345678));
+        },&visited);
+        CHECK(visited==2 && guest_process_current()==child);
+        std::atomic<unsigned> submissions{0};rsx_backend backend{};backend.userdata=&submissions;
+        backend.submit=[](void* p) { ++*static_cast<std::atomic<unsigned>*>(p);return 1; };rsx_set_backend(&backend);
+        c.gpr[11]=348;c.gpr[3]=0x100000;c.gpr[4]=0x400;c.gpr[5]=0x31700;lv2_syscall(&c);CHECK(!c.gpr[3]);
+        c.gpr[11]=672;c.gpr[3]=child_context;c.gpr[4]=0;c.gpr[5]=vm_read32(0x31700);
+        c.gpr[6]=0x100000;c.gpr[7]=0xE000000000000800ull;lv2_syscall(&c);CHECK(!c.gpr[3]);
+        if(failures) return 2;
+        if(!std::strcmp(argv[1],"rsx_context_nonempty")) { cellGcm_syscall_set_fifo(0x1004,0x1000);return 99; }
+        c.gpr[11]=674;c.gpr[3]=child_context;c.gpr[4]=1;c.gpr[5]=c.gpr[6]=0x1000;c.gpr[7]=c.gpr[8]=0;
+        lv2_syscall(&c);CHECK(!c.gpr[3] && vm_read32(VM_RSX_CONTEXT_BASE+0x40)==0x1000 &&
+            vm_read32(VM_RSX_CONTEXT_BASE+0x44)==0x1000 && !submissions);
+        std::thread monitor([&] { CHECK(guest_process_bind(0));for(unsigned i=0;i<1000;++i) cellGcm_check_secondary_fifo(); });
+        for(unsigned i=0;i<1000;++i) cellGcm_syscall_set_fifo(0x1000+i*4,0x1000+i*4);
+        monitor.join();CHECK(!submissions);
+        if(!std::strcmp(argv[1],"rsx_context_pending")) {
+            vm_write32(VM_RSX_CONTEXT_BASE+0x40,4);CHECK(guest_process_bind(0));
+            cellGcm_check_secondary_fifo();return 99;
+        }
+        c.gpr[11]=669;c.gpr[3]=child_handle;lv2_syscall(&c);CHECK(u32(c.gpr[3])==u32(CELL_EINVAL));
+        CHECK(guest_process_bind(0) && vm_read32(info+8)==0xF900000 && vm_read32(info+0x12D0)!=child_queue &&
+            vm_read32(info+0x10B8+0x40+0x14)==0xAABBCCDD && vm_read32(reports+0x20)==0x12345678 &&
+            vm_read32(VM_RSX_DEVICE_BASE+0x30)==0 && vm_read32(0xC0000000)==0xDEADBEEF && !guest_process_destroy(child));
+        CHECK(!vm_read32(VM_RSX_CONTEXT_BASE+0x40) && !vm_read32(VM_RSX_CONTEXT_BASE+0x44));
+        cellGcm_syscall_set_fifo(0,0);CHECK(submissions==1);rsx_set_backend(nullptr);
+        vm_shutdown();return failures ? 1 : 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"gcm_state")) {
+        CHECK(!vm_init() && !vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE));
+        process_inline_write32(0x30000,0x11223344);
+        CHECK(process_inline_read32(0x30000)==0x11223344 && process_inline_pointer(0x30000)==vm_base+0x30000);
+        CHECK(cellGcm_syscall_bringup_at(0x200000,0xC0000000)==0xC0000000);
+        CHECK(cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000));
+        cellGcm_syscall_set_sync_mode(1,CELL_GCM_DISPLAY_HSYNC);
+        cellGcm_syscall_iomap(0x2000000,0x100000,0x100000);
+        rsx_zcull_get(0)->offset=0x12340000;
+        const auto child=guest_process_create();CHECK(child && guest_process_bind(child));
+        CHECK(guest_process_map_private(0x30000,0x10000) &&
+            guest_process_map_private(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE));
+        process_inline_write32(0x30000,0x55667788);
+        CHECK(process_inline_read32(0x30000)==0x55667788 && process_inline_pointer(0x30000)==guest_process_base()+0x30000);
+        CHECK(!cellGcm_syscall_context_bound() && cellGcm_syscall_sync_mode(1)==CELL_GCM_DISPLAY_VSYNC);
+        CHECK(cellGcm_syscall_bringup_at(0x500000,0xCF900000)==0xCF900000 && rsx_zcull_get(0)->offset==0x12340000);
+        cellGcmTerminate();CHECK(rsx_zcull_get(0)->offset==0x12340000);
+        CHECK(cellGcm_syscall_bringup_at(0x500000,0xCF900000)==0xCF900000);
+        CHECK(cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000));
+        cellGcm_syscall_iomap(0x3000000,0x100000,0x100000);
+        CHECK(gcm_io_offset_to_ea(0x100014)==0x3000014 && cellGcm_syscall_sync_mode(1)==CELL_GCM_DISPLAY_VSYNC);
+        CHECK(cellGcm_semaphore_address(0x20)==VM_RSX_CONTEXT_BASE+0x200020);
+        CHECK(guest_process_bind(0) && process_inline_read32(0x30000)==0x11223344 &&
+            cellGcm_syscall_context_bound() && cellGcm_syscall_sync_mode(1)==CELL_GCM_DISPLAY_HSYNC &&
+            gcm_io_offset_to_ea(0x100014)==0x2000014);
+        std::thread worker([&] {
+            CHECK(guest_process_bind(child) && cellGcm_syscall_context_bound() &&
+                cellGcm_syscall_sync_mode(1)==CELL_GCM_DISPLAY_VSYNC &&
+                gcm_io_offset_to_ea(0x100014)==0x3000014 && process_inline_read32(0x30000)==0x55667788);
+            CHECK(guest_process_bind(0));
+        });
+        worker.join();CHECK(guest_process_destroy(child));
+        vm_shutdown();return failures ? 1 : 0;
+    }
     if(argc==2 && (!std::strcmp(argv[1],"rsx_memory") || !std::strcmp(argv[1],"rsx_slots") || !std::strcmp(argv[1],"rsx_origin"))) {
         vm_base=guest_process_root_reserve(GUEST_PROCESS_SHARED_BEGIN,GUEST_PROCESS_SHARED_END);
         if(!vm_base || vm_commit(0x30000,0x10000)) return 1;

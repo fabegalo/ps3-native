@@ -34,19 +34,20 @@
  void     cellGcmTickFlip(void);
  int      cellGcm_take_flip_pending(void);
  void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
-@@ -183,6 +196,11 @@
+@@ -183,6 +196,12 @@
   * took. A hidden or occluded window makes present block hard, and pacing the
   * ticks behind it paces the whole game behind it. */
  static volatile LONG g_frames_presented = 0;
 +#ifdef PS3_NATIVE_STRICT
 +extern "C" void ps3_native_input_poll(void);
++extern "C" void cellGcm_check_secondary_fifo(void);
 +#endif
 +static volatile int g_video_ready = -1;
 +extern "C" int ppu_host_video_state(void) { return __atomic_load_n(&g_video_ready, __ATOMIC_ACQUIRE); }
  
  /* Frames handed to the backend at a guest FLIP boundary -- one per frame the
   * guest actually finished. The presents made before the guest's first flip, so
-@@ -190,7 +208,11 @@
+@@ -190,7 +209,11 @@
   * and are deliberately not counted. */
  extern "C" unsigned ppu_boot_frames_presented(void)
  {
@@ -58,7 +59,7 @@
  }
  
  static void present_guest_frame(void)
-@@ -207,10 +229,10 @@
+@@ -207,10 +230,10 @@
      if (!title || !*title) title = "ps3recomp";
  
      int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
@@ -70,8 +71,13 @@
      ULONGLONG next_tick = GetTickCount64();
  
      for (;;) {
-@@ -222,9 +244,20 @@
+@@ -220,11 +243,25 @@
+          * the same 4 ms. GCM_FIFO_KICK=0 restores the plain sleep. */
+         cellGcm_fifo_kick_wait(4);
          ULONGLONG now = GetTickCount64();
++#ifdef PS3_NATIVE_STRICT
++        cellGcm_check_secondary_fifo();
++#endif
  
          int fired = 0;
 -        while ((long long)(now - next_tick) >= 0 && fired < 240) {
@@ -93,7 +99,7 @@
              /* Present a pending flip BEFORE draining any further. The flip
               * fires at a get==put frame boundary on the guest thread, so the
               * batch held right now is exactly the completed frame; presenting
-@@ -232,8 +265,8 @@
+@@ -232,8 +269,8 @@
               * mixed one. */
              if (rsx_ok && cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -103,7 +109,7 @@
              /* Drain the FIFO every tick. This is what writes the RSX sync-fence
               * labels the game's per-frame logic blocks on, so it has to keep
               * advancing at 60 Hz even while present() throttles. */
-@@ -241,8 +274,10 @@
+@@ -241,8 +278,10 @@
              next_tick += 16;             /* ~60 Hz */
              fired++;
          }
@@ -114,7 +120,7 @@
  
          /* Drain at the outer cadence too, not only on the 16 ms tick: titles
           * fence every render pass on a label the drain writes, and one wave of
-@@ -251,7 +286,6 @@
+@@ -251,7 +290,6 @@
          if (rsx_ok) {
              if (cellGcm_take_flip_pending()) {
                  present_guest_frame();
@@ -122,7 +128,7 @@
              }
              cellGcm_rsx_process_fifo();
  
-@@ -262,16 +296,8 @@
+@@ -262,16 +300,8 @@
                  ps3_host_quit("window closed");
                  continue;
              }
@@ -141,7 +147,7 @@
          }
      }
      return 0;
-@@ -322,7 +348,10 @@
+@@ -322,7 +352,10 @@
  
  static bool alloc_guest_vm(void)
  {
@@ -153,7 +159,7 @@
      AddVectoredExceptionHandler(1, vm_commit_veh);
      vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
      ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
-@@ -439,9 +468,9 @@
+@@ -439,9 +472,9 @@
       * inflates every shorter wait the title makes and throttles the whole
       * thing. POSIX timers are already fine-grained. */
      timeBeginPeriod(1);
@@ -166,7 +172,7 @@
      printf("=== ps3recomp game runner ===\n");
  
      /* Build extensions (port_extension.h): null unless one is registered. */
-@@ -457,6 +486,45 @@
+@@ -457,6 +490,45 @@
          fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
          return 1;
      }
@@ -212,7 +218,7 @@
  
      derive_vfs_root(argv[1]);
      printf("[boot] VFS root: %s\n", ppu_vfs_root);
-@@ -476,15 +544,20 @@
+@@ -476,15 +548,20 @@
      if (port_extension()->stop) std::atexit(port_extension_stop_once);
      CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
  

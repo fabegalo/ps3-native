@@ -165,7 +165,7 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "82b72d4f449451f2e0c9470cc5d6b4e7732acdaf1ed65eadc59e0f2431d45669",
+        "sha256": "a48f71f2b880e241cb7c8789f3ba0df99a52426f86635fcc59710f75e65c9bde",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
@@ -182,11 +182,15 @@
           },
           "runtime/memory/guest_process.h": {
             "before": null,
-            "after": "1d9d06aa5194a4bb2474f884cc240e21f17c99154af7109364fa505cbd4c850b"
+            "after": "4337a039db12fa48d6ccc0e0e3a7d247bfe3be5c21a42017bc79a0c5b7a9c455"
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
             "after": "6268886f1eff10154362407b8af7ff47decb8344c874deeaa11d799a48217556"
+          },
+          "runtime/ppu/ppu_memory.h": {
+            "before": "a63cb33dc2508e2bb341f4286839319d8eb0c7ed43ba42174289f8e72d8812ed",
+            "after": "98440087254beb9265bec23a3ed03c23d44d8c7bcd7a65cbbf62d2605e96792f"
           }
         }
       },
@@ -263,12 +267,12 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "e8a11e3a78aab881fcc4d82bc9d5a1d217d9babd45bd402ed97ed612a4047ac2",
+        "sha256": "3e2603ee09c11837f307be06ac53bb60dce5cd678e1c4fba7e19b2f80d84f800",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "ad3ea00a50e32a2c7c92224bd8a77aa50ebff6c4cafd8679c774eb896b8d7d07"
+            "after": "5c140efc2c4f5662868909cbce1db5434d771a57005ab915fc9bf64907f67a86"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -292,7 +296,7 @@
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
-            "after": "f15ff43b0a030dde556b1c78edbbaf9bcc288025db5bf615ea4fc240549a2e5d"
+            "after": "5539dab20e1418b0981d03f36476ed7d1d8b859157e434012e0b03320b5d9b17"
           },
           "libs/video/cellGcmSys.h": {
             "before": "b348d7345de7743560daccce1c252bd17b3016ca9feb77c80146816669a2b5ae",
@@ -384,12 +388,12 @@
       },
       {
         "path": "patches/ps3recomp/0009-session-host.patch",
-        "sha256": "8e8797c99e2a70188b64b7cae807f3d3257b72e2620f46bd89661de05f1f3af1",
+        "sha256": "633928a4e9fb353450611d7384262d236d6e61b1b227b1939529bb50ad51a075",
         "source_hash_normalization": "LF",
         "files": {
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
-            "after": "b8ee6df56895148093f72772c2ea94be9748685d635522ce798c49878f256c2d"
+            "after": "08f6f9ff5b688b810753c8a9459383dc84d049ecd00b8619cf97867899758135"
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
