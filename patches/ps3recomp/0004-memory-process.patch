@@ -1546,7 +1546,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,629 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -1986,13 +1986,31 @@
 +extern "C" uint32_t guest_process_memory_key(guest_process_id process,uint32_t address) {
 +    if(address<__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED) ||
 +       (uint64_t)address>=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED)) return address;
++    struct CachedKey {
++        guest_process_id process=0;
++        uint64_t generation=0,first=0,end=0;
++        uint32_t key=0;
++    };
++    static thread_local CachedKey cached[4];
++    static thread_local unsigned next_slot=0;
++    const auto generation=alias_generation.load(std::memory_order_acquire);
++    if(generation!=UINT64_MAX) for(const auto& span:cached)
++        if(span.generation==generation && span.process==process && address>=span.first && address<span.end)
++            return span.key+address-uint32_t(span.first);
 +    std::shared_lock lock(alias_mutex);
-+    auto it=aliases.upper_bound({process,address});
-+    if(it!=aliases.begin()) {
-+        --it;
-+        if(it->first.first==process && uint64_t(address)-it->first.second<it->second.size)
-+            return it->second.key+address-it->first.second;
++    auto next=aliases.upper_bound({process,address}),previous=next;
++    CachedKey span;span.process=process;span.generation=alias_generation.load(std::memory_order_relaxed);
++    span.end=next!=aliases.end() && next->first.first==process ? next->first.second : space_size;
++    if(previous!=aliases.begin() && (--previous)->first.first==process) {
++        const auto& alias=previous->second;
++        span.first=uint64_t(previous->first.second)+alias.size;
++        if(address<span.first) {
++            span.end=span.first;span.first=previous->first.second;span.key=alias.key;
++            cached[next_slot++%4]=span;
++            return span.key+address-uint32_t(span.first);
++        }
 +    }
++    span.key=uint32_t(span.first);cached[next_slot++%4]=span;
 +    return address;
 +}
 +extern "C" int guest_process_memory_overlaps(guest_process_id a_process,uint32_t a,uint64_t a_size,

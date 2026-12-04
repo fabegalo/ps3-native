@@ -361,6 +361,31 @@ int main(int argc, char** argv) {
     CHECK(guest_shared_close(cache_shared)); CHECK(guest_shared_close(other_shared));
     CHECK(guest_process_unmap(0x70000000,0x10000));
     CHECK(guest_process_bind(b)); CHECK(guest_process_unmap(0x71000000,0x10000));
+    // Reservation keys must not outlive a private gap, alias or backing revision.
+    const auto key_shared=guest_shared_create(0x20000);CHECK(key_shared);
+    CHECK(guest_process_bind(a));CHECK(guest_process_map_shared(key_shared,0x72000000,0,0x10000));
+    CHECK(guest_process_memory_key(b,0x70800000)==0x70800000);
+    CHECK(guest_process_bind(b));CHECK(guest_process_map_shared(key_shared,0x70800000,0x10000,0x10000));
+    for(unsigned i=0;i<1000;++i) {
+        CHECK(guest_process_memory_key(a,0x72000000+i)==0x72000000+i);
+        CHECK(guest_process_memory_key(b,0x70800000+i)==0x72010000+i);
+        CHECK(guest_process_memory_key(a,0x70800000+i)==0x70800000+i);
+        CHECK(guest_process_memory_key(0,0x70800000+i)==0x70800000+i);
+    }
+    CHECK(guest_process_memory_key(b,0x7080FFFF)==0x7201FFFF);
+    CHECK(guest_process_memory_key(b,0x70810000)==0x70810000);
+    std::atomic<unsigned> key_phase{0};
+    std::thread key_reader([&] {
+        CHECK(guest_process_bind(b));CHECK(guest_process_memory_key(b,0x70800010)==0x72010010);
+        key_phase.store(1,std::memory_order_release);
+        while(key_phase.load(std::memory_order_acquire)<2) std::this_thread::yield();
+        CHECK(guest_process_memory_key(b,0x70800010)==0x72000010);
+    });
+    while(key_phase.load(std::memory_order_acquire)<1) std::this_thread::yield();
+    CHECK(guest_process_unmap(0x70800000,0x10000));CHECK(guest_process_memory_key(b,0x70800010)==0x70800010);
+    CHECK(guest_process_map_shared(key_shared,0x70800000,0,0x10000));
+    key_phase.store(2,std::memory_order_release);key_reader.join();
+    CHECK(guest_shared_close(key_shared));CHECK(guest_process_memory_key(b,0x70800010)==0x72000010);
     CHECK(guest_process_bind(0));
     CHECK(guest_process_destroy(a));
     CHECK(!guest_process_bind(a));
