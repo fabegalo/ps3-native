@@ -50,14 +50,14 @@ for mode in ('command_connect','command_bad_pid','command_bad_port','command_con
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     expected=0 if mode=='command_connect' else 86
     if result.returncode!=expected:raise AssertionError(('Sysutil callback connection',mode,result.returncode,result.stderr[-2000:]))
-for mode,expected in (('save_owner',0),('save_owner_type1',0),('save_owner_option',86),('save_owner_duplicate',86)):
+for mode,expected in (('save_owner',0),('save_owner_type1',0),('save_owner_v2',0),('save_owner_type1_v2',0),('save_owner_option',86),('save_owner_duplicate',86)):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('SAVE utility lease',mode,result.returncode,result.stderr[-2000:]))
 with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
     root=Path(tmp);user=root/'home/00000001';user.mkdir(parents=True)
     saved=user/'savedata/OWN00001';saved.mkdir(parents=True);original=b'own preserved save';(saved/'DATA').write_bytes(original)
     env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
-    for mode,expected in (('save_owner_load',0),('save_owner_load_type1',0),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_type1',0),('save_owner_stat_existing',86),
+    for mode,expected in (('save_owner_load',0),('save_owner_load_type1',0),('save_owner_load_v2',0),('save_owner_load_type1_v2',0),('save_owner_load_type1_v2_mismatch',86),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_type1',0),('save_owner_stat_existing',86),
                           ('save_owner_stat_abort',0),('save_owner_stat_abort_type1',0),('save_owner_stat_done',0),('save_owner_stat_done_type1',0),('save_owner_stat_abort_bad',86),
                           ('save_owner_stat_type1_mismatch',86),('save_owner_stat_abort_type1_mismatch',86),('save_owner_stat_done_type1_mismatch',86)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
