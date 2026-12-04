@@ -7,6 +7,9 @@ from pathlib import Path
 import tempfile
 
 sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_CAPTURE_PATH'}
+for mode,expected in (('audio_count',0),('audio_count_absent',0),('audio_count_secondary',0),('audio_count_invalid',86),('audio_count_failed',86)):
+    result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+    if result.returncode!=expected:raise AssertionError(('native audio enumeration',mode,result.returncode,result.stderr[-2000:]))
 for mode,expected in (('music_cycle',0),('music_unknown',86),('music_wrong_bank',86)):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('MUSC background policy',mode,result.returncode,result.stderr[-2000:]))

@@ -245,6 +245,7 @@ add_test(NAME memory.mapper.zero_reservation COMMAND ps3-native-contracts reserv
 add_test(NAME memory.mapper.unmap COMMAND ps3-native-contracts mapper_unmap)
 set_tests_properties(memory.mapper.unmap PROPERTIES TIMEOUT 15)
 add_test(NAME spu.system.group COMMAND ps3-native-contracts spu_system_group)
+add_test(NAME spu.system.exclusive_budget COMMAND ps3-native-contracts spu_system_group exclusive_budget)
 add_test(NAME spu.system.process_groups COMMAND ps3-native-contracts spu_process_groups)
 set_tests_properties(spu.system.process_groups PROPERTIES TIMEOUT 15)
 add_test(NAME spu.thread.mailbox COMMAND ps3-native-contracts spu_system_group mailbox)

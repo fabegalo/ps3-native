@@ -192,7 +192,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "8681024f5081fdf5b2dc72c0ec13c044851d487b44d1c5d0bc922fc97caddb19",
+        "sha256": "901c7256bb0cfcf366a533b1654c7afaf09b29c27f55ae81fc26cc43ba377651",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -205,7 +205,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "a27238009f4d333d997f190ce26c60c068be0beafc5857e06df790e1b3d4ec21"
+            "after": "3611994fca606ae5e6ef16b7160565409cfa51c759cfc10dec32bfb79fe47f48"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -298,7 +298,7 @@
       },
       {
         "path": "patches/ps3recomp/0007-host-devices.patch",
-        "sha256": "ed21c13ecceb39c58b1b4302780dfe7cd26ce209a4b61fea56ba36596f66912f",
+        "sha256": "c810c1fc8941d89d2cd0245f5fa153c1678c4a183f28537fa326f813c6c0b395",
         "source_hash_normalization": "LF",
         "files": {
           "libs/input/cellPad.c": {
@@ -311,7 +311,7 @@
           },
           "libs/misc/cellAvconfExt.c": {
             "before": "a994079ff28e40a1bb78c1875c7373e3393728536153099447a2e62c7a15d713",
-            "after": "f1a6d3d2064f22cbc65e6f912ee6dcd8756f01dbcdf9a8de447c065a6f5e7e2c"
+            "after": "fc76ca81ea25dbbac77eaa18be97ca85251df08d5d34451a9ec18d2e3f7f31a6"
           },
           "libs/input/cellPad.h": {
             "before": "6f264e6c1afa3b45c40b04c68fc02fa89a2037c08ab64a70f27b3c8adfe367a1",

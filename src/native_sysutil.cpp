@@ -31,6 +31,7 @@
 
 extern "C" [[noreturn]] void ps3_native_stop();
 extern "C" int ppu_host_video_state();
+extern "C" int32_t ps3_native_audio_output_count(uint32_t);
 extern "C" int32_t sys_process_getpid();
 extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
@@ -1059,7 +1060,10 @@ std::vector<uint8_t> cached_info_reply(uint32_t user) {
 std::vector<uint8_t> video_reply(const std::vector<uint8_t>& input,const Request& request,int ready) {
     std::vector<uint8_t> payload(input.begin()+request.payload,input.begin()+request.payload+request.size);
     const auto output=read32(payload.data());int32_t status=0;
-    if(request.id==0x4C07) {
+    if(request.id==0x4C05) {
+        // Original libsysutil 13394 / VSH 12562C returns count in payload +4.
+        write32(payload.data()+4,uint32_t(ps3_native_audio_output_count(output)));
+    } else if(request.id==0x4C07) {
         // Original libsysutil 0x13108 / VSH 0x125AF4: two inputs and a 20-byte state.
         status=cellAudioOutGetStateHost(output,read32(payload.data()+4),payload.data()+8);
     } else if(request.id==0x4B04) {
@@ -1262,11 +1266,11 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save || call.cache) && i==1) || ((call.np || call.basic || call.music || call.netctl) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && ((call.id==0x4B04 && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save || call.cache) && i==1) || ((call.np || call.basic || call.music || call.netctl) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && (((call.id==0x4B04 || call.id==0x4C05) && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464) || (call.id==0x4C07 && call.size==28))) ||
                    (call.set && ((call.id==0x4B07 && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
                     const int ready=ppu_host_video_state();
-                    if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && !call.cache && !call.netctl && call.id!=0x4C07 && ready<0) {
+                    if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && !call.cache && !call.netctl && call.id!=0x4C07 && call.id!=0x4C05 && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
@@ -1277,6 +1281,7 @@ void receive(std::stop_token stop) {
                     for(auto& part:following) bank.outgoing.push_back(std::move(part));
                     publish(bank,reply,offset,write,capacity,token);
                     if(call.game && call.id<2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
+                    else if(call.id==0x4C05) std::fputs("[sysutil-server] native audio device count completed\n",stderr);
                     else if(call.id==0x4C07) std::fputs("[sysutil-server] native audio state query completed\n",stderr);
                     else if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && !call.cache && !call.netctl) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");

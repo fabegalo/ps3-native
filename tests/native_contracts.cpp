@@ -957,6 +957,7 @@ int main(int argc, char** argv) {
             const bool failed=!strcmp(argv[2],"failed");
             const bool state=!strcmp(argv[2],"state"),state_error=!strcmp(argv[2],"state_error");
             const bool audio_state=!strncmp(argv[2],"audio_state",11);
+            const bool audio_count=!strncmp(argv[2],"audio_count",11);
             const bool request_wrap=!strcmp(argv[2],"device_request_wrap"),reply_wrap=!strcmp(argv[2],"device_reply_wrap");
             const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
@@ -1020,7 +1021,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? callback_queue : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !audio_count && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video")) return 15;
             if(cache) { const u8 control[32]{};ppu_process_set_control(control,sizeof control); }
             if(game || cache) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
@@ -1060,6 +1061,13 @@ int main(int argc, char** argv) {
                 put(52,32);put(100,0x4C07);put(148,28);
                 if(!strcmp(argv[2],"audio_state_absent")) own_audio_output=0;
                 if(!strcmp(argv[2],"audio_state_index")) put(196,1);
+            }
+            if(audio_count) {
+                put(100,0x4C05);synthetic_video_ready=-1;
+                if(!strcmp(argv[2],"audio_count_absent")) own_audio_output=0;
+                if(!strcmp(argv[2],"audio_count_failed")) own_audio_output=-1;
+                if(!strcmp(argv[2],"audio_count_secondary")) put(192,1);
+                if(!strcmp(argv[2],"audio_count_invalid")) put(192,2);
             }
             if(device) { put(52,464);put(100,0x4B05);put(148,464); }
             if(configure || wrong_verb) {
@@ -1864,6 +1872,11 @@ int main(int argc, char** argv) {
                            cellAvconfExt_display_gamma()!=1.0f) return 158;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 159;
                         puts("Sysutil identity gamma: primary output and exact IEEE payload preserved in the existing shared state");return 0;
+                    }
+                    if(audio_count) {
+                        const auto expected=!strcmp(argv[2],"audio_count")?1u:0u;
+                        if(word(tree+36) || word(52)!=16 || word(file)!=(strcmp(argv[2],"audio_count_secondary")?0u:1u) || word(file+4)!=expected) return 170;
+                        puts("Audio device count: measured native primary, absent secondary, no video dependency and exact original payload");return 0;
                     }
                     if(audio_state) {
                         if(strcmp(argv[2],"audio_state")) {
@@ -4493,6 +4506,18 @@ int main(int argc, char** argv) {
         if (create(2,6)!=(u32)CELL_EINVAL || create(1,-1)!=(u32)CELL_EINVAL || create(1,256)!=(u32)CELL_EINVAL || create(1,6)) return 5;
         const u32 id=vm_read32(0x31020);
         if (!id || id==0xA5A5A5A5 || create(1,6)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=id) return 6;
+        if(argc==3 && !strcmp(argv[2],"exclusive_budget")) {
+            c.gpr[11]=169;c.gpr[3]=6;c.gpr[4]=0;lv2_syscall(&c);if(c.gpr[3]) return 40;
+            vm_write32(0x31008,0x18);
+            if(create(5,127)) return 41;
+            const auto first=vm_read32(0x31020);
+            c.gpr[11]=169;c.gpr[3]=6;c.gpr[4]=0;lv2_syscall(&c);if(c.gpr[3]) return 47;
+            c.gpr[11]=169;c.gpr[3]=6;c.gpr[4]=1;lv2_syscall(&c);if((u32)c.gpr[3]!=(u32)CELL_EBUSY) return 48;
+            if(create(1,127)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=first) return 42;
+            vm_write32(0x31008,0x20A);
+            if(create(1,6)!=(u32)CELL_EBUSY) return 46;
+            puts("SPU reservations: system audio class retained, five exclusive SPUs, exact limit rejection and repeated initialization");return 0;
+        }
         // Original clients fill this descriptor without visiting the HLE parser.
         const u32 words[]={(0x00du<<21)|(29u<<7)|7u,(0x10du<<21)|(28u<<7)|7u,0x102u,0x40200000u};
         for (u32 i=0;i<4;++i) vm_write32(0x31500+i*4,words[i]);
