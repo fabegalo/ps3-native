@@ -66,6 +66,10 @@ std::vector<BasicContext> basic_contexts;
 bool basic_active;
 bool basic_presence_notified;
 std::jthread worker;
+void stop_worker() {
+    if(!worker.joinable()) return;
+    worker.request_stop();wake_cv.notify_all();worker.join();
+}
 uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3]; }
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
 void write64(uint8_t* p,uint64_t v) { for(unsigned i=0;i<8;++i) p[i]=uint8_t(v>>(56-i*8)); }
@@ -1368,6 +1372,8 @@ bool initialize_transport(uint32_t address,uint8_t* bytes) {
     if(sys_cond_create(&ctx)) return false;
     std::memset(bytes+0x80,0,0x80);
     worker=std::jthread(receive);
+    // Runtime activation follows static initialization: join before its dependencies are destroyed.
+    if(std::atexit(stop_worker)) { stop_worker();return false; }
     std::fputs("[sysutil-server] original IPC banks and kernel synchronization ready\n",stderr);
     return true;
 }

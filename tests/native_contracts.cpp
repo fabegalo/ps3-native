@@ -439,6 +439,15 @@ extern int own_trophy_test();
 extern void own_trophy_signature(uint8_t*);
 #endif
 extern "C" int64_t sys_timer_usleep(ppu_context*);
+static u32 sysutil_retire_condition;
+static void sysutil_retire_transport() {
+    vm_shutdown();
+    ppu_context signal{};signal.gpr[3]=sysutil_retire_condition;
+    const auto status=sys_cond_signal_all(&signal);
+    if(status) {fprintf(stderr,"Sysutil teardown condition=%u status=%llX\n",sysutil_retire_condition,(unsigned long long)status);std::abort();}
+    // Host-only grace period: an unjoined service would read the retired VM.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+}
 int main(int argc, char** argv) {
     if(argc==2 && !strncmp(argv[1],"memory_page",11)) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -814,6 +823,7 @@ int main(int argc, char** argv) {
         puts("Named LV2 conditions: shared host/guest mutex handoff, retained parent, distinct references, shared wakeup, stale rejection");return 0;
     }
     if((argc==2 || argc==3) && !strcmp(argv[1],"sysutil_service")) {
+        if(argc==3 && !strcmp(argv[2],"shutdown") && std::atexit(sysutil_retire_transport)) return 143;
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();ps3_native_sysutil_start();
@@ -1073,7 +1083,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? callback_queue : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !audio_count && !audio_info && !audio_config && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !audio_count && !audio_info && !audio_config && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video") && strcmp(argv[2],"shutdown")) return 15;
             if(cache) { const u8 control[32]{};ppu_process_set_control(control,sizeof control); }
             if(game || cache) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
@@ -1089,6 +1099,7 @@ int main(int argc, char** argv) {
             c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
             if(sys_cond_create(&c)) return 17;
             const u32 condition=vm_read32(0x31104);
+            if(!strcmp(argv[2],"shutdown")) { sysutil_retire_condition=condition;puts("Retiring the Sysutil VM after service shutdown");return 0; }
             u32 read_condition=0;
             if(save_write) {
                 vm_write64(0x31248,UINT64_C(0x8006010000000041));
