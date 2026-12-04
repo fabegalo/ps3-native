@@ -7,7 +7,9 @@
 #include "reloc/bytes.h"
 #include "merge/bytes.h"
 #include "variants/meta.h"
+#include "stores/bytes.h"
 #include "vm.h"
+#include "win32_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +28,101 @@ extern void own_plain_spu_recomp_register(void);
 extern void own_joined_spu_recomp_register(void);
 extern void own_joined_spu_func_00010000(spu_context*);
 static int continued_after_stop;
+extern void own_store_grouped_spu_func_00010000(spu_context*);
+extern void own_store_observed_spu_func_00010000(spu_context*);
+extern void own_store_grouped_spu_func_00010100(spu_context*);
+extern void own_store_observed_spu_func_00010100(spu_context*);
+extern void own_store_grouped_spu_func_00010200(spu_context*);
+static spu_context poll_context;
+static DWORD WINAPI poll_ls_reader(LPVOID unused)
+{
+    (void)unused;
+    spu_run_with_halt(own_store_grouped_spu_func_00010200,&poll_context);
+    return 0;
+}
+static int store_poll(void)
+{
+    const spu_overlay_code_segment code={0x10200,16,own_store_bytes+0x200};
+    if(!spu_overlay_register_verified_reloc(0xF0000,0x10200,16,152,&code,1)) return 101;
+    spu_begin_image(152);spu_register_function(0x10200,own_store_grouped_spu_func_00010200);spu_begin_image(0);
+    spu_context_init(&poll_context,110);poll_context.image_id=152;
+    memcpy(poll_context.ls+0x10200,code.bytes,16);
+    spu_overlay_note_get(&poll_context,0xF0000,poll_context.ls+0x10200,16);
+    if(!spu_lifted_lookup(&poll_context,0x10200)) return 102;
+    spu_code_enter(&poll_context,&code,0);
+    spu_ls_write32(&poll_context,0x20010,UINT32_MAX);
+    g_spu_ls_rdiag=g_spu_ls_wdiag=0;
+    poll_context.pc=0x10200;poll_context.status=SPU_STATUS_RUNNING;
+    HANDLE reader=CreateThread(NULL,0,poll_ls_reader,NULL,0,NULL);
+    if(!reader) return 103;
+    Sleep(20);
+    // Synthetic external LS producer; code bytes and dispatch metadata stay untouched.
+    ((volatile uint8_t*)poll_context.ls)[0x20003]=1;
+    const DWORD result=WaitForSingleObject(reader,1000);
+    CloseHandle(reader);
+    if(result!=WAIT_OBJECT_0) {fputs("SPU LS poll ignored an asynchronous data update\n",stderr);return 104;}
+    if(poll_context.status!=SPU_STATUS_STOPPED_BY_STOP || poll_context.gpr[6]._u32[0]!=1 ||
+       spu_ls_read32(&poll_context,0x20010)!=1) return 105;
+    puts("SPU managed-LS poll observed an asynchronous data update");return 0;
+}
+static int store_blocks(int attack,int loop)
+{
+    static spu_context grouped, observed;
+    static uint8_t external[2][SPU_LS_SIZE];
+    static uint8_t expected[0x8080];
+    memcpy(expected,own_store_bytes,sizeof own_store_bytes);
+    for(unsigned i=0;i<128;++i)expected[0x8000+i]=(uint8_t)(i*17+19);
+    const spu_overlay_code_segment parts[]={{0x10000,sizeof expected,expected}};
+    if(!spu_overlay_register_verified_reloc(0xE0000,0x10000,sizeof expected,151,parts,1)) return 91;
+    spu_begin_image(151);spu_register_function(0x10000,own_store_grouped_spu_func_00010000);spu_begin_image(0);
+    spu_begin_image(151);spu_register_function(0x10100,own_store_grouped_spu_func_00010100);spu_begin_image(0);
+    for(unsigned mode=0;mode<8u;++mode) {
+        spu_context* contexts[]={&grouped,&observed};
+        for(unsigned i=0;i<2;++i) {
+            spu_context* c=contexts[i];spu_context_init(c,i+100);c->image_id=151;
+            if(mode==2) {memset(external[i],0,sizeof external[i]);c->ls=external[i];}
+            if(mode==7) c->ls=(uint8_t*)c;
+            memcpy(c->ls+0x10000,expected,sizeof expected);
+            spu_overlay_note_get(c,0xE0000,c->ls+0x10000,sizeof expected);
+            const uint32_t entry=loop?0x10100:0x10000;
+            if(!spu_lifted_lookup(c,entry)) return 94;
+            const spu_overlay_code_segment active={entry,loop?OWN_STORE_LOOP_SIZE:OWN_STORE_ENTRY_SIZE,
+                                                  own_store_bytes+(loop?0x100:0)};
+            spu_code_enter(c,&active,0);spu_ls_write32(c,0x20000,0);
+            for(unsigned r=0;r<128;++r)c->gpr[r]=spu_splat_u32(r*13+5);
+            c->gpr[3]=spu_splat_u32(attack?0xFFF0:mode==1?SPU_LS_SIZE-64:mode==4?0x20000:mode==7?0x60:0x18000);
+            if(loop) {
+                for(unsigned b=0;b<256;++b)c->ls[0x20000+b]=(uint8_t)(b*13+5);
+                c->gpr[3]=spu_splat_u32(0x20000);
+                c->gpr[4]=spu_splat_u32(attack?0x100F0:mode==1?SPU_LS_SIZE-64:
+                                       mode==4?0x21000:mode==6?0x20010:mode==7?0x60:0x18000);
+                c->gpr[5]=spu_splat_u32(8);
+            }
+            if(mode==3) g_spu_ls_wdiag=1;
+            if(mode==5) c->dcache_residency=UINT32_MAX-3;
+            c->pc=entry;c->status=SPU_STATUS_RUNNING;
+            void (*run)(spu_context*)=loop?
+                (i?own_store_observed_spu_func_00010100:own_store_grouped_spu_func_00010100):
+                (i?own_store_observed_spu_func_00010000:own_store_grouped_spu_func_00010000);
+            spu_run_with_halt(run,c);
+            if(c->status!=SPU_STATUS_STOPPED_BY_STOP || c->stop_code!=0x102) return 92;
+            if(loop) {
+                const uint32_t destination=mode==1?SPU_LS_SIZE-64:mode==4?0x21000:mode==6?0x20010:mode==7?0x60:0x18000;
+                for(unsigned word=0;word<4;++word)
+                    if(c->gpr[3]._u32[word]!=0x20080 || c->gpr[4]._u32[word]!=destination+128 ||
+                       c->gpr[5]._u32[word]) return 96;
+                for(unsigned b=0;mode!=7 && b<128;++b)
+                    if(c->ls[(destination+b)&SPU_LS_MASK]!=(uint8_t)((mode==6?(b&15):b)*13+5)) return 97;
+            }
+        }
+        if(memcmp(grouped.gpr,observed.gpr,sizeof grouped.gpr) ||
+           memcmp(grouped.ls,observed.ls,SPU_LS_SIZE) ||
+           grouped.dcache_residency!=observed.dcache_residency) return 93;
+        if(mode==5 && (grouped.dcache_id || observed.dcache_id)) return 95;
+    }
+    puts("Grouped SPU stores match observed AOT: registers, LS wrap, external LS, inactive code and diagnostics");
+    return 0;
+}
 static void terminal_leaf(spu_context* context) {
     context->stop_code = 0x102;
     spu_stop(context);
@@ -61,6 +158,11 @@ static int verified_overlap(void)
     if (spu_lifted_lookup(&ctx, old_base) != own_reloc_spu_func_00010000) return 61;
     spu_code_enter(&ctx, &old_parts[0], (int32_t)old_base - (int32_t)canon);
     spu_ls_write32(&ctx, old_base + 0x200, 0);
+    const uint32_t data_generation=ctx.dcache_residency;
+    spu_ls_write32(&ctx,old_base+0x80,0x12345678);
+    spu_ls_write32(&ctx,old_base+0x84,0x87654321);
+    if(ctx.dcache_residency!=data_generation || spu_ls_read32(&ctx,old_base+0x80)!=0x12345678 ||
+        spu_ls_read32(&ctx,old_base+0x84)!=0x87654321) return 90;
     if (spu_lifted_lookup(&ctx, new_base) != terminal_leaf) return 62;
     /* An older initial-payload alias is valid too, but cannot bypass the new owner. */
     const spu_overlay_code_segment initial_alias = {new_base, 0x14, own_reloc_bytes};
@@ -131,6 +233,9 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if(argc>1 && !strcmp(argv[1],"store_poll")) return store_poll();
+    if(argc>1 && !strncmp(argv[1],"store_blocks",12)) return store_blocks(!strcmp(argv[1],"store_blocks_code"),0);
+    if(argc>1 && !strncmp(argv[1],"store_loops",11)) return store_blocks(!strcmp(argv[1],"store_loops_code"),1);
     if (argc > 1 && !strncmp(argv[1], "inline_guard", 12)) {
         static const uint8_t bytes[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
         static const spu_overlay_code_segment code={0x10000,16,bytes};
@@ -187,6 +292,12 @@ int main(int argc, char** argv) {
         for (int pos=-256;pos<256;++pos) {
             u128 actual=spu_cbd_pos(pos), expected=spu_cbd_pos_ref(pos);
             if (memcmp(&actual,&expected,sizeof actual)) return 71;
+            actual=spu_chd_pos(pos);expected=spu_chd_pos_ref(pos);
+            if(memcmp(&actual,&expected,sizeof actual)) return 87;
+            actual=spu_cwd_pos(pos);expected=spu_cwd_pos_ref(pos);
+            if(memcmp(&actual,&expected,sizeof actual)) return 88;
+            actual=spu_cdd_pos(pos);expected=spu_cdd_pos_ref(pos);
+            if(memcmp(&actual,&expected,sizeof actual)) return 89;
         }
         for (unsigned bits=0;bits<32;++bits) {
             const int pos=(int)(UINT32_C(1)<<bits);

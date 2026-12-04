@@ -445,7 +445,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2169,424 @@
+@@ -2024,17 +2169,428 @@
      return 1;
  }
  
@@ -607,16 +607,20 @@
 +            delta = source->canon ? (int32_t)ctx->resident_code[index].lsa - (int32_t)source->canon : 0;
 +            modified = ctx->resident_code[index].verify_state == SPU_OVERLAY_MODIFIED;
 +        }
-+        const int64_t begin = (int64_t)source->load_lsa + delta, last = begin + source->span;
-+        if (begin < 0 || last > SPU_LS_SIZE || last <= begin) return;
-+        if (last <= lsa) { if ((uint32_t)last > first) first = (uint32_t)last; }
-+        else if (begin >= (uint64_t)lsa + size) { if ((uint32_t)begin < end) end = (uint32_t)begin; }
-+        else {
-+            // A second overlapping owner, or unverified code, requires the full guard.
-+            if (!modified || invalidate) return;
-+            invalidate = 1;
-+            if ((uint32_t)begin > first) first = (uint32_t)begin;
-+            if ((uint32_t)last < end) end = (uint32_t)last;
++        // Match the full guard's code segments; gaps contain data, not instructions.
++        for (unsigned part = 0; part < source->code_count; ++part) {
++            const int64_t begin = (int64_t)source->code[part].lsa + delta;
++            const int64_t last = begin + source->code[part].size;
++            if (begin < 0 || last > SPU_LS_SIZE || last <= begin) return;
++            if (last <= lsa) { if ((uint32_t)last > first) first = (uint32_t)last; }
++            else if (begin >= (uint64_t)lsa + size) { if ((uint32_t)begin < end) end = (uint32_t)begin; }
++            else {
++                // Overlapping owners, or unverified code, require the full guard.
++                if (!modified || invalidate) return;
++                invalidate = 1;
++                if ((uint32_t)begin > first) first = (uint32_t)begin;
++                if ((uint32_t)last < end) end = (uint32_t)last;
++            }
 +        }
 +    }
 +    if (lsa < first || (uint64_t)lsa + size > end) return;
@@ -871,7 +875,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2768,26 @@
+@@ -2216,11 +2772,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -899,7 +903,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2798,34 @@
+@@ -2231,6 +2802,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -934,7 +938,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2834,19 @@
+@@ -2239,19 +2838,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -961,7 +965,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2854,7 @@
+@@ -2259,7 +2858,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -970,7 +974,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3289,30 @@
+@@ -2694,6 +3293,30 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1001,7 +1005,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3349,10 @@
+@@ -2730,6 +3353,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1012,7 +1016,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3489,19 @@
+@@ -2866,6 +3493,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1032,7 +1036,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4050,4 @@
+@@ -3414,4 +4054,4 @@
  
  #ifdef __cplusplus
  }
@@ -1375,7 +1379,7 @@
      u128 out; memcpy(&out, &r, 16); return out;
  }
  #elif defined(__ARM_NEON)
-@@ -1970,10 +1983,36 @@
+@@ -1970,31 +1983,98 @@
      u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
      return r;
  }
@@ -1384,7 +1388,8 @@
      u128 r = spu__ctl_base();
      r._u8[SPU_W(pos & 0xF)] = 0x03;                 /* a's preferred byte = SPU byte 3 */
      return r;
-+}
+ }
+-static inline u128 spu_chd_pos(int pos) {
 +static inline u128 spu_cbd_pos(int pos) {
 +#if SPU_X86
 +    /* Sixteen immutable selectors replace an indexed write to a stack vector. */
@@ -1410,9 +1415,84 @@
 +#else
 +    return spu_cbd_pos_ref(pos);
 +#endif
- }
- static inline u128 spu_chd_pos(int pos) {
++}
++static inline u128 spu_chd_pos_ref(int pos) {
      u128 r = spu__ctl_base();
+     /* SPU bytes p, p+1 (p even) are one host halfword: 0x02 at SPU p, 0x03 at p+1. */
+     r._u16[(((pos & 0xF) & ~1) >> 1) ^ 1] = 0x0203u;
+     return r;
+ }
+-static inline u128 spu_cwd_pos(int pos) {
++static inline u128 spu_chd_pos(int pos) {
++#if SPU_X86
++    static const uint32_t patterns[8][4] = {
++        {0x02031213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10110203u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x02031617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14150203u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x02031A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18190203u, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x02031E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D0203u},
++    };
++    u128 r; memcpy(&r,patterns[((unsigned)pos & 15u)/2],sizeof r); return r;
++#else
++    return spu_chd_pos_ref(pos);
++#endif
++}
++static inline u128 spu_cwd_pos_ref(int pos) {
+     u128 r = spu__ctl_base();
+     r._u32[((pos & 0xF) & ~3) >> 2] = 0x00010203u;   /* a SPU bytes 0..3 (preferred word) */
+     return r;
+ }
+-static inline u128 spu_cdd_pos(int pos) {
++static inline u128 spu_cwd_pos(int pos) {
++#if SPU_X86
++    static const uint32_t patterns[4][4] = {
++        {0x00010203u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x00010203u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x00010203u, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x00010203u},
++    };
++    u128 r; memcpy(&r,patterns[((unsigned)pos & 15u)/4],sizeof r); return r;
++#else
++    return spu_cwd_pos_ref(pos);
++#endif
++}
++static inline u128 spu_cdd_pos_ref(int pos) {
+     u128 r = spu__ctl_base();
+     const int w = ((pos & 0xF) & ~7) >> 2;            /* a SPU bytes 0..7 (preferred dword) */
+     r._u32[w] = 0x00010203u; r._u32[w + 1] = 0x04050607u;
+     return r;
+ }
++static inline u128 spu_cdd_pos(int pos) {
++#if SPU_X86
++    static const uint32_t patterns[2][4] = {
++        {0x00010203u, 0x04050607u, 0x18191A1Bu, 0x1C1D1E1Fu},
++        {0x10111213u, 0x14151617u, 0x00010203u, 0x04050607u},
++    };
++    u128 r; memcpy(&r,patterns[((unsigned)pos & 15u)/8],sizeof r); return r;
++#else
++    return spu_cdd_pos_ref(pos);
++#endif
++}
+ static inline u128 spu_cbd(u128 a, int i7){ return spu_cbd_pos((int)a._u32[0]+i7); }
+ static inline u128 spu_chd(u128 a, int i7){ return spu_chd_pos((int)a._u32[0]+i7); }
+-static inline u128 spu_cwd_ref(u128 a, int i7){ return spu_cwd_pos((int)a._u32[0]+i7); }
++static inline u128 spu_cwd_ref(u128 a, int i7){ return spu_cwd_pos_ref((int)a._u32[0]+i7); }
+ #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
+ static inline u128 spu_cwd(u128 a, int i7) {
+     static const uint32_t base[4] = {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu}, lane[4] = {0, 1, 2, 3};
+@@ -2003,8 +2083,7 @@
+ }
+ #elif SPU_X86
+ static inline u128 spu_cwd(u128 a, int i7) {
+-    const __m128i m = _mm_cmpeq_epi32(_mm_setr_epi32(0, 1, 2, 3), _mm_set1_epi32((int)((((uint32_t)a._u32[0] + (uint32_t)i7) >> 2) & 3)));
+-    return spu__xs(_mm_blendv_epi8(_mm_setr_epi32(0x10111213, 0x14151617, 0x18191A1B, 0x1C1D1E1F), _mm_set1_epi32(0x00010203), m));
++    return spu_cwd_pos((int)((a._u32[0] + (uint32_t)i7) & 15u));
+ }
+ #else
+ static inline u128 spu_cwd(u128 a, int i7) { return spu_cwd_ref(a, i7); }
 --- a/runtime/spu/spu_lifted_thread.c
 +++ b/runtime/spu/spu_lifted_thread.c
 @@ -3,13 +3,33 @@
@@ -1734,11 +1814,34 @@
  }
  
  /* Local-store quadword access.
-@@ -683,13 +772,12 @@
-     return v;
+@@ -655,13 +744,9 @@
+     g_spu_ls_rdiag = g_spu_ls_probe || spu_ls_wws_probe_on() || g_spu_ls_watch_n != 0;
  }
  
+-static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
++SPU_STORE_INLINE u128 spu_ls_load128_bytes(const uint8_t* p)
+ {
+     u128 v;
+-    if (__builtin_expect(g_spu_ls_rdiag != 0, 0))
+-        spu_ls_read_diag(ctx, lsa);
+-    lsa &= SPU_LS_MASK & ~0xFu;
+-    const uint8_t* p = &ctx->ls[lsa];
+ #if defined(__ARM_NEON)
+     vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));     /* ldr q; rev32 */
+ #elif SPU_LS_VEC
+@@ -682,14 +767,19 @@
+ #endif
+     return v;
+ }
+-
 -static SPU_NOINLINE_COLD void spu_ls_write_probe_pre(spu_context* ctx, uint32_t lsa, u128 val)
++static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
++{
++    if (__builtin_expect(g_spu_ls_rdiag != 0, 0))
++        spu_ls_read_diag(ctx, lsa);
++    return spu_ls_load128_bytes(ctx->ls+(lsa & SPU_LS_MASK & ~0xFu));
++}
++
 +static SPU_NOINLINE_COLD void spu_ls_write_probe_pre(spu_context* ctx, uint32_t lsa, uint32_t codeLsa)
  {
      if (lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode) {
@@ -1749,7 +1852,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +825,7 @@
+@@ -737,7 +827,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -1758,7 +1861,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +837,7 @@
+@@ -749,7 +839,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -1767,7 +1870,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +845,8 @@
+@@ -757,10 +847,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -1780,7 +1883,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +865,23 @@
+@@ -779,8 +867,101 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -1802,10 +1905,88 @@
      if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
 -        spu_ls_write_diag(ctx, lsa, val);
 +        spu_ls_write_diag(ctx,lsa,val._u32[0]);
++}
++
++/* Only a straight-line sequence of pure register/LS operations may retain this
++ * proof. A slow store refreshes it; calls, channels, branches and trace split it. */
++typedef struct {
++    uint32_t first, end;
++    int valid, invalidate;
++} spu_ls_store_block;
++SPU_STORE_INLINE spu_ls_store_block spu_ls_store_block_begin(const spu_context* ctx, uint32_t lsa)
++{
++    spu_ls_store_block block = {0};
++#ifdef PS3_NATIVE_STRICT
++    const spu_code_store_cache* cached = &g_spu_code_store_cache;
++    uint64_t current_epoch, cached_epoch;
++    memcpy(&current_epoch,&ctx->dcache_id,sizeof current_epoch);
++    memcpy(&cached_epoch,&cached->id,sizeof cached_epoch);
++    if (ctx->active_code && ctx->ls == ctx->ls_store && !g_spu_ls_rdiag && !g_spu_ls_wdiag &&
++        ctx->dcache_residency != UINT32_MAX && cached->context == ctx &&
++        current_epoch == cached_epoch && cached->initial == ctx->initial_code_index &&
++        cached->first < cached->end) {
++        block.first=cached->first; block.end=cached->end;
++        if (lsa < ctx->active_code_first) {
++            if (block.end > ctx->active_code_first) block.end=ctx->active_code_first;
++        } else if (lsa >= ctx->active_code_end) {
++            if (block.first < ctx->active_code_end) block.first=ctx->active_code_end;
++        } else return block;
++        block.invalidate=cached->invalidate;
++        block.valid=lsa >= block.first && (uint64_t)lsa+16 <= block.end;
++    }
++#else
++    (void)ctx;
++    (void)lsa;
++#endif
++    return block;
++}
++SPU_STORE_INLINE spu_ls_store_block spu_ls_store_block_cached(const spu_context* ctx)
++{
++#ifdef PS3_NATIVE_STRICT
++    return spu_ls_store_block_begin(ctx,g_spu_code_store_cache.first);
++#else
++    (void)ctx;
++    spu_ls_store_block block = {0};
++    return block;
++#endif
++}
++static SPU_NOINLINE_COLD void spu_ls_write128_block_slow(spu_context* ctx, spu_ls_store_block* block,
++                                                        uint32_t lsa, u128 val)
++{
++    spu_ls_write128(ctx,lsa,val);
++    *block=spu_ls_store_block_begin(ctx,lsa);
++}
++SPU_STORE_INLINE int spu_ls_write128_block_try(spu_context* ctx, spu_ls_store_block* block,
++                                             uint32_t lsa, u128 val)
++{
++#ifdef PS3_NATIVE_STRICT
++    if (__builtin_expect(block->valid && !g_spu_ls_wdiag && lsa >= block->first &&
++        (uint64_t)lsa+16 <= block->end &&
++        (!block->invalidate || ctx->dcache_residency != UINT32_MAX),1)) {
++        if (block->invalidate) g_spu_code_store_cache.generation=++ctx->dcache_residency;
++        spu_ls_store128_bytes(ctx->ls_store+lsa,val);
++        return 1;
++    }
++#else
++    (void)ctx;(void)block;(void)lsa;(void)val;
++#endif
++    return 0;
++}
++SPU_STORE_INLINE void spu_ls_write128_block(spu_context* ctx, spu_ls_store_block* block,
++                                           uint32_t lsa, u128 val)
++{
++    lsa &= SPU_LS_MASK & ~0xFu;
++#ifdef PS3_NATIVE_STRICT
++    if (!spu_ls_write128_block_try(ctx,block,lsa,val))
++        spu_ls_write128_block_slow(ctx,block,lsa,val);
++#else
++    (void)block;
++    spu_ls_write128(ctx,lsa,val);
++#endif
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +981,11 @@
+@@ -880,7 +1061,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1818,7 +1999,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1000,6 @@
+@@ -895,11 +1080,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -1830,7 +2011,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1029,13 @@
+@@ -929,6 +1109,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -2096,7 +2277,30 @@
              s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
          } else {
              i++;
-@@ -429,10 +454,16 @@
+@@ -385,6 +410,22 @@
+ __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
+ #endif
+ 
++/* The full loader invalidates its PPU reservations in one pass. Standalone
++ * adapters retain the existing per-line hook, including its weak default. */
++#if defined(_MSC_VER)
++void ppu_resv_break_range(uint32_t first, uint64_t size);
++void ppu_resv_break_range_absent(uint32_t first, uint64_t size) {
++    for (uint64_t offset = 0; offset < size; offset += 128)
++        ppu_resv_break_line(first + (uint32_t)offset);
++}
++#pragma comment(linker, "/alternatename:ppu_resv_break_range=ppu_resv_break_range_absent")
++#else
++__attribute__((weak)) void ppu_resv_break_range(uint32_t first, uint64_t size) {
++    for (uint64_t offset = 0; offset < size; offset += 128)
++        ppu_resv_break_line(first + (uint32_t)offset);
++}
++#endif
++
+ /* ===========================================================================
+  * GETLLAR without the lock-line lock
+  *
+@@ -429,10 +470,50 @@
   * ===========================================================================*/
  static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
  
@@ -2104,6 +2308,40 @@
 -{
 -    return __atomic_load_n(&c->resv_valid, __ATOMIC_RELAXED) &&
 -           (__atomic_load_n(&c->resv_ea, __ATOMIC_RELAXED) & ~127u) == line;
++void spu_coh_notify_write_range(uint32_t first, uint64_t size)
++{
++    if (!size) return;
++    if ((first & 127u) || (size & 127u) || size > UINT64_C(0x100000000) - first) abort();
++    ppu_resv_break_range(first, size);
++    /* All bytes were copied before this fence. The GETLLAR ordering argument
++     * below applies to each covered line without repeating the fence or walk. */
++    spu_coh_writer_fence();
++    for (spu_coh_watch* w = s_coh_watches; w; w = w->next) {
++#ifdef PS3_NATIVE_STRICT
++        const int overlaps = guest_process_memory_overlaps(COH_PROCESS(),first,size,w->process,w->line,128);
++#else
++        const int overlaps = w->line >= first && (uint64_t)w->line - first < size;
++#endif
++        if (overlaps) w->wake(w->opaque);
++    }
++    for (unsigned i = 0; i < s_coh_n; ++i) {
++        spu_context* c = s_coh_ctxs[i].context;
++        if (!c) continue;
++        const uint32_t address = __atomic_load_n(&c->resv_ea,__ATOMIC_RELAXED) & ~127u;
++        if (!__atomic_load_n(&c->resv_valid,__ATOMIC_RELAXED)) continue;
++#ifdef PS3_NATIVE_STRICT
++        const int overlaps = guest_process_memory_overlaps(COH_PROCESS(),first,size,s_coh_ctxs[i].process,address,128);
++#else
++        const int overlaps = address >= first && (uint64_t)address - first < size;
++#endif
++        if (!overlaps) continue;
++        SPU_EVENT_SET(c, SPU_EVENT_LR);
++        __atomic_store_n(&c->resv_valid,0,__ATOMIC_RELAXED);
++        g_spu_lr_raise++;
++        spu_ch_wake(c);
++    }
++}
++
 +static inline int spu_coh_holds(const coh_holder* holder, uint32_t ea)
 +{
 +    const spu_context* c=holder->context;
@@ -2117,7 +2355,7 @@
  }
  
  int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
-@@ -453,17 +484,17 @@
+@@ -453,17 +534,17 @@
  
  void spu_coh_notify_write_except(uint32_t ea, const void* self)
  {
@@ -2139,7 +2377,7 @@
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);
              g_spu_lr_raise++;
-@@ -474,17 +505,17 @@
+@@ -474,17 +555,17 @@
  
  void spu_coh_notify_write(uint32_t ea)
  {
@@ -2172,7 +2410,17 @@
  
  /* GETLLAR fast path: publish ctx's reservation of ea WITHOUT the lock-line
   * lock, when ctx is already a registered holder and ea's line already marked.
-@@ -95,6 +97,7 @@
+@@ -78,6 +80,9 @@
+  * Expects the lock-line lock held, so that the store this is reporting and the
+  * reservation state it clears are seen by an SPU's PUTLLC as one transaction. */
+ void spu_coh_notify_write(uint32_t ea);
++/* A completed bulk write, rounded to whole 128-byte lines. The same lock is
++ * held across the copy and notification. One publication fence covers it all. */
++void spu_coh_notify_write_range(uint32_t first, uint64_t size);
+ /* Remove a context from the reserving set. MUST be called before a
+  * transient (stack-allocated) spu_context goes out of scope. */
+ void spu_coh_unregister(spu_context* ctx);
+@@ -95,6 +100,7 @@
      void (*wake)(void* opaque);
      void* opaque;
      struct spu_coh_watch* next;

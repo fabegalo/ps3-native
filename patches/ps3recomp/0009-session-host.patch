@@ -239,7 +239,7 @@
      /* A title that called sys_process_exit never reaches this line: that path
 --- a/runtime/host/host_stubs.c
 +++ b/runtime/host/host_stubs.c
-@@ -10,9 +10,36 @@
+@@ -10,9 +10,37 @@
  #include <stdint.h>
  #include <stdio.h>
  #include <string.h>
@@ -252,6 +252,7 @@
 +extern void spu_lockline_lock(void);
 +extern void spu_lockline_unlock(void);
 +extern void spu_coh_notify_write(uint32_t);
++extern void spu_coh_notify_write_range(uint32_t, uint64_t);
 +static void host_bulk_store(uint32_t dst, uint32_t src, uint32_t size, int fill, int copy)
 +{
 +    if (!size) return;
@@ -259,7 +260,7 @@
 +    if (copy) memcpy(vm_base + dst, vm_base + src, size);
 +    else memset(vm_base + dst, fill, size);
 +    uint64_t last = ((uint64_t)dst + size - 1) & ~127ull;
-+    for (uint64_t line = dst & ~127u; line <= last; line += 128) spu_coh_notify_write((uint32_t)line);
++    spu_coh_notify_write_range(dst & ~127u, last - (dst & ~127u) + 128);
 +    spu_lockline_unlock();
 +}
 +void ppu_memset_coherent(uint32_t dst, int value, uint32_t size) { host_bulk_store(dst, 0, size, value, 0); }
@@ -270,13 +271,13 @@
 +    spu_lockline_lock();
 +    memcpy(vm_base + dst, source, size);
 +    const uint64_t last = ((uint64_t)dst + size - 1) & ~127ull;
-+    for (uint64_t line = dst & ~127u; line <= last; line += 128) spu_coh_notify_write((uint32_t)line);
++    spu_coh_notify_write_range(dst & ~127u, last - (dst & ~127u) + 128);
 +    spu_lockline_unlock();
 +}
  
  /* ppu_loader.cpp - PPU reservation bookkeeping. The ppu_memory.h inlines call
   * these on every store so lwarx/stwcx reservations can be broken; with no PPU
-@@ -62,6 +89,12 @@
+@@ -62,6 +90,12 @@
  
  /* ppu_loader.cpp - out-of-line big-endian guest loads. The loader's version
   * bounds-checks against the mapped image; this host owns the whole arena. */
@@ -289,7 +290,7 @@
  uint32_t vm_read32(uint64_t addr)
  {
      uint32_t v;
-@@ -71,6 +104,22 @@
+@@ -71,6 +105,22 @@
  
  /* ppu_fs.cpp - VFS root consulted by cellGame/cellFs path mapping. */
  const char* ppu_vfs_root = ".";
@@ -312,7 +313,7 @@
  
  /* ---------------------------------------------------------------------------
   * Title-diagnostic hooks the HLE modules call into the PPU loader.
-@@ -126,6 +175,57 @@
+@@ -126,6 +176,57 @@
  uint32_t g_spu_image_src_ea = 0;
  uint32_t g_spu_image_ls_start = 0;
  uint32_t g_spu_image_span = 0;

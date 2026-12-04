@@ -11,6 +11,39 @@ from ps3native.boot_subset import pointer_table_seeds, select_boot
 
 
 class CodegenTests(unittest.TestCase):
+    def test_spu_store_loop_proof_has_no_other_entry(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        label='loc_00010100:'
+        body=['ctx->gpr[6] = spu_ls_read128(ctx, ctx->gpr[3]._u32[0]);',
+              'spu_ls_write128(ctx, ctx->gpr[4]._u32[0], ctx->gpr[6]);',
+              'ctx->gpr[5] = spu_ai(ctx->gpr[5], -1);']
+        branch='if (ctx->gpr[5]._u32[0] != 0) goto loc_00010100;'
+        grouped=SPULifter._data_store_blocks([label,*body,branch])
+        self.assertLess(next(i for i,l in enumerate(grouped) if 'spu_ls_store_block stores' in l),
+                        grouped.index('store_loc_00010100:'))
+        self.assertEqual(sum('spu_ls_write128_block_try' in line for line in grouped),1)
+        self.assertIn('if (ctx->ls == ctx->ls_store && !g_spu_ls_rdiag && !g_spu_ls_wdiag) {',grouped)
+        special=SPULifter._data_store_blocks([label,'ctx->gpr[0] = spu_ai(ctx->gpr[0], 1);',
+                                            'ctx->gpr[1] = spu_ai(ctx->gpr[1], 16);',*body,branch])
+        self.assertNotIn('_spu_r0','\n'.join(special))
+        self.assertNotIn('_spu_r1 ','\n'.join(special))
+        for outside in ('goto loc_00010100;', 'if (ctx->gpr[7]._u32[0] == 0) goto loc_00010100;'):
+            self.assertNotIn('spu_ls_write128_block','\n'.join(SPULifter._data_store_blocks([label,*body,branch,outside])))
+
+    def test_spu_store_proofs_stop_at_observable_boundaries(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        block=['ctx->gpr[4] = spu_ai(ctx->gpr[4], 1);',
+               'spu_ls_write128(ctx, ctx->gpr[3]._u32[0], ctx->gpr[4]);']*4
+        for boundary in ('loc_00010000:', 'ctx->gpr[7] = spu_rdch(ctx, 0);',
+                         'spu_wrch(ctx, 21, ctx->gpr[4]);', 'spu_trace_pc(ctx, 0x10000);'):
+            result=SPULifter._data_store_blocks(block+[boundary]+block)
+            self.assertEqual(sum('spu_ls_store_block stores' in line for line in result),2)
+            middle=result.index(boundary)
+            self.assertEqual(result[middle-1].strip(),'}')
+            self.assertEqual(result[middle+1].strip(),'{')
+
     def test_spu_single_constructor_and_destructor_tables(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
         from find_spu_functions import detect_functions

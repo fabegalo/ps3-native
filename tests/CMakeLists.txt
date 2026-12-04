@@ -8,6 +8,8 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/reloc/spu_recomp.c" "${gen}/reloc/spu_recomp.h" "${gen}/reloc/bytes.h"
     "${gen}/merge/plain/spu_recomp.c" "${gen}/merge/plain/spu_recomp.h"
     "${gen}/merge/joined/spu_recomp.c" "${gen}/merge/joined/spu_recomp.h" "${gen}/merge/bytes.h"
+    "${gen}/stores/grouped/spu_recomp.c" "${gen}/stores/grouped/spu_recomp.h"
+    "${gen}/stores/observed/spu_recomp.c" "${gen}/stores/observed/spu_recomp.h" "${gen}/stores/bytes.h"
     "${gen}/thread/spu_recomp.c" "${gen}/thread/spu_recomp.h"
     "${gen}/isolated/spu_recomp.c" "${gen}/isolated/spu_recomp.h"
     "${gen}/lle_bridge.cpp" "${gen}/lle_recomp.cpp"
@@ -79,6 +81,7 @@ add_test(NAME ppu.aot.nonlocal.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE
 set_tests_properties(ppu.aot.nonlocal ppu.aot.nonlocal.negative PROPERTIES TIMEOUT 15)
 add_executable(ps3-native-spu spu_main.c "${gen}/spu_recomp.c" "${gen}/reloc/spu_recomp.c"
     "${gen}/merge/plain/spu_recomp.c" "${gen}/merge/joined/spu_recomp.c"
+    "${gen}/stores/grouped/spu_recomp.c" "${gen}/stores/observed/spu_recomp.c"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c")
 target_compile_definitions(ps3-native-spu PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-spu PRIVATE fixture_ppu)
@@ -153,6 +156,9 @@ add_test(NAME spu.aot.inline_guard COMMAND ps3-native-spu inline_guard)
 add_test(NAME spu.aot.inline_guard.negative COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_code_entry.py" $<TARGET_FILE:ps3-native-spu>)
 add_test(NAME spu.aot.merged_contract COMMAND ps3-native-spu merged_contract)
+add_test(NAME spu.aot.store_blocks COMMAND ps3-native-spu store_blocks)
+add_test(NAME spu.aot.store_loops COMMAND ps3-native-spu store_loops)
+add_test(NAME spu.aot.store_poll COMMAND ps3-native-spu store_poll)
 add_test(NAME spu.aot.tls COMMAND ps3-native-contracts spu_tls)
 add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_store_diagnostics.py" $<TARGET_FILE:ps3-native-spu>)
@@ -233,6 +239,7 @@ add_test(NAME memory.validation COMMAND ps3-native-contracts memory_validation "
 set_tests_properties(memory.validation PROPERTIES TIMEOUT 15)
 add_test(NAME memory.mapper.search COMMAND ps3-native-contracts mapper_search)
 add_test(NAME memory.mapper.processes COMMAND ps3-native-contracts mapper_processes)
+add_test(NAME memory.mapper.zero_reservation COMMAND ps3-native-contracts reservation_zero)
 add_test(NAME memory.mapper.unmap COMMAND ps3-native-contracts mapper_unmap)
 set_tests_properties(memory.mapper.unmap PROPERTIES TIMEOUT 15)
 add_test(NAME spu.system.group COMMAND ps3-native-contracts spu_system_group)

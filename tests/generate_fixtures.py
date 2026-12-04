@@ -126,6 +126,45 @@ for kind in ('plain', 'joined'):
         path = destination / name
         path.write_text(path.read_text().replace('../../runtime/spu/', ''), encoding='utf-8')
 
+# Compare grouped data stores with instruction-by-instruction observed AOT.
+stores = out / 'stores'
+stores.mkdir(exist_ok=True)
+store_words=[]
+for i in range(8):
+    store_words += [(0x1c << 24) | ((i+1) << 14) | (4 << 7) | (10+i),
+                    (0x24 << 24) | (i << 14) | (3 << 7) | (10+i),
+                    (0x34 << 24) | (i << 14) | (3 << 7) | (20+i)]
+store_words.append(0x102)
+store_raw=struct.pack(f'>{len(store_words)}I',*store_words)
+entry_size=len(store_raw)
+# Copy eight quadwords with forward-overlap and wrapping LS semantics.
+loop_words=[(0x34<<24)|(3<<7)|6,(0x24<<24)|(4<<7)|6,
+            (0x1c<<24)|(16<<14)|(3<<7)|3,(0x1c<<24)|(16<<14)|(4<<7)|4,
+            (0x1c<<24)|(0x3ff<<14)|(5<<7)|5,(0x21<<24)|(0xfffb<<7)|5,0x102]
+loop_raw=struct.pack('>7I',*loop_words)
+store_raw+=bytes(0x100-len(store_raw))+loop_raw
+poll_words=[(0x61<<23)|(0x8000<<7)|6,(0x41<<23)|(0x8004<<7)|6,
+            (0x40<<23)|(0xfffe<<7)|6,0x102]
+poll_raw=struct.pack('>4I',*poll_words)
+store_raw+=bytes(0x200-len(store_raw))+poll_raw
+(stores/'code.bin').write_bytes(store_raw)
+(stores/'functions.json').write_text(json.dumps([{'start':'0x10000','end':hex(0x10000+entry_size)},
+                                                {'start':'0x10100','end':hex(0x10100+len(loop_raw))},
+                                                {'start':'0x10200','end':hex(0x10200+len(poll_raw))}]))
+(stores/'bytes.h').write_text(f'#define OWN_STORE_ENTRY_SIZE {entry_size}\n#define OWN_STORE_LOOP_SIZE {len(loop_raw)}\n'+
+                            'static const unsigned char own_store_bytes[] = {'+
+                            ','.join(str(b) for b in store_raw)+'};\n')
+for kind in ('grouped','observed'):
+    destination=stores/kind;destination.mkdir(exist_ok=True)
+    run('spu_lifter.py',stores/'code.bin','--base','0x10000','--functions',stores/'functions.json',
+        '--symbol-prefix',f'own_store_{kind}_','--output',destination,
+        *(['--trace'] if kind=='observed' else []))
+    for name in ('spu_recomp.h','spu_recomp.c'):
+        p=destination/name;p.write_text(p.read_text().replace('../../runtime/spu/',''),encoding='utf-8')
+assert 'spu_ls_write128_block(' in (stores/'grouped/spu_recomp.c').read_text()
+assert 'goto loc_00010100;' in (stores/'grouped/spu_recomp.c').read_text()
+assert 'spu_ls_write128_block' not in (stores/'observed/spu_recomp.c').read_text()
+
 # Independent LV2 thread: wait for a mailbox word, publish it as the exit status.
 thread_words = [(0x00d << 21) | (29 << 7) | 7, (0x10d << 21) | (28 << 7) | 7, 0x102, 0x40200000]
 thread = out / 'thread'

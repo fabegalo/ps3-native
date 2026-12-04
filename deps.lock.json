@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-aot-codegen.patch",
-        "sha256": "47ce88934f18b8786ba7ea9fc617faf381d09dc08a52ebd9d122b7d12c12e7b2",
+        "sha256": "c21ae01ff07663e1c440e9127eb1b0eb21bad31c22acb3a9820ca3231f6e7150",
         "source_hash_normalization": "LF",
         "files": {
           "tools/test_spu_program_pipeline.py": {
@@ -29,7 +29,7 @@
           },
           "tools/spu_lifter.py": {
             "before": "4094e4110b19d7c03e4a10e729cf8edfc19930ef4f3912aa9b0cfaad199b03f8",
-            "after": "dee681ec821f38fb4626e4b717c60bcd6f9575f63cf24380ecd5490f36f0c7fa"
+            "after": "dbb5cf99a5ea7a3ab993dcd6d8e88d156eac5fbf03f46a1b1c719203b4cd8900"
           },
           "tools/ppu_lifter.py": {
             "before": "471c73de98e35df4255cdab7bd6a4bb7cab59c70164565d0453a6281f384947d",
@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "90df21784e6303d2ba558a22e138e30fe7df31f379b74fe5dd6ab18ec60945d1",
+        "sha256": "dcbfe954c81e68b114a2ec6f3851e61e8da1136b54cb2efc35f205f8fc948f34",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -56,7 +56,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "b92f8c3cfdb2cbabc58a392a85765b3aa59fff16477c816337d360070062ecd8"
+            "after": "7a48b37f2789215d1881559683d1106accddfbb1ce4375def0781914ba42e3c6"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "8d305cfa6b4eec0dd65b81471906adfe4c21fb100276c587d38677d8cf4cfa15",
+        "sha256": "3f1def4288be22cb7aa4ea07c322ca651fc721e7fcc06b6c7613a9aa64a5055a",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "3096cab9d717595e3b3d874e4ab3ae03956913e5b1dd6e01abf21c040a8e32b6"
+            "after": "0862cd850b9b56aebbe844e6cb77a0ad792c5daaac29c9ec0311cdfb3887ca88"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -103,7 +103,7 @@
           },
           "runtime/spu/spu_helpers.h": {
             "before": "9ddb25db73ac1b941f0a9994fc158b7956901d665e98046e84616eec668b3bff",
-            "after": "0f81294dbc52cc96b2c65f118beaf41571bd41d49cd7f0c00b3645c8d978c413"
+            "after": "c786e557833e55b19a9a279d99c64524486f0969cc130c46646077d1860f83a3"
           },
           "runtime/spu/spu_lifted_thread.c": {
             "before": "0f3f9c310a856ff9bd417023fea0e70b826f2f123da6c88e57dd45deb5c68c38",
@@ -115,7 +115,7 @@
           },
           "runtime/spu/spu_context.h": {
             "before": "1a4f91eebc3b3d61c61f01b312d07d0be79ac5acb4560d2023e4d8307453a367",
-            "after": "e685b710b08952b3106c51a25573dac35fd6934d36921d32e26fb52239d1dd44"
+            "after": "2d903b5c91105a1894aed715e599a0fbddc86e989a747a0b476d5d1924fae807"
           },
           "runtime/spu/spu_dma.h": {
             "before": "2723e1e71b032a246794b92ecfcf6ccf957ed7a8d1a107e4b02b4a91329fc57a",
@@ -139,11 +139,11 @@
           },
           "runtime/spu/spu_coherency.c": {
             "before": "ea2346e1007ec0e56fd6395a6970e94b9e0cc82f378e425d2177fd7f0ea385bf",
-            "after": "662aa78a09286a362dd5b25684a073dfc14b8cc236eeb7dabda67f5dcb204b71"
+            "after": "85470000b947911e60526b79502b6ca6462446fb0518253e67cb3e4dec48bfb8"
           },
           "runtime/spu/spu_coherency.h": {
             "before": "19766226d5c6cc106dd045d69cb19a544255f74d84c1367dc095b5c512c3acdd",
-            "after": "e1dedc04b1db0b02e7516445550437a8d68017e917144e70d580596daeea3195"
+            "after": "23aa11a0524f7c25325f6a71f1576026a3fbbd1b8d4a75a085cabf19de867cd6"
           },
           "runtime/spu/spu_coh_bitmap.h": {
             "before": "9013ffe7f4ab297caeff6ca0690320503523babb012a24aebb97eb8c955a069b",
@@ -263,7 +263,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "9a7f86f43a24b8998b06a7207f9683cc88bdd41393870a2d394e9b987ea0e5e3",
+        "sha256": "9f91872477da8cee3301ee35b67a155021cd89143e074a6918c4d5e49c1b61d9",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -284,7 +284,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "c53a848557bca93cf7ae1c2d3d8101ff802e6c33c909741308e736f020fc6008"
+            "after": "46ab8e87ffae4fc680f9e1e2561ea6422cd2b8af136f9ef6d95c6662027b3da8"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
@@ -380,7 +380,7 @@
       },
       {
         "path": "patches/ps3recomp/0009-session-host.patch",
-        "sha256": "c10b7e44bf55f763dab5c1849f601c72c7dc841b8018619f1cb0afce211b0480",
+        "sha256": "14826025dc36bfddba0919ce8c3e793e8dd908987a9ef49ee804b9efbd691956",
         "source_hash_normalization": "LF",
         "files": {
           "templates/project/main.cpp": {
@@ -389,7 +389,7 @@
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
-            "after": "e5b65163c4928093a4bea6c0590e2e479e6087692069cbbcd154e7e999a386d1"
+            "after": "e98f3dc0325dca7a5daae06dd7e74fa745a312c93e3d8f98a3a17ee58e53efa7"
           },
           "runtime/platform/win32_dirent.h": {
             "before": "cdb446f876ca1dec04a1268014bc7b4b33c67b06730c0a283201a11b0ae26501",

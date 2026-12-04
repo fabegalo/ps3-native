@@ -3460,7 +3460,9 @@ int main(int argc, char** argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
                 std::this_thread::yield();
-                memset(vm_base+0x30040,value,64);spu_coh_notify_write(0x30000);
+                memset(vm_base+0x30040,value,64);
+                if (i&1) spu_coh_notify_write_range(0x30000,128);
+                else spu_coh_notify_write(0x30000);
                 spu_lockline_unlock();
             }
         });
@@ -4291,6 +4293,44 @@ int main(int argc, char** argv) {
         if(!guest_process_bind(0) || call(352,0x31030) || vm_read32(0x31034)!=before ||
            !guest_process_destroy(producer) || !guest_process_destroy(consumer)) return 15;
         vm_shutdown();puts("LV2 mapper unmap: process-local handles, exact views, fault preservation, copyout before unmap, aliases and final-reference quota release");return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"reservation_zero")) {
+        if(vm_init()) return 1;
+        const auto owner=guest_process_create(),other=guest_process_create();
+        if(!owner || !other || !guest_process_bind(owner) ||
+           !guest_process_map_private(0,0x10000) || !guest_process_map_private(0x20000,0x10000)) return 2;
+        static ppu_context reservation{};
+        const auto saved=g_active_ctx;g_active_ctx=nullptr;
+        ppu_resv_register(&reservation);
+        spu_lockline_lock();spu_coh_reserve(nullptr,0x40);spu_coh_reserve(nullptr,0x20040);spu_lockline_unlock();
+        // Device notifications may cover low VA; the PPU adapter rejects low-EA instructions.
+        auto device_write=[&](uint32_t address,uint32_t value) {
+            memcpy(guest_process_base()+address,&value,sizeof value);
+            spu_lockline_lock();spu_coh_notify_write(address);spu_lockline_unlock();
+        };
+        reservation.reserve_addr=0;
+        device_write(0x20040,1);
+        if(reservation.reserve_addr!=0) return 3;
+        device_write(0x40,2);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000)) return 4;
+        if(!guest_process_unmap(0,0x10000)) return 5;
+        const auto backing=guest_shared_create(0x10000);
+        if(!backing || !guest_process_map_shared(backing,0,0,0x10000) ||
+           !guest_process_map_shared(backing,0x40000,0,0x10000) || !guest_shared_close(backing)) return 6;
+        reservation.reserve_addr=0;
+        if(!guest_process_bind(other) || !guest_process_map_private(0,0x10000)) return 7;
+        device_write(0x40,3);
+        if(reservation.reserve_addr!=0 || !guest_process_bind(owner)) return 8;
+        device_write(0x40040,4);
+        uint32_t actual;memcpy(&actual,guest_process_base()+0x40,sizeof actual);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000) || actual!=4) return 9;
+        reservation.reserve_addr=0;
+        const uint32_t value=5;
+        ppu_write_coherent(0x40040,&value,sizeof value);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000)) return 10;
+        g_active_ctx=saved;
+        if(!guest_process_bind(0) || !guest_process_destroy(owner) || !guest_process_destroy(other)) return 11;
+        vm_shutdown();puts("PPU address-zero reservations: unrelated writes, same granule, shared aliases, private processes and bulk notifications");return 0;
     }
     if (argc==2 && !strcmp(argv[1],"mapper_processes")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -6555,16 +6595,34 @@ int main(int argc, char** argv) {
     static ppu_context untouched_ppu{};
     ppu_resv_register(&untouched_ppu);
     const u32 shard_bulk=reserved_a+0xB3F8;
+    static spu_context bulk_first{}, bulk_last{}, bulk_outside{};
     for (const u32 size : {1u,127u,128u,129u,1025u,16385u}) {
         const u32 last_line=(shard_bulk+size-1)&~127u;
         vm_write8(shard_bulk-1,0x12);vm_write8(shard_bulk+size,0x34);
         reserved_ppu.reserve_addr=last_line+80;
         untouched_ppu.reserve_addr=last_line+128;
+        spu_context* holders[]={&bulk_first,&bulk_last,&bulk_outside};
+        const u32 lines[]={shard_bulk&~127u,last_line,last_line+128};
+        unsigned wakes=0, outside_wakes=0;
+        spu_coh_watch covered_watch{}, outside_watch{};
+        spu_lockline_lock();
+        for (unsigned i=0;i<3;++i) {
+            holders[i]->resv_ea=lines[i];holders[i]->resv_valid=1;holders[i]->event_status=0;
+            spu_coh_reserve(holders[i],lines[i]);
+        }
+        spu_coh_watch_add(&covered_watch,last_line,[](void* p){++*static_cast<unsigned*>(p);},&wakes);
+        spu_coh_watch_add(&outside_watch,last_line+128,[](void* p){++*static_cast<unsigned*>(p);},&outside_wakes);
+        spu_lockline_unlock();
         ctx.gpr[4]=0x6D;ctx.gpr[5]=size;call(ctx,"_sys_memset",shard_bulk);
         if (ctx.gpr[3]!=shard_bulk || reserved_ppu.reserve_addr<=UINT32_MAX ||
             untouched_ppu.reserve_addr!=last_line+128 || vm_read8(shard_bulk-1)!=0x12 ||
             vm_read8(shard_bulk+size)!=0x34) return 211;
         for (u32 i=0;i<size;++i) if (vm_read8(shard_bulk+i)!=0x6D) return 212;
+        if (bulk_first.resv_valid || bulk_last.resv_valid || !bulk_outside.resv_valid ||
+            !(bulk_first.event_status&SPU_EVENT_LR) || !(bulk_last.event_status&SPU_EVENT_LR) ||
+            bulk_outside.event_status || wakes!=1 || outside_wakes) return 213;
+        spu_lockline_lock();spu_coh_watch_remove(&covered_watch);spu_coh_watch_remove(&outside_watch);spu_lockline_unlock();
+        for (auto holder:holders) spu_coh_unregister(holder);
     }
     vm_shutdown();
     std::puts("Verified first-callback retention, real mutual exclusion and monotonic clock");
