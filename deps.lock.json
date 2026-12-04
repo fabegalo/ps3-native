@@ -192,7 +192,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "ff79a27d0c3142f6e81176d4ea9066c72bd0304d7436156ce00384076f3868c2",
+        "sha256": "e3e4014531226187754db183f9e5a554a867b52ac013ec32b297dd8f846c7f0c",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -209,7 +209,7 @@
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
-            "after": "bb3bc1c2d3c5b7e73a7cfd21cacf55a828c51dba0a0e2d4326476df78d8c3a2a"
+            "after": "7d4b3a032a2bb0d660e1114aa0157ea6069d7258ff791e2b49cd1d7c1e71cf5d"
           },
           "runtime/syscalls/sys_semaphore.c": {
             "before": "73996fdaa3808a8669cd583d592a922381f3387806ae00d990cacb9927aa8484",
@@ -249,7 +249,7 @@
           },
           "runtime/syscalls/sys_event.h": {
             "before": "e1be781adfe5eba1afada83ae2e3895e065833bc242c8255566e7d506cf7c480",
-            "after": "8f998d31d1b14531e90d9fc84c5f48f83df650f9d859c706122b5ab75bd06523"
+            "after": "04cca0e2b96212bcc8cf909eef5208427997c5e862e8c8fe03535cd387049a95"
           },
           "include/ps3emu/error_codes.h": {
             "before": "c300df43bd8481c4969f3790d34c27dab719b26dd9c555740938c9a096b3d5d8",

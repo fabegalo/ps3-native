@@ -364,6 +364,17 @@ static uint32_t scheduler_mutex=0;
 static uint32_t scheduled_call(ppu_context* c,uint32_t number,uint64_t a,uint64_t b=0) {
     c->gpr[11]=number;c->gpr[3]=a;c->gpr[4]=b;lv2_syscall(c);return (u32)c->gpr[3];
 }
+static u32 event_receiver_queue;
+static bool event_receiver_timeout;
+static std::atomic<u32> event_receiver_status[3],event_receiver_value[3];
+static void event_receiver_worker(ppu_context* c) {
+    const unsigned index=(unsigned)c->gpr[3];
+    c->gpr[5]=event_receiver_timeout?1000000:0;
+    const u32 status=scheduled_call(c,130,event_receiver_queue,0);
+    if(!status && (c->gpr[4]!=0x123456789ABCDEF0ull || c->gpr[6]!=0x1122334455667788ull || c->gpr[7]!=0x8877665544332211ull)) std::abort();
+    event_receiver_value[index]=(u32)c->gpr[5];event_receiver_status[index]=status;
+    c->gpr[3]=index;
+}
 static void scheduler_low(ppu_context* c) {
     if (scheduler_pi && scheduled_call(c,102,scheduler_mutex)) std::abort();
     scheduler_low_started=true;
@@ -2519,6 +2530,71 @@ int main(int argc, char** argv) {
            !guest_process_bind(second) || vm_read32(0x30000)!=0x12340002 || vm_read32(0x30004) ||
            !guest_process_bind(0) || !guest_process_destroy(first) || !guest_process_destroy(second)) return 7;
         vm_shutdown();puts("Guest processes share two PPE contexts and priority admission while retaining isolated memory and host-worker ownership");return 0;
+    }
+    if (argc==3 && !strcmp(argv[1],"event_receivers")) {
+        const bool priority=!strcmp(argv[2],"priority") || !strcmp(argv[2],"priority_live");
+        const bool live=!strcmp(argv[2],"priority_live"),cancel=!strcmp(argv[2],"cancel"),destroy=!strcmp(argv[2],"destroy");
+        event_receiver_timeout=!strcmp(argv[2],"timeout");
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();ppu_install_thread_trampoline();
+        ppu_context c{};c.thread_id=ppu_thread_register_main_priority(1000);
+        vm_write32(0x31000,priority?2:1);vm_write32(0x31004,SYS_PPU_QUEUE);
+        c.gpr[5]=0;c.gpr[6]=3;if(scheduled_call(&c,128,0x31400,0x31000)) return 2;
+        event_receiver_queue=vm_read32(0x31400);
+        ppu_register_function(0x12600,event_receiver_worker);ppu_thread_scheduler_begin();
+        auto wait_count=[&](unsigned target) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            for(;;) {
+                auto& q=g_sys_event_queues[event_receiver_queue-1];
+#ifdef _WIN32
+                EnterCriticalSection(&q.lock);const unsigned count=q.waiters;LeaveCriticalSection(&q.lock);
+#else
+                pthread_mutex_lock(&q.lock);const unsigned count=q.waiters;pthread_mutex_unlock(&q.lock);
+#endif
+                if(count==target) break;
+                ppu_scheduler_checkpoint(c.thread_id);std::this_thread::yield();
+                if(std::chrono::steady_clock::now()>until) std::abort();
+            }
+        };
+        u64 tids[3];
+        for(unsigned i=0;i<3;++i) {
+            event_receiver_status[i]=0xFFFFFFFFu;
+            vm_write32(0x31100+i*16,0x12600);vm_write32(0x31104+i*16,0x76540000);
+            vm_write32(0x31200+i*8,0x31100+i*16);vm_write32(0x31204+i*8,0x37030);
+            c.gpr[5]=i;c.gpr[6]=0;c.gpr[7]=i?100:1500;c.gpr[8]=0x10000;c.gpr[9]=1;c.gpr[10]=0;
+            if(scheduled_call(&c,52,0x31300+i*8,0x31200+i*8)) return 3;
+            tids[i]=vm_read64(0x31300+i*8);if(scheduled_call(&c,53,tids[i])) return 4;
+            wait_count(i+1);
+        }
+        if(scheduled_call(&c,129,event_receiver_queue,0)!=(u32)CELL_EBUSY) return 13;
+        if(live && scheduled_call(&c,47,tids[0],50)) return 5;
+        if(cancel) sys_event_queue_cancel_by_id(event_receiver_queue);
+        else if(destroy) { if(scheduled_call(&c,129,event_receiver_queue,1)) return 6; }
+        else if(!event_receiver_timeout) {
+            for(u32 value : {11u,22u,33u})
+                if(sys_event_queue_push_by_id(event_receiver_queue,0x123456789ABCDEF0ull,value,0x1122334455667788ull,0x8877665544332211ull)) return 7;
+        }
+        for(unsigned i=0;i<3;++i) {
+            if(scheduled_call(&c,44,tids[i],0x31500+i*8) || vm_read64(0x31500+i*8)!=i) return 8;
+            const u32 expected=event_receiver_timeout?(u32)CELL_ETIMEDOUT:cancel||destroy?(u32)CELL_ECANCELED:0;
+            if(event_receiver_status[i]!=expected) return 9;
+            if(!expected) {
+                const u32 values[3]={priority&&!live?33u:11u,priority&&!live?11u:22u,priority&&!live?22u:33u};
+                if(event_receiver_value[i]!=values[i]) return 10;
+            }
+        }
+        if(destroy) {
+            c.gpr[5]=0;c.gpr[6]=3;
+            if(scheduled_call(&c,128,0x31400,0x31000) || vm_read32(0x31400)!=event_receiver_queue) return 14;
+        }
+        {
+            if(cancel) sys_event_queue_uncancel_by_id(event_receiver_queue);
+            if(sys_event_queue_push_by_id(event_receiver_queue,7,8,9,10)) return 11;
+            c.gpr[5]=1;if(scheduled_call(&c,130,event_receiver_queue,0) || c.gpr[4]!=7 || c.gpr[5]!=8 || c.gpr[6]!=9 || c.gpr[7]!=10 ||
+                scheduled_call(&c,129,event_receiver_queue,0)) return 12;
+        }
+        ppu_scheduler_finish(c.thread_id);vm_shutdown();
+        puts("Verified scheduled event receivers: exclusive delivery, FIFO/priority, live priority, timeout/cancel and pending-receiver lifetime");return 0;
     }
     if (argc>=2 && (!strcmp(argv[1],"scheduler") || !strcmp(argv[1],"scheduler_pi") || !strcmp(argv[1],"scheduler_privileged"))) {
         scheduler_pi=!strcmp(argv[1],"scheduler_pi");
