@@ -445,7 +445,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2169,428 @@
+@@ -2024,17 +2169,442 @@
      return 1;
  }
  
@@ -690,9 +690,24 @@
          const spu_ovl_src* o = &s_ovl_src[ctx->resident_code[slot].source_index];
 +        const int32_t delta = o->canon ? (int32_t)ctx->resident_code[slot].lsa - (int32_t)o->canon : 0;
          int match = 1;
-         for (unsigned i = 0; match && i < o->code_count; ++i)
+-        for (unsigned i = 0; match && i < o->code_count; ++i)
 -            match = !memcmp(ctx->ls + o->code[i].lsa, o->code[i].bytes, o->code[i].size);
-+            match = !memcmp(ctx->ls + (int64_t)o->code[i].lsa + delta, o->code[i].bytes, o->code[i].size);
++        for (unsigned i = 0; match && i < o->code_count; ++i) {
++            const spu_overlay_code_segment* code = &o->code[i];
++            const uint32_t address = (uint32_t)((int64_t)code->lsa + delta);
++            match = !memcmp(ctx->ls + address, code->bytes, code->size);
++            if (!match) {
++                static int reports;
++                if (PS3_LOG_FIRST(reports, 16)) {
++                    uint32_t offset = 0;
++                    while (offset < code->size && ctx->ls[address + offset] == code->bytes[offset]) ++offset;
++                    if (offset < code->size)
++                        fprintf(stderr, "[spu-code-mismatch] image=%d source=0x%08X lsa=0x%05X expected=%02X actual=%02X\n",
++                            o->image_id, ctx->resident_code[slot].source_ea, address + offset,
++                            code->bytes[offset], ctx->ls[address + offset]);
++                }
++            }
++        }
          *state = match ? SPU_OVERLAY_VERIFIED : SPU_OVERLAY_REJECTED;
      }
      return *state == SPU_OVERLAY_VERIFIED;
@@ -875,7 +890,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2772,26 @@
+@@ -2216,11 +2786,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -903,7 +918,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2802,34 @@
+@@ -2231,6 +2816,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -938,7 +953,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2838,19 @@
+@@ -2239,19 +2852,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -965,7 +980,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2858,7 @@
+@@ -2259,7 +2872,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -974,7 +989,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3293,42 @@
+@@ -2694,6 +3307,42 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1017,7 +1032,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3365,10 @@
+@@ -2730,6 +3379,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1028,7 +1043,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3505,19 @@
+@@ -2866,6 +3519,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1048,7 +1063,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4066,4 @@
+@@ -3414,4 +4080,4 @@
  
  #ifdef __cplusplus
  }
@@ -2198,7 +2213,63 @@
  
  #ifdef __cplusplus
  extern "C" {
-@@ -149,12 +156,13 @@
+@@ -29,46 +36,17 @@
+  * Moved here from spu_channels.c, where it was a file-static and so could
+  * serialize SPU against SPU but not SPU against PPU -- which left the PPU free
+  * to write a line in the middle of a PUTLLC's compare-and-commit. Same
+- * exclusion semantics, now shared. MSVC uses a bounded polite spin loop;
++ * exclusion semantics, now shared. Windows uses an exclusive SRW lock;
+  * POSIX spins briefly and then parks on a mutex (see below).
+  * ===========================================================================*/
+-#if defined(_MSC_VER)
+-#include <intrin.h>
+-#include <windows.h>   /* SwitchToThread */
+-static volatile long g_lockline = 0;
+-/* Test-and-test-and-set: spin on a plain read (no cache-line ping-pong) with a
+- * pause, and yield after a long wait. The bare exchange loop let GH3's four
+- * idle job-policy pollers saturate the line and delay every other SPU atomic
+- * -- FMOD's mixer task among them, 25-40 ms at a time. */
+-/* After ~1 ms of spinning (six rounds of 4096 pauses) the waiter sleeps instead.
+- * SwitchToThread only hands the core to a thread queued on this same processor,
+- * and Sleep(0) only to one of equal or higher priority -- neither reaches a
+- * lower-priority holder that is waiting for a core. With every core busy, waiters
+- * above the holder's priority could keep it off the CPU for tens of milliseconds.
+- * A normal wait is far under a microsecond and never gets here.
+- * SPU_LOCKLINE_SLEEP=0 keeps the plain spin. */
+-void spu_lockline_lock(void)
+-{
+-    static int s_sleep = -1;
+-    unsigned spins = 0, rounds = 0;
+-    while (_InterlockedExchange(&g_lockline, 1)) {
+-        if (s_sleep < 0) { const char* e = getenv("SPU_LOCKLINE_SLEEP"); s_sleep = !(e && e[0] == '0'); }
+-        do {
+-            _mm_pause();
+-            if (++spins >= 4096) {
+-                spins = 0;
+-                if (rounds++ < 6 || !s_sleep) SwitchToThread(); else Sleep(1);
+-            }
+-        } while (g_lockline);
+-    }
+-}
+-void spu_lockline_unlock(void) { _InterlockedExchange(&g_lockline, 0); }
+-#elif defined(_WIN32)
+-/* Non-MSVC Windows keeps the plain spin, without a pthread dependency. */
+-#include <stdatomic.h>
+-static atomic_flag g_lockline = ATOMIC_FLAG_INIT;
+-void spu_lockline_lock(void)   { while (atomic_flag_test_and_set_explicit(&g_lockline, memory_order_acquire)) { } }
+-void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_order_release); }
++#if defined(_WIN32)
++#include <windows.h>
++/* Park contended host threads instead of burning the core needed by the
++ * current owner. Exclusive SRW acquisition preserves the same non-recursive
++ * serialization for every PPU store and SPU atomic line operation. */
++static SRWLOCK g_lockline = SRWLOCK_INIT;
++void spu_lockline_lock(void) { AcquireSRWLockExclusive(&g_lockline); }
++void spu_lockline_unlock(void) { ReleaseSRWLockExclusive(&g_lockline); }
+ #else
+ #include <pthread.h>
+ #include <time.h>
+@@ -149,12 +127,13 @@
   * the line held, and a list's scattered nodes were a cache miss per holder on
   * top of the one on each holder's resv_valid, which the walk now prefetches a
   * few entries ahead. */
@@ -2214,7 +2285,7 @@
  }
  static spu_coh_watch* s_coh_watches;
  
-@@ -225,7 +233,7 @@
+@@ -225,7 +204,7 @@
  static void spu_coh_live_begin(spu_context* c, uint32_t ea)
  {
      if (!c || spu_coh_live_enabled() <= 0) return;
@@ -2223,7 +2294,7 @@
      if (c->coh_live_counted && c->coh_live_line == line) return;
      spu_coh_live_end(c);
      __atomic_fetch_add(spu_coh_live_slot(line), 1u, __ATOMIC_SEQ_CST);
-@@ -242,26 +250,38 @@
+@@ -242,26 +221,38 @@
      return 1;
  }
  
@@ -2266,7 +2337,7 @@
          if (!grown) {
              fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
              fflush(stderr);
-@@ -270,7 +290,7 @@
+@@ -270,7 +261,7 @@
          s_coh_ctxs = grown;
          s_coh_cap = cap;
      }
@@ -2275,7 +2346,7 @@
      __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
  }
  
-@@ -281,6 +301,7 @@
+@@ -281,6 +272,7 @@
       * the same serialized commit/notify path as SPU reservations. */
      spu_coh_reserve(NULL, ea);
      watch->line = ea & ~127u;
@@ -2283,7 +2354,7 @@
      watch->wake = wake;
      watch->opaque = opaque;
      watch->next = s_coh_watches;
-@@ -297,10 +318,14 @@
+@@ -297,10 +289,14 @@
      }
  }
  
@@ -2300,7 +2371,7 @@
  }
  
  /* Drop a context from the reserving set.
-@@ -323,7 +348,7 @@
+@@ -323,7 +319,7 @@
       * spu_coh_notify_write, reading a freed thread stack. */
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n; i++) {
@@ -2309,7 +2380,7 @@
          s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* order does not matter */
          break;
      }
-@@ -342,12 +367,12 @@
+@@ -342,12 +338,12 @@
  {
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n;) {
@@ -2324,7 +2395,7 @@
              s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
          } else {
              i++;
-@@ -385,6 +410,22 @@
+@@ -385,6 +381,22 @@
  __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
  #endif
  
@@ -2347,7 +2418,7 @@
  /* ===========================================================================
   * GETLLAR without the lock-line lock
   *
-@@ -429,10 +470,50 @@
+@@ -429,10 +441,50 @@
   * ===========================================================================*/
  static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
  
@@ -2402,7 +2473,7 @@
  }
  
  int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
-@@ -453,17 +534,17 @@
+@@ -453,17 +505,17 @@
  
  void spu_coh_notify_write_except(uint32_t ea, const void* self)
  {
@@ -2424,7 +2495,7 @@
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);
              g_spu_lr_raise++;
-@@ -474,17 +555,17 @@
+@@ -474,17 +526,17 @@
  
  void spu_coh_notify_write(uint32_t ea)
  {
