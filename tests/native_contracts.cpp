@@ -3116,12 +3116,32 @@ int main(int argc, char** argv) {
         ctx.gpr[4] = ctx.gpr[5] = UINT64_MAX;
         lv2_syscall(&ctx); return 1;
     }
+    if(argc==3 && (!strcmp(argv[1],"storage_cache_write") || !strcmp(argv[1],"storage_cache_foreign"))) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();u8 control[32]{};ppu_process_set_control(control,sizeof control);
+        cellGame_set_title_id("TEST00001");char mounted[1055]{};
+        const auto result=ps3_native_cache_mount("own-cache",mounted,sizeof mounted);
+        if((result!=0 && result!=1) || strcmp(mounted,"/dev_hdd1")) return 2;
+        if(!strcmp(argv[1],"storage_cache_foreign")) {
+            const auto other=guest_process_create();if(!other || !guest_process_bind(other)) return 3;
+            if(!ppu_process_set_control(control,sizeof control)) return 7;
+            ps3_native_storage_mkdir("/dev_hdd1/foreign",0700);return 4;
+        }
+        strcpy((char*)vm_base+0x31000,"/dev_hdd1/own-dir");ppu_context ctx{};
+        ctx.gpr[11]=811;ctx.gpr[3]=0x31000;ctx.gpr[4]=0700;lv2_syscall(&ctx);
+        if(ctx.gpr[3]) return 5;
+        ctx.gpr[3]=0x31000;lv2_syscall(&ctx);u32 mode=0;
+        if((u32)ctx.gpr[3]!=(u32)CELL_EEXIST || !ps3_native_storage_directory_mode("/dev_hdd1/own-dir",&mode) || mode!=0700) return 6;
+        puts("Mounted utility cache mkdir: unprivileged owner, private mode and existing-directory error verified");return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
-        const bool fat=argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3"));
-        const char* path = fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
+        const bool cache=argc==3 && !strcmp(argv[2],"cache");
+        const bool fat=cache || (argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3")));
+        const char* path = cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
             argc == 3 && !strcmp(argv[2], "mount") ? "/dev_hdd0/own" : "/dev_bdvd/PS3_GAME/own";
         memcpy(vm_base + 0x31200, path, strlen(path) + 1);
         memset(vm_base + 0x31000, 0xA5, 0x28);

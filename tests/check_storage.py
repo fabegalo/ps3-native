@@ -21,5 +21,11 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
         if mode=='storage_list_limit': reason=b'device list allocation requires modeled kernel capacity'
         if expected == 86 and reason not in result.stderr:
             raise AssertionError(result.stderr[-2000:])
+    for mode,expected in (('storage_cache_write',0),('storage_cache_foreign',86)):
+        result=subprocess.run([sys.argv[1],mode,str(root)],env=env,capture_output=True,timeout=15)
+        if result.returncode!=expected or (expected==86 and b'mkdir caller write rights require audit' not in result.stderr):
+            raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+    cache=root/'cache/caches/TEST00001_own-cache'
+    assert (cache/'own-dir').is_dir() and not (cache/'foreign').exists()
     assert (root / 'HDD-ação' / 'own').read_bytes() == b'owned'
     assert (root / 'firmware' / 'own').read_bytes() == b'owned'

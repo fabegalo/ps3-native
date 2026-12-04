@@ -31,6 +31,7 @@
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int ppu_process_control_at_least(uint64_t);
+extern "C" uint64_t guest_process_current(void);
 extern "C" const char* cellGame_get_title_id(void);
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -48,7 +49,7 @@ struct Mount { std::string name;fs::path root;uint64_t device;bool readonly;uint
 std::mutex catalog_mutex,medium_mutex;
 std::vector<Mount> mounts;
 uint64_t generation=0;
-struct CacheMount { fs::path base,root;std::string id; } cache_mount;
+struct CacheMount { fs::path base,root;std::string id;uint64_t owner=0; } cache_mount;
 std::mutex cache_operation;
 fs::path base;
 std::map<uint32_t,uint64_t> medium_queues;
@@ -399,17 +400,21 @@ static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) 
     char translated[1100];
     if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOTMOUNTED);
     const auto path=std::filesystem::u8path(translated);
-    std::filesystem::path root;
+    std::filesystem::path root;bool own_cache=false;
     {
         std::lock_guard lock(storage::catalog_mutex);
         for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
                 (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
             if(mount.readonly) return int32_t(CELL_EROFS);
-            root=mount.root;break;
+            root=mount.root;
+            own_cache=mount.name=="/dev_hdd1" && !storage::cache_mount.root.empty() &&
+                mount.root==storage::cache_mount.root && storage::cache_mount.owner==guest_process_current();
+            break;
         }
     }
     if(root.empty()) storage::blocked("mkdir has no writable mount authority");
-    if(!system_cache && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
+    // The utility cache is writable by its mounting process (4.93 mkdir 0x1966C4 -> FAT 0x1D2174).
+    if(!system_cache && !own_cache && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
     // The existing adapter ignored mode; only the verified owner-private contract is enabled.
     if(mode!=0700) storage::blocked("mkdir mode requires a verified permission mapping");
     auto current=root;const auto relative=path.lexically_relative(root);
@@ -844,7 +849,7 @@ extern "C" int32_t ps3_native_cache_mount(const char* id,char* output,size_t cap
     storage::refresh(nullptr);
     {
         std::lock_guard lock(storage::catalog_mutex);
-        if(!storage::cache_mount.root.empty() && storage::cache_mount.id!=identity)
+        if(!storage::cache_mount.root.empty() && (storage::cache_mount.id!=identity || storage::cache_mount.owner!=guest_process_current()))
             storage::blocked("cache switching requires descriptor invalidation and lifecycle support");
     }
     bool mounted;
@@ -864,7 +869,7 @@ extern "C" int32_t ps3_native_cache_mount(const char* id,char* output,size_t cap
         if(!ps3_native_storage_translate(guest.c_str(),translated,sizeof translated,nullptr))
             storage::blocked("cache target has no mounted backing");
         std::lock_guard lock(storage::catalog_mutex);
-        storage::cache_mount={storage::environment("PS3_HDD1_ROOT"),std::filesystem::u8path(translated),identity};
+        storage::cache_mount={storage::environment("PS3_HDD1_ROOT"),std::filesystem::u8path(translated),identity,guest_process_current()};
     }
     uint32_t mode=0;
     if(!ps3_native_storage_directory_mode("/dev_hdd1",&mode) || mode!=0700)
