@@ -37,6 +37,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "sys_semaphore.h"
 #include "sys_event.h"
 extern "C" {
+u32 cellGcm_syscall_alternate_timing(u32);
 uint64_t sys_event_queue_generation(uint32_t);
 int ppu_process_set_control(const void*, uint32_t);
 void ppu_process_set_authority(uint64_t);
@@ -921,6 +922,8 @@ int main(int argc, char** argv) {
             const bool gamma=!strncmp(argv[2],"gamma",5);
             const bool unsupported=configure && strcmp(argv[2],"configure");
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
+            const bool game_string=!strncmp(argv[2],"game_string",11);
+            const bool game_string_bad=game_string && strcmp(argv[2],"game_string");
             const bool game_data=!strncmp(argv[2],"game_data",9),game_data_busy=!strcmp(argv[2],"game_data_busy");
             const bool game_data_escape=!strcmp(argv[2],"game_data_escape"),game_data_bad=!strcmp(argv[2],"game_data_malformed");
             const bool game_busy=!strcmp(argv[2],"game_busy"),game_malformed=!strcmp(argv[2],"game_malformed");
@@ -1043,6 +1046,16 @@ int main(int argc, char** argv) {
                 memcpy(packet+144,"open\0elmType\0elmDirName\0TEST00001",34);
                 if(game_data_escape) { memcpy(packet+168,"../escape",10); }
                 if(game_data_bad) put(116,UINT32_MAX);
+            }
+            if(game_string) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,60);
+                put(16,128);put(24,128);put(28,25);put(32,160);put(40,160);put(48,160);
+                put(68,2);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,7);put(96,1);put(100,100);put(108,17);put(112,1);
+                memcpy(packet+128,"getStr\0elmDataId\0elmMode",25);
+                if(!strcmp(argv[2],"game_string_unknown")) put(100,0xFFFFFFFFu);
+                if(!strcmp(argv[2],"game_string_mode")) put(116,1);
+                if(!strcmp(argv[2],"game_string_overlap")) put(108,7);
             }
             if(np) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,28);
@@ -1177,7 +1190,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -1185,7 +1198,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_string_bad || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
             u32 save_read_total=0;
@@ -1552,6 +1565,16 @@ int main(int argc, char** argv) {
                             word(tree+44) || word(tree+48)!=1 || word(tree+52) || strcmp((char*)response+strings+7,trophy_handle?"mem_context":"context")) return 71;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 72;
                         puts("NPTR context: authenticated original wire layout and rejected corrupt RSA signature");return 0;
+                    }
+                    if(game_string) {
+                        if(size!=176 || memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(52) ||
+                           word(tree+4)!=2 || strcmp((char*)response+strings,"getStr") ||
+                           word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36) || word(tree+40) ||
+                           word(tree+44)!=17 || word(tree+48)!=3 || word(tree+52)!=28 || word(tree+56)!=9 ||
+                           strcmp((char*)response+strings+7,"elmResult") || strcmp((char*)response+strings+17,"elmDataStr") ||
+                           strcmp((char*)response+strings+word(tree+52),"TEST00001")) return 131;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 132;
+                        puts("Original GAME getStr: title ID from shared metadata, wire strings and bounds");return 0;
                     }
                     if(game_data) {
                         const u32 status=game_data_busy ? 0x8002CB23u : game_data_escape ? 0x8002CB07u : 2;
@@ -4659,10 +4682,19 @@ int main(int argc, char** argv) {
             };
             if (!strcmp(argv[1], "rsx_context_device_attribute")) { sync_mode(1, 2); return 2; }
             if (sync_mode(0, 1) != 2 || sync_mode(1, 1) != 2 || sync_mode(2, 1) != 255) return 20;
-            memory.gpr[11] = 677; memory.gpr[3] = 2; memory.gpr[4] = 1;
-            memory.gpr[5] = !strcmp(argv[1], "rsx_context_alternate_timing") ? 1 : 0;
-            memory.gpr[6] = memory.gpr[7] = 0; lv2_syscall(&memory);
-            if (memory.gpr[3]) return 21;
+            auto alternate_timing = [&](u32 head, u32 enabled) {
+                memory.gpr[11] = 677; memory.gpr[3] = 2; memory.gpr[4] = head;
+                memory.gpr[5] = enabled; memory.gpr[6] = memory.gpr[7] = 0;
+                lv2_syscall(&memory);return (u32)memory.gpr[3];
+            };
+            if (cellGcm_syscall_alternate_timing(0) || cellGcm_syscall_alternate_timing(1) ||
+                alternate_timing(1,1) || !cellGcm_syscall_alternate_timing(1) || cellGcm_syscall_alternate_timing(0) ||
+                alternate_timing(0,UINT32_MAX) || !cellGcm_syscall_alternate_timing(0) ||
+                alternate_timing(2,0) != (u32)-17 || !cellGcm_syscall_alternate_timing(1) ||
+                sync_mode(0,1)!=2 || sync_mode(1,1)!=2 ||
+                alternate_timing(0,0) || alternate_timing(1,0) ||
+                cellGcm_syscall_alternate_timing(0) || cellGcm_syscall_alternate_timing(1)) return 21;
+            if (!strcmp(argv[1], "rsx_context_alternate_timing")) return 0;
             if (!strcmp(argv[1], "rsx_context_sync_mode")) { attribute(id, 0x101, 1, 1); return 2; }
             if (attribute(id, 0x101, 1, 2) || sync_mode(1, 1) != 2 ||
                 attribute(id, 0x101, 2, 2) != (u32)-17) return 22;

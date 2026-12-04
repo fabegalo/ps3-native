@@ -352,6 +352,19 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         // Older SDKs enter additional presence-maintenance paths not audited here.
         return int32_t(result.context.sdk)>0x0023FFFF;
     }
+    if(result.game && tree_size==60 && text(word(tree),"getStr")) {
+        if(word(tree+4)!=2 || word(0x34)) return false;
+        for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+        unsigned seen=0;
+        for(unsigned field=28;field<tree_size;field+=16) {
+            const auto attr=tree+field;
+            const unsigned bit=text(word(attr),"elmDataId")?1:text(word(attr),"elmMode")?2:0;
+            if(!bit || (seen&bit) || word(attr+4)!=1 || word(attr+12)) return false;
+            seen|=bit;
+            if(bit==1) result.payload=word(attr+8);else result.size=word(attr+8);
+        }
+        result.id=3;return seen==3 && result.payload==CELL_GAME_PARAMID_TITLE_ID && !result.size;
+    }
     if(result.game && tree_size==76) {
         if(!text(word(tree),"open") || word(tree+4)!=3 || word(0x34)) return false;
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -1033,6 +1046,25 @@ std::vector<uint8_t> game_reply(bool close) {
     }
     return reply;
 }
+std::vector<uint8_t> game_string_reply() {
+    const char* value=cellGame_get_title_id();
+    if(!value || !*value || std::strlen(value)>=128) {
+        std::fputs("[native-blocked] GAME title ID requires valid PARAM.SFO state\n",stderr);ps3_native_stop();
+    }
+    // VSH 4.93 0x12D104..0x12D248: getStr, result and a string on success.
+    const char names[]="getStr\0elmResult\0elmDataStr\0";
+    const uint32_t length=uint32_t(std::strlen(value)),value_offset=sizeof(names)-1;
+    const uint32_t strings_size=value_offset+length+1,files=(128+strings_size+15)&~15u;
+    std::vector<uint8_t> reply(files);
+    auto put=[&](uint32_t offset,uint32_t v) { write32(reply.data()+offset,v); };
+    std::memcpy(reply.data(),"GAME",4);put(4,0x110);put(8,64);put(12,60);
+    put(16,128);put(24,128);put(28,strings_size);put(32,files);put(40,files);put(48,files);
+    put(68,2);for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+    put(92,7);put(96,1);put(108,17);put(112,3);put(116,value_offset);put(120,length);
+    std::memcpy(reply.data()+128,names,value_offset);std::memcpy(reply.data()+128+value_offset,value,length+1);
+    std::fputs("[sysutil-server] GAME getStr TITLE_ID completed from PARAM.SFO state\n",stderr);
+    return reply;
+}
 std::vector<uint8_t> game_data_reply(const char* directory) {
     CellGameContentSize size{};
     const int32_t status=cellGameDataCheckHost(CELL_GAME_GAMETYPE_GAMEDATA,directory,&size);
@@ -1135,12 +1167,12 @@ void receive(std::stop_token stop) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
                     std::deque<Output> following;
-                    const auto reply=call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                    const auto reply=call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==2 ? game_data_reply(call.directory.c_str()) : call.id==3 ? game_string_reply() : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : call.id==2 ? basic_event_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     for(auto& part:following) bank.outgoing.push_back(std::move(part));
                     publish(bank,reply,offset,write,capacity,token);
-                    if(call.game && call.id!=2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
+                    if(call.game && call.id<2) std::fprintf(stderr,"[sysutil-server] GAME %s completed\n",call.id==1 ? "close" : "bootCheck");
                     else if(call.id==0x4C07) std::fputs("[sysutil-server] native audio state query completed\n",stderr);
                     else if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save) std::fprintf(stderr,"[sysutil-server] video query completed id=0x%04X output=%u backend=%s\n",
                         call.id,read32(packet.data()+call.payload),ready ? "ready" : "failed");

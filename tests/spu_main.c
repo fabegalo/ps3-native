@@ -530,6 +530,8 @@ int main(int argc, char** argv) {
             if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 67;
             if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_switch_active_mutation")) {
                 spu_ls_write32(&ctx, place + 0x40, 99);
+                /* Prime the inactive-code range explicitly; data stores need not cache it. */
+                spu_code_write_check(&ctx, place + 0x20, 4);
                 if (spu_code_write_needs_check(&ctx, place + 0x20, 4)) return 75;
                 spu_code_enter(&ctx, &segments[1], delta);
                 spu_ls_write32(&ctx, place + 0x20, 0);

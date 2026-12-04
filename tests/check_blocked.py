@@ -268,6 +268,10 @@ with tempfile.TemporaryDirectory(prefix='ps3native-user-') as directory:
         if result.returncode!=(86 if mode=='np_cached_valid' else 0):
             raise AssertionError(('original NP cached info',mode,result.returncode,result.stderr[-2000:]))
     if cache.read_bytes()!=b'x'*248:raise AssertionError('NP cache query changed its backing')
+    for mode in ('game_string','game_string_unknown','game_string_mode','game_string_overlap'):
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+        if result.returncode!=(0 if mode=='game_string' else 86):
+            raise AssertionError(('original Sysutil game string',mode,result.returncode,result.stderr[-2000:]))
     for mode in ('game_data','game_data_busy','game_data_escape','game_data_malformed'):
         env={**sysutil_env,'PS3_HDD0_ROOT':str(root)}
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
@@ -480,7 +484,7 @@ for mode, expected in (('opcode', b'filesystem control requires audit'),
     if result.returncode != 86 or expected not in result.stderr:
         raise AssertionError(('filesystem control', mode, result.returncode, result.stderr[-2000:]))
 
-for mode in ('hle', 'ppu', 'indirect', 'indirect_null', 'ppu_null_read', 'storage_budget', 'syscall', 'unaudited_syscall', 'mapper_named_pointer', 'rsx_memory_query', 'rsx_memory_attributes', 'rsx_context_flags', 'rsx_context_multiple', 'rsx_context_iomap_flags', 'rsx_context_iomap_overlap', 'rsx_context_attribute', 'rsx_context_fifo_pending', 'rsx_context_device_attribute', 'rsx_context_alternate_timing', 'rsx_context_sync_mode', 'rsx_context_tile_compressed', 'rsx_context_zcull_backend', 'rsx_context_zcull_overlap', 'rsx_context_semaphore_backend', 'rsx_context_semaphore_dma', 'rsx_context_device_release', 'rsx_context_main_surface', 'rsx_context_reference_backend', 'rsx_context_queue_backend', 'rsx_context_queue_metadata', 'rsx_context_scanout_backend', 'strncmp_invalid', 'video_clock_reverse', 'video_clock_edge', 'audio_probe', 'audio_option', 'mutex_shared', 'mutex_adaptive', 'mutex_queue_inherit', 'rw_contended', 'tty_channel', 'language_other', 'spu', 'fs_not_ready',
+for mode in ('hle', 'ppu', 'indirect', 'indirect_null', 'ppu_null_read', 'storage_budget', 'syscall', 'unaudited_syscall', 'mapper_named_pointer', 'rsx_memory_query', 'rsx_memory_attributes', 'rsx_context_flags', 'rsx_context_multiple', 'rsx_context_iomap_flags', 'rsx_context_iomap_overlap', 'rsx_context_attribute', 'rsx_context_fifo_pending', 'rsx_context_device_attribute', 'rsx_context_sync_mode', 'rsx_context_tile_compressed', 'rsx_context_zcull_backend', 'rsx_context_zcull_overlap', 'rsx_context_semaphore_backend', 'rsx_context_semaphore_dma', 'rsx_context_device_release', 'rsx_context_main_surface', 'rsx_context_reference_backend', 'rsx_context_queue_backend', 'rsx_context_queue_metadata', 'rsx_context_scanout_backend', 'strncmp_invalid', 'video_clock_reverse', 'video_clock_edge', 'audio_probe', 'audio_option', 'mutex_shared', 'mutex_adaptive', 'mutex_queue_inherit', 'rw_contended', 'tty_channel', 'language_other', 'spu', 'fs_not_ready',
              'spu_indirect', 'spu_missing', 'spu_missing_async', 'spu_missing_job', 'sysutil_no_dispatcher',
              'provider_not_registered', 'gcm_unaudited', 'gcm_debug_level', 'tile_compressed', 'io_unbacked',
              'callback_missing', 'callback_ct_missing', 'thread_flags', 'thread_exit_unowned', 'raw_spu_unreviewed',
