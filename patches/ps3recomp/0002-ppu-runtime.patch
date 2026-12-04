@@ -3013,7 +3013,7 @@
      return fd >= 0 && fd < FS_MAX ? __atomic_load_n(&g_files[fd], __ATOMIC_ACQUIRE) : nullptr;
  }
  static DIR* fd_dir(int fd)
-@@ -314,13 +430,54 @@
+@@ -314,13 +430,55 @@
      return fd_file(fd);
  }
  
@@ -3026,8 +3026,10 @@
 +#endif
 +
  /* ---- handlers ---- */
- static void cellFsOpen(ppu_context* ctx)
- {
+-static void cellFsOpen(ppu_context* ctx)
+-{
++static void cellFsOpenPath(ppu_context* ctx,const char* path)
++{
 +#ifdef PS3_NATIVE_STRICT
 +    if (ctx->gpr[5] > UINT32_MAX || !ctx->gpr[5] ||
 +        !ps3_native_guest_range_backed((uint32_t)ctx->gpr[5], 4)) {
@@ -3039,7 +3041,9 @@
 +    }
 +#endif
      char gpath[1024], hpath[1100];
-     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
+-    guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
++    if(path) memcpy(gpath,path,strlen(path)+1);
++    else guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
 +#ifdef PS3_NATIVE_STRICT
 +    if (gpath[0] != '/') { ctx->gpr[3] = (int64_t)CELL_FS_ENOENT; return; }
 +#endif
@@ -3068,7 +3072,7 @@
      host_path(hpath, sizeof hpath, gpath);
  
      /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
-@@ -348,13 +505,17 @@
+@@ -348,13 +506,17 @@
       * instead read as "no disc" and it drew nothing but a clear colour.
       * S_IFMT/S_IFDIR rather than S_ISDIR: MSVC's CRT does not define the macro. */
      {
@@ -3088,7 +3092,7 @@
      if (hfd < 0) {
          fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
-@@ -369,15 +530,13 @@
+@@ -369,15 +531,13 @@
          close(hfd);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
      }
@@ -3105,14 +3109,25 @@
      { char who[64] = "?";
        if (ps3_env_once("FS_CALLER")) { ppu_guest_caller(who, sizeof who);
            fprintf(stderr, "[fs] open '%s' -> fd %d  (opened by %s)\n", gpath, fd, who);
-@@ -397,6 +556,32 @@
+@@ -397,6 +557,37 @@
      }
      ctx->gpr[3] = CELL_OK;
  }
 +
++static void cellFsOpen(ppu_context* ctx) { cellFsOpenPath(ctx,nullptr); }
++
 +#ifdef PS3_NATIVE_STRICT
 +extern "C" void ps3_hle_call(uint32_t, ppu_context*);
 +extern "C" void ps3_native_fs_path_gate(ppu_context*);
++static int64_t fs_open_storage(const char* path,uint32_t flags,uint32_t mode,uint32_t output) {
++    FILE* stream=nullptr;
++    const auto result=ps3_native_storage_open(path,flags,mode,&stream);
++    if(result) return result;
++    const bool volume=ps3_native_storage_volume_path(path)!=0;
++    const int descriptor=fd_alloc_file(stream,path,uint8_t(flags&3),volume);
++    if(descriptor<0) { if(volume) ps3_native_storage_volume_close(stream);else fclose(stream);return (int32_t)CELL_FS_EMFILE; }
++    fs_guest_count(output,(uint32_t)descriptor,4);return CELL_OK;
++}
 +extern "C" int64_t ps3_native_fs_open_syscall(ppu_context* ctx) {
 +    const uint64_t mode = ctx->gpr[6], arg = ctx->gpr[7];
 +    if (ctx->gpr[4] || mode) {
@@ -3120,13 +3135,7 @@
 +        if(ctx->gpr[8]) { fprintf(stderr,"[native-blocked] write open options require audit\n");fflush(stderr);ps3_native_stop(); }
 +        if(!ctx->gpr[5] || ctx->gpr[5]>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)ctx->gpr[5],4)) return (int32_t)CELL_FS_EFAULT;
 +        char path[1024];guest_strcpy(path,(uint32_t)ctx->gpr[3],sizeof path);
-+        FILE* stream=nullptr;
-+        const auto result=ps3_native_storage_open(path,(uint32_t)ctx->gpr[4],(uint32_t)mode,&stream);
-+        if(result) return result;
-+        const bool volume=ps3_native_storage_volume_path(path)!=0;
-+        const int descriptor=fd_alloc_file(stream,path,uint8_t(ctx->gpr[4]&3),volume);
-+        if(descriptor<0) { if(volume) ps3_native_storage_volume_close(stream);else fclose(stream);return (int32_t)CELL_FS_EMFILE; }
-+        fs_guest_count((uint32_t)ctx->gpr[5],(uint32_t)descriptor,4);return CELL_OK;
++        return fs_open_storage(path,(uint32_t)ctx->gpr[4],(uint32_t)mode,(uint32_t)ctx->gpr[5]);
 +    }
 +    ctx->gpr[6] = arg; ctx->gpr[7] = ctx->gpr[8];
 +    ps3_native_fs_path_gate(ctx);
@@ -3138,7 +3147,7 @@
  
  /* cellFsSdataOpen(path, flags, fd*, arg*, size): opens a PS3 SDATA/EDAT
   * encrypted-data file and returns an fd whose reads yield the DECRYPTED
-@@ -495,13 +680,20 @@
+@@ -495,13 +686,20 @@
          std::lock_guard<std::mutex> hold(g_fd_lock);
          f = g_files[fd];
          if (f) {
@@ -3163,7 +3172,7 @@
  }
  
  /* Pre-fault a guest range so the kernel can write into it.
-@@ -526,8 +718,52 @@
+@@ -526,8 +724,52 @@
      p[len - 1] = p[len - 1];
  }
  
@@ -3216,7 +3225,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -602,6 +838,36 @@
+@@ -602,6 +844,36 @@
  
  static void cellFsWrite(ppu_context* ctx)
  {
@@ -3253,7 +3262,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -688,12 +954,24 @@
+@@ -688,12 +960,24 @@
  
  static void cellFsLseek(ppu_context* ctx)
  {
@@ -3279,7 +3288,7 @@
      if (ps3_env_once("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
          fprintf(stderr, "[fs] lseek fd=%d off=%lld whence=%u  (by %s)\n", fd, (long long)off, wh, w); }
      /* An unknown whence, or a seek that would land before the start of the
-@@ -722,8 +1000,34 @@
+@@ -722,8 +1006,34 @@
   * field right after the stat (the fd at obj+0x10c), which later fails lseek.
   * Layout: mode@0 uid@4 gid@8 atime@0x0C mtime@0x14 ctime@0x1C size@0x24 blksize@0x2C. */
  static void write_stat(uint32_t sb, uint32_t mode, uint64_t size,
@@ -3316,7 +3325,7 @@
      vm_write32(sb + 0x00, mode);
      vm_write32(sb + 0x04, 0);            /* uid */
      vm_write32(sb + 0x08, 0);            /* gid */
-@@ -734,31 +1038,86 @@
+@@ -734,31 +1044,86 @@
      vm_write64(sb + 0x2C, 0x200);        /* blksize */
  }
  
@@ -3411,7 +3420,7 @@
      int fd      = (int)(uint32_t)ctx->gpr[3];
      uint32_t sb = (uint32_t)ctx->gpr[4];
      FILE* f = fd_file(fd);
-@@ -799,29 +1158,100 @@
+@@ -799,29 +1164,100 @@
  
  static void cellFsOpendir(ppu_context* ctx)
  {
@@ -3515,7 +3524,7 @@
      if (!e) { if (nread_ptr) vm_write64(nread_ptr, 0); ctx->gpr[3] = CELL_OK; return; }
      char full[1300]; struct stat st;
      snprintf(full, sizeof full, "%s/%s", g_dir_path[fd], e->d_name);
-@@ -861,6 +1291,9 @@
+@@ -861,6 +1297,9 @@
          ctx->gpr[3] = 0x8001002Au; // CELL_EBADF
          return;
      }
@@ -3525,7 +3534,7 @@
      uint32_t count = 0;
      ctx->gpr[3] = CELL_OK;
      for (; count < bytes / 312; ++count) {
-@@ -901,8 +1334,17 @@
+@@ -901,8 +1340,17 @@
      if (fd >= 0 && fd < FS_MAX) {
          std::lock_guard<std::mutex> hold(g_fd_lock);
          d = g_dirs[fd];
@@ -3543,7 +3552,7 @@
      if (d) closedir(d);
      ctx->gpr[3] = CELL_OK;
  }
-@@ -974,6 +1416,23 @@
+@@ -974,6 +1422,23 @@
  }
  static void cellFsFsync(ppu_context* ctx)
  {
@@ -3567,7 +3576,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1676,235 @@
+@@ -1217,6 +1682,249 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -3617,9 +3626,10 @@
 +        fs_guest_count(a+0x28,(uint32_t)result,4);fs_guest_count(a+0x30,total,8);
 +        return result;
 +    }
-+    if(op==0xE0000005u || op==0xE0000001u) {
++    if(op==0xE0000005u || op==0xE0000001u || op==0xE0000004u) {
 +        const bool stat=op==0xE0000001u;
-+        const uint32_t size=stat ? 0x50 : 0x28,output=stat ? 0x18 : 0x20;
++        const bool open=op==0xE0000004u;
++        const uint32_t size=stat ? 0x50 : open ? 0x30 : 0x28,output=stat ? 0x18 : open ? 0x28 : 0x20;
 +        if(!argument || argument>UINT32_MAX ||
 +           !ps3_native_guest_range_backed((uint32_t)argument,size)) return (int32_t)CELL_FS_EFAULT;
 +        const auto a=(uint32_t)argument;
@@ -3634,14 +3644,27 @@
 +        std::string path;
 +        for(uint32_t i=0;i<count;++i) {const char byte=(char)vm_read8(name+i);if(!byte) break;path+=byte;}
 +        int64_t result;
-+        if(stat) {
++        if(stat || open) {
 +            bool safe=path=="/dev_hdd0" || path.starts_with("/dev_hdd0/");
 +            safe=safe && path.size()<1024 && path.find_first_of("\\:")==path.npos;
 +            for(const auto& part:std::filesystem::u8path(path)) if(part==".." || part==".") safe=false;
-+            if(!safe) {fprintf(stderr,"[native-blocked] UFS stat control path requires audit\n");fflush(stderr);ps3_native_stop();}
++            if(!safe) {fprintf(stderr,"[native-blocked] UFS path control requires audit\n");fflush(stderr);ps3_native_stop();}
 +            char mapped[1100];host_path(mapped,sizeof mapped,path.c_str());directory_path_safe(path.c_str(),mapped);
-+            // 0x2AFD84 -> 0x198F5C; completion 0x2A8E0C publishes status and the packed 52-byte stat.
-+            result=stat_guest_path(path.c_str(),a+output+4);
++            if(open) {
++                // 0x2AA098 reads flags, mode, extension length and pointer; 0x2AC114 copies status + descriptor.
++                if(vm_read32(a+0x20)) {fprintf(stderr,"[native-blocked] UFS open extension requires audit\n");fflush(stderr);ps3_native_stop();}
++                const auto flags=vm_read32(a+0x18),mode=vm_read32(a+0x1C);
++                fs_guest_count(a+output+4,UINT32_MAX,4);
++                fprintf(stderr,"[storage] UFS open '%s' flags=%X mode=%o\n",path.c_str(),flags,mode);
++                if(flags || mode) result=fs_open_storage(path.c_str(),flags,mode,a+output+4);
++                else {
++                    ppu_context request=*ctx;request.gpr[3]=name;request.gpr[4]=0;request.gpr[5]=a+output+4;request.gpr[6]=request.gpr[7]=0;
++                    cellFsOpenPath(&request,path.c_str());result=(int64_t)request.gpr[3];
++                }
++            } else {
++                // 0x2AFD84 -> 0x198F5C; completion 0x2A8E0C publishes status and the packed 52-byte stat.
++                result=stat_guest_path(path.c_str(),a+output+4);
++            }
 +        } else {
 +            const auto mode=vm_read32(a+0x18);
 +            fprintf(stderr,"[storage] mkdir control path='%s' mode=%o\n",path.c_str(),mode);

@@ -5359,12 +5359,30 @@ int main(int argc, char** argv) {
                 }
                 if(ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação",0700)) return 45;
                 strcpy((char*)vm_base+0x30A00,"/dev_hdd0/game/TEST00001/USRDIR/ação/cache.idx");
-                ctx.gpr[11]=801;ctx.gpr[3]=0x30A00;ctx.gpr[4]=0x42;ctx.gpr[5]=0x30900;ctx.gpr[6]=0600;ctx.gpr[7]=ctx.gpr[8]=0;
-                lv2_syscall(&ctx);if(ctx.gpr[3]) return 46;
-                const u32 fd=vm_read32(0x30900);memcpy(vm_base+0x30B00,"own-data",8);
+                memset(vm_base+0x30D00,0xA5,0x38);
+                vm_write32(0x30D04,0x30);vm_write32(0x30D08,0x10);vm_write32(0x30D0C,0x28);
+                vm_write32(0x30D10,(u32)strlen((char*)vm_base+0x30A00));vm_write32(0x30D14,0x30A00);
+                vm_write32(0x30D1C,0x42);vm_write32(0x30D20,0600);vm_write32(0x30D24,0);
+                auto open_control=[&](u64 packet) {
+                    ctx.gpr[11]=817;ctx.gpr[3]=UINT64_MAX;ctx.gpr[4]=0xE0000004;ctx.gpr[5]=packet;ctx.gpr[6]=0x30;
+                    lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+                };
+                if(open_control(UINT64_MAX)!=(u32)CELL_EFAULT || open_control(0x30D04) || vm_read32(0x30D2C) ||
+                   vm_read32(0x30D00)!=0xA5A5A5A5 || vm_read32(0x30D34)!=0xA5A5A5A5 ||
+                   vm_read32(0x30D18)!=0xA5A5A5A5 || vm_read32(0x30D28)!=0xA5A5A5A5) return 46;
+                const u32 fd=vm_read32(0x30D30);memcpy(vm_base+0x30B00,"own-data",8);
                 ctx.gpr[11]=803;ctx.gpr[3]=fd;ctx.gpr[4]=0x30B00;ctx.gpr[5]=8;ctx.gpr[6]=0x30C00;
                 lv2_syscall(&ctx);if(ctx.gpr[3] || vm_read64(0x30C00)!=8) return 47;
                 ctx.gpr[11]=804;ctx.gpr[3]=fd;lv2_syscall(&ctx);if(ctx.gpr[3]) return 48;
+                vm_write32(0x30D1C,0);vm_write32(0x30D20,0);
+                if(open_control(0x30D04) || vm_read32(0x30D2C)) return 49;
+                const u32 read_fd=vm_read32(0x30D30);
+                ctx.gpr[11]=802;ctx.gpr[3]=read_fd;ctx.gpr[4]=0x30B20;ctx.gpr[5]=8;ctx.gpr[6]=0x30C00;
+                lv2_syscall(&ctx);if(ctx.gpr[3] || vm_read64(0x30C00)!=8 || memcmp(vm_base+0x30B20,"own-data",8)) return 50;
+                ctx.gpr[11]=804;ctx.gpr[3]=read_fd;lv2_syscall(&ctx);if(ctx.gpr[3]) return 51;
+                strcpy((char*)vm_base+0x30A00,"/dev_hdd0/game/TEST00001/USRDIR/ação/absent.idx");
+                vm_write32(0x30D10,(u32)strlen((char*)vm_base+0x30A00));
+                if(open_control(0x30D04) || vm_read32(0x30D2C)!=(u32)CELL_ENOENT || vm_read32(0x30D30)!=UINT32_MAX) return 52;
                 puts("Permitted game-data writes: actual private directory/file, process and title namespace isolation");return 0;
             }
             if (!strncmp(argv[1], "fs_data_install", 15)) {
