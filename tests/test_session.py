@@ -173,7 +173,8 @@ class SessionTests(unittest.TestCase):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0
                 launch.return_value.wait.return_value = 0
-                with patch.dict('os.environ', {'PS3_STORAGE_PROFILE':'virtual-fat16-v1', 'PS3_FLASH2_VOLUME':'untrusted-image', 'PS3_FLASH3_VOLUME':'untrusted-image', 'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
+                # Replacing the mapping leaves empty Windows process variables intact.
+                with patch('os.environ', {**os.environ, 'PS3_STORAGE_PROFILE':'virtual-fat16-v1', 'PS3_FLASH2_VOLUME':'untrusted-image', 'PS3_FLASH3_VOLUME':'untrusted-image', 'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
                     for button in (None, 'cross', 'circle'):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
