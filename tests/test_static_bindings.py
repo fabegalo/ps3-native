@@ -1,0 +1,138 @@
+"""Own ELF/PRX fixtures for offline instruction bindings; no firmware bytes."""
+from pathlib import Path
+import hashlib
+import json
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'external/ps3recomp/tools'))
+from ps3native.static_bindings import providers, bind_reference
+from ps3native.firmware import prepare_prx, firmware_artifacts, validate_prx, data_interfaces
+from lift_prx import Prx
+from lle_fixture import own_prx_data_import
+
+
+def own_provider():
+    data = bytearray(0x200)
+    data[:16] = b'\x7fELF\x02\x02\x01' + bytes(9)
+    struct.pack_into('>HHIQQQIHHHHHH', data, 16, 2, 21, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+    struct.pack_into('>IIQQQQQQ', data, 64, 1, 6, 0x100, 0x09200000, 0, 0x100, 0x9000, 0x100)
+    data[0x100] = 28
+    struct.pack_into('>4H', data, 0x104, 1, 0, 1, 0)
+    struct.pack_into('>3I', data, 0x110, 0x09200040, 0x09200060, 0x09200064)
+    data[0x140:0x149] = b'ownAlias\0'
+    struct.pack_into('>II', data, 0x160, 0xD00DBEEF, 0x09208000)
+    return bytes(data)
+
+
+def own_consumer():
+    data = bytearray(own_prx_data_import())
+    data.extend(bytes(24))
+    struct.pack_into('>Q', data, 208, 288)
+    struct.pack_into('>H', data, 0x220, 1)  # mandatory variable import
+    struct.pack_into('>3I', data, 0x180, 0x3C600000, 0x38630000, 0x4E800020)
+    struct.pack_into('>6I', data, 0x2B0, 6, 0x82, 8, 4, 0x86, 8)
+    struct.pack_into('>3I', data, 0x2C8, 0, 0, 0)
+    struct.pack_into('>QHBBIQ', data, 0x300 + 10 * 24, 0xB4, 0, 0, 1, 1, 0x82)
+    struct.pack_into('>QHBBIQ', data, 0x300 + 11 * 24, 0xC0, 0, 0, 1, 1, 0x86)
+    return bytes(data)
+
+
+class StaticBindingTests(unittest.TestCase):
+    def test_lifecycle_only_plugin_keeps_its_original_module_identity(self):
+        from lle_fixture import own_prx
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp); source = d / 'plugin.prx'
+            data = bytearray(own_prx(module_start=True))
+            struct.pack_into('>I', data, 0x144, 0x11C)
+            source.write_bytes(data)
+            out = prepare_prx(ROOT, source, d / 'cache', 0x09000000, 'ownSynthetic',
+                              module_start=True, module_only=True)
+            receipt = json.loads((out / 'receipt.json').read_text())
+            self.assertEqual(receipt['exports'], 0)
+            self.assertIn('"ownSynthetic", "ownSynthetic"', (out / 'bundle.cpp').read_text())
+            firmware_artifacts(ROOT, out)
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                prepare_prx(ROOT, source, d / 'cache', 0x09000000, 'inventedName',
+                            module_start=True, module_only=True)
+
+    def test_fixed_provider_exports_writable_bss_and_hashes_original(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'provider.elf'
+            original = own_provider(); source.write_bytes(original)
+            spec = dict(source=str(source), exports=0x09200000)
+            symbols, records, inputs = providers([spec])
+            self.assertEqual(symbols['ownAlias', 0xD00DBEEF]['address'], 0x09208000)
+            self.assertEqual(inputs[str(source.resolve())], hashlib.sha256(original).hexdigest())
+            self.assertEqual(records[0]['library'], 'ownAlias')
+            for offset, width, value in ((16, 'H', 0xFFA4), (68, 'I', 4),
+                                          (96, 'Q', 0x101), (0x164, 'I', 0x09209000),
+                                          (0x110, 'I', 0x09209000), (0x10A, 'H', 1)):
+                bad = bytearray(original); struct.pack_into('>' + width, bad, offset, value)
+                source.write_bytes(bad)
+                with self.subTest(offset=offset), self.assertRaises(ValueError): providers([spec])
+            source.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, 'Duplicate'): providers([spec, spec])
+
+    def test_instruction_binding_and_negative_controls(self):
+        provider = dict(address=0x09208000, sha256='a' * 64, writable=[(0x09200000, 0x09209000)])
+        for kind, instruction, immediate in ((6, 0x3C600000, 0x921), (4, 0x38630000, 0x8008),
+                                              (4, 0x80630000, 0x8008)):
+            image = bytearray(struct.pack('>I', instruction))
+            result = bind_reference(image, 0x09000000, (0x09000000, 0x09000004),
+                                    'ownAlias', 1, kind, 0x09000002, 8, provider)
+            self.assertEqual(struct.unpack('>I', image)[0], instruction | immediate)
+            self.assertEqual(result[-1], immediate)
+        for kind, slot, addend, instruction in ((1, 0x09000002, 0, 0x3C600000),
+                                               (6, 0x09000000, 0, 0x3C600000),
+                                               (6, 0x09000006, 0, 0x3C600000),
+                                               (6, 0x09000002, -1, 0x3C600000),
+                                               (6, 0x09000002, 0x1000, 0x3C600000),
+                                               (6, 0x09000002, 0, 0x38630000),
+                                               (4, 0x09000002, 0, 0x60630000)):
+            image = bytearray(struct.pack('>I', instruction))
+            with self.subTest(kind=kind, slot=slot, addend=addend), self.assertRaises(ValueError):
+                bind_reference(image, 0x09000000, (0x09000000, 0x09000004),
+                               'ownAlias', 1, kind, slot, addend, provider)
+
+    def test_pipeline_patches_before_lifting_and_preserves_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp); source = d / 'consumer.prx'; provider = d / 'provider.elf'
+            original = own_consumer(); source.write_bytes(original); provider.write_bytes(own_provider())
+            spec = dict(source=str(provider), exports=0x09200000)
+            base = 0x09000000
+            image, _ = Prx(str(source)).build_image(base)
+            with self.assertRaisesRegex(ValueError, 'verified static provider'):
+                data_interfaces(source, validate_prx(source, base), image, base)
+            out = prepare_prx(ROOT, source, d / 'cache', base, 'ownSynthetic', static_providers=[spec])
+            self.assertEqual(source.read_bytes(), original)
+            image = (out / 'relocated/consumer_image.bin').read_bytes()
+            self.assertEqual(struct.unpack_from('>2I', image, 0x80), (0x3C600921, 0x38638008))
+            receipt = json.loads((out / 'receipt.json').read_text())
+            self.assertEqual(receipt['static_data_imports'], 2)
+            self.assertIn('NativeLleStaticDataImport static_refs', (out / 'bundle.cpp').read_text())
+            self.assertIn(str(provider.resolve()), firmware_artifacts(ROOT, out))
+            provider.write_bytes(b'changed original')
+            with self.assertRaisesRegex(ValueError, 'input revision changed'): firmware_artifacts(ROOT, out)
+
+    def test_only_the_known_source_compatible_adapter_is_accepted(self):
+        from lle_fixture import own_prx
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp); source = d / 'own.prx'; source.write_bytes(own_prx())
+            out = prepare_prx(ROOT, source, d / 'cache', 0x09000000, 'ownSynthetic')
+            path = out / 'receipt.json'; receipt = json.loads(path.read_text())
+            receipt['key']['adapter_sha256'] = '54a5b37bffe586ee47ff3d8d05de421a202495c8bd737c07ce1c6c559b34e2ff'
+            path.write_text(json.dumps(receipt)); firmware_artifacts(ROOT, out)
+            receipt['key']['module_only'] = True; path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'adapter changed'): firmware_artifacts(ROOT, out)
+            receipt['key'].pop('module_only'); receipt['key']['adapter_sha256'] = 'b' * 64
+            path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'adapter changed'): firmware_artifacts(ROOT, out)
+
+
+if __name__ == '__main__':
+    unittest.main()

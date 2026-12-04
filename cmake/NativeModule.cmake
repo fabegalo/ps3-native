@@ -1,3 +1,5 @@
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py" "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py")
 file(GLOB lifted CONFIGURE_DEPENDS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp*.c" "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp*.cpp")
 if(NOT lifted OR NOT EXISTS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp.h")
     message(FATAL_ERROR "Local AOT output is missing")

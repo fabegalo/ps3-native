@@ -1,0 +1,92 @@
+"""Resolve fixed original ELF data exports before PRX AOT generation."""
+from pathlib import Path
+import hashlib
+import re
+import struct
+
+
+def providers(specifications):
+    symbols, records, inputs = {}, [], {}
+    if not isinstance(specifications, (tuple, list)) or len(specifications) > 32:
+        raise ValueError('Static providers must be a bounded sequence')
+    for specification in specifications:
+        if not isinstance(specification, dict) or set(specification) != {'source', 'exports'}:
+            raise ValueError('Static provider needs its original ELF and export table')
+        path = Path(specification['source']).resolve()
+        data = path.read_bytes()
+        if (len(data) < 64 or data[:7] != b'\x7fELF\x02\x02\x01' or
+                struct.unpack_from('>HH', data, 16) != (2, 21)):
+            raise ValueError('Static data provider must be an original PPC64 executable ELF')
+        offset = struct.unpack_from('>Q', data, 32)[0]
+        width, count = struct.unpack_from('>HH', data, 54)
+        if width != 56 or not 0 < count <= 128 or offset + width * count > len(data):
+            raise ValueError('Invalid static provider program headers')
+        loads = []
+        for i in range(count):
+            kind, flags, file, address, _, size, memory, _ = struct.unpack_from('>IIQQQQQQ', data, offset + i * width)
+            if kind != 1:
+                continue
+            if size > memory or file + size > len(data) or address + memory > 0x100000000:
+                raise ValueError('Static provider segment exceeds its file or address space')
+            loads.append((file, address, size, memory, flags))
+        ordered = sorted((a, a + m) for _, a, _, m, _ in loads if m)
+        if not ordered or any(b > c for (_, b), (c, _) in zip(ordered, ordered[1:])):
+            raise ValueError('Invalid or overlapping static provider segments')
+
+        def read(address, length):
+            for file, base, size, _, _ in loads:
+                if base <= address and address + length <= base + size:
+                    return data[file + address - base:file + address - base + length]
+            raise ValueError('Static provider metadata is not file-backed')
+
+        def word(address):
+            return struct.unpack('>I', read(address, 4))[0]
+
+        table = specification['exports']
+        if type(table) is not int or table < 0 or table & 3:
+            raise ValueError('Invalid static provider export table address')
+        header = read(table, 28)
+        attributes, functions, variables, tls = struct.unpack_from('>4H', header, 4)
+        if header[0] != 28 or attributes not in (1, 9) or tls or not 0 < variables <= 4096 or functions > 4096:
+            raise ValueError('Unsupported static provider export header')
+        name_address, nids, targets = struct.unpack_from('>3I', header, 16)
+        name = bytearray()
+        for i in range(256):
+            value = read(name_address + i, 1)[0]
+            if not value:
+                break
+            name.append(value)
+        else:
+            raise ValueError('Unterminated static provider library name')
+        library = name.decode('ascii')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', library):
+            raise ValueError('Invalid static provider library name')
+        read(nids, 4 * (functions + variables))
+        read(targets, 4 * (functions + variables))
+        digest = hashlib.sha256(data).hexdigest()
+        inputs[str(path)] = digest
+        writable = [(address, address + memory) for _, address, _, memory, flags in loads if flags & 2]
+        for i in range(functions, functions + variables):
+            nid, address = word(nids + 4 * i), word(targets + 4 * i)
+            if not any(a <= address < b for a, b in writable) or (library, nid) in symbols:
+                raise ValueError('Duplicate or non-writable static data export')
+            symbols[library, nid] = dict(address=address, sha256=digest, writable=writable)
+        records.append(dict(source=str(path), sha256=digest, exports=table, library=library))
+    return symbols, records, inputs
+
+
+def bind_reference(image, base, text, library, nid, kind, slot, addend, provider):
+    if (not isinstance(image, bytearray) or kind not in (4, 6) or (slot & 3) != 2 or
+            slot - base < 2 or slot - base + 2 > len(image) or
+            not text[0] <= slot - 2 or slot + 2 > text[1] or not 0 <= addend <= 0x7fffffff):
+        raise ValueError('Unsupported static data instruction fixup')
+    value = provider['address'] + addend
+    if value > 0xffffffff or not any(a <= value < b for a, b in provider['writable']):
+        raise ValueError('Static data reference exceeds its original provider')
+    instruction = struct.unpack_from('>I', image, slot - base - 2)[0]
+    opcode = instruction >> 26
+    if (kind == 6 and opcode != 15) or (kind == 4 and opcode != 14 and not 32 <= opcode <= 55):
+        raise ValueError('Static data fixup does not match its compiled instruction')
+    immediate = ((value + 0x8000) >> 16 if kind == 6 else value) & 0xffff
+    struct.pack_into('>H', image, slot - base, immediate)
+    return library, nid, provider['address'], provider['sha256'], slot, kind, addend, immediate

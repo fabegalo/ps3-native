@@ -67,8 +67,9 @@ def validate_prx(source, base):
     return loads
 
 
-def data_interfaces(source, loads, image, base):
-    """Prepare optional ADDR32 variable references; executable fixups remain unsupported."""
+def data_interfaces(source, loads, image, base, static_symbols=None, static_refs=None):
+    """Prepare optional data slots and explicitly bound static instruction operands."""
+    static_symbols = static_symbols or {}
     data = source.read_bytes()
     phoff = struct.unpack_from('>Q', data, 32)[0]
     count = struct.unpack_from('>H', data, 56)[0]
@@ -111,15 +112,31 @@ def data_interfaces(source, loads, image, base):
             if variables and library_address:
                 library = name(library_address)
                 if is_import:
-                    if attributes != 9:
+                    if attributes not in (1, 9):
                         raise ValueError('Only optional PRX variable imports are prepared')
                     nids, refs = u32(cursor + 0x1C), u32(cursor + 0x20)
                     for i in range(variables):
                         nid, ref = u32(nids + i * 4), u32(refs + i * 4)
+                        provider = static_symbols.get((library, nid))
+                        if attributes != 9 and provider is None:
+                            raise ValueError('Required PRX variable needs a verified static provider')
                         for _ in range(1024):
                             kind, slot, addend = struct.unpack_from('>III', image, offset(ref, 12))
                             if not kind:
                                 break
+                            if provider is not None:
+                                from ps3native.static_bindings import bind_reference
+                                if static_refs is None:
+                                    raise ValueError('Static reference metadata is required')
+                                binding = bind_reference(image, base, (base + loads[0][1], base + loads[0][1] + loads[0][2]),
+                                                         library, nid, kind, slot, addend, provider)
+                                if any(row[4] == slot for row in static_refs):
+                                    raise ValueError('Duplicate static instruction reference')
+                                static_refs.append(binding)
+                                if len(static_refs) > 4096:
+                                    raise ValueError('Static references exceed the preparation limit')
+                                ref += 12
+                                continue
                             if kind != 1 or addend or slot & 3 or not any(a <= slot and slot + 4 <= b for a, b in writable) or base + loads[0][1] <= slot < base + loads[0][1] + loads[0][3]:
                                 raise ValueError('PRX variable reference requires an unprepared fixup')
                             imported.append((library, nid, slot)); ref += 12
@@ -154,8 +171,19 @@ def firmware_artifacts(root, directory):
     key = receipt['key']
     if receipt.get('schema') != 1 or receipt.get('stage') != 'original-prx-aot-generated':
         raise ValueError('Invalid original PRX preparation receipt')
-    if key['upstream_commit'] != lock['commit'] or key['adapter_sha256'] != digest(Path(__file__)) or key['guards_sha256'] != digest(Path(__file__).with_name('codegen.py')):
+    # This adapter only produced optional ADDR32 data slots. Its generated C++
+    # stays source-compatible; the changed native header still forces a rebuild.
+    legacy = (key['adapter_sha256'] == '54a5b37bffe586ee47ff3d8d05de421a202495c8bd737c07ce1c6c559b34e2ff'
+              and not any(name in key for name in ('static_providers', 'static_bindings_sha256', 'module_only')))
+    if key['upstream_commit'] != lock['commit'] or (key['adapter_sha256'] != digest(Path(__file__)) and not legacy) or key['guards_sha256'] != digest(Path(__file__).with_name('codegen.py')):
         raise ValueError('Original PRX preparation adapter changed')
+    if 'static_providers' in key and key.get('static_bindings_sha256') != digest(Path(__file__).with_name('static_bindings.py')):
+        raise ValueError('Static PRX binding preparation changed')
+    if receipt.get('static_data_imports') and not key.get('static_providers'):
+        raise ValueError('Static PRX references have no verified providers')
+    for provider in key.get('static_providers', []):
+        if receipt['inputs'].get(provider['source']) != provider['sha256']:
+            raise ValueError('Static PRX provider identity is missing')
     for name, expected in key['tools'].items():
         if Path(name).name != name or digest(root / 'external/ps3recomp/tools' / name) != expected:
             raise ValueError('Original PRX preparation tool changed')
@@ -176,7 +204,8 @@ def firmware_artifacts(root, directory):
     return artifacts
 
 
-def prepare_prx(root, source, cache, base, library, firmware=None, module_start=False, additional_libraries=()):
+def prepare_prx(root, source, cache, base, library, firmware=None, module_start=False, additional_libraries=(),
+                *, static_providers=(), module_only=False):
     source, cache = source.resolve(), cache.resolve()
     if source.is_relative_to(cache):
         raise ValueError('Original PRX must remain outside its preparation cache')
@@ -189,6 +218,15 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
     tools = sdk / 'tools'
     loads = validate_prx(source, base)
     inputs = {str(source): digest(source)}
+    static_symbols, provider_records = {}, []
+    if type(module_only) is not bool or (module_only and (not module_start or additional_libraries)):
+        raise ValueError('Module-only preparation requires its original lifecycle and no export aliases')
+    if static_providers:
+        from ps3native.static_bindings import providers
+        static_symbols, provider_records, provider_inputs = providers(static_providers)
+        inputs.update(provider_inputs)
+        helper = Path(__file__).with_name('static_bindings.py')
+        inputs[str(helper)] = digest(helper)
     if firmware is not None:
         inputs[str(firmware.resolve())] = digest(firmware)
     key = {'source_sha256': inputs[str(source)], 'base': base, 'library': library,
@@ -199,6 +237,11 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
            'tools': {name: digest(tools / name) for name in ('lift_prx.py', 'ppu_lifter.py', 'ppu_disasm.py')}}
     if additional_libraries:
         key['additional_libraries'] = list(additional_libraries)
+    if module_only:
+        key['module_only'] = True
+    if provider_records:
+        key['static_providers'] = provider_records
+        key['static_bindings_sha256'] = digest(helper)
     cache.mkdir(parents=True, exist_ok=True)
     destination = cache / hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
     if destination.exists():
@@ -218,10 +261,16 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
         stem = source.stem
         exports = json.loads((relocated / f'{stem}_exports.json').read_text())
         imports = json.loads((relocated / f'{stem}_imports.json').read_text())
-        image = (relocated / f'{stem}_image.bin').read_bytes()
-        variable_exports, variable_imports = data_interfaces(source, loads, image, base)
+        image = bytearray((relocated / f'{stem}_image.bin').read_bytes())
+        static_refs = []
+        variable_exports, variable_imports = data_interfaces(source, loads, image, base, static_symbols, static_refs)
+        if static_refs:
+            (relocated / f'{stem}_image.bin').write_bytes(image)
         data_libraries = {p[0] for p in variable_exports}
-        if any(name not in exports['exports'] and name not in data_libraries for name in libraries) or ('!syslib' in exports['exports'] and not module_start):
+        if module_only:
+            if library != exports['module'] or set(exports['exports']) != {'!syslib'} or data_libraries:
+                raise ValueError('Module-only identity must match an original lifecycle-only PRX')
+        elif any(name not in exports['exports'] and name not in data_libraries for name in libraries) or ('!syslib' in exports['exports'] and not module_start):
             raise ValueError('Selected PRX library is missing or requires an unimplemented module-start contract')
         start_opd = 0
         if '!syslib' in exports['exports']:
@@ -316,13 +365,19 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
                 bundle += ['};']
         if additional_libraries:
             bundle += ['static const char* const additional_libraries[] = {' + ','.join(json.dumps(name) for name in additional_libraries) + '};']
+        if static_refs:
+            bundle += ['static const NativeLleStaticDataImport static_refs[] = {']
+            bundle.extend(f'{{{json.dumps(lib)},0x{nid:08X}u,0x{address:08X}u,{json.dumps(identity)},0x{slot:08X}u,{kind}u,0x{addend:X}u,0x{value:X}u}},'
+                          for lib, nid, address, identity, slot, kind, addend, value in static_refs)
+            bundle += ['};']
         extra = ', additional_libraries, sizeof(additional_libraries)/sizeof(additional_libraries[0])' if additional_libraries else ', nullptr, 0'
         for name, values in [('data_exports', variable_exports), ('data_imports', variable_imports)]:
             extra += f', {name}, sizeof({name})/sizeof({name}[0])' if values else ', nullptr, 0'
         function_exports = 'exports, sizeof(exports)/sizeof(exports[0])' if selected else 'nullptr, 0'
         bundle += ['static const NativeLleModule original_module = {',
                    f'{json.dumps(exports["module"])}, {json.dumps(library)}, 0x{base:08X}u, sizeof(image), image,',
-                   f'functions, sizeof(functions)/sizeof(functions[0]), {function_exports}, 0x{start_opd:08X}u{extra}, true', '};',
+                   f'functions, sizeof(functions)/sizeof(functions[0]), {function_exports}, 0x{start_opd:08X}u{extra}, true,' +
+                   ('static_refs,sizeof(static_refs)/sizeof(static_refs[0]),' if static_refs else 'nullptr,0,') + json.dumps(inputs[str(source)]), '};',
                    'extern "C" const NativeLleModule* ps3_native_firmware_definition(void) { return &original_module; }', '']
         (stage / 'bundle.cpp').write_text('\n'.join(bundle), encoding='utf-8', newline='\n')
         if any(digest(Path(name)) != expected for name, expected in inputs.items()):
@@ -333,6 +388,8 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
                    'functions': len(functions), 'exports': len(selected), 'gameplay_verified': False}
         receipt['data_exports'] = len(variable_exports)
         receipt['data_imports'] = len(variable_imports)
+        if static_refs:
+            receipt['static_data_imports'] = len(static_refs)
         (stage / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
         stage.rename(destination)
         return destination
@@ -347,8 +404,13 @@ if __name__ == '__main__':
     parser.add_argument('--cache', required=True, type=Path)
     parser.add_argument('--base', required=True, type=lambda value: int(value, 0))
     parser.add_argument('--library', required=True)
+    parser.add_argument('--static-provider', action='append', type=json.loads, default=[],
+                        help='JSON object with original ELF source and export table address')
+    parser.add_argument('--module-only', action='store_true', help='Prepare a lifecycle-only original plugin')
     parser.add_argument('--additional-library', action='append', default=[])
     parser.add_argument('--module-start', action='store_true')
     parser.add_argument('--firmware', type=Path)
     args = parser.parse_args()
-    print(prepare_prx(Path(__file__).resolve().parents[2], args.source, args.cache, args.base, args.library, args.firmware, args.module_start, args.additional_library))
+    print(prepare_prx(Path(__file__).resolve().parents[2], args.source, args.cache, args.base, args.library,
+                      args.firmware, args.module_start, args.additional_library,
+                      static_providers=args.static_provider, module_only=args.module_only))

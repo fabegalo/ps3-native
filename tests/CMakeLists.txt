@@ -18,6 +18,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
     DEPENDS generate_fixtures.py lle_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+        "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
@@ -401,6 +402,16 @@ add_test(NAME runtime.lle.deferred COMMAND ps3-native-lle "${gen}/ppu.elf" defer
 add_test(NAME runtime.lle.fs_bridge COMMAND ps3-native-lle "${gen}/ppu.elf" fs_bridge)
 add_test(NAME runtime.lle.libraries COMMAND ps3-native-lle "${gen}/ppu.elf" libraries)
 add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
+foreach(mode aot process)
+    add_test(NAME runtime.lle.static_${mode} COMMAND ps3-native-lle "${gen}/ppu.elf" static_${mode})
+    set_tests_properties(runtime.lle.static_${mode} PROPERTIES TIMEOUT 15)
+endforeach()
+foreach(mode operand opcode lifecycle)
+    add_test(NAME runtime.lle.static_${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=10); assert r.returncode==86 and b'[native-blocked] static PRX data binding' in r.stderr,(r.returncode,r.stderr)"
+        $<TARGET_FILE:ps3-native-lle> "${gen}/ppu.elf" static_${mode})
+    set_tests_properties(runtime.lle.static_${mode} PROPERTIES TIMEOUT 15)
+endforeach()
 add_test(NAME runtime.lle.overlap COMMAND ps3-native-lle "${gen}/ppu.elf" overlap)
 set_tests_properties(runtime.lle.aot runtime.lle.deferred runtime.lle.fs_bridge runtime.lle.libraries runtime.lle.data runtime.lle.overlap PROPERTIES TIMEOUT 30)
 

@@ -8,6 +8,12 @@ struct NativeLleExport { uint32_t nid, opd; };
 struct NativeLleDataExport { const char* library; uint32_t nid, address; };
 // Optional ADDR32 references to data only; preparation rejects code fixups, addends and TLS.
 struct NativeLleDataImport { const char* library; uint32_t nid, slot; };
+struct NativeLleStaticDataImport {
+    const char* library;
+    uint32_t nid, address;
+    const char* provider_sha256;
+    uint32_t slot, kind, addend, immediate;
+};
 struct NativeLleModule {
     const char* name;
     const char* library;
@@ -26,6 +32,9 @@ struct NativeLleModule {
     const NativeLleDataImport* data_imports = nullptr;
     size_t data_import_count = 0;
     bool execution_tracked = false;
+    const NativeLleStaticDataImport* static_data_imports = nullptr;
+    size_t static_data_import_count = 0;
+    const char* original_sha256 = nullptr;
 };
 class NativeLleExecution {
     void* resident;

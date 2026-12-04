@@ -78,11 +78,16 @@ static LleProcessState& lle_state() {
 #define loaded (lle_state().modules)
 #define loaded_count (lle_state().count)
 #define process_boot (lle_state().boot)
+static bool static_data_ready(const NativeLleModule*, bool, bool);
 NativeLleExecution::NativeLleExecution(uint32_t base) : resident(nullptr),process(guest_process_current()) {
     auto& state=lle_state(); std::lock_guard lock(state.mutex);
     for (size_t i=0;i<loaded_count.load();++i) if (loaded[i].module->base==base) {
         auto& module=loaded[i];
         if (!module.mapped.load() || !module.module->execution_tracked) break;
+        if (!static_data_ready(module.module, true, true)) {
+            std::fputs("[native-blocked] static PRX data binding identity, operand or provider lifecycle changed\n",stderr);
+            std::fflush(stderr);ps3_native_stop();
+        }
         ++module.active; resident=&module; return;
     }
     std::fprintf(stderr,"[native-blocked] AOT call to inactive original PRX base=0x%08X\n",base);
@@ -224,6 +229,31 @@ static const NativeLleDataExport* find_data(const NativeLleModule* m, const char
         if (m->data_exports[i].nid == nid && !std::strcmp(m->data_exports[i].library, library)) return m->data_exports + i;
     return nullptr;
 }
+static bool source_hash(const char* hash) {
+    if (!hash || std::strlen(hash)!=64) return false;
+    for(unsigned i=0;i<64;++i) if(!((hash[i]>='0' && hash[i]<='9') || (hash[i]>='a' && hash[i]<='f'))) return false;
+    return true;
+}
+static bool static_data_ready(const NativeLleModule* module, bool check_code, bool require_started) {
+    for(size_t i=0;i<module->static_data_import_count;++i) {
+        const auto& ref=module->static_data_imports[i];bool found=false;
+        for(size_t j=0;j<loaded_count.load(std::memory_order_acquire);++j) {
+            const auto& provider=loaded[j];
+            if(!provider.mapped.load(std::memory_order_acquire) ||
+               (require_started && provider.started.load(std::memory_order_acquire)!=2)) continue;
+            const auto* symbol=find_data(provider.module,ref.library,ref.nid);
+            if(!symbol) continue;
+            const auto* hash=provider.module->original_sha256;
+            const uint64_t value=uint64_t(ref.address)+ref.addend;
+            if(!hash || std::strcmp(hash,ref.provider_sha256) || symbol->address!=ref.address ||
+               value>=uint64_t(provider.module->base)+provider.module->size ||
+               !ps3_native_guest_range_backed(uint32_t(value),1)) return false;
+            found=true;break;
+        }
+        if(!found || (check_code && vm_read32(ref.slot-2)!=be32(module->image+ref.slot-module->base-2))) return false;
+    }
+    return true;
+}
 static void bind_data(uint32_t slot, uint32_t value) {
     const uint8_t bytes[] = {uint8_t(value >> 24), uint8_t(value >> 16), uint8_t(value >> 8), uint8_t(value)};
     ppu_write_coherent(slot, bytes, sizeof bytes);
@@ -235,7 +265,8 @@ static int register_module(const NativeLleModule* m, bool activate) {
     if (count == loaded.size()) return 0;
     if (!m || !m->name || !m->library || !m->image || !m->functions || (m->export_count && !m->exports) ||
         !m->base || m->size < 8 || (uint64_t)m->base + m->size > 0x100000000ull ||
-        !m->function_count || m->function_count > 65536 || (!m->export_count && !m->data_export_count) || m->export_count > 4096) return 0;
+        !m->function_count || m->function_count > 65536 ||
+        (!m->export_count && !m->data_export_count && !(m->start_opd && m->execution_tracked)) || m->export_count > 4096) return 0;
     if (process_crt(m) && (std::strcmp(m->name, "liblv2") || !m->start_opd)) return 0;
     if (m->additional_library_count > 32 || (m->additional_library_count && !m->additional_libraries)) return 0;
     for (size_t i = 0; i < m->additional_library_count; ++i) {
@@ -263,6 +294,22 @@ static int register_module(const NativeLleModule* m, bool activate) {
         if (!e.library || !*e.library || std::strlen(e.library) > 255 || (e.slot & 3) ||
             e.slot < m->base || uint64_t(e.slot) + 4 > end) return 0;
         for (size_t j = 0; j < i; ++j) if (e.slot == m->data_imports[j].slot) return 0;
+    }
+    if(m->static_data_import_count>4096 || (m->static_data_import_count &&
+       (!m->static_data_imports || !m->execution_tracked || !source_hash(m->original_sha256))) ||
+       (m->original_sha256 && !source_hash(m->original_sha256))) return 0;
+    for(size_t i=0;i<m->static_data_import_count;++i) {
+        const auto& ref=m->static_data_imports[i];const uint64_t value=uint64_t(ref.address)+ref.addend;
+        if(!ref.library || !*ref.library || std::strlen(ref.library)>255 || !source_hash(ref.provider_sha256) ||
+           (ref.slot&3)!=2 || ref.slot<uint64_t(m->base)+2 || uint64_t(ref.slot)+2>end ||
+           ref.addend>INT32_MAX || value>UINT32_MAX || (ref.kind!=4 && ref.kind!=6)) return 0;
+        const auto* instruction=m->image+ref.slot-m->base-2;const auto opcode=be32(instruction)>>26;
+        const auto immediate=uint32_t(ref.kind==6 ? ((value+0x8000)>>16)&0xffff : value&0xffff);
+        if((ref.kind==6 && opcode!=15) || (ref.kind==4 && opcode!=14 && !(opcode>=32 && opcode<=55)) ||
+           ref.immediate!=immediate || ((uint32_t(instruction[2])<<8)|instruction[3])!=immediate) return 0;
+        for(size_t j=0;j<i;++j) if(ref.slot==m->static_data_imports[j].slot) return 0;
+        for(size_t j=0;j<m->data_import_count;++j)
+            if(ref.slot<uint64_t(m->data_imports[j].slot)+4 && m->data_imports[j].slot<uint64_t(ref.slot)+2) return 0;
     }
     for (size_t i = 0; i < m->function_count; ++i) {
         const auto& f = m->functions[i];
@@ -305,6 +352,7 @@ extern "C" int ps3_native_lle_load(const NativeLleModule* m) { return register_m
 static int activate_module(Resident& resident) {
     if (resident.mapped.load(std::memory_order_acquire)) return 1;
     const auto* m = resident.module;
+    if(!static_data_ready(m,false,false)) return 0;
     if (!ppu_register_image_region(m->base, m->size)) return 0;
     std::memcpy((guest_process_current() ? guest_process_base() : vm_base) + m->base, m->image, m->size);
     for (size_t i = 0; i < m->function_count; ++i)
@@ -774,7 +822,7 @@ extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
         // Retail 4.93 0x87A68..0x87A80 -> 0x879E0: nonresident start
         // removes linkage/backing and returns the original initializer result.
         if(!module->module->execution_tracked || module->active ||
-           module->module->data_export_count || module->module->data_import_count)
+           module->module->data_export_count || module->module->data_import_count || module->module->static_data_import_count)
             prx_blocked("nonresident start requires inactive code and audited data teardown");
         if(!ppu_prx_unlink_libraries(module->exports_begin,module->exports_end))
             prx_blocked("nonresident start export unlink failed");
@@ -814,7 +862,7 @@ extern "C" int64_t ps3_native_prx_stop(ppu_context* ctx) {
         if (stage==4) return (int32_t)0x8001113Fu;
         if (stage!=2) return (int32_t)0x80011134u;
         if (!ctx->thread_id) prx_blocked("stop requires a guest thread");
-        if (module->module->data_export_count || module->module->data_import_count)
+        if (module->module->data_export_count || module->module->data_import_count || module->module->static_data_import_count)
             prx_blocked("variable export/import teardown requires audit");
         for (size_t i=0;i<loaded_count.load();++i)
             if (&loaded[i]!=module && loaded[i].mapped.load())

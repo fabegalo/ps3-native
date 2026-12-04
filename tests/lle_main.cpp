@@ -33,6 +33,10 @@ extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern u32 g_ppu_main_stack_addr, g_ppu_main_stack_size;
 }
 static void extra_export(ppu_context* ctx) { ctx->gpr[3] += 1; }
+static void static_binding_start(ppu_context* ctx) {
+    NativeLleExecution execution(0x09000000);
+    vm_write32(0x09208008, vm_read32(0x09208008)+1);ctx->gpr[3]=0;
+}
 static void broken_start(ppu_context* ctx) { ++ctx->gpr[13]; ctx->gpr[3] = 0; }
 static void shared_start(ppu_context* ctx) { vm_write32(0x09000030, vm_read32(0x09000030) + 1); ctx->gpr[3] = 0; }
 static unsigned fs_bridge_calls = 0;
@@ -145,6 +149,55 @@ int main(int argc, char** argv) {
     if (argc < 2 || vm_init()) return 1;
     const u32 game_entry = ppu_load_elf(argv[1]);
     if (!game_entry) return 1;
+    if(argc==3 && !std::strncmp(argv[2],"static_",7)) {
+        const char* hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        uint8_t provider_image[0x9000]{},consumer_image[128]{};
+        auto put=[](uint8_t* bytes,u32 at,u32 value) { for(unsigned i=0;i<4;++i) bytes[at+i]=uint8_t(value>>(24-i*8)); };
+        put(provider_image,0,0x09200020);put(provider_image,4,0x09208000);
+        put(consumer_image,0,0x09000020);put(consumer_image,4,0x09008000);
+        put(consumer_image,0x20,0x3C600921);put(consumer_image,0x24,0x38638008);put(consumer_image,0x28,0x4E800020);
+        const NativeLleFunction pf[]={{0x09200020,extra_export}},cf[]={{0x09000020,static_binding_start}};
+        const NativeLleDataExport variables[]={{"ownStaticData",0xFACEBEEF,0x09208000}};
+        NativeLleModule provider{"ownStaticProvider","ownStaticData",0x09200000,sizeof provider_image,provider_image,pf,1,nullptr,0};
+        provider.data_exports=variables;provider.data_export_count=1;provider.original_sha256=hash;
+        NativeLleStaticDataImport refs[]={
+            {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000022,6,8,0x921},
+            {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000026,4,8,0x8008}};
+        NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,1,nullptr,0,0x09000000};
+        consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=2;consumer.original_sha256=hash;
+        if(ps3_native_lle_load(&consumer)) return 170;
+        if(!std::strcmp(argv[2],"static_lifecycle")) provider.start_opd=0x09200000;
+        if(!ps3_native_lle_load(&provider)) return 171;
+        auto invalid=consumer;invalid.static_data_imports=nullptr;
+        if(ps3_native_lle_load(&invalid)) return 172;
+        for(unsigned mode=0;mode<6;++mode) {
+            auto saved=refs[0];
+            if(mode==0) refs[0].nid++;
+            if(mode==1) refs[0].address+=4;
+            if(mode==2) refs[0].provider_sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            if(mode==3) refs[0].immediate++;
+            if(mode==4) refs[0].slot++;
+            if(mode==5) refs[0].addend=0x1000;
+            if(ps3_native_lle_load(&consumer)) return 173;
+            refs[0]=saved;
+        }
+        if(!std::strcmp(argv[2],"static_process")) {
+            const auto child=guest_process_create();
+            if(!child || !guest_process_bind(child) || ps3_native_lle_load(&consumer) ||
+               !ps3_native_lle_load(&provider)) return 174;
+            vm_write32(0x09208008,100);
+            if(!ps3_native_lle_load(&consumer)) return 175;
+            ppu_context c{};if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=101) return 176;
+            if(!guest_process_bind(0) || vm_read32(0x09208008) || !guest_process_destroy(child)) return 177;
+        }
+        if(!ps3_native_lle_load(&consumer)) return 178;
+        if(!std::strcmp(argv[2],"static_operand")) vm_write16(0x09000026,0x800C);
+        if(!std::strcmp(argv[2],"static_opcode")) vm_write32(0x09000020,0x60600921);
+        ppu_context c{};
+        if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=1) return 179;
+        if(!ps3_native_lle_load(&provider) || vm_read32(0x09208008)!=1) return 180;
+        puts("Static AOT bindings: exact provider, instruction operands, lifecycle and process isolation verified");return 0;
+    }
     if(argc==4 && !std::strcmp(argv[2],"input_ldd")) {
 #ifdef _WIN32
         // This own ELF fixture supplies its own unprivileged process profile.
