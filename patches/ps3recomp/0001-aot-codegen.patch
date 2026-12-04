@@ -187,10 +187,10 @@
 +        self.assertIn(f'spu_overlay_register_initial_payload({normal_program["image_id"]},', registry)
 +        self.assertIn(f'ULL, {normal_name}_spu_func_', registry)
 +        source = (self.output / name / 'spu_recomp.c').read_text()
-+        self.assertIn('spu_code_enter(ctx, &code, ctx->reloc_delta);', source)
++        self.assertIn('spu_code_enter_inline(ctx, &code, ctx->reloc_delta);', source)
 +        self.assertIn('0x10010u + (uint32_t)ctx->reloc_delta', source)
 +        self.assertNotIn('spu_func_00010008(', source)
-+        self.assertIn('spu_code_enter(ctx, &code, 0);', (self.output / normal_name / 'spu_recomp.c').read_text())
++        self.assertIn('spu_code_enter_inline(ctx, &code, 0);', (self.output / normal_name / 'spu_recomp.c').read_text())
 +
 +    def test_reloc_image_rejects_invalid_and_ambiguous_bindings_without_partial_registration(self):
 +        from wrap_spu_elf import wrap
@@ -424,12 +424,12 @@
  def publish(stage, destination):
      """Replace owned output as a unit, never reuse a previous generated lift."""
      backup = destination.with_name(destination.name + '.previous')
-@@ -61,6 +81,63 @@
+@@ -61,6 +81,86 @@
          shutil.rmtree(backup)
  
  
 +def publish_refresh(destination, files, previous):
-+    """Refresh identical owned paths, rolling back errors and publishing the manifest last."""
++    """Refresh owned paths and add prepared images; publish their manifest last."""
 +    root = destination.resolve()
 +    old_manifest = (root / 'inventory.json').read_bytes()
 +    if sha256(old_manifest) != previous:
@@ -444,8 +444,13 @@
 +    if any(path.is_symlink() for path in paths):
 +        raise ValueError('SPU refresh cannot follow output symlinks')
 +    actual = {path.relative_to(root).as_posix() for path in paths if path.is_file()}
-+    if set(files) != set(expected) or actual != set(expected):
-+        raise ValueError('SPU refresh requires identical owned output paths')
++    if not set(expected).issubset(files) or actual != set(expected):
++        raise ValueError('SPU refresh requires all previous owned output paths')
++    for name in files:
++        path = root / name
++        if (Path(name).is_absolute() or '..' in Path(name).parts or
++                path.resolve() == root or not path.resolve().is_relative_to(root)):
++            raise ValueError('SPU refresh path escaped its directory')
 +    backup = {}
 +    for name, digest in expected.items():
 +        path = root / name
@@ -456,7 +461,11 @@
 +            raise ValueError('SPU output changed before refresh: ' + name)
 +
 +    def replace(name, data):
-+        with tempfile.NamedTemporaryFile(dir=root, prefix='.refresh-', delete=False) as handle:
++        target = root / name
++        target.parent.mkdir(parents=True, exist_ok=True)
++        if not target.parent.resolve().is_relative_to(root):
++            raise ValueError('SPU refresh parent escaped its directory')
++        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.refresh-', delete=False) as handle:
 +            temporary = Path(handle.name)
 +            try:
 +                handle.write(data)
@@ -465,30 +474,44 @@
 +                temporary.unlink()
 +                raise
 +        try:
-+            temporary.replace(root / name)
++            if name in backup:
++                temporary.replace(target)
++            else:
++                # Creating a new image must never overwrite a concurrent file.
++                target.hardlink_to(temporary)
 +        finally:
 +            temporary.unlink(missing_ok=True)
 +
 +    written = []
 +    try:
 +        for name in sorted(set(files) - {'inventory.json'}) + ['inventory.json']:
-+            if (root / name).read_bytes() != backup[name]:
++            if name in backup and (root / name).read_bytes() != backup[name]:
 +                raise ValueError('SPU output changed during refresh: ' + name)
-+            if files[name] == backup[name]:
++            if name in backup and files[name] == backup[name]:
 +                continue
 +            replace(name, files[name])
 +            written.append(name)
 +    except BaseException:
 +        for name in reversed(written):
 +            if (root / name).read_bytes() == files[name]:
-+                replace(name, backup[name])
++                if name in backup:
++                    replace(name, backup[name])
++                else:
++                    (root / name).unlink()
++                    parent = (root / name).parent
++                    while parent != root:
++                        try:
++                            parent.rmdir()
++                        except OSError:
++                            break
++                        parent = parent.parent
 +        raise
 +
 +
  def build_programs(args, registry_writer):
      destination = Path(args.lifted).absolute()
      registry = Path(args.out).absolute()
-@@ -68,6 +145,9 @@
+@@ -68,6 +168,9 @@
          raise SystemExit('--input output directory must not be a symlink')
      if registry.parent != destination:
          raise SystemExit('--input --out must be directly inside the owned --lifted directory')
@@ -498,7 +521,7 @@
      if destination.exists() and any(destination.iterdir()):
          try:
              previous = json.loads((destination / 'inventory.json').read_text())
-@@ -76,6 +156,9 @@
+@@ -76,6 +179,9 @@
              owned = False
          if not owned:
              raise SystemExit('--input requires an empty or previously generated output directory')
@@ -508,7 +531,7 @@
      inputs = sorted({str(Path(p).resolve()) for p in args.input})
      if any(Path(p).is_relative_to(destination.resolve()) for p in inputs):
          raise SystemExit('input files must be outside the owned output directory')
-@@ -95,6 +178,22 @@
+@@ -95,6 +201,22 @@
          tool_paths = [Path(__file__).with_name(n) for n in tool_names] + [Path(args.lifter).resolve()]
          handled = json.loads(Path(args.handled).read_text()) if getattr(args, 'handled', None) else {}
          pinned_ids = json.loads(Path(args.image_ids).read_text()) if getattr(args, 'image_ids', None) else None
@@ -531,7 +554,7 @@
          if not all(isinstance(v, str) and v for v in handled.values()):
              raise ValueError('--handled maps sha256 to a non-empty reason')
          if pinned_ids is not None:
-@@ -103,8 +202,12 @@
+@@ -103,8 +225,12 @@
                  raise ValueError('--image-ids maps sha256 to distinct positive image ids')
          report['provenance'] = dict(tools={str(p): sha256(p.read_bytes()) for p in tool_paths},
                                      python=sys.version, options=dict(register_fn=args.register_fn, constructor=args.constructor,
@@ -546,7 +569,7 @@
          unique = {}
          blobs = {}
          layouts = {}
-@@ -135,6 +238,9 @@
+@@ -135,6 +261,9 @@
                           fingerprint=f'{fnv1a64(blob):016X}', status='discovered', occurrences=[occurrence])
                  unique[digest], blobs[digest], layouts[digest] = p, blob, info
                  report['programs'].append(p)
@@ -556,7 +579,7 @@
          # Runtime keys cannot distinguish collisions, including identical text
          # with differing data or one image's text matching another's full ELF.
          owners = {}
-@@ -163,12 +269,49 @@
+@@ -163,12 +292,49 @@
              report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
                                      ', '.join(sorted(stale)))
          extra = {}
@@ -607,7 +630,7 @@
          from find_spu_functions import detect_functions
          from build_spu_workloads import debase_includes
          for digest, program in sorted(unique.items()):
-@@ -181,7 +324,18 @@
+@@ -181,7 +347,18 @@
              (outdir / 'image.elf').write_bytes(blob)
              try:
                  ranges = code_ranges(info)
@@ -627,7 +650,7 @@
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
                  for address in extra.get(name, []):
-@@ -195,12 +349,11 @@
+@@ -195,12 +372,11 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
@@ -644,7 +667,7 @@
                  result = subprocess.run(command, capture_output=True, text=True)
                  (outdir / 'lift.log').write_text(result.stdout + result.stderr)
                  if result.returncode:
-@@ -214,7 +367,8 @@
+@@ -214,7 +390,8 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -654,7 +677,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -227,11 +381,62 @@
+@@ -227,11 +404,62 @@
                      raise ValueError('generated header is missing entry symbol')
              except (ValueError, OSError, KeyError, SystemExit) as error:
                  program.update(status='unsupported', reason=str(error))
@@ -717,7 +740,7 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -241,10 +446,13 @@
+@@ -241,10 +469,13 @@
          report['complete'] = not report['errors'] and all(p['status'] in ('registered', 'handled')
                                                            for p in report['programs'])
          usable = not report['errors'] and (report['complete'] or args.allow_partial)
@@ -733,7 +756,7 @@
              sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
              # Bracket arguments preserve spaces and avoid expansion of $ in paths.
              cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
-@@ -257,12 +465,25 @@
+@@ -257,12 +488,25 @@
              if 'name' in program:
                  outdir = stage / program['name']
                  if outdir.exists():
@@ -760,7 +783,7 @@
          print(f"[build_spu_workloads] {len(imgs) if usable else 0}/{len(report['programs'])} candidates registered; "
                f"complete={report['complete']}; report={destination / 'inventory.json'}")
          return 0 if usable else 1
-@@ -272,7 +493,8 @@
+@@ -272,7 +516,8 @@
          for filename in [registry.name, 'sources.cmake']:
              (stage / filename).unlink(missing_ok=True)
          (stage / 'inventory.json').write_text(json.dumps(report, indent=2) + '\n')

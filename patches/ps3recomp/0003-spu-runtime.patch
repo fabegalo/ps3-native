@@ -974,7 +974,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3293,30 @@
+@@ -2694,6 +3293,42 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -993,6 +993,18 @@
 +            spu_ls_read32(ctx, (ctx->pc+8)&SPU_LS_MASK), spu_ls_read32(ctx, (ctx->pc+12)&SPU_LS_MASK),
 +            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
 +        spu_report_prepared_candidates(ctx, ctx->pc);
++        /* Keep the original caller's descriptors available for offline AOT preparation. */
++        if (ctx->ls) for (unsigned reg = 3; reg <= 4; ++reg) {
++            uint32_t address = ctx->gpr[reg]._u32[0];
++            fprintf(stderr, "[spu-argument] r%u=%08X,%08X,%08X,%08X", reg,
++                address, ctx->gpr[reg]._u32[1], ctx->gpr[reg]._u32[2], ctx->gpr[reg]._u32[3]);
++            if (!(address & 3) && address <= SPU_LS_SIZE - 64) {
++                fprintf(stderr, " ls=");
++                for (unsigned word = 0; word < 16; ++word)
++                    fprintf(stderr, "%s%08X", word ? "," : "", spu_ls_read32(ctx, address + word * 4));
++            }
++            fprintf(stderr, "\n");
++        }
 +        fflush(stderr); ps3_native_stop();
 +    }
 +    spu_check_stack_reset(ctx, prepared);
@@ -1005,7 +1017,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3353,10 @@
+@@ -2730,6 +3365,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1016,7 +1028,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3493,19 @@
+@@ -2866,6 +3505,19 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1036,13 +1048,11 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4054,4 @@
+@@ -3414,4 +4066,4 @@
  
  #ifdef __cplusplus
  }
--#endif
-\ No newline at end of file
-+#endif
+-#endif+#endif
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
 @@ -1,3 +1,4 @@

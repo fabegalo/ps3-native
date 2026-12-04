@@ -3579,7 +3579,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1685,262 @@
+@@ -1217,6 +1685,263 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -3717,7 +3717,7 @@
 +    }
 +    const auto slash=path.find('/',1);
 +    const auto mount=path.substr(0,slash);
-+    const bool fat=mount=="/dev_flash2" || mount=="/dev_flash3" || mount=="/dev_hdd1";
++    const bool fat=mount=="/dev_flash" || mount=="/dev_flash2" || mount=="/dev_flash3" || mount=="/dev_hdd1";
 +    const bool ufs=mount=="/dev_hdd0";
 +    if (!canonical || (mount!="/dev_bdvd" && !fat && !ufs)) {
 +        fprintf(stderr, "[native-blocked] filesystem control C0000006 mount requires audit path='%s'\n",path.c_str());
@@ -3731,6 +3731,7 @@
 +     * (0x162E18) returns ENOTSUP; 0x2AE4B0 initializes the auxiliary ID to 0,
 +     * and 0x2AB9C4 copies those two words to the caller's result at +0x18. */
 +    // HDD1 uses CELL_FS_FAT in the original 4.93 utility mount (0x8AA60..0x8AACC).
++    // The read-only /dev_flash mount uses the same FAT driver (0x26C958..0x26C988).
 +    // FAT 4.93 factory 0x1DF98C/0x1DF930 uses vtable 0x35EF98. Its +D8
 +    // dispatch (0x1D3D64) rejects C0000006 with status 1; 0x1CC0D8 maps that
 +    // status to EINVAL (0x1CC2E8). It leaves the auxiliary ID at its initial 0.

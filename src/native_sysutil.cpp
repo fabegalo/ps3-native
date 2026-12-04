@@ -34,6 +34,7 @@ extern "C" int ppu_host_video_state();
 extern "C" int32_t ps3_native_audio_output_count(uint32_t);
 extern "C" int32_t ps3_native_audio_device_info(uint32_t,uint32_t,void*);
 extern "C" int32_t ps3_native_audio_configure(uint32_t,const void*,uint32_t,uint32_t);
+extern "C" int32_t ps3_native_bgm_status(void*);
 extern "C" int32_t sys_process_getpid();
 extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
@@ -121,7 +122,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(result.music) {
         if(tree_size!=28 || word(tree+4) || word(0x34)) return false;
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
-        result.id=text(word(tree),"BgmPlaybackEnable") ? 1 : text(word(tree),"BgmPlaybackDisable") ? 2 : 0;
+        result.id=text(word(tree),"BgmPlaybackEnable") ? 1 : text(word(tree),"BgmPlaybackDisable") ? 2 :
+            text(word(tree),"BgmPlaybackGetStatus") ? 3 : 0;
         return result.id!=0;
     }
     if(result.command) {
@@ -542,6 +544,20 @@ std::vector<uint8_t> np_reply(uint32_t operation) {
     return np_result("NPMG",0);
 }
 std::vector<uint8_t> music_reply(uint32_t operation) {
+    if(operation==3) {
+        std::array<uint8_t,32> state{};
+        const auto status=ps3_native_bgm_status(state.data());
+        if(status) return np_result("MUSC",uint32_t(status));
+        // VSH 17BB40..17BB8C writes result and the 32-byte binary status attribute.
+        auto reply=np_result("MUSC",0,false,true);reply.resize(176);
+        write32(reply.data()+28,14);write32(reply.data()+52,32);
+        std::memcpy(reply.data()+128,"result\0status",14);
+        write32(reply.data()+108,7);write32(reply.data()+112,6);write32(reply.data()+116,0);write32(reply.data()+120,32);
+        std::memcpy(reply.data()+144,state.data(),state.size());
+        std::fprintf(stderr,"[sysutil-server] background music status stopped, enabled=%u, no selected track\n",
+            unsigned(!state[1]));
+        return reply;
+    }
     // VSH 4.93 0x17BDE0/0x17BE78: policy change, then MUSC result without a payload.
     // No selected background track exists; active player transitions remain gated.
     const auto status=cellSysutilSetBgmPlaybackPolicyHost(operation==1);

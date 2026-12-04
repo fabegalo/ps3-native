@@ -53,9 +53,12 @@ def main(argv=None):
             p.add_argument('--aot-dir', type=Path)
             p.add_argument('--bind-native', action='store_true')
             p.add_argument('--build-native', action='store_true')
+            p.add_argument('--dev-flash', type=Path, help='Bind an extracted original firmware directory by content hash, read-only')
     sub.add_parser('system')
     args = parser.parse_args(argv)
     try:
+        if getattr(args, 'dev_flash', None) is not None and not (args.bind_native or args.build_native):
+            raise ValueError('--dev-flash requires --bind-native or --build-native')
         if args.command == 'system':
             print(json.dumps({'runnable': False, 'blocker': 'Original VSH/XMB loading, PRX dependency binding and system/game lifecycle are not implemented.'}))
             return 3
@@ -97,7 +100,7 @@ def main(argv=None):
                 if not args.elf or not args.aot_dir:
                     raise ValueError('--bind-native requires --elf and --aot-dir')
                 operation = build_native if args.build_native else bind
-                result = operation(ROOT, result, args.elf, args.aot_dir, args.build_dir.resolve())
+                result = operation(ROOT, result, args.elf, args.aot_dir, args.build_dir.resolve(), dev_flash=args.dev_flash)
                 print(json.dumps(result, ensure_ascii=True, indent=2))
                 return 0
             result = prepare(ROOT, result, args.cache)

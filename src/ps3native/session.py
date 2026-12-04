@@ -7,7 +7,7 @@ import time
 import re
 import struct
 
-from ps3native.catalog import digest
+from ps3native.catalog import digest, inventory
 from ps3native.dependency import dependency
 from ps3native.boot_subset import pointer_table_seeds, select_boot
 from ps3native.preparation import spu_artifacts
@@ -123,7 +123,14 @@ def _self_control(source, elf):
     return _self_metadata(source, elf)['control']
 
 
-def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attributes=None, self_path=None):
+def _dev_flash(source):
+    if not Path(source).is_dir():
+        raise ValueError('dev_flash backing must be a directory')
+    content = inventory(source)
+    return {'root': content['source'], 'id': content['id']}
+
+
+def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attributes=None, self_path=None, dev_flash=None):
     boot_path = _boot_path(boot_path)
     spawn_attributes = _spawn_attributes(spawn_attributes)
     self_input = None
@@ -172,6 +179,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
                'binary': str(exe.resolve()), 'binary_sha256': digest(exe), 'boot_path': boot_path,
                'spawn_attributes': spawn_attributes,
                'self_input': self_input,
+               'dev_flash': _dev_flash(dev_flash) if dev_flash is not None else None,
                'upstream': lock, 'cmake_cache_sha256': digest(build / 'CMakeCache.txt'),
                'generation': {**{str(p.resolve()): digest(p) for p in generation.glob('ppu_recomp*.*')}, **spu_files, **firmware_files},
                'guard_sha256': digest(root / 'src/native_guard.cpp'),
@@ -224,6 +232,9 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             {key: self_input.get(key) for key in ('control', 'authority_id')}):
         raise ValueError('Original SELF process attributes changed')
     boot_path = _boot_path(receipt.get('boot_path'))
+    flash = receipt.get('dev_flash')
+    if flash is not None and _dev_flash(flash['root']) != flash:
+        raise ValueError('Bound dev_flash contents changed; bind the session again')
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
     state = root / ('.local/state-thread-pause-diagnostic' if experimental_pause_threads else
@@ -269,6 +280,10 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         source_self = Path(self_input['path'])
         if tuple(source_self.parts[-len(relative.parts):]) == relative.parts:
             env['PS3_DEV_FLASH'] = str(source_self.parents[len(relative.parts) - 1])
+    if flash is not None:
+        if 'PS3_DEV_FLASH' in env and Path(env['PS3_DEV_FLASH']).resolve() != Path(flash['root']).resolve():
+            raise ValueError('Bound dev_flash does not contain the original system boot path')
+        env['PS3_DEV_FLASH'] = flash['root']
     if isinstance(metadata.get('TITLE'), str): env['PS3_TITLE'] = metadata['TITLE']
     (state / 'dev_hdd0').mkdir(exist_ok=True)
     (state / 'dev_hdd1').mkdir(exist_ok=True)
@@ -315,7 +330,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'bluetooth_devices': bluetooth_devices}
 
 
-def build_native(root, original, elf, generation, build):
+def build_native(root, original, elf, generation, build, *, dev_flash=None):
     sdk, lock = dependency(root)
     generation = generation.resolve()
     receipt = json.loads((generation / 'receipt.json').read_text(encoding='utf-8'))
@@ -356,4 +371,4 @@ def build_native(root, original, elf, generation, build):
     output = select_boot(generation, entry, limit, seeds=sorted(seeds), pages=priority)
     subprocess.run(['cmake', '-S', str(root), '-B', str(build), f'-DPS3_NATIVE_RECOMP_DIR={output}'], check=True, timeout=120)
     subprocess.run(['cmake', '--build', str(build), '--target', 'ps3-native-module', '--parallel', '4'], check=True, timeout=1200)
-    return bind(root, original, elf, output, build)
+    return bind(root, original, elf, output, build, dev_flash=dev_flash)

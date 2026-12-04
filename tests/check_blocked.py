@@ -10,7 +10,8 @@ sysutil_env={key:value for key,value in os.environ.items() if key!='PS3_SYSUTIL_
 for mode,expected in (('audio_count',0),('audio_count_absent',0),('audio_count_secondary',0),('audio_count_invalid',86),('audio_count_failed',86)):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('native audio enumeration',mode,result.returncode,result.stderr[-2000:]))
-for mode,expected in (('music_cycle',0),('music_unknown',86),('music_wrong_bank',86)):
+for mode,expected in (('music_cycle',0),('music_status',0),('music_unknown',86),('music_wrong_bank',86),
+                      ('music_status_attribute',86),('music_status_attachment',86),('music_status_unbacked',86)):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('MUSC background policy',mode,result.returncode,result.stderr[-2000:]))
 service_exe=Path(sys.argv[1]).with_name('ps3-native-service-test'+('.exe' if os.name=='nt' else ''))

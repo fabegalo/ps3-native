@@ -23,6 +23,47 @@ def digest(data):
 
 
 class SpuRefreshTests(unittest.TestCase):
+    def test_refresh_adds_images_without_overwriting_foreign_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = json.dumps({'outputs': {'sources.cmake': digest(b'old')}, 'programs': []}).encode()
+            (root / 'inventory.json').write_bytes(manifest)
+            (root / 'sources.cmake').write_bytes(b'old')
+            files = {'sources.cmake': b'new', 'inventory.json': b'new manifest', 'spu_new/code.c': b'code'}
+            replace = Path.replace
+            failed = False
+
+            def fail_manifest(path, destination):
+                nonlocal failed
+                if Path(destination).name == 'inventory.json' and not failed:
+                    failed = True
+                    raise OSError('injected failure')
+                return replace(path, destination)
+
+            with patch.object(Path, 'replace', fail_manifest):
+                with self.assertRaises(OSError):
+                    publish_refresh(root, files, digest(manifest))
+            self.assertFalse((root / 'spu_new').exists())
+            self.assertEqual((root / 'sources.cmake').read_bytes(), b'old')
+            self.assertEqual((root / 'inventory.json').read_bytes(), manifest)
+            with self.assertRaises(ValueError):
+                publish_refresh(root, {**files, '../escaped.c': b'bad'}, digest(manifest))
+            hardlink = Path.hardlink_to
+
+            def concurrent_file(path, target):
+                path.write_bytes(b'foreign')
+                return hardlink(path, target)
+
+            with patch.object(Path, 'hardlink_to', concurrent_file):
+                with self.assertRaises(FileExistsError):
+                    publish_refresh(root, files, digest(manifest))
+            self.assertEqual((root / 'spu_new/code.c').read_bytes(), b'foreign')
+            (root / 'spu_new/code.c').unlink()
+            (root / 'spu_new').rmdir()
+            publish_refresh(root, files, digest(manifest))
+            self.assertEqual({p.relative_to(root).as_posix(): p.read_bytes()
+                              for p in root.rglob('*') if p.is_file()}, files)
+
     def test_merged_transfer_requires_a_prepared_chunk_entry(self):
         words = [0x40200000, 0x40200000, 0x40200000, 0x32000100,
                  0x40800004, 0x24000404, 0x102, 0x40200000]
@@ -110,6 +151,17 @@ class SpuRefreshTests(unittest.TestCase):
             result = run('--refresh', '--code-end', name + '=0x10000')
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual({p.relative_to(output): p.read_bytes() for p in output.rglob('*') if p.is_file()}, before)
+            second = root / 'second.elf'
+            second.write_bytes(wrap(struct.pack('>8I', *([0x40800005] + words[1:])),
+                                    base=0x10000, entry=0x10000))
+            result = run('--refresh', '--merge-chunks', '--input', str(second))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((output / 'inventory.json').read_text())
+            self.assertTrue(report['complete'])
+            self.assertEqual(len(report['programs']), 2)
+            for path, data in before.items():
+                if path.parts[0] == name:
+                    self.assertEqual((output / path).read_bytes(), data)
 
 
 if __name__ == '__main__':

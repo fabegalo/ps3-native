@@ -712,7 +712,8 @@
 +}
 --- a/libs/system/cellSysutil.c
 +++ b/libs/system/cellSysutil.c
-@@ -113,4 +113,27 @@
+@@ -112,6 +112,29 @@
+ } GuestCompletion;
  static GuestCompletion* s_completion_head;
  static GuestCompletion* s_completion_tail;
 +
@@ -740,7 +741,9 @@
 +}
  
  s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
-@@ -382,6 +405,10 @@
+ {
+@@ -381,8 +404,12 @@
+ 
  static s32 sysutil_language(void)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -751,7 +754,9 @@
 +#endif
      static const struct { const char* code; s32 id; } k[] = {
          {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-@@ -417,10 +444,61 @@
+         {"en-us", CELL_SYSUTIL_LANG_ENGLISH_US}, {"fr", CELL_SYSUTIL_LANG_FRENCH},
+@@ -416,23 +443,89 @@
+         for (unsigned i = 0; host[0] && i < sizeof k / sizeof k[0]; i++)
              if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
      }
 +#ifdef PS3_NATIVE_STRICT
@@ -813,7 +818,8 @@
 +#endif
      if (!value_ea)
          return CELL_SYSUTIL_ERROR_VALUE;
-@@ -429,9 +507,24 @@
+ 
+     s32 v = 0;
      switch (id) {
      case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
 -        v = sysutil_language();
@@ -839,7 +845,9 @@
 +#endif
      case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -449,5 +542,6 @@
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_TIMEZONE:       v = 0; break; /* UTC */
+@@ -448,7 +541,8 @@
+     }
      case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
 -    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
@@ -847,7 +855,9 @@
 +    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
      case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
      case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
-@@ -458,5 +552,12 @@
+     default:
+@@ -457,7 +551,14 @@
+         break;
      }
  
 +#ifdef PS3_NATIVE_STRICT
@@ -860,7 +870,9 @@
 +#endif
      return CELL_OK;
  }
-@@ -498,9 +599,22 @@
+ 
+@@ -497,41 +598,72 @@
+  * BGM playback control
   * -----------------------------------------------------------------------*/
  
 +s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled)
@@ -885,7 +897,7 @@
 +    return cellSysutilSetBgmPlaybackPolicyHost(1);
  }
  
-@@ -508,7 +622,11 @@
+ s32 cellSysutilDisableBgmPlayback(void)
  {
      printf("[cellSysutil] DisableBgmPlayback()\n");
 -    s_bgm_enabled = 0;
@@ -896,9 +908,65 @@
      s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
      return CELL_OK;
 +#endif
++}
++
++s32 ps3_native_bgm_status(void* output)
++{
++    if (!output) return CELL_SYSUTIL_ERROR_TYPE;
++    if (__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music status with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    /* Original VSH 17BC98..17BD98: absent content retains FF; no player
++     * leaves fade 0. Only the existing session's stopped state is implemented. */
++    uint8_t* bytes=(uint8_t*)output;
++    memset(bytes,0,32);
++    bytes[0]=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
++    bytes[1]=(uint8_t)!cellSysutilGetBgmPlaybackPolicyHost();
++    memset(bytes+2,0xFF,16);
++    return CELL_OK;
  }
  
-@@ -546,6 +664,5 @@
+ s32 cellSysutilGetBgmPlaybackStatus(s32* status)
+ {
+-    /* `status` is a GUEST address (YDKJ's "FMOD BGM status query thread" passes its
+-     * own stack, e.g. 0xD011FF00) -- the old `*status = ...` dereferenced it as a
+-     * HOST pointer and segfaulted (same bug the GetSystemParamInt comment above
+-     * describes). It is also NOT an s32 out-param: the real API fills a
+-     * CellSysutilBgmPlaybackStatus (guest, big-endian):
+-     *   +0x00 u8  playerState        +0x01 u8 reserved[7]
+-     *   +0x08 char contentId[16]     +0x18 u8 reserved2[8]
+-     *   +0x20 s32 currentFadeRatio   +0x24 u8 reserved3[4]     (0x28 bytes)
+-     */
+-    uint32_t out_ea = (uint32_t)(uintptr_t)status;
+-    if (!out_ea)
+-        return CELL_SYSUTIL_ERROR_VALUE;
+-
+-    for (uint32_t o = 0; o < 0x28; o += 4)
+-        vm_write32(out_ea + o, 0);
+-    vm_write8(out_ea + 0x00, (uint8_t)s_bgm_status);   /* playerState */
+-    vm_write32(out_ea + 0x20, 0);                      /* currentFadeRatio */
+-    return CELL_OK;
++    const uintptr_t address=(uintptr_t)status;
++    if (!address) return CELL_SYSUTIL_ERROR_TYPE;
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(uint32_t,uint32_t);
++    if (address>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)address,32)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music status guest output is not backed\n");
++        fflush(stderr);ps3_native_stop();
++    }
++#endif
++    uint8_t bytes[32];
++    const s32 result=ps3_native_bgm_status(bytes);
++    if (!result) for (unsigned i=0;i<sizeof bytes;++i) vm_write8(address+i,bytes[i]);
++    return result;
+ }
+ 
+ s32 cellSysutilSetBgmPlaybackExtraParam(void* param)
+@@ -545,16 +677,19 @@
+ {
      (void)param;
      printf("[cellSysutil] EnableBgmPlaybackEx(%d)\n", param);
 -    s_bgm_enabled = 1;
@@ -906,7 +974,7 @@
 +    return cellSysutilSetBgmPlaybackPolicyHost(1);
  }
  
-@@ -553,7 +670,11 @@
+ s32 cellSysutilDisableBgmPlaybackEx(void)
  {
      printf("[cellSysutil] DisableBgmPlaybackEx()\n");
 -    s_bgm_enabled = 0;
@@ -919,6 +987,7 @@
 +#endif
  }
  
+ /* ---------------------------------------------------------------------------
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
 @@ -151,10 +151,15 @@
@@ -1315,7 +1384,19 @@
  
  /* System parameter string IDs (cellSysutilGetSystemParamString) */
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
-@@ -153,6 +154,8 @@
+@@ -90,9 +91,8 @@
+ #define CELL_SYSUTIL_MAX_CALLBACKS  4
+ 
+ /* BGM playback */
+-#define CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP     0
+-#define CELL_SYSUTIL_BGMPLAYBACK_STATUS_PLAY     1
+-#define CELL_SYSUTIL_BGMPLAYBACK_STATUS_PAUSE    2
++#define CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP     1
++#define CELL_SYSUTIL_BGMPLAYBACK_STATUS_PLAY     0
+ 
+ /* System cache path size */
+ #define CELL_SYSCACHE_PATH_MAX  1055
+@@ -153,6 +153,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilEnableBgmPlayback(void);
@@ -1324,7 +1405,7 @@
  s32 cellSysutilDisableBgmPlayback(void);
  s32 cellSysutilGetBgmPlaybackStatus(s32* status);
  s32 cellSysutilSetBgmPlaybackExtraParam(void* param);
-@@ -189,6 +192,8 @@
+@@ -189,6 +191,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilGetLicenseArea(void);

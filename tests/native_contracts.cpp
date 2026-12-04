@@ -903,6 +903,7 @@ int main(int argc, char** argv) {
         if(!strcmp(connection_mode,"command_connect")) return 0;
         if(!strncmp(connection_mode,"music_",6) || !strncmp(connection_mode,"netctl_",7)) {
             const bool netctl=!strncmp(connection_mode,"netctl_",7);
+            const bool music_status=!strncmp(connection_mode,"music_status",12);
             synthetic_video_ready=-1;
             const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") || !strcmp(connection_mode,"netctl_wrong_bank") ? 1 : 0;
             const u32 address=mapped+bank*0x8000;
@@ -914,14 +915,28 @@ int main(int argc, char** argv) {
             if(invoke(105,0x31504,mutex,0x31440,0)) return 151;
             const auto condition=vm_read32(0x31504);
             for(bool enabled:{false,true,true}) {
+                if(music_status && cellSysutilSetBgmPlaybackPolicyHost(unsigned(enabled))) return 158;
+                if(music_status) {
+                    if(!strcmp(connection_mode,"music_status_unbacked"))
+                        cellSysutilGetBgmPlaybackStatus(reinterpret_cast<s32*>(uintptr_t(0x3FFFF)));
+                    memset(vm_base+0x31600,0xA5,40);
+                    if(cellSysutilGetBgmPlaybackStatus(nullptr)!=(s32)CELL_SYSUTIL_ERROR_TYPE ||
+                       cellSysutilGetBgmPlaybackStatus(reinterpret_cast<s32*>(uintptr_t(0x31604)))) return 159;
+                    for(unsigned byte=0;byte<40;++byte) {
+                        const u8 expected=byte<4 || byte>=36 ? 0xA5 : byte==4?1:byte==5?u8(!enabled):byte<22?0xFF:0;
+                        if(vm_read8(0x31600+byte)!=expected) return 160;
+                    }
+                }
                 u8 packet[128]{};
                 auto put=[&](u32 offset,u32 value) { for(unsigned j=0;j<4;++j) packet[offset+j]=u8(value>>(24-j*8)); };
-                const char* verb=!strcmp(connection_mode,"music_unknown") ? "BgmPlaybackEnableX" :
+                const char* verb=music_status ? "BgmPlaybackGetStatus" : !strcmp(connection_mode,"music_unknown") ? "BgmPlaybackEnableX" :
                     enabled ? "BgmPlaybackEnable" : "BgmPlaybackDisable";
                 memcpy(packet,"MUSC",4);put(4,0x110);put(8,64);put(12,28);put(16,96);put(24,96);put(28,u32(strlen(verb)+1));
                 for(u32 offset:{32u,40u,48u}) put(offset,128);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 strcpy((char*)packet+96,verb);
+                if(!strcmp(connection_mode,"music_status_attribute")) put(68,1);
+                if(!strcmp(connection_mode,"music_status_attachment")) { put(48,112);put(52,16); }
                 if(netctl) {
                     memset(packet,0,sizeof packet);memcpy(packet,"NTCL",4);
                     put(4,0x110);put(8,64);put(12,44);put(16,112);put(24,112);put(28,9);put(68,1);
@@ -942,12 +957,22 @@ int main(int argc, char** argv) {
                     if(vm_read32(address+24)==2) {
                         const auto offset=vm_read32(address+12);
                         const auto response=address+0x400+offset;
-                        received=vm_read32(address+16)==128 && vm_read32(response)==(netctl?0x4E54434Cu:0x4D555343u) &&
+                        received=vm_read32(address+16)==(music_status?176u:128u) && vm_read32(response)==(netctl?0x4E54434Cu:0x4D555343u) &&
                             vm_read32(response+100)==(netctl?0x80130121u:0u);
                         if(netctl) {
                             received=received && vm_read32(response+12)==44 && vm_read32(response+68)==1 &&
                                 vm_read32(response+28)==7 && !memcmp(vm_base+response+112,"result",7) && !vm_read32(response+52);
                         } else received=received && cellSysutilGetBgmPlaybackPolicyHost()==unsigned(enabled);
+                        if(music_status) {
+                            received=received && vm_read32(response+12)==60 && vm_read32(response+68)==2 &&
+                                vm_read32(response+28)==14 && vm_read32(response+52)==32 && vm_read32(response+108)==7 &&
+                                vm_read32(response+112)==6 && !vm_read32(response+116) && vm_read32(response+120)==32 &&
+                                !memcmp(vm_base+response+128,"result\0status",14);
+                            for(unsigned byte=0;byte<32;++byte) {
+                                const u8 expected=byte==0?1:byte==1?u8(!enabled):byte<18?0xFF:0;
+                                received=received && vm_read8(response+144+byte)==expected;
+                            }
+                        }
                         for(u32 field=8;field<=24;field+=4) vm_write32(address+field,0);
                     }
                     if(invoke(104,mutex,0,0,0)) return 155;
@@ -3393,8 +3418,9 @@ int main(int argc, char** argv) {
         lv2_init_syscalls(); ppu_context c{};
         const bool ufs=argc==3 && (!strcmp(argv[2],"hdd0") || !strcmp(argv[2],"hdd0_missing"));
         const bool cache=argc==3 && !strcmp(argv[2],"cache");
-        const bool fat=cache || (argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3")));
-        const char* path = ufs ? (!strcmp(argv[2],"hdd0_missing") ? "/dev_hdd0/missing" : "/dev_hdd0/own") : cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
+        const bool flash=argc==3 && !strcmp(argv[2],"flash");
+        const bool fat=flash || cache || (argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3")));
+        const char* path = ufs ? (!strcmp(argv[2],"hdd0_missing") ? "/dev_hdd0/missing" : "/dev_hdd0/own") : flash ? "/dev_flash" : cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
             argc == 3 && !strcmp(argv[2], "mount") ? "/dev_usb000/own" : "/dev_bdvd/PS3_GAME/own";
         memcpy(vm_base + 0x31200, path, strlen(path) + 1);
         memset(vm_base + 0x31000, 0xA5, 0x28);
