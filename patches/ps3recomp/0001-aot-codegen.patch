@@ -904,7 +904,7 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +651,101 @@
+@@ -624,8 +651,139 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -971,6 +971,9 @@
 +    @staticmethod
 +    def _register_store_loop(label, body, branch):
 +        """Keep small managed-LS loops in native registers; publish before observers."""
++        copy=SPULifter._copy_store_loop(label,body,branch)
++        if copy is not None:
++            return copy
 +        registers=sorted({int(r) for line in [*body,branch] for r in
 +                          re.findall(r'ctx->gpr\[(\d+)\]',line) if int(r)>=2})
 +        if not registers or len(registers)>8:
@@ -1003,10 +1006,45 @@
 +                'spu_ls_store_block stores = spu_ls_store_block_cached(ctx);',f'store_{label}:',*fast,
 +                local(branch).replace(label,'store_'+label),*publish,'} else','#endif','{',
 +                label+':',*body,branch,'}']
++
++    @staticmethod
++    def _copy_store_loop(label,body,branch):
++        # Match the complete bounded quadword loop, including all register results.
++        if len(body)!=5:
++            return None
++        load=re.fullmatch(r'ctx->gpr\[(\d+)\] = spu_ls_read128\(ctx, ctx->gpr\[(\d+)\]\._u32\[0\] \+ ctx->gpr\[(\d+)\]\._u32\[0\]\);',body[0].strip())
++        if not load:
++            return None
++        value,offset,source=load.groups()
++        store=re.fullmatch(r'spu_ls_write128\(ctx, ctx->gpr\['+offset+r'\]\._u32\[0\] \+ ctx->gpr\[(\d+)\]\._u32\[0\], ctx->gpr\['+value+r'\]\);',body[1].strip())
++        if not store or body[2].strip()!=f'ctx->gpr[{offset}] = spu_ai(ctx->gpr[{offset}], 16);':
++            return None
++        remaining=re.fullmatch(r'ctx->gpr\[(\d+)\] = spu_sf\(ctx->gpr\['+offset+r'\], ctx->gpr\[(\d+)\]\);',body[3].strip())
++        if not remaining:
++            return None
++        rest,limit=remaining.groups()
++        condition=re.fullmatch(r'ctx->gpr\[(\d+)\] = spu_clgti\(ctx->gpr\['+rest+r'\], 15\);',body[4].strip())
++        if not condition:
++            return None
++        test=condition[1];destination=store[1]
++        registers={value,offset,source,destination,rest,limit,test}
++        if len(registers)!=7 or registers & {'0','1'} or branch.strip()!=f'if (ctx->gpr[{test}]._u32[0] != 0) goto {label};':
++            return None
++        g=lambda r:f'ctx->gpr[{r}]'
++        return ['{','#ifdef PS3_NATIVE_STRICT',
++                f'const uint32_t bytes=({g(limit)}._u32[0]-{g(offset)}._u32[0]) & ~15u;',
++                'u128 last;',
++                f'if ({g(limit)}._u32[0]>={g(offset)}._u32[0] && bytes &&',
++                f'    spu_ls_copy128_range(ctx,({g(offset)}._u32[0]+{g(destination)}._u32[0]) & SPU_LS_MASK & ~15u,',
++                f'                         ({g(offset)}._u32[0]+{g(source)}._u32[0]) & SPU_LS_MASK & ~15u,bytes,&last)) {{',
++                f'{g(value)}=last;',f'{g(offset)}=spu_ai({g(offset)},bytes);',
++                f'{g(rest)}=spu_sf({g(offset)},{g(limit)});',
++                f'{g(test)}=spu_clgti({g(rest)},15);','} else','#endif',
++                '{',label+':',*body,branch,'}','}']
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +801,7 @@
+@@ -681,7 +839,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1015,7 +1053,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +814,11 @@
+@@ -694,11 +852,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1032,7 +1070,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1027,10 @@
+@@ -907,10 +1065,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1045,7 +1083,7 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1119,11 @@
+@@ -999,11 +1157,11 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1059,7 +1097,7 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1150,11 @@
+@@ -1030,11 +1188,11 @@
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1073,7 +1111,7 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1067,11 +1187,11 @@
+@@ -1067,11 +1225,11 @@
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
@@ -1087,7 +1125,7 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1206,7 @@
+@@ -1086,7 +1244,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1096,7 +1134,7 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1225,7 +1345,7 @@
+@@ -1225,7 +1383,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1105,7 +1143,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +1399,15 @@
+@@ -1279,13 +1437,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1122,7 +1160,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +1464,14 @@
+@@ -1342,6 +1502,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1137,7 +1175,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,7 +1522,7 @@
+@@ -1392,7 +1560,7 @@
  
      insns = disassemble_spu(data, base)
  
@@ -1146,7 +1184,7 @@
      lifter.reloc = args.reloc
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
-@@ -1415,6 +1545,7 @@
+@@ -1415,6 +1583,7 @@
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
@@ -1154,7 +1192,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +1568,9 @@
+@@ -1437,8 +1606,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:

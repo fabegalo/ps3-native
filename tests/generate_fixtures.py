@@ -147,10 +147,16 @@ poll_words=[(0x61<<23)|(0x8000<<7)|6,(0x41<<23)|(0x8004<<7)|6,
             (0x40<<23)|(0xfffe<<7)|6,0x102]
 poll_raw=struct.pack('>4I',*poll_words)
 store_raw+=bytes(0x200-len(store_raw))+poll_raw
+range_words=[(0x1c4<<21)|(12<<14)|(3<<7)|54,(0x144<<21)|(82<<14)|(3<<7)|54,
+             (0x1c<<24)|(16<<14)|(3<<7)|3,(0x08<<24)|(15<<14)|(3<<7)|4,
+             (0x5c<<24)|(15<<14)|(4<<7)|53,(0x21<<24)|(0xfffb<<7)|53,0x102]
+range_raw=struct.pack('>7I',*range_words)
+store_raw+=bytes(0x300-len(store_raw))+range_raw
 (stores/'code.bin').write_bytes(store_raw)
 (stores/'functions.json').write_text(json.dumps([{'start':'0x10000','end':hex(0x10000+entry_size)},
                                                 {'start':'0x10100','end':hex(0x10100+len(loop_raw))},
-                                                {'start':'0x10200','end':hex(0x10200+len(poll_raw))}]))
+                                                {'start':'0x10200','end':hex(0x10200+len(poll_raw))},
+                                                {'start':'0x10300','end':hex(0x10300+len(range_raw))}]))
 (stores/'bytes.h').write_text(f'#define OWN_STORE_ENTRY_SIZE {entry_size}\n#define OWN_STORE_LOOP_SIZE {len(loop_raw)}\n'+
                             'static const unsigned char own_store_bytes[] = {'+
                             ','.join(str(b) for b in store_raw)+'};\n')
@@ -163,6 +169,7 @@ for kind in ('grouped','observed'):
         p=destination/name;p.write_text(p.read_text().replace('../../runtime/spu/',''),encoding='utf-8')
 assert 'spu_ls_write128_block(' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'goto loc_00010100;' in (stores/'grouped/spu_recomp.c').read_text()
+assert 'spu_ls_copy128_range(ctx,' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'spu_ls_write128_block' not in (stores/'observed/spu_recomp.c').read_text()
 
 # Independent LV2 thread: wait for a mailbox word, publish it as the exit status.

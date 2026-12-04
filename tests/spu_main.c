@@ -1,6 +1,7 @@
 #include "spu_recomp.h"
 #include "spu_helpers.h"
 #include "spu_overlay_residency.h"
+#include "spu_coherency.h"
 #include "spu_workload.h"
 #include "spu_interp.h"
 #include "spu_bytes.h"
@@ -33,6 +34,8 @@ extern void own_store_observed_spu_func_00010000(spu_context*);
 extern void own_store_grouped_spu_func_00010100(spu_context*);
 extern void own_store_observed_spu_func_00010100(spu_context*);
 extern void own_store_grouped_spu_func_00010200(spu_context*);
+extern void own_store_grouped_spu_func_00010300(spu_context*);
+extern void own_store_observed_spu_func_00010300(spu_context*);
 static spu_context poll_context;
 static DWORD WINAPI poll_ls_reader(LPVOID unused)
 {
@@ -76,6 +79,7 @@ static int store_blocks(int attack,int loop)
     if(!spu_overlay_register_verified_reloc(0xE0000,0x10000,sizeof expected,151,parts,1)) return 91;
     spu_begin_image(151);spu_register_function(0x10000,own_store_grouped_spu_func_00010000);spu_begin_image(0);
     spu_begin_image(151);spu_register_function(0x10100,own_store_grouped_spu_func_00010100);spu_begin_image(0);
+    spu_begin_image(151);spu_register_function(0x10300,own_store_grouped_spu_func_00010300);spu_begin_image(0);
     for(unsigned mode=0;mode<8u;++mode) {
         spu_context* contexts[]={&grouped,&observed};
         for(unsigned i=0;i<2;++i) {
@@ -84,10 +88,10 @@ static int store_blocks(int attack,int loop)
             if(mode==7) c->ls=(uint8_t*)c;
             memcpy(c->ls+0x10000,expected,sizeof expected);
             spu_overlay_note_get(c,0xE0000,c->ls+0x10000,sizeof expected);
-            const uint32_t entry=loop?0x10100:0x10000;
+            const uint32_t entry=loop==2?0x10300:loop?0x10100:0x10000;
             if(!spu_lifted_lookup(c,entry)) return 94;
-            const spu_overlay_code_segment active={entry,loop?OWN_STORE_LOOP_SIZE:OWN_STORE_ENTRY_SIZE,
-                                                  own_store_bytes+(loop?0x100:0)};
+            const spu_overlay_code_segment active={entry,loop==2?28:loop?OWN_STORE_LOOP_SIZE:OWN_STORE_ENTRY_SIZE,
+                                                  own_store_bytes+(loop==2?0x300:loop?0x100:0)};
             spu_code_enter(c,&active,0);spu_ls_write32(c,0x20000,0);
             for(unsigned r=0;r<128;++r)c->gpr[r]=spu_splat_u32(r*13+5);
             c->gpr[3]=spu_splat_u32(attack?0xFFF0:mode==1?SPU_LS_SIZE-64:mode==4?0x20000:mode==7?0x60:0x18000);
@@ -97,20 +101,47 @@ static int store_blocks(int attack,int loop)
                 c->gpr[4]=spu_splat_u32(attack?0x100F0:mode==1?SPU_LS_SIZE-64:
                                        mode==4?0x21000:mode==6?0x20010:mode==7?0x60:0x18000);
                 c->gpr[5]=spu_splat_u32(8);
+                if(loop==2) {
+                    c->gpr[12]=c->gpr[3];c->gpr[82]=attack?spu_splat_u32(0x102F0):c->gpr[4];
+                    c->gpr[3]=spu_splat_u32(0);c->gpr[15]=spu_splat_u32(128);
+                    for(unsigned lane=1;lane<4;++lane) {
+                        c->gpr[3]._u32[lane]=UINT32_MAX-lane;
+                        c->gpr[15]._u32[lane]=lane*37;
+                    }
+                }
             }
             if(mode==3) g_spu_ls_wdiag=1;
             if(mode==5) c->dcache_residency=UINT32_MAX-3;
+            if(loop==2 && mode==4) {
+                u128 last=spu_zero();
+                if(!spu_ls_copy128_range(c,0x22000,0x20000,128,&last) ||
+                   memcmp(c->ls+0x22000,c->ls+0x20000,128) ||
+                   memcmp(&last,&(u128){. _u32={spu_ls_read32(c,0x20070),spu_ls_read32(c,0x20074),
+                                               spu_ls_read32(c,0x20078),spu_ls_read32(c,0x2007c)}},16)) return 112;
+                const u128 before=last;
+                const uint32_t invalid[][3]={{0x22000,0x20000,0},{0x22001,0x20000,16},
+                    {0x22000,0x20001,16},{0x22000,0x3FFF0,32},{0x3FFF0,0x20000,32},
+                    {0x10300,0x20000,16}};
+                for(unsigned n=0;n<sizeof invalid/sizeof invalid[0];++n)
+                    if(spu_ls_copy128_range(c,invalid[n][0],invalid[n][1],invalid[n][2],&last) ||
+                       memcmp(&last,&before,16) || memcmp(c->ls+0x22000,c->ls+0x20000,128)) return 113;
+                g_spu_ls_rdiag=1;
+                if(spu_ls_copy128_range(c,0x22000,0x20000,128,&last)) return 114;
+                g_spu_ls_rdiag=0;
+            }
             c->pc=entry;c->status=SPU_STATUS_RUNNING;
-            void (*run)(spu_context*)=loop?
+            void (*run)(spu_context*)=loop==2?
+                (i?own_store_observed_spu_func_00010300:own_store_grouped_spu_func_00010300):loop?
                 (i?own_store_observed_spu_func_00010100:own_store_grouped_spu_func_00010100):
                 (i?own_store_observed_spu_func_00010000:own_store_grouped_spu_func_00010000);
             spu_run_with_halt(run,c);
             if(c->status!=SPU_STATUS_STOPPED_BY_STOP || c->stop_code!=0x102) return 92;
             if(loop) {
                 const uint32_t destination=mode==1?SPU_LS_SIZE-64:mode==4?0x21000:mode==6?0x20010:mode==7?0x60:0x18000;
-                for(unsigned word=0;word<4;++word)
+                if(loop!=2)for(unsigned word=0;word<4;++word)
                     if(c->gpr[3]._u32[word]!=0x20080 || c->gpr[4]._u32[word]!=destination+128 ||
                        c->gpr[5]._u32[word]) return 96;
+                if(loop==2 && (c->gpr[3]._u32[0]!=128 || c->gpr[4]._u32[0] || c->gpr[53]._u32[0])) return 111;
                 for(unsigned b=0;mode!=7 && b<128;++b)
                     if(c->ls[(destination+b)&SPU_LS_MASK]!=(uint8_t)((mode==6?(b&15):b)*13+5)) return 97;
             }
@@ -233,9 +264,22 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if(argc>1 && !strcmp(argv[1],"reservation_poll")) {
+        vm_base=(uint8_t*)calloc(0x20000,1);
+        if(!vm_base) return 108;
+        spu_context_init(&ctx,111);
+        ctx.resv_ea=0x10000;ctx.resv_valid=1;ctx.event_mask=SPU_EVENT_LR;
+        memset(ctx.resv_line,0,sizeof ctx.resv_line);
+        if(spu_rchcnt(&ctx,0) || !ctx.resv_valid || ctx.event_status) return 109;
+        vm_base[0x10000]=1;
+        if(!spu_rchcnt(&ctx,0) || ctx.resv_valid || !(ctx.event_status&SPU_EVENT_LR)) return 110;
+        free(vm_base);vm_base=NULL;
+        puts("SPU reservation poll detects an unannounced changed line and ignores unchanged bytes");return 0;
+    }
     if(argc>1 && !strcmp(argv[1],"store_poll")) return store_poll();
     if(argc>1 && !strncmp(argv[1],"store_blocks",12)) return store_blocks(!strcmp(argv[1],"store_blocks_code"),0);
     if(argc>1 && !strncmp(argv[1],"store_loops",11)) return store_blocks(!strcmp(argv[1],"store_loops_code"),1);
+    if(argc>1 && !strncmp(argv[1],"store_ranges",12)) return store_blocks(!strcmp(argv[1],"store_ranges_code"),2);
     if (argc > 1 && !strncmp(argv[1], "inline_guard", 12)) {
         static const uint8_t bytes[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
         static const spu_overlay_code_segment code={0x10000,16,bytes};

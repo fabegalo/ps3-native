@@ -1883,7 +1883,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +867,101 @@
+@@ -779,8 +867,138 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -1950,6 +1950,43 @@
 +    return block;
 +#endif
 +}
++SPU_STORE_INLINE int spu_ls_copy128_range(spu_context* ctx,uint32_t destination,uint32_t source,
++                                         uint32_t bytes,u128* last)
++{
++#ifdef PS3_NATIVE_STRICT
++    if (!bytes || ((bytes|destination|source)&15u) || destination>=SPU_LS_SIZE || source>=SPU_LS_SIZE ||
++        bytes>SPU_LS_SIZE-destination || bytes>SPU_LS_SIZE-source) return 0;
++    const spu_ls_store_block proof=spu_ls_store_block_begin(ctx,destination);
++    if (!proof.valid || proof.invalidate || destination+bytes>proof.end) return 0;
++    /* Preserve every forward, aligned LS transaction, including overlapping ranges. */
++#if SPU_LS_VEC
++    __m128i value;
++    for (uint32_t offset=0;offset<bytes;offset+=16) {
++        value=*(const volatile __m128i*)(ctx->ls_store+source+offset);
++        *(volatile __m128i*)(ctx->ls_store+destination+offset)=value;
++    }
++    _mm_storeu_si128((__m128i*)last->_u8,spu_ls_bswap_words(value));
++#elif defined(__ARM_NEON)
++    uint8x16_t value;
++    for (uint32_t offset=0;offset<bytes;offset+=16) {
++        value=*(const volatile uint8x16_t*)(ctx->ls_store+source+offset);
++        *(volatile uint8x16_t*)(ctx->ls_store+destination+offset)=value;
++    }
++    vst1q_u8(last->_u8,vrev32q_u8(value));
++#else
++    uint8_t value[16];
++    for (uint32_t offset=0;offset<bytes;offset+=16) {
++        for (unsigned b=0;b<16;++b) value[b]=((volatile uint8_t*)ctx->ls_store)[source+offset+b];
++        for (unsigned b=0;b<16;++b) ((volatile uint8_t*)ctx->ls_store)[destination+offset+b]=value[b];
++    }
++    *last=spu_ls_load128_bytes(value);
++#endif
++    return 1;
++#else
++    (void)ctx;(void)destination;(void)source;(void)bytes;(void)last;
++    return 0;
++#endif
++}
 +static SPU_NOINLINE_COLD void spu_ls_write128_block_slow(spu_context* ctx, spu_ls_store_block* block,
 +                                                        uint32_t lsa, u128 val)
 +{
@@ -1986,7 +2023,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1061,11 @@
+@@ -880,7 +1098,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -1999,7 +2036,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1080,6 @@
+@@ -895,11 +1117,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -2011,7 +2048,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1109,13 @@
+@@ -929,6 +1146,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
