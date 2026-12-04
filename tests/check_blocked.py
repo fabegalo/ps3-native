@@ -134,7 +134,7 @@ if os.name=='nt':
         root=Path(tmp);disc=root/'disco ação';hdd=root/'hdd';hdd.mkdir()
         source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True)
         env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
-        for mode,expected in (('trophy_space',0),('trophy_status',0),('trophy_space_changed',86),('trophy_space_unprepared',86),('trophy_space_existing',86)):
+        for mode,expected in (('trophy_space',0),('trophy_status',0),('trophy_status_options',0),('trophy_status_options_invalid',86),('trophy_space_changed',86),('trophy_space_unprepared',86),('trophy_space_existing',86)):
             source.write_bytes(b'Q'*8193 if mode!='trophy_space_changed' else b'Q'*8192+b'R')
             if mode=='trophy_space_existing':(hdd/'home/00000001/trophy').mkdir(parents=True)
             result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
@@ -145,14 +145,16 @@ if os.name=='nt':
         env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(hdd),'PS3_CURRENT_USER_ID':'00000001'}
         state=hdd/'.native-trophies/00000001/NPWR00001_00/state.bin'
         for reload in (False,True):
-            result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,
+            result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install_options' if reload else 'trophy_install'],capture_output=True,timeout=5,
                                   env={**env,**({'OWN_TROPHY_RELOAD':'1'} if reload else {})})
             if result.returncode:raise AssertionError(('trophy install/reload',reload,result.returncode,result.stderr[-2000:]))
             original=state.read_bytes()
             if len(original)!=80 or original[:8]!=b'PS3NTRP1' or any(original[64:]):raise AssertionError('New database has unexpected unlocks')
             if (state.parent/'resources.trp').read_bytes()!=source.read_bytes():raise AssertionError('Installed assets differ from source')
             if (hdd/'home/00000001/trophy').exists():raise AssertionError('HLE installation wrote a protected VSH database')
-        result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install'],capture_output=True,timeout=5,
+        result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install_options_invalid'],capture_output=True,timeout=5,env=env)
+        if result.returncode!=86 or state.read_bytes()!=original:raise AssertionError('Unknown trophy install options changed progress')
+        result=subprocess.run([sys.argv[1],'sysutil_service','trophy_install_options'],capture_output=True,timeout=5,
                               env={**env,'PS3_CURRENT_USER_ID':'00000002'})
         other=hdd/'.native-trophies/00000002/NPWR00001_00/state.bin'
         if result.returncode or other.read_bytes()[20:24]!=bytes.fromhex('00000002') or state.read_bytes()!=original:

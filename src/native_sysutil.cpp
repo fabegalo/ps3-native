@@ -300,7 +300,9 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 if(bit==4) {
                     const auto offset=word(tree+field+8);
                     if(word(tree+field+4)!=6 || word(tree+field+12)!=8 || offset>word(0x34) || word(0x34)-offset<8) return false;
-                    if(word(word(0x30)+offset) || word(word(0x30)+offset+4)) return false;
+                    // VSH 4.93 handlers 0x1902A4/0x190634 deserialize options but never consume the field.
+                    // Accept the audited client bit; other bits remain gated.
+                    if(word(word(0x30)+offset) || word(word(0x30)+offset+4)>1u) return false;
                 } else {
                     if(word(tree+field+4)!=1 || word(tree+field+12)) return false;
                     (bit==1?result.payload:result.handle)=word(tree+field+8);

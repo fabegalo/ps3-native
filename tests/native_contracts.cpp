@@ -992,10 +992,10 @@ int main(int argc, char** argv) {
             const bool trophy_destroy=!strcmp(argv[2],"trophy_destroy") || trophy_destroy_context;
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle") || trophy_destroy;
             const bool trophy_unlock=!strncmp(argv[2],"trophy_unlock",13);
-            const bool trophy_install=!strcmp(argv[2],"trophy_install");
-            const bool trophy_status=!strcmp(argv[2],"trophy_status") || trophy_install || trophy_unlock;
+            const bool trophy_install=!strncmp(argv[2],"trophy_install",14);
+            const bool trophy_status=!strncmp(argv[2],"trophy_status",13) || trophy_install || trophy_unlock;
             const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status;
-            const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options");
+            const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options") || !strcmp(argv[2],"trophy_status_options_invalid") || !strcmp(argv[2],"trophy_install_options_invalid");
             if(user_list || trophy || save_owner || (cache && !cache_wrong_bank)) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
@@ -1199,8 +1199,10 @@ int main(int argc, char** argv) {
                         put(12,76);put(16,144);put(24,144);put(28,30);put(32,176);put(40,176);put(48,176);put(52,16);put(68,3);
                         put(124,22);put(128,6);put(132,0);put(136,8);memset(packet+144,0,48);
                         memcpy(packet+144,"h\0context\0mem_context\0options",30);
+                        if(!strncmp(argv[2],"trophy_status_options",21)) put(180,!strcmp(argv[2],"trophy_status_options_invalid")?2:1);
                         if(trophy_install) {
                             packet[144]='i';
+                            if(!strncmp(argv[2],"trophy_install_options",22)) put(180,!strcmp(argv[2],"trophy_install_options_invalid")?2:1);
                             if(!sys_event_find_queue_by_key(UINT64_C(0x8006010000000100))) return 90;
                         }
                         if(trophy_unlock) {
