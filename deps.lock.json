@@ -329,7 +329,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "0c1db88678d28c49f35eb4c263998a7abefdefc2e1d9b52de4783c1167f642e0",
+        "sha256": "bb20ea8a12711ab61667d29b6d269717db6c9f1f0ef6867582689a6d2660d2a0",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -350,7 +350,7 @@
           },
           "libs/system/cellSysutil.c": {
             "before": "3594e90f00d57961f64dfca38c24211b5d9772ba77e0b37eeb7f532f97468969",
-            "after": "6ba4389e0aa799452b36990beeba41d237be61ef0885c0e38d3c472f72e573ce"
+            "after": "a3c90e6ec83fb1ba549cf241fffb2e14cf1f5ce7b769e5e3326b756980c6a25e"
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",

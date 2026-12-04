@@ -573,6 +573,9 @@ for button, expected in (('cross', 1), ('circle', 0), ('invalid', None), (None, 
             raise AssertionError(('missing/invalid enter preference', button, preference.returncode, preference.stderr))
     elif preference.returncode or f'[language-value] {expected}'.encode() not in preference.stdout:
         raise AssertionError(('enter preference', button, preference.returncode, preference.stdout, preference.stderr))
+    ipc=subprocess.run([sys.argv[1],'sysutil_service','confirm_button'],capture_output=True,timeout=5,env=environment)
+    if ipc.returncode!=(86 if expected is None else 0):
+        raise AssertionError(('enter preference IPC',button,ipc.returncode,ipc.stderr[-2000:]))
 if result.returncode != 86 or b'[native-blocked] unsupported SPU instruction' not in result.stderr:
     raise AssertionError(('SPU unsupported instruction', result.returncode, result.stderr[-2000:]))
 print('Verified HLE, direct/indirect PPU, LV2 and SPU interpreter/instruction fail-closed paths')

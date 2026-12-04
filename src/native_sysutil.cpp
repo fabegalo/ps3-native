@@ -1292,7 +1292,7 @@ void receive(std::stop_token stop) {
                 std::vector<uint8_t> packet(size);
                 for(uint32_t j=0;j<size;++j) packet[j]=bank.bytes[offset+(read+j)%capacity];
                 Request call;
-                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save || call.cache) && i==1) || ((call.np || call.basic || call.music || call.netctl) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && (((call.id==0x4B04 || call.id==0x4C05) && call.size==8) ||
+                if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save || call.cache) && i==1) || ((call.np || call.basic || call.music || call.netctl) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x112 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && (((call.id==0x4B04 || call.id==0x4C05) && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464) || (call.id==0x4C06 && call.size==144) || (call.id==0x4C07 && call.size==28))) ||
                    (call.set && (((call.id==0x4B07 || call.id==0x4C09) && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
                     const int ready=ppu_host_video_state();

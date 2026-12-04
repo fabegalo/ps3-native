@@ -1016,7 +1016,8 @@ int main(int argc, char** argv) {
             const bool basic_full=!strcmp(argv[2],"basic_full");
             const bool username=!strncmp(argv[2],"username",8);
             const bool magnetometer=!strcmp(argv[2],"magnetometer");
-            const bool rumble=!strcmp(argv[2],"rumble") || magnetometer;
+            const bool confirm_button=!strcmp(argv[2],"confirm_button");
+            const bool rumble=!strcmp(argv[2],"rumble") || magnetometer || confirm_button;
             const bool language=!strncmp(argv[2],"lang_",5);
             const u32 language_id=language ? u32(std::strtoul(argv[2]+5,nullptr,16)) : 0;
             const bool username_bad=username && strcmp(argv[2],"username") && strcmp(argv[2],"username_missing");
@@ -1203,7 +1204,7 @@ int main(int argc, char** argv) {
                 memset(packet,0,sizeof packet);memcpy(packet,"PARA",4);put(4,0x110);put(8,64);put(12,44);
                 put(16,112);put(24,112);put(28,17);put(32,144);put(40,144);put(48,144);
                 put(68,1);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
-                put(92,13);put(96,1);put(100,language ? language_id : rumble ? (magnetometer ? 0x157 : 0x152) : !strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
+                put(92,13);put(96,1);put(100,language ? language_id : rumble ? (confirm_button ? 0x112 : magnetometer ? 0x157 : 0x152) : !strcmp(argv[2],"username_unknown") ? 0x9999 : 0x131);
                 memcpy(packet+112,"get_sysparam\0id",16);
             }
             if(user_list) {
@@ -1804,7 +1805,8 @@ int main(int argc, char** argv) {
                     if(rumble || language) {
                         const char* oracle=std::getenv("OWN_EXPECT_LANGUAGE");
                         if(language && !oracle) return 67;
-                        const auto expected=language ? u32(std::strtoul(oracle,nullptr,10)) : !strcmp(getenv(magnetometer ? "PS3_MAGNETOMETER" : "PS3_PAD_RUMBLE"),"on") ? 1u : 0u;
+                        const auto expected=language ? u32(std::strtoul(oracle,nullptr,10)) : confirm_button ?
+                            !strcmp(getenv("PS3_ENTER_BUTTON"),"cross") ? 1u:0u : !strcmp(getenv(magnetometer ? "PS3_MAGNETOMETER" : "PS3_PAD_RUMBLE"),"on") ? 1u : 0u;
                         if(size!=192 || memcmp(response,"PARA",4) || strings!=160 || word(12)!=88 || word(tree+36) ||
                            word(tree+20)!=44 || word(tree+24)!=44 || word(tree+48)!=1 || word(tree+76)!=1 ||
                            word(tree+80)!=expected || word(tree+84) || word(52) ||
@@ -1812,7 +1814,7 @@ int main(int argc, char** argv) {
                            strcmp((char*)response+strings+13,"value")) return 64;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 65;
                         vm_write32(0x31800,0xA5A5A5A5);vm_write32(0x31808,0xA5A5A5A5);
-                        const auto id=language ? language_id : magnetometer ? 0x157 : 0x152;
+                        const auto id=language ? language_id : confirm_button ? 0x112 : magnetometer ? 0x157 : 0x152;
                         if(cellSysutilGetSystemParamInt(id,0x31804) || vm_read32(0x31804)!=expected ||
                            vm_read32(0x31800)!=0xA5A5A5A5 || vm_read32(0x31808)!=0xA5A5A5A5 ||
                            uint32_t(cellSysutilGetSystemParamInt(id,0))!=0x8002B102u) return 66;
