@@ -77,13 +77,14 @@ int main() try {
     Scratch scratch;
     const auto parent=mounted/".native-savedata"/"00000001";
     std::array<uint8_t,1552> metadata{};std::memcpy(metadata.data(),"Own save fixture",17);
+    std::memcpy(metadata.data()+1288,"PROFILE",8);
     native_save_crypto::Key key{};for(unsigned i=0;i<key.size();++i) key[i]=uint8_t(i+1);
     const std::vector<uint8_t> old_data={3,1,4,1,5,9},new_data={2,7,1,8,2,8,1,8},secret={8,6,7,5,3,0,9};
     auto transaction=native_savedata::begin(1,"REVISION",metadata.data());
     store(*transaction,"OLD.BIN",1,old_data,key);store(*transaction,"SECRET.BIN",0,secret,key);
     CHECK(!native_savedata::inspect(1,"REVISION").exists);
     native_savedata::commit(*transaction);
-    auto snapshot=native_savedata::inspect(1,"REVISION");CHECK(snapshot.exists && snapshot.files.size()==2);
+    auto snapshot=native_savedata::inspect(1,"REVISION");CHECK(snapshot.exists && snapshot.files.size()==2 && snapshot.metadata==metadata);
     auto result=native_savedata::read(1,"REVISION","OLD.BIN",1,1,3,key);
     CHECK(!result.status && result.bytes==std::vector<uint8_t>({1,4,1}));
     result=native_savedata::read(1,"REVISION","SECRET.BIN",0,2,100,key);

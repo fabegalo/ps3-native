@@ -92,6 +92,16 @@ if os.name=='nt':
             payload=b'SAVE'+bytes((i^0xA5)&255 for i in range(4,length)) if length else b''
             if data.read_bytes()!=(bytes(2)+payload if length else b''):raise AssertionError(('SAVE stored bytes',mode))
             if (data.parent.parent.parent/'OWN00002').exists():raise AssertionError('Unfinished write published a save')
+    for suffix in ('', '_missing_pointer', '_badsize', '_badmode', '_custom', '_overlap'):
+        with tempfile.TemporaryDirectory(prefix='ps3-save-ui-') as tmp:
+            root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+            env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+            result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_open_indicator'+suffix],capture_output=True,timeout=5,env=env)
+            reason=b'Sysutil request requires implementation' if suffix else b'original UI service is not prepared'
+            if result.returncode!=86 or reason not in result.stderr:
+                raise AssertionError(('Original SAVE indicator must not succeed without presentation',suffix,result.returncode,result.stderr[-1800:]))
+            if (root/'.native-savedata/00000001/.pending-OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():
+                raise AssertionError('SAVE opened before the required original indicator was available')
     for suffix,expected in (('_confirm',0),('_badoption',86),('_v2_confirm',0),('_v2_badoption',86)):
         with tempfile.TemporaryDirectory(prefix='ps3-save-option-') as tmp:
             root=Path(tmp);(root/'home/00000001').mkdir(parents=True)

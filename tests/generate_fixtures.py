@@ -9,6 +9,22 @@ import sys
 root, out = map(Path, sys.argv[1:])
 tools = root / 'external/ps3recomp/tools'
 out.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0,str(root/'src'))
+sys.path.insert(0,str(tools))
+from ps3native.ui_service import service_elf, program as ui_program, CODE as UI_CODE, lift_crt as ui_lift_crt
+from ui_fixture import own_image as ui_image
+from ppu_disasm import decode as ui_decode
+from ppu_lifter import PPULifter as UiLifter
+ui_words=ui_program();ui_lifter=UiLifter(prefix='ui_boot_')
+ui_lifter.lift_function([ui_decode(w,UI_CODE+i*4) for i,w in enumerate(ui_words)],UI_CODE,UI_CODE+len(ui_words)*4)
+ui_lifter.header_name='ui_boot.h'
+(out/'ui').mkdir(exist_ok=True)
+(out/'ui/ui_boot.h').write_text(ui_lifter.emit_header(),encoding='utf-8')
+(out/'ui/ui_boot.cpp').write_text(ui_lifter.emit_source(),encoding='utf-8')
+ui_crt,ui_linked,ui_entry=ui_lift_crt(ui_image(service_memory=True))
+(out/'ui/ui_crt.h').write_text(ui_crt.emit_header(),encoding='utf-8')
+(out/'ui/ui_crt.cpp').write_text(ui_crt.emit_source(),encoding='utf-8')
+(out/'ui/service.elf').write_bytes(service_elf(ui_linked,ui_words,entry=ui_entry))
 code = struct.pack('>5I', 0x3C800002, 0x38600013, 0x38630017, 0x90640010, 0x4E800020)
 elf = bytearray(0x300)
 elf[:64] = struct.pack('>16sHHIQQQIHHHHHH', b'\x7fELF\x02\x02\x01' + bytes(9),

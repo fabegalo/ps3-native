@@ -3321,12 +3321,15 @@
          return 0;
 --- a/libs/video/sys_rsx.c
 +++ b/libs/video/sys_rsx.c
-@@ -59,8 +59,47 @@
+@@ -59,8 +59,50 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
 +#ifdef PS3_NATIVE_STRICT
 +_Noreturn void ps3_native_stop(void);
++#include "../../runtime/memory/guest_process.h"
++extern void ppu_write_coherent(uint32_t,const void*,uint32_t);
++static guest_shared_id s_device_backing;
 +#endif
  
  #include "../../runtime/syscalls/sys_event.h"
@@ -3369,7 +3372,7 @@
  
  /* RsxDriverInfo fields libgcm's interrupt thread depends on. Offsets confirmed
   * against RPCS3's struct RsxDriverInfo (Emu/Cell/lv2/sys_rsx.h).
-@@ -121,8 +160,13 @@
+@@ -121,8 +163,13 @@
   * it with a 24-bit offset), so +0x30000 onward is ours.
   * -----------------------------------------------------------------------*/
  #define RSX_DEVICE_EA       (VM_HLE_INJECT_BASE + 0x30000u)   /* dev_id 8 page */
@@ -3383,7 +3386,7 @@
  #define RSX_DRIVER_INFO_SZ  0x7000u
  #define RSX_REPORTS_SZ      0x8000u
  
-@@ -185,18 +229,80 @@
+@@ -185,18 +232,80 @@
   * -----------------------------------------------------------------------*/
  
  static uint32_t s_isr_qid = 0;
@@ -3469,7 +3472,7 @@
  }
  
  /* The RSX raises this when the FIFO executes GCM_SET_USER_COMMAND (method
-@@ -211,6 +317,9 @@
+@@ -211,6 +320,9 @@
   * Called from the FIFO walker in cellGcmSys.c. */
  void rsx_raise_user_cmd(uint32_t arg)
  {
@@ -3479,7 +3482,7 @@
      { static unsigned long n = 0;
        /* Periodic, not just the first four: the question that matters is
         * whether these STOP. A freeze parks the R3000 waiting on spu4, spu4
-@@ -221,8 +330,24 @@
+@@ -221,8 +333,24 @@
            uint32_t mask = vm_read32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS);
            fprintf(stderr, "[usercmd] #%lu arg=0x%08X handlers=0x%X qid=%u\n",
                    n, arg, mask, s_isr_qid); fflush(stderr); } }
@@ -3504,7 +3507,7 @@
  }
  
  static void rsx_isr_queue_bringup(void)
-@@ -233,6 +358,7 @@
+@@ -233,6 +361,7 @@
          fprintf(stderr, "[sys_rsx] could not create the gcm ISR event queue\n");
          return;
      }
@@ -3512,7 +3515,7 @@
      vm_write32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLER_QUEUE, s_isr_qid);
      fprintf(stderr, "[sys_rsx] gcm ISR queue id=%u published at driver_info+0x12D0\n",
              s_isr_qid);
-@@ -252,6 +378,34 @@
+@@ -252,6 +381,34 @@
   * take it from there rather than inventing a second one. */
  static int64_t sc_rsx_memory_allocate(ppu_context* ctx)
  {
@@ -3547,7 +3550,7 @@
      u32 h_ea    = (u32)ctx->gpr[3];
      u32 addr_ea = (u32)ctx->gpr[4];
      u32 size    = (u32)ctx->gpr[5];
-@@ -267,6 +421,7 @@
+@@ -267,6 +424,7 @@
                          "local=0x%08X handle=0x%08X\n",
                  size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
      return CELL_OK;
@@ -3555,7 +3558,7 @@
  }
  
  static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -276,6 +431,76 @@
+@@ -276,6 +434,76 @@
   *                               u64 mem_handle, u64 system_mode) */
  static int64_t sc_rsx_context_allocate(ppu_context* ctx)
  {
@@ -3632,7 +3635,7 @@
      u32 id_ea  = (u32)ctx->gpr[3];
      u32 dma_ea = (u32)ctx->gpr[4];
      u32 di_ea  = (u32)ctx->gpr[5];
-@@ -306,6 +531,7 @@
+@@ -306,6 +534,7 @@
              RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
              (unsigned long long)ctx->gpr[8]);
      return CELL_OK;
@@ -3640,7 +3643,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,11 +541,26 @@
+@@ -315,11 +544,26 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -3667,7 +3670,7 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] iomap io=0x%08X <- ea=0x%08X size=0x%X\n",
                  io, ea, size);
-@@ -329,22 +570,119 @@
+@@ -329,22 +573,119 @@
  /* 673: sys_rsx_context_iounmap(u32 ctx, u32 io, u32 size) */
  static int64_t sc_rsx_context_iounmap(ppu_context* ctx)
  {
@@ -3790,7 +3793,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -382,6 +720,24 @@
+@@ -382,6 +723,37 @@
   * unmap) and copes with a failure, so report only the device we have. */
  static int64_t sc_rsx_device_map(ppu_context* ctx)
  {
@@ -3802,20 +3805,33 @@
 +    if (ctx->gpr[5] != 8) return CELL_EINVAL;
 +    device_lock();
 +    if (!__atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE)) {
-+        if (vm_commit(VM_RSX_DEVICE_BASE, VM_RSX_DEVICE_SIZE) != CELL_OK) {
-+            device_unlock(); return CELL_ENOMEM;
++        /* The single RSX device page has the same backing in every guest view. */
++        if (guest_process_current()) {
++            fprintf(stderr,"[native-blocked] RSX device must first be attached to the session owner\n");
++            fflush(stderr);device_unlock();ps3_native_stop();
 +        }
-+        memset(vm_base + VM_RSX_DEVICE_BASE, 0, VM_RSX_DEVICE_SIZE);
++        s_device_backing=guest_shared_create(VM_RSX_DEVICE_SIZE);
++        if (!s_device_backing || !guest_process_map_shared(s_device_backing,VM_RSX_DEVICE_BASE,0,VM_RSX_DEVICE_SIZE)) {
++            if(s_device_backing) guest_shared_close(s_device_backing);
++            s_device_backing=0;device_unlock();return CELL_ENOMEM;
++        }
 +        __atomic_store_n(&s_device_mapped, 1, __ATOMIC_RELEASE);
 +    }
-+    vm_write64((u32)ctx->gpr[3], VM_RSX_DEVICE_BASE);
++    if (guest_process_current() &&
++        !guest_process_memory_overlaps(0,VM_RSX_DEVICE_BASE,VM_RSX_DEVICE_SIZE,
++            guest_process_current(),VM_RSX_DEVICE_BASE,VM_RSX_DEVICE_SIZE) &&
++        !guest_process_map_shared(s_device_backing,VM_RSX_DEVICE_BASE,0,VM_RSX_DEVICE_SIZE)) {
++        device_unlock();return CELL_ENOMEM;
++    }
++    const uint64_t output=ps3_bswap64((uint64_t)VM_RSX_DEVICE_BASE);
++    ppu_write_coherent((u32)ctx->gpr[3],&output,sizeof output);
 +    device_unlock();
 +    return CELL_OK;
 +#else
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +752,43 @@
+@@ -396,10 +768,43 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;

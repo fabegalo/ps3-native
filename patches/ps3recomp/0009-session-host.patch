@@ -313,11 +313,13 @@
  
  /* ---------------------------------------------------------------------------
   * Title-diagnostic hooks the HLE modules call into the PPU loader.
-@@ -126,6 +176,57 @@
+@@ -126,6 +176,59 @@
  uint32_t g_spu_image_src_ea = 0;
  uint32_t g_spu_image_ls_start = 0;
  uint32_t g_spu_image_span = 0;
 +int g_ps3_sdk_version_valid = 0; /* No executable metadata in a GPU-only host. */
++uint32_t ppu_current_sdk_version(void) { return 0; }
++int ppu_current_sdk_version_valid(void) { return 0; }
 +int32_t ppu_process_get_paramsfo(uint64_t output) {
 +    (void)output;
 +    fprintf(stderr, "[native-blocked] GPU-only host has no PPU process parameter state\n");

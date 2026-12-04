@@ -3,6 +3,8 @@ file(GLOB tools "${PS3RECOMP_DIR}/tools/*.py")
 add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
     "${gen}/process.elf" "${gen}/entry.elf"
     "${gen}/service.elf" "${gen}/service/audio_boot_recomp.cpp" "${gen}/service/audio_boot_recomp.h"
+    "${gen}/ui/service.elf" "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_boot.h"
+    "${gen}/ui/ui_crt.cpp" "${gen}/ui/ui_crt.h"
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/reloc/spu_recomp.c" "${gen}/reloc/spu_recomp.h" "${gen}/reloc/bytes.h"
@@ -17,7 +19,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
-    DEPENDS generate_fixtures.py lle_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
@@ -58,6 +60,13 @@ set_tests_properties(runtime.sysutil.np_subject PROPERTIES TIMEOUT 10)
 target_compile_definitions(ps3-native-process PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-process PRIVATE fixture_ppu)
 add_executable(ps3-native-service-test service_main.cpp "${gen}/service/audio_boot_recomp.cpp")
+add_executable(ps3-native-ui-test ui_main.cpp "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_crt.cpp")
+target_compile_definitions(ps3-native-ui-test PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-ui-test PRIVATE fixture_ppu)
+foreach(mode okay no_memory bad_application)
+    add_test(NAME runtime.ui_bootstrap.${mode} COMMAND ps3-native-ui-test "${gen}/ui/service.elf" ${mode})
+    set_tests_properties(runtime.ui_bootstrap.${mode} PROPERTIES TIMEOUT 15)
+endforeach()
 target_compile_definitions(ps3-native-service-test PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-service-test PRIVATE fixture_ppu)
 add_test(NAME runtime.service_bootstrap COMMAND ps3-native-service-test "${gen}/service.elf")
@@ -66,6 +75,14 @@ set_tests_properties(runtime.service_nonresident PROPERTIES TIMEOUT 15)
 set_tests_properties(runtime.service_bootstrap PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_isolation COMMAND ps3-native-process)
 add_test(NAME runtime.process_state COMMAND ps3-native-process state)
+add_test(NAME runtime.process_rwlock COMMAND ps3-native-process rwlock)
+add_test(NAME runtime.process_rsx_device COMMAND ps3-native-process rsx_device)
+set_tests_properties(runtime.process_rsx_device PROPERTIES TIMEOUT 15)
+add_test(NAME runtime.process_tty COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'tty'],capture_output=True,timeout=10); assert r.returncode==0 and r.stdout.count(b'[own-child-tty]')==1 and b'[own-root-tty]' not in r.stdout,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-process>)
+set_tests_properties(runtime.process_tty PROPERTIES TIMEOUT 15)
+set_tests_properties(runtime.process_rwlock PROPERTIES TIMEOUT 15)
 set_tests_properties(runtime.process_state PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_root_alias COMMAND ps3-native-process root_alias)
 add_test(NAME runtime.process_root_entry COMMAND ps3-native-process root_entry "${gen}/entry.elf")

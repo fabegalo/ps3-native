@@ -4,6 +4,7 @@
 #include "native_lle.h"
 #include "native_scheduler.h"
 #define PPU_CONTEXT_H
+#include "sys_rwlock.h"
 #include "sys_ppu_thread.h"
 #include <atomic>
 #include <cstdio>
@@ -33,6 +34,8 @@ uint32_t ppu_primary_stack_size(void);
 void ppu_write_coherent(uint32_t,const void*,uint32_t);
 void ppu_resv_register(ppu_context*);
 extern ppu_context* volatile g_ppu_main_ctx;
+extern uint32_t g_ps3_sdk_version;
+extern int g_ps3_sdk_version_valid;
 }
 static std::atomic<unsigned> failures{0};
 static const char* entry_mode="";
@@ -65,6 +68,14 @@ static void process_entry(ppu_context* ctx) {
     CHECK(ctx->gpr[13]==VM_PPU_TLS_BASE+0x7000 && vm_read32(VM_PPU_TLS_BASE)==0x11223344 &&
         vm_read32(VM_PPU_TLS_BASE+4)==0 && g_ppu_main_ctx==nullptr);
     CHECK(ctx==ppu_thread_main_context(ctx->thread_id));
+    ctx->gpr[11]=1;lv2_syscall(ctx);const auto pid=ctx->gpr[3];
+    vm_write32(0x2000C,0xA5A5A5A5);
+    ctx->gpr[11]=25;ctx->gpr[3]=pid;ctx->gpr[4]=0x2000C;lv2_syscall(ctx);
+    CHECK(!ctx->gpr[3] && vm_read32(0x2000C)==0x12345678);
+    ctx->gpr[11]=25;ctx->gpr[3]=UINT32_MAX;ctx->gpr[4]=0x2000C;lv2_syscall(ctx);
+    CHECK(u32(ctx->gpr[3])==u32(CELL_ESRCH) && vm_read32(0x2000C)==0x12345678);
+    ctx->gpr[11]=25;ctx->gpr[3]=pid;ctx->gpr[4]=0xFFFFFFFC;lv2_syscall(ctx);
+    CHECK(u32(ctx->gpr[3])==u32(CELL_EFAULT));
     if(*entry_mode) CHECK(vm_read32(0x09000030)==1);
     func_00010000(ctx);
     CHECK(vm_read32(0x20010)==42);
@@ -98,6 +109,90 @@ static void* process_state() {
     return guest_process_runtime_state(GUEST_PROCESS_PPU_STATE,create_state,destroy_state);
 }
 int main(int argc, char** argv) {
+    if(argc==2 && !std::strcmp(argv[1],"rsx_device")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        vm_write64(0x31000,0xFEEDCAFEBAD0C0DEull);
+        ppu_context c{};c.thread_id=1;
+        auto map=[&](u64 output,u64 secondary,u64 device) {
+            c.gpr[11]=675;c.gpr[3]=output;c.gpr[4]=secondary;c.gpr[5]=device;
+            lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        CHECK(!map(0x31000,0,8) && vm_read64(0x31000)==VM_RSX_DEVICE_BASE);
+        vm_write32(VM_RSX_DEVICE_BASE+0x30,0x12345678);
+        vm_write32(VM_RSX_DEVICE_BASE+VM_RSX_DEVICE_SIZE-4,0xC001C0DE);
+        const auto a=guest_process_create(),b=guest_process_create();CHECK(a && b);
+        CHECK(guest_process_bind(a) && guest_process_map_private(0x30000,0x10000));
+        vm_write64(0x31000,0xA5A5A5A5A5A5A5A5ull);vm_write64(0x31010,0xABCDABCDABCDABCDull);
+        CHECK(map(0x31000,0x31010,9)==u32(CELL_EINVAL) && vm_read64(0x31000)==0xA5A5A5A5A5A5A5A5ull);
+        CHECK(map(0x31000,0xFFFFFFFC,8)==u32(CELL_EFAULT));
+        CHECK(!map(0x31000,0x31010,8) && vm_read64(0x31000)==VM_RSX_DEVICE_BASE &&
+            vm_read64(0x31010)==0xABCDABCDABCDABCDull);
+        CHECK(guest_process_range_backed(VM_RSX_DEVICE_BASE,VM_RSX_DEVICE_SIZE) &&
+            !guest_process_range_backed(VM_RSX_DEVICE_BASE,VM_RSX_DEVICE_SIZE+1));
+        CHECK(vm_read32(VM_RSX_DEVICE_BASE+0x30)==0x12345678 &&
+            vm_read32(VM_RSX_DEVICE_BASE+VM_RSX_DEVICE_SIZE-4)==0xC001C0DE);
+        vm_write32(VM_RSX_DEVICE_BASE+0x30,0x87654321);
+        CHECK(!map(0x31000,0,8) && vm_read32(VM_RSX_DEVICE_BASE+0x30)==0x87654321);
+        CHECK(guest_process_bind(0) && vm_read64(0x31000)==VM_RSX_DEVICE_BASE &&
+            vm_read32(VM_RSX_DEVICE_BASE+0x30)==0x87654321);
+        CHECK(guest_process_bind(b) && guest_process_map_private(0x30000,0x10000) &&
+            guest_process_map_private(VM_RSX_DEVICE_BASE,VM_RSX_DEVICE_SIZE));
+        vm_write64(0x31000,0xFEED);vm_write32(VM_RSX_DEVICE_BASE,0xBADF00D);
+        CHECK(map(0x31000,0,8)==u32(CELL_ENOMEM) && vm_read64(0x31000)==0xFEED &&
+            vm_read32(VM_RSX_DEVICE_BASE)==0xBADF00D);
+        CHECK(guest_process_bind(0) && guest_process_destroy(a) && guest_process_destroy(b));
+        vm_shutdown();return failures ? 1 : 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"tty")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        const char parent[]="[own-root-tty]\n",child[]="[own-child-tty]\n";
+        std::memcpy(vm_base+0x31000,parent,sizeof parent);vm_write32(0x31100,0xFEEDCAFE);
+        const auto process=guest_process_create();
+        CHECK(process && guest_process_bind(process) && guest_process_map_private(0x30000,0x10000));
+        const uint8_t control[32]{};CHECK(ppu_process_set_control(control,sizeof control));
+        std::memcpy(guest_process_base()+0x31000,child,sizeof child);vm_write32(0x31100,0xA5A5A5A5);
+        ppu_context c{};c.thread_id=1;c.gpr[11]=403;c.gpr[3]=0;c.gpr[4]=0x31000;c.gpr[5]=sizeof child-1;c.gpr[6]=0x31100;
+        lv2_syscall(&c);CHECK(!c.gpr[3] && vm_read32(0x31100)==sizeof child-1);
+        CHECK(guest_process_bind(0) && vm_read32(0x31100)==0xFEEDCAFE && guest_process_destroy(process));
+        vm_shutdown();return failures ? 1 : 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"rwlock")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        const uint8_t control[32]{};CHECK(ppu_process_set_control(control,sizeof control));
+        vm_write32(0x31104,0xFEEDCAFE);vm_write32(0x31000,2);vm_write32(0x31004,0x200);
+        const auto a=guest_process_create(),b=guest_process_create();CHECK(a && b);
+        ppu_context c{};c.thread_id=1;
+        auto call=[&](u32 number,u64 arg,u64 extra=0) {
+            c.gpr[11]=number;c.gpr[3]=arg;c.gpr[4]=extra;lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        auto create=[&](guest_process_id process,const char* name) {
+            CHECK(guest_process_bind(process) && guest_process_map_private(0x30000,0x10000));
+            CHECK(ppu_process_set_control(control,sizeof control));
+            vm_write32(0x31000,1);vm_write32(0x31004,0x200);vm_write32(0x31104,0xDEADBEEF);
+            std::memcpy(guest_process_base()+0x31018,name,8);
+            CHECK(call(120,0x31104,0x31000)==0);
+            const auto id=vm_read32(0x31104);
+            CHECK(id && id<=SYS_RWLOCK_MAX && g_sys_rwlocks[id-1].protocol==1 && !std::memcmp(g_sys_rwlocks[id-1].name,name,8));
+            return id;
+        };
+        const auto first=create(a,"FirstRWL");
+        CHECK(call(122,first)==0 && call(121,first)==u32(CELL_EBUSY));
+        CHECK(guest_process_bind(0) && vm_read32(0x31104)==0xFEEDCAFE && !guest_process_destroy(a));
+        for(u32 op:{121u,122u,123u,124u,125u,127u,148u}) CHECK(call(op,first)==u32(CELL_ESRCH));
+        const auto second_id=create(b,"OtherRWL");CHECK(second_id!=first);
+        CHECK(call(123,first)==u32(CELL_ESRCH) && call(125,second_id)==0);
+        CHECK(guest_process_bind(a) && call(127,second_id)==u32(CELL_ESRCH));
+        CHECK(call(124,first)==0 && call(125,first)==0 && call(148,first)==u32(CELL_EDEADLK));
+        CHECK(call(127,first)==0 && call(121,first)==0 && call(123,first)==u32(CELL_ESRCH));
+        CHECK(guest_process_bind(0) && guest_process_destroy(a) && !guest_process_destroy(b));
+        CHECK(guest_process_bind(b) && call(127,second_id)==0 && call(121,second_id)==0);
+        CHECK(guest_process_bind(0) && guest_process_destroy(b) && vm_read32(0x31104)==0xFEEDCAFE);
+        vm_shutdown();std::printf("RW-lock private handles, BE output, process lifetime and foreign rejection: %u failures\n",failures.load());
+        return failures ? 1 : 0;
+    }
     if (argc==2 && !std::strcmp(argv[1],"state")) {
         const auto a=guest_process_create(), b=guest_process_create();
         CHECK(a && b);
@@ -195,7 +290,8 @@ int main(int argc, char** argv) {
         if(argc==4) entry_mode=argv[3];
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
-        lv2_init_syscalls();const auto root_main=ppu_thread_register_main();
+        lv2_init_syscalls();g_ps3_sdk_version=0xCAFEBABE;g_ps3_sdk_version_valid=1;
+        const auto root_main=ppu_thread_register_main();
         ppu_resv_register(&g_ppu_threads[root_main-1].ctx);
         ppu_thread_scheduler_begin();ppu_scheduler_checkpoint(root_main);
         const guest_process_id children[]={guest_process_create(),guest_process_create()};
@@ -216,6 +312,7 @@ int main(int argc, char** argv) {
             CHECK(!g_active_ctx && !g_ppu_main_ctx && guest_process_bind(0));
         });
         for(auto& worker:workers) worker.join();
+        CHECK(g_ps3_sdk_version==0xCAFEBABE && g_ps3_sdk_version_valid==1);
         const uint32_t zero=0;ppu_write_coherent(0x30000,&zero,sizeof zero);
         CHECK(guest_process_destroy(children[0]) && guest_process_destroy(children[1]));
         ppu_scheduler_finish(root_main);CHECK(ppu_thread_unregister_main(root_main));

@@ -1589,8 +1589,22 @@ int main(int argc, char** argv) {
                                 put(172,83);put(176,1);
                                 memcpy(packet+224,"openSaveData\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmDataStat\0elmSysFileParam\0elmProgress",95);
                                 put(320,0x12340);put(324,1);memcpy(packet+336,"Own Save",9);memcpy(packet+464,"Own Progress",13);
+                                memcpy(packet+336+1288,"PROFILE",8);
                                 if(std::strstr(argv[2],"_open_bad")) put(324,3);
-                                packet_size=1888;const auto cursor=vm_read32(mapped+8);
+                                packet_size=1888;
+                                if(std::strstr(argv[2],"_indicator")) {
+                                    memmove(packet+352,packet+320,1568);memset(packet+1920,0,32);
+                                    put(28,108);put(32,352);put(40,352);put(48,352);put(52,1600);
+                                    memcpy(packet+319,"elmIndicator",13);
+                                    put(188,95);put(192,6);put(196,1568);put(200,24);
+                                    put(360,0x23450);put(1920,1);put(1924,2);packet_size=1952;
+                                    if(std::strstr(argv[2],"_missing_pointer")) put(360,0);
+                                    if(std::strstr(argv[2],"_badsize")) put(200,20);
+                                    if(std::strstr(argv[2],"_badmode")) put(1924,4);
+                                    if(std::strstr(argv[2],"_custom")) put(1928,0x34560);
+                                    if(std::strstr(argv[2],"_overlap")) put(196,16);
+                                }
+                                const auto cursor=vm_read32(mapped+8);
                                 for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
                                 vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
                                 vm_write32(mapped+20,2);vm_write32(mapped+24,1);++np_step;

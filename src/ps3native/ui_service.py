@@ -1,0 +1,231 @@
+"""Link the native service entry to original PAF and its static CRT offline."""
+from pathlib import Path
+import argparse
+import json
+import re
+import struct
+import sys
+
+from ps3native.catalog import digest
+from ps3native.dependency import dependency
+
+VSH_SHA256 = '54f6216dd498da243132377b830fa17c74cbe564ec8b8ebd40c0a2b071a525fa'
+CODE, DATA, TOC = 0x800000, 0x810000, 0x6F5558
+CRT_MAIN_SLOT, CRT_MAIN_WORD = 0x104B8, 0x480AAC01
+
+
+def image_offset(image, address, size):
+    offset = struct.unpack_from('>Q', image, 32)[0]
+    for i in range(struct.unpack_from('>H', image, 56)[0]):
+        p = struct.unpack_from('>IIQQQQQQ', image, offset + i * 56)
+        if p[0] == 1 and p[3] <= address and address + size <= p[3] + p[5] and p[2] + p[5] <= len(image):
+            return p[2] + address - p[3]
+    raise ValueError('Original UI CRT address is not file-backed')
+
+
+def bind_crt_main(original):
+    """Link the service program to the original static CRT before compilation."""
+    entry = struct.unpack_from('>Q', original, 24)[0]
+    if struct.unpack_from('>II', original, image_offset(original, entry, 8)) != (0x10230, TOC):
+        raise ValueError('Original UI CRT entry changed')
+    slot = image_offset(original, CRT_MAIN_SLOT, 4)
+    if struct.unpack_from('>I', original, slot)[0] != CRT_MAIN_WORD:
+        raise ValueError('Original UI CRT program-main binding changed')
+    linked = bytearray(original)
+    struct.pack_into('>I', linked, slot, (18 << 26) | ((CODE - CRT_MAIN_SLOT) & 0x3FFFFFC) | 1)
+    return bytes(linked), entry
+
+
+def program():
+    def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 65535)
+    words = [0x7C0802A6, d(62, 0, 1, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1)]
+    def call(address):
+        pc = CODE + len(words) * 4
+        words.append((18 << 26) | ((address - pc) & 0x3FFFFFC) | 1)
+    def stage(number):
+        words.extend([d(15, 9, 0, DATA >> 16), d(14, 0, 0, number), d(36, 0, 9, 0xC0)])
+    # The original static CRT initializes its TLS, allocator and constructors.
+    stage(3)
+    words.extend([d(15, 3, 0, DATA >> 16), d(14, 3, 3, 0x100)])
+    call(0x354C84)  # Original PAF default parameter constructor.
+    words.append(d(14, 3, 0, 64))
+    call(0x5FBE3C)  # The original caller allocates a 64-byte application.
+    words.extend([0x7C7E1B78, d(15, 9, 0, DATA >> 16), d(36, 3, 9, 0xC4),
+                  (11 << 26) | (3 << 16)])
+    no_memory = len(words); words.append(0)
+    words.extend([d(15, 4, 0, DATA >> 16), d(14, 4, 4, 0x100)])
+    call(0x357254)  # Original PAF application constructor, not VSH main.
+    stage(4)
+    words.extend([d(15, 9, 0, 0x73), d(32, 9, 9, 0x191C), 0x7C09F000])
+    wrong_application = len(words); words.append(0)
+    words.extend([d(14, 3, 0, 0), d(14, 11, 0, 41), 0x44000002])
+    failed = len(words)
+    words.extend([d(14, 3, 0, -1), d(14, 11, 0, 41), 0x44000002, 0x4E800020])
+    for index, condition in ((no_memory, 12), (wrong_application, 4)):
+        words[index] = (16 << 26) | (condition << 21) | (2 << 16) | ((failed - index) * 4)
+    return words
+
+
+def service_elf(original, words, *, entry=None):
+    """Give the service its own entry/parameters; preserve each original load byte."""
+    if (len(original) < 64 or original[:7] != b'\x7fELF\x02\x02\x01' or
+            struct.unpack_from('>HH', original, 16) != (2, 21)):
+        raise ValueError('Invalid original UI executable')
+    offset = struct.unpack_from('>Q', original, 32)[0]
+    width, count = struct.unpack_from('>HH', original, 54)
+    if width != 56 or count > 128 or offset + width * count > len(original):
+        raise ValueError('Invalid original UI program headers')
+    headers = [struct.unpack_from('>IIQQQQQQ', original, offset + i * width) for i in range(count)]
+    params = [p for p in headers if p[0] == 0x60000001]
+    if len(params) != 1 or params[0][5] < 32 or params[0][2] + params[0][5] > len(original):
+        raise ValueError('Original UI process metadata is unavailable')
+    size, magic, _, sdk = struct.unpack_from('>4I', original, params[0][2])
+    if not 32 <= size <= params[0][5] or magic != 0x13BCC5F6:
+        raise ValueError('Invalid original UI process metadata')
+    loads = [p for p in headers if p[0] == 1 and p[6]]
+    tls = [p for p in headers if p[0] == 7]
+    ordered = sorted((p[3], p[3] + p[6]) for p in loads)
+    if (not loads or len(tls) != 1 or any(a < 0x10000 or b > CODE for a, b in ordered) or
+            any(b > c for (_, b), (c, _) in zip(ordered, ordered[1:])) or len(words) * 4 > 0x1000):
+        raise ValueError('Original UI image collides with its native entry')
+    image = bytearray(0x1000); output = []
+    for kind, flags, file, address, physical, size, memory, align in loads:
+        if (file + size > len(original) or size > memory or not align or align & (align - 1) or
+                align > 0x10000 or (address - file) & (align - 1)):
+            raise ValueError('Original UI load exceeds its source')
+        alignment = max(align, 0x1000)
+        position = ((len(image) - address + alignment - 1) & -alignment) + address
+        image.extend(bytes(position - len(image)))
+        image.extend(original[file:file + size])
+        output.append((kind, flags, position, address, physical, size, memory, align))
+    code = (len(image) + 0xFFF) & ~0xFFF
+    image.extend(bytes(code + 0x2000 - len(image)))
+    struct.pack_into('>' + 'I' * len(words), image, code, *words)
+    output.extend([(1, 5, code, CODE, CODE, 0x1000, 0x1000, 0x1000),
+                   (1, 6, code + 0x1000, DATA, DATA, 0x1000, 0x1000, 0x1000)])
+    t = tls[0]
+    backing = next((p for p in output if p[3] <= t[3] and t[3] + t[5] <= p[3] + p[5]), None)
+    if not backing or t[5] > t[6]:
+        raise ValueError('Original UI TLS is not file-backed')
+    output.append((7, t[1], backing[2] + t[3] - backing[3], t[3], t[3], t[5], t[6], t[7]))
+    output.extend([(0x60000001, 0, code + 0x1040, DATA + 0x40, DATA + 0x40, 32, 32, 4),
+                   (0x60000002, 0, code + 0x1080, DATA + 0x80, DATA + 0x80, 32, 32, 4)])
+    struct.pack_into('>16sHHIQQQIHHHHHH', image, 0, b'\x7fELF\x02\x02\x01' + bytes(9),
+                     2, 21, 1, DATA if entry is None else entry, 64, 0, 0, 64, 56, len(output), 0, 0, 0)
+    for i, header in enumerate(output): struct.pack_into('>IIQQQQQQ', image, 64 + i * 56, *header)
+    struct.pack_into('>II', image, code + 0x1000, CODE, TOC)
+    # Keep the original static libraries' SDK ABI; priority/stack describe our service.
+    struct.pack_into('>8I', image, code + 0x1040, 32, 0x13BCC5F6, 1, sdk, 1001, 0x100000, 0x100000, 0)
+    struct.pack_into('>8I', image, code + 0x1080, 32, 0x1B434CEC, 4, 0, 0, 0, 0, 0)
+    return bytes(image)
+
+
+def lift_crt(original):
+    from ppu_disasm import decode
+    from ppu_lifter import PPULifter
+    linked, entry = bind_crt_main(original)
+    crt = PPULifter(prefix='ui_crt_')
+    for start, end in ((0x10230, 0x1027C), (0x10338, 0x1050C)):
+        offset = image_offset(linked, start, end-start)
+        instructions = [decode(word[0], start + i * 4) for i, word in enumerate(struct.iter_unpack('>I', linked[offset:offset+end-start]))]
+        crt.lift_function(instructions, start, end)
+    crt.header_name = 'ui_crt.h'
+    return crt, linked, entry
+
+
+def artifacts(root, directory):
+    directory = Path(directory).resolve()
+    receipt_path = directory / 'receipt.json'
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    _, lock = dependency(Path(root))
+    if receipt['stage'] != 'original-ui-service-aot' or receipt['pin'] != lock['commit']:
+        raise ValueError('Original UI service preparation changed')
+    result = {str(receipt_path): digest(receipt_path)}
+    for name, expected in receipt['inputs'].items():
+        if digest(Path(name)) != expected: raise ValueError('Original UI service input changed')
+        result[name] = expected
+    for name, expected in receipt['outputs'].items():
+        path = (directory / name).resolve()
+        if not path.is_relative_to(directory) or digest(path) != expected:
+            raise ValueError('Original UI service output changed or escaped')
+        result[str(path)] = expected
+    return result
+
+
+def generate(root, original, generation, output, self_source):
+    root, original, generation, output, self_source = map(lambda p: Path(p).resolve(), (root, original, generation, output, self_source))
+    _, lock = dependency(root)
+    if digest(original) != VSH_SHA256:
+        raise ValueError('Original PAF initialization has not been audited for this firmware revision')
+    from ps3native.session import _self_metadata
+    metadata = _self_metadata(self_source, original)
+    receipt_path = generation / 'receipt.json'; receipt = json.loads(receipt_path.read_text())
+    if (receipt['key']['input_sha256'] != VSH_SHA256 or receipt['key']['upstream']['commit'] != lock['commit'] or
+            receipt['key']['guards_sha256'] != digest(root / 'src/ps3native/codegen.py')):
+        raise ValueError('Original UI needs the current verified PPU AOT generation')
+    inputs = {str(original): VSH_SHA256, str(receipt_path): digest(receipt_path), str(Path(__file__).resolve()): digest(Path(__file__))}
+    inputs[str(self_source)] = digest(self_source)
+    metadata_reader = root / 'src/ps3native/session.py'
+    inputs[str(metadata_reader)] = digest(metadata_reader)
+    for name in ('ppu_lifter.py', 'ppu_disasm.py'):
+        tool = root / 'external/ps3recomp/tools' / name
+        inputs[str(tool)] = digest(tool)
+    names = set(); sources = []; tables = []
+    for name, expected in receipt['outputs'].items():
+        source = generation / name
+        if Path(name).name != name or digest(source) != expected: raise ValueError('Original UI AOT output changed')
+        inputs[str(source)] = expected
+        if re.fullmatch(r'ppu_recomp_\d+\.cpp', name):
+            sources.append(str(source))
+            text = source.read_text(encoding='utf-8')
+            names.update(re.findall(r'^void (func_[0-9A-F]{8})\(ppu_context\* ctx\) \{', text, re.M))
+            if re.search(r'const\s+func_entry\s+function_table\[\]\s*=', text): tables.append(str(source))
+    if len(tables) != 1 or not names or any(f'func_{a:08X}' not in names for a in (0x10230, 0x10338, 0x5FBE60, 0x10200, 0x354C84, 0x5FBE3C, 0x357254)):
+        raise ValueError('Original UI initializer is missing from AOT')
+    sys.path.insert(0, str(root / 'external/ps3recomp/tools'))
+    from ppu_disasm import decode
+    from ppu_lifter import PPULifter
+    crt, linked, entry = lift_crt(original.read_bytes())
+    words = program(); lifter = PPULifter(prefix='ui_boot_')
+    lifter.lift_function([decode(word, CODE + i * 4) for i, word in enumerate(words)], CODE, CODE + len(words) * 4)
+    lifter.header_name = 'ui_boot.h'
+    output.mkdir(parents=True, exist_ok=True)
+    files = {'ui_boot.h': lifter.emit_header(), 'ui_boot.cpp': lifter.emit_source(),
+             'ui_crt.h': crt.emit_header(), 'ui_crt.cpp': crt.emit_source(),
+             'symbols.h': '#pragma once\n' + ''.join(f'#define {name} paf_{name}\n' for name in sorted(names))}
+    elf = service_elf(linked, words, entry=entry)
+    definition = ['#include "native_ui.h"', '#include "' + (generation / 'ppu_recomp.h').as_posix() + '"',
+                  'void ui_boot_func_00800000(ppu_context*);',
+                  'void ui_crt_func_00010230(ppu_context*);void ui_crt_func_00010338(ppu_context*);',
+                  'static const NativeLleFunction functions[] = {']
+    definition.extend(f'{{0x{name[5:]}u,{"ui_crt_" if name in ("func_00010230", "func_00010338") else ""}{name}}},' for name in sorted(names))
+    definition += [f'{{0x{CODE:08X}u,ui_boot_func_00800000}},', '};', 'static const uint8_t elf[] = {']
+    definition.extend(','.join(str(b) for b in elf[i:i + 64]) + ',' for i in range(0, len(elf), 64))
+    definition += ['};', 'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
+                   'static const NativeUiServiceDefinition definition{elf,sizeof elf,functions,sizeof(functions)/sizeof(functions[0]),0x8100C0u,{' +
+                   ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL};',
+                   'return &definition;', '}', '']
+    definition.extend(f'void ui_boot_func_{address:08X}(ppu_context* ctx) {{ func_{address:08X}(ctx); }}'
+                      for address in sorted(lifter.call_targets))
+    for address in sorted(crt.call_targets - {0x10230, 0x10338}):
+        if address != CODE and f'func_{address:08X}' not in names:
+            raise ValueError('Original UI CRT dependency has no verified AOT body')
+        target = 'ui_boot_func_00800000' if address == CODE else f'func_{address:08X}'
+        definition.append(f'void ui_crt_func_{address:08X}(ppu_context* ctx) {{ {target}(ctx); }}')
+    files['definition.cpp'] = '\n'.join(definition)
+    for name, text in files.items():
+        path = output / name
+        if not path.exists() or path.read_text(encoding='utf-8') != text:
+            path.write_text(text, encoding='utf-8', newline='\n')
+    provenance = dict(stage='original-ui-service-aot', pin=lock['commit'], inputs=inputs,
+                      outputs={name: digest(output / name) for name in files}, sources=sorted(sources),
+                      functions=len(names), table_source=tables[0], original_ui_rendered=False,
+                      crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=CODE))
+    (output / 'receipt.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
+    return provenance
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(); p.add_argument('root'); p.add_argument('original'); p.add_argument('generation'); p.add_argument('output');p.add_argument('self_source')
+    args = p.parse_args()
+    generate(args.root, args.original, args.generation, args.output, args.self_source)

@@ -30,6 +30,9 @@
 #include <cstring>
 
 extern "C" [[noreturn]] void ps3_native_stop();
+extern "C" __attribute__((weak)) int ps3_native_ui_show_save(uint32_t,uint32_t) {
+    std::fputs("[native-blocked] original UI service is not prepared\n",stderr);ps3_native_stop();
+}
 extern "C" int ppu_host_video_state();
 extern "C" int32_t ps3_native_audio_output_count(uint32_t);
 extern "C" int32_t ps3_native_audio_device_info(uint32_t,uint32_t,void*);
@@ -80,6 +83,8 @@ struct Request {
     std::array<uint8_t,64> cancellation{};
     std::array<uint8_t,1552> save_metadata{};
     std::array<uint8_t,48> file_set{};
+    bool save_indicator=false;
+    uint32_t indicator_position=0,indicator_mode=0;
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
@@ -179,6 +184,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         if(tree_size==156 && text(word(tree),"openSaveData") && word(tree+4)==8) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
+            uint32_t indicator_pointer=0;
+            std::array<std::pair<uint32_t,uint32_t>,3> spans{};unsigned span_count=0;
             for(unsigned field=28;field<tree_size;field+=16) {
                 const auto attr=tree+field;
                 if(word(attr)==UINT32_MAX) {
@@ -187,7 +194,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 }
                 const unsigned bit=text(word(attr),"elmUtilType")?1:text(word(attr),"elmUserId")?2:
                     text(word(attr),"elmDirName")?4:text(word(attr),"elmDataStat")?8:
-                    text(word(attr),"elmSysFileParam")?16:text(word(attr),"elmProgress")?32:0;
+                    text(word(attr),"elmSysFileParam")?16:text(word(attr),"elmProgress")?32:
+                    text(word(attr),"elmIndicator")?64:0;
                 if(!bit || (seen&bit)) return false;seen|=bit;
                 const auto offset=word(attr+8),length=word(attr+12);
                 if(bit==4) {
@@ -195,11 +203,20 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                        bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
                     result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
                     if(result.directory=="." || result.directory==".." || result.directory.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=result.directory.npos) return false;
-                } else if(bit==8 || bit==16) {
-                    if(word(attr+4)!=6 || length!=(bit==8?12u:1552u) || offset>word(0x34) || length>word(0x34)-offset) return false;
+                } else if(bit==8 || bit==16 || bit==64) {
+                    if(word(attr+4)!=6 || length!=(bit==8?12u:bit==16?1552u:24u) || offset>word(0x34) || length>word(0x34)-offset) return false;
+                    for(unsigned j=0;j<span_count;++j)
+                        if(offset<spans[j].second && spans[j].first<offset+length) return false;
+                    spans[span_count++]={offset,offset+length};
                     const auto* data=bytes.data()+word(0x30)+offset;
-                    if(bit==8) { result.set=read32(data)!=0;result.handle=read32(data+4);if(read32(data+8)) return false; }
-                    else std::memcpy(result.save_metadata.data(),data,1552);
+                    if(bit==8) { result.set=read32(data)!=0;result.handle=read32(data+4);indicator_pointer=read32(data+8); }
+                    else if(bit==16) std::memcpy(result.save_metadata.data(),data,1552);
+                    else {
+                        result.save_indicator=true;result.indicator_position=read32(data);result.indicator_mode=read32(data+4);
+                        const auto position=result.indicator_position;
+                        if((position&~0x3Fu) || (position&15)>4 || (position>>4)>2 || result.indicator_mode>3) return false;
+                        for(unsigned j=8;j<24;j+=4) if(read32(data+j)) return false;
+                    }
                 } else {
                     if(word(attr+4)!=1 || length || (bit==1?offset>1:offset!=0)) return false;
                     if(bit==1) result.payload=offset;
@@ -209,10 +226,13 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 if(seen!=47 || result.set || result.handle) return false;
                 result.id=4;return true;
             }
-            if(seen!=63 || !result.set || (result.handle!=1 && result.handle!=2)) return false;
-            for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u}})
+            if((seen!=63 && seen!=127) || bool(indicator_pointer)!=result.save_indicator ||
+               !result.set || (result.handle!=1 && result.handle!=2)) return false;
+            for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u},std::pair{1288u,8u}})
                 if(!std::memchr(result.save_metadata.data()+field.first,0,field.second)) return false;
-            for(unsigned i=1280;i<1552;++i) if(result.save_metadata[i]) return false;
+            // listParam is a separate bounded string, not reserved padding.
+            for(unsigned i=1280;i<1288;++i) if(result.save_metadata[i]) return false;
+            for(unsigned i=1296;i<1552;++i) if(result.save_metadata[i]) return false;
             result.id=4;return true;
         }
         if(tree_size==60 && text(word(tree),"abort") && word(tree+4)==2 && text(word(tree+28),"elmAbortParam") &&
@@ -1300,6 +1320,10 @@ void receive(std::stop_token stop) {
                 if(end==2 && request(packet,call) && (call.command || call.game || ((call.trophy || call.save || call.cache) && i==1) || ((call.np || call.basic || call.music || call.netctl) && i==0) || (call.user && i==1 && call.id==2) || (call.sysparam && (call.id==0x111 || call.id==0x112 || call.id==0x131 || call.id==0x152 || call.id==0x157 || (call.id>=0x2101 && call.id<=0x2103))) || (!call.set && (((call.id==0x4B04 || call.id==0x4C05) && call.size==8) ||
                    (call.id==0x4B06 && call.size==24) || (call.id==0x4B05 && call.size==464) || (call.id==0x4C06 && call.size==144) || (call.id==0x4C07 && call.size==28))) ||
                    (call.set && (((call.id==0x4B07 || call.id==0x4C09) && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
+                    if(call.save && call.id==4 && call.save_indicator &&
+                       !ps3_native_ui_show_save(call.indicator_position,call.indicator_mode)) {
+                        sys_mutex_service_unlock(token);continue;
+                    }
                     const int ready=ppu_host_video_state();
                     if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && !call.cache && !call.netctl && call.id!=0x4C09 && call.id!=0x4C07 && call.id!=0x4C06 && call.id!=0x4C05 && ready<0) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);

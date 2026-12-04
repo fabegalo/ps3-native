@@ -1524,7 +1524,7 @@
 +        fflush(stderr); ps3_native_stop();
 +    }
 +#endif
-+    size_t written = len ? fwrite(vm_base + buf_ea, 1, len, output) : 0;
++    size_t written = len ? fwrite(guest_process_base() + buf_ea, 1, len, output) : 0;
 +    if (fflush(output) || written != len) {
 +        fprintf(stderr, "[native-blocked] host TTY output failed after %zu bytes\n", written);
 +        fflush(stderr); ps3_native_stop();
@@ -2658,7 +2658,7 @@
  }
  
  /* sys_process_get_sdk_version (25)
-@@ -2354,6 +3298,24 @@
+@@ -2354,6 +3298,26 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
      uint32_t version_ea = (uint32_t)ctx->gpr[4];
@@ -2671,19 +2671,21 @@
 +        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
 +        return (int64_t)ctx->gpr[3];
 +    }
-+    if (!g_ps3_sdk_version_valid) {
++    extern int ppu_current_sdk_version_valid(void);
++    extern uint32_t ppu_current_sdk_version(void);
++    if (!ppu_current_sdk_version_valid()) {
 +        extern void ps3_native_stop(void);
 +        fprintf(stderr, "[native-blocked] executable SDK version is not available from PROC_PARAM\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
-+    vm_write_be32(version_ea, g_ps3_sdk_version);
++    vm_write_be32(version_ea, ppu_current_sdk_version());
 +    ctx->gpr[3] = 0;
 +    return 0;
 +#else
      if (!version_ea) {
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
          return (int64_t)(int32_t)CELL_EFAULT;
-@@ -2363,6 +3325,7 @@
+@@ -2363,6 +3327,7 @@
      vm_write_be32(version_ea, version);
      ctx->gpr[3] = 0;
      return 0;
@@ -2691,7 +2693,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2538,6 +3501,12 @@
+@@ -2538,6 +3503,12 @@
      return CELL_OK;
  }
  
@@ -2704,7 +2706,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +3514,46 @@
+@@ -2545,6 +3516,46 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -2751,7 +2753,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2578,6 +3587,10 @@
+@@ -2578,6 +3589,10 @@
  
      /* Filesystem */
      sys_fs_init(tbl);
@@ -2762,7 +2764,7 @@
  
      /* RSX (libs/video/sys_rsx.c). Only a guest that talks to RSX through the
       * kernel needs these -- a title that imports cellGcmSys never issues one.
-@@ -2596,11 +3609,16 @@
+@@ -2596,11 +3611,16 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -2779,7 +2781,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +3631,20 @@
+@@ -2613,7 +3633,20 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -2800,7 +2802,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +3655,19 @@
+@@ -2624,6 +3657,19 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -2820,7 +2822,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +3680,10 @@
+@@ -2636,7 +3682,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -2832,7 +2834,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2651,6 +3698,7 @@
+@@ -2651,6 +3700,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_BIND_QUEUE,      sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
@@ -2840,7 +2842,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +3740,11 @@
+@@ -2692,7 +3742,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -5541,11 +5543,16 @@
 +}
 --- a/runtime/syscalls/sys_rwlock.c
 +++ b/runtime/syscalls/sys_rwlock.c
-@@ -5,8 +5,20 @@
+@@ -5,8 +5,25 @@
  #include "sys_rwlock.h"
  #include "sys_timer.h"   /* lv2_usec_deadline: timed rlock/wlock on Windows */
  #include "../memory/vm.h"
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++extern uint32_t vm_read32(uint64_t);
++#else
 +#include "../ppu/ppu_memory.h"
++#endif
  #include <string.h>
  #include <time.h>
 +#include <stdio.h>
@@ -5562,7 +5569,33 @@
  
  #ifdef PS3_SYNC_TEST_HOOKS
  extern int ps3_sync_test_hook(const char* point, uint32_t id);
-@@ -132,7 +144,11 @@
+@@ -19,6 +36,16 @@
+  * Globals
+  * -----------------------------------------------------------------------*/
+ sys_rwlock_info g_sys_rwlocks[SYS_RWLOCK_MAX];
++#ifdef PS3_NATIVE_STRICT
++static uint64_t s_rw_process[SYS_RWLOCK_MAX];
++#endif
++static int rw_owned(unsigned slot) {
++#ifdef PS3_NATIVE_STRICT
++    return s_rw_process[slot]==guest_process_current();
++#else
++    (void)slot;return 1;
++#endif
++}
+ static uint32_t s_rw_operations[SYS_RWLOCK_MAX];   /* in-flight calls per slot; guarded by the table lock */
+ 
+ /* Slot claim/release lock: create scanned for a free slot unlocked, so two
+@@ -42,7 +69,7 @@
+         return NULL;
+     rw_table_lock();
+     sys_rwlock_info* r = &g_sys_rwlocks[rwlock_id - 1];
+-    if (!r->active) {
++    if (!r->active || !rw_owned(rwlock_id-1)) {
+         rw_table_unlock();
+         return NULL;
+     }
+@@ -132,7 +159,11 @@
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
  #endif
@@ -5574,7 +5607,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -145,6 +161,16 @@
+@@ -145,6 +176,16 @@
  {
      uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
@@ -5591,7 +5624,28 @@
  
      rw_table_lock();
      int slot = -1;
-@@ -179,7 +205,15 @@
+@@ -157,11 +198,20 @@
+     }
+ 
+     sys_rwlock_info* r = &g_sys_rwlocks[slot];
++#ifdef PS3_NATIVE_STRICT
++    const uint64_t process=guest_process_current();
++    if(!guest_process_retain(process)) { rw_table_unlock();return (int64_t)(int32_t)CELL_EAGAIN; }
++    s_rw_process[slot]=process;
++#endif
+     memset(r, 0, sizeof(*r));
+     r->active = 1;
+ 
+     if (attr_addr != 0) {
++#ifdef PS3_NATIVE_STRICT
++        uint8_t* attr_raw = guest_process_base()+attr_addr;
++#else
+         uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
++#endif
+         uint32_t proto_be;
+         memcpy(&proto_be, attr_raw, 4);
+ #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
+@@ -179,7 +229,15 @@
      r->readers = 0;
      r->writer  = 0;
  #else
@@ -5607,7 +5661,16 @@
      r->writer_tid = 0;
      r->readers = 0;
  #endif
-@@ -210,6 +244,9 @@
+@@ -202,7 +260,7 @@
+ 
+     rw_table_lock();
+     sys_rwlock_info* r = &g_sys_rwlocks[rwlock_id - 1];
+-    if (!r->active) {
++    if (!r->active || !rw_owned(rwlock_id-1)) {
+         rw_table_unlock();
+         return (int64_t)(int32_t)CELL_ESRCH;
+     }
+@@ -210,6 +268,9 @@
          rw_table_unlock();
          return (int64_t)(int32_t)CELL_EBUSY;
      }
@@ -5617,7 +5680,15 @@
  
      /* lv2 refuses while any reader or the writer holds it (CELL_EBUSY). It used
       * to free the slot under the holders, whose later unlock then hit a
-@@ -232,8 +269,121 @@
+@@ -228,12 +289,129 @@
+ #endif
+ 
+     r->active = 0;
++#ifdef PS3_NATIVE_STRICT
++    guest_process_release(s_rw_process[rwlock_id-1]);
++    s_rw_process[rwlock_id-1]=0;
++#endif
+     rw_table_unlock();
      return CELL_OK;
  }
  
@@ -5688,7 +5759,7 @@
 +    if(!id || id>SYS_RWLOCK_MAX) return (int64_t)(int32_t)CELL_ESRCH;
 +    const uint32_t slot=id-1;rw_table_lock();
 +    sys_rwlock_info* r=&g_sys_rwlocks[slot];int64_t result=CELL_OK;
-+    if(!r->active) result=(int64_t)(int32_t)CELL_ESRCH;
++    if(!r->active || !rw_owned(slot)) result=(int64_t)(int32_t)CELL_ESRCH;
 +    else if(!ctx->thread_id) {
 +        rw_table_unlock();fprintf(stderr,"[native-blocked] RW caller has no thread identity\n");fflush(stderr);ps3_native_stop();
 +    } else if(operation==SYS_RWLOCK_RUNLOCK) {
@@ -5739,7 +5810,7 @@
      uint32_t rwlock_id  = LV2_ARG_U32(ctx, 0);
      uint64_t timeout    = LV2_ARG_U64(ctx, 1);   /* us, 0 = forever */
  
-@@ -260,6 +410,9 @@
+@@ -260,6 +438,9 @@
  
  int64_t sys_rwlock_tryrlock(ppu_context* ctx)
  {
@@ -5749,7 +5820,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -289,6 +442,9 @@
+@@ -289,6 +470,9 @@
  
  int64_t sys_rwlock_runlock(ppu_context* ctx)
  {
@@ -5759,7 +5830,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -332,6 +488,9 @@
+@@ -332,6 +516,9 @@
  
  int64_t sys_rwlock_wlock(ppu_context* ctx)
  {
@@ -5769,7 +5840,7 @@
      uint32_t rwlock_id  = LV2_ARG_U32(ctx, 0);
      uint64_t timeout    = LV2_ARG_U64(ctx, 1);   /* us, 0 = forever */
  
-@@ -378,6 +537,9 @@
+@@ -378,6 +565,9 @@
  
  int64_t sys_rwlock_trywlock(ppu_context* ctx)
  {
@@ -5779,7 +5850,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -416,6 +578,9 @@
+@@ -416,6 +606,9 @@
  
  int64_t sys_rwlock_wunlock(ppu_context* ctx)
  {
@@ -5789,7 +5860,7 @@
      uint32_t rwlock_id = LV2_ARG_U32(ctx, 0);
  
      if (rwlock_id == 0 || rwlock_id > SYS_RWLOCK_MAX)
-@@ -458,8 +623,16 @@
+@@ -458,8 +651,16 @@
  void sys_rwlock_init(lv2_syscall_table* tbl)
  {
      rw_table_lock();
