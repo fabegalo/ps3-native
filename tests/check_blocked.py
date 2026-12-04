@@ -59,7 +59,9 @@ with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
     env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
     for mode,expected in (('save_owner_load',0),('save_owner_load_type1',0),('save_owner_load_v2',0),('save_owner_load_type1_v2',0),('save_owner_load_type1_v2_mismatch',86),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_type1',0),('save_owner_stat_existing',86),
                           ('save_owner_stat_abort',0),('save_owner_stat_abort_type1',0),('save_owner_stat_done',0),('save_owner_stat_done_type1',0),('save_owner_stat_abort_bad',86),
-                          ('save_owner_stat_type1_mismatch',86),('save_owner_stat_abort_type1_mismatch',86),('save_owner_stat_done_type1_mismatch',86)):
+                          ('save_owner_stat_type1_mismatch',86),('save_owner_stat_abort_type1_mismatch',86),('save_owner_stat_done_type1_mismatch',86),
+                          ('save_owner_stat_v2',0),('save_owner_stat_type1_v2',0),('save_owner_stat_type1_v2_mismatch',86),
+                          ('save_owner_stat_abort_type1_v2',0),('save_owner_stat_done_type1_v2',0)):
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
         if result.returncode!=expected:raise AssertionError(('SAVE backend initialization',mode,result.returncode,result.stderr[-2000:]))
         if (saved/'DATA').read_bytes()!=original:raise AssertionError('SAVE preparation changed existing data')
@@ -90,7 +92,7 @@ if os.name=='nt':
             payload=b'SAVE'+bytes((i^0xA5)&255 for i in range(4,length)) if length else b''
             if data.read_bytes()!=(bytes(2)+payload if length else b''):raise AssertionError(('SAVE stored bytes',mode))
             if (data.parent.parent.parent/'OWN00002').exists():raise AssertionError('Unfinished write published a save')
-    for suffix,expected in (('_confirm',0),('_badoption',86)):
+    for suffix,expected in (('_confirm',0),('_badoption',86),('_v2_confirm',0),('_v2_badoption',86)):
         with tempfile.TemporaryDirectory(prefix='ps3-save-option-') as tmp:
             root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
             env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}

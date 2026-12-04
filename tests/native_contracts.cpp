@@ -1469,7 +1469,7 @@ int main(int argc, char** argv) {
                                     put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);
                                     for(u32 p:{72u,76u,80u,84u,88u,108u}) put(p,UINT32_MAX);
                                     put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
-                                    put(160,std::strstr(argv[2],"_badoption")?0x122:std::strstr(argv[2],"_confirm")?0x102:0x112);memcpy(packet+192,"OWN00002",9);
+                                    put(160,save_option|(std::strstr(argv[2],"_badoption")?0x20:std::strstr(argv[2],"_confirm")?0:0x10));memcpy(packet+192,"OWN00002",9);
                                     packet_size=224;const auto cursor=vm_read32(mapped+8);
                                     for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
                                     vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);
@@ -1576,7 +1576,7 @@ int main(int argc, char** argv) {
                                 put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);
                                 for(u32 offset:{72u,76u,80u,84u,88u,108u}) put(offset,UINT32_MAX);
                                 put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
-                                put(160,0x102);put(168,save_done?0:0x8002B401);put(172,save_done?0:UINT32_MAX);put(176,save_done?0:100);memcpy(packet+192,"OWN00002",9);
+                                put(160,save_option);put(168,save_done?0:0x8002B401);put(172,save_done?0:UINT32_MAX);put(176,save_done?0:100);memcpy(packet+192,"OWN00002",9);
                                 put(164,save_type1?1:0);
                                 if(std::strstr(argv[2],"_abort_bad")) packet[199]='3';
                                 if(std::strstr(argv[2],"_abort_type1_mismatch") || std::strstr(argv[2],"_done_type1_mismatch")) put(164,0);
@@ -1611,7 +1611,8 @@ int main(int argc, char** argv) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,108);
                                 put(16,176);put(24,176);put(28,90);put(32,272);put(40,272);put(48,272);put(68,5);
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
-                                put(92,16);put(96,1);put(100,0x102);put(108,30);put(112,1);
+                                put(92,16);put(96,1);put(100,save_option);put(108,30);put(112,1);
+                                if(!strcmp(argv[2],"save_owner_stat_type1_v2_mismatch")) put(100,0x102);
                                 put(116,save_type1?1:0);
                                 if(!strcmp(argv[2],"save_owner_stat_type1_mismatch")) put(116,0);
                                 put(124,42);put(128,1);put(140,52);put(144,3);put(148,63);put(152,8);

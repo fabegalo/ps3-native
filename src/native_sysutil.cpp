@@ -222,7 +222,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             const bool callback_error=read32(parameter+8)==0x8002B401u && read32(parameter+12)==UINT32_MAX && read32(parameter+16)<=INT32_MAX;
             // Original libsysutil EB48..EB54 adds 0x10 for OK_LAST_NOCONFIRM.
             const auto option=read32(parameter);
-            if((option!=0x102 && option!=0x112) || (option==0x112 && !completed) ||
+            if(((option&~0x10u)!=0x102 && (option&~0x10u)!=0x202) || ((option&0x10u) && !completed) ||
                read32(parameter+4)>1 || (!completed && !callback_error)) return false;
             for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
             const auto* name=reinterpret_cast<const char*>(parameter+32);
@@ -247,12 +247,13 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 } else {
                     if(word(attr+4)!=1 || word(attr+12)) return false;
                     const auto value=word(attr+8);
-                    if((bit==1 && value!=0x102) || (bit==2 && value>1) || (bit==4 && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if((bit==1 && value!=0x102 && value!=0x202) || (bit==2 && value>1) || (bit==4 && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if(bit==1) result.size=value;
                     if(bit==2) result.payload=value;
                     if(bit==16) result.handle=value;
                 }
             }
-            result.id=2;result.size=0x102;return seen==31;
+            result.id=2;return seen==31;
         }
         if(tree_size!=60 && tree_size!=76) return false;
         const bool load=text(word(tree),"loadModules");
@@ -699,7 +700,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
         return reply;
     }
     if(call.id==4) {
-        if(!save_lease.active || save_lease.type!=call.payload || save_lease.option!=0x102 || !save_lease.store ||
+        if(!save_lease.active || save_lease.type!=call.payload || (save_lease.option!=0x102 && save_lease.option!=0x202) || !save_lease.store ||
            save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction || save_lease.store->reading) {
             std::fputs("[native-blocked] SAVE open requires a matching user operation\n",stderr);ps3_native_stop();
         }
