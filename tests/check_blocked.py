@@ -374,6 +374,10 @@ for mode,message in [('stale-start',b'notification queue was destroyed or replac
     if result.returncode!=86 or message not in result.stderr:
         raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
 
+result=subprocess.run([sys.argv[1],'spu_admission','excess'],capture_output=True,timeout=15)
+if result.returncode!=86 or b'SPU execution admission requires context switching resident=5 requested=2 limit=6' not in result.stderr:
+    raise AssertionError(('SPU excess execution admission',result.returncode,result.stderr[-2000:]))
+
 for mode in ['mutation','ambiguous']:
     result=subprocess.run([sys.argv[1],'spu_system_group',mode],capture_output=True,timeout=15)
     if result.returncode!=86 or b'SPU initial image lacks exact AOT binding' not in result.stderr:

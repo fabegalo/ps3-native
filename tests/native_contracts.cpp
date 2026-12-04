@@ -158,6 +158,11 @@ static uint64_t callback_tls, callback_tid, callback_toc;
 static std::atomic<bool> continued_after_exit{false};
 static std::atomic<spu_context*> mailbox_fixture_context{nullptr};
 static std::atomic<bool> mailbox_fixture_release{false};
+static std::atomic<unsigned> admission_fixture_entered{0};
+static void admission_fixture(spu_context* c) {
+    ++admission_fixture_entered;
+    thread_spu_func_00000100(c);
+}
 static void mailbox_fixture(spu_context* c) {
     mailbox_fixture_context.store(c);
     while(!mailbox_fixture_release.load()) std::this_thread::yield();
@@ -4491,6 +4496,51 @@ int main(int argc, char** argv) {
         if(!guest_process_bind(0) || spu_thread_get_group_id(tid) || guest_process_destroy(b)) return 13;
         puts("System SPU processes: private metadata/deployment, full pointer bounds, owned handles/image records, unique physical class and process residency");return 0;
     }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"spu_admission")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};uint8_t control[32]{};control[0]=0x40;
+        if(!ppu_process_set_control(control,sizeof control)) return 2;
+        auto call=[&](u32 syscall,u64 a,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 h=0) {
+            c.gpr[11]=syscall;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=h;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        auto create=[&](u32 type,u32 count) {
+            vm_write32(0x31008,type);
+            if(call(170,0x31020,count,type==0x20A?6:127,0x31000)) std::abort();
+            return vm_read32(0x31020);
+        };
+        const auto audio=create(0x20A,1);
+        if(call(169,6)) return 3;
+        const auto exclusive=create(0x18,5);
+        const auto normal=create(0,argc==3?2:1);
+        const u32 words[]={(0x00du<<21)|(29u<<7)|7u,(0x10du<<21)|(28u<<7)|7u,0x102u,0x40200000u};
+        for(u32 i=0;i<4;++i) vm_write32(0x31500+i*4,words[i]);
+        vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
+        vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
+        spu_begin_image(901);spu_register_function(0x100,admission_fixture);spu_begin_image(0);
+        const spu_overlay_code_segment code{0x100,16,vm_base+0x31500};
+        if(!spu_overlay_register_initial_image(901,&code,1)) return 4;
+        u32 threads[7]{};unsigned initialized=0;
+        for(auto group:{exclusive,normal}) {
+            const unsigned count=group==exclusive?5:argc==3?2:1;
+            for(unsigned i=0;i<count;++i) {
+                if(call(172,0x31024,group,i,0x31600,0x31900,0x31800)) return 5;
+                threads[initialized++]=vm_read32(0x31024);
+            }
+            if(call(173,group)) return 6;
+        }
+        while(admission_fixture_entered.load()!=6) std::this_thread::yield();
+        if(call(173,audio)!=(u32)CELL_ESTAT) return 7;
+        for(unsigned i=0;i<6;++i) if(call(190,threads[i],0)) return 8;
+        for(auto group:{exclusive,normal})
+            if(call(178,group,0x31028,0x3102C) || vm_read32(0x31028)!=2 || vm_read32(0x3102C)) return 9;
+        // An actual completed group releases execution admission for a new run.
+        if(call(173,normal)) return 10;
+        while(admission_fixture_entered.load()!=7) std::this_thread::yield();
+        if(call(190,threads[5],0) || call(178,normal,0x31028,0x3102C)) return 11;
+        puts("SPU admission: six actual AOT workers, idle system object excluded, channel waits retain residence, completion releases and restart reacquires");return 0;
+    }
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "spu_system_group")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
@@ -4516,7 +4566,16 @@ int main(int argc, char** argv) {
             if(create(1,127)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=first) return 42;
             vm_write32(0x31008,0x20A);
             if(create(1,6)!=(u32)CELL_EBUSY) return 46;
-            puts("SPU reservations: system audio class retained, five exclusive SPUs, exact limit rejection and repeated initialization");return 0;
+            // Saved contexts reserve memory, not simultaneous physical residence.
+            vm_write32(0x31008,0);
+            c.gpr[11]=352;c.gpr[3]=0x31030;lv2_syscall(&c);if(c.gpr[3]) return 49;
+            const u32 available=vm_read32(0x31034);
+            if(create(1,127)) return 50;
+            const u32 saved=vm_read32(0x31020);
+            if(saved==id || saved==first || create(6,127)) return 51;
+            c.gpr[11]=352;c.gpr[3]=0x31030;lv2_syscall(&c);
+            if(c.gpr[3] || vm_read32(0x31034)!=available-7*0x40000u) return 52;
+            puts("SPU reservations: unique system class, five exclusive SPUs, independent saved contexts with real memory accounting and exact limits");return 0;
         }
         // Original clients fill this descriptor without visiting the HLE parser.
         const u32 words[]={(0x00du<<21)|(29u<<7)|7u,(0x10du<<21)|(28u<<7)|7u,0x102u,0x40200000u};
