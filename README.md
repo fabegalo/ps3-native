@@ -33,7 +33,7 @@ It follows the seven shared boundaries of [x360-native](https://github.com/fabeg
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Title/menu, Classic 1-1 completed with **29,850 points**, save writes, offline trophy progress and Classic 1-2 loaded | Full campaign, broad compatibility and audio fidelity validation |
 | **God of War** | Partial original boot | Gameplay; unknown ZCULL statistics remain blocked |
-| **El Chavo** | Original boot through FIOS/UFS I/O, LV2 contention and registration of 46 trophies | Trophy unlock-state query, menu and gameplay |
+| **El Chavo** | Original boot through FIOS/UFS I/O, LV2 contention and registration of 46 trophies | Original SPU overlay setup, menu and gameplay |
 | **Original VSH/XMB** | Partial original firmware execution through AOT | Complete boot, navigation and system/game return |
 | **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions | Runtime evidence on Linux, macOS, ARM64 and Steam Deck |
 

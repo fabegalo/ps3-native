@@ -10,6 +10,7 @@ void ps3_native_trophy_package_register(const char*, uint64_t, const uint8_t*,co
 void ps3_native_trophy_text_register(const char*,int32_t,const char*,const char*);
 struct ps3_native_trophy_game_info { uint32_t total[5],unlocked[5];char title[128],description[1024]; };
 extern "C" void ps3_native_trophy_game_info_read(const char*,uint32_t,int32_t,ps3_native_trophy_game_info*);
+extern "C" void ps3_native_trophy_unlock_state_read(const char*,uint32_t,uint32_t*,uint32_t*);
 extern "C" uint64_t ps3_native_trophy_required_space(const char*, uint32_t);
 extern "C" uint32_t ps3_native_trophy_storage_status(const char*,uint32_t);
 using ps3_native_trophy_progress=void(*)(void*,uint32_t,uint32_t,uint32_t);

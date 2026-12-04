@@ -1009,9 +1009,10 @@ int main(int argc, char** argv) {
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle") || trophy_destroy;
             const bool trophy_unlock=!strncmp(argv[2],"trophy_unlock",13);
             const bool trophy_info=!strncmp(argv[2],"trophy_info",11);
+            const bool trophy_state=!strncmp(argv[2],"trophy_state",12);
             const bool trophy_install=!strncmp(argv[2],"trophy_install",14);
             const bool trophy_status=!strncmp(argv[2],"trophy_status",13) || trophy_install || trophy_unlock;
-            const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status || trophy_info;
+            const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status || trophy_info || trophy_state;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options") || !strcmp(argv[2],"trophy_status_options_invalid") || !strcmp(argv[2],"trophy_install_options_invalid");
             if(user_list || trophy || save_owner || (cache && !cache_wrong_bank)) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
@@ -1202,8 +1203,9 @@ int main(int argc, char** argv) {
                     extern void own_trophy_package();
                     extern void own_trophy_unlock_package();
                     extern void own_trophy_info_package();
+                    extern void own_trophy_state_package();
                     if(strcmp(argv[2],"trophy_space_unprepared")) {
-                        if(trophy_info) own_trophy_info_package();else if(trophy_unlock) own_trophy_unlock_package(); else own_trophy_package();
+                        if(trophy_state) own_trophy_state_package();else if(trophy_info) own_trophy_info_package();else if(trophy_unlock) own_trophy_unlock_package(); else own_trophy_package();
                     }
                     SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
                     SceNpTrophyContext context=0;SceNpTrophyHandle handle=0;
@@ -1213,6 +1215,16 @@ int main(int argc, char** argv) {
                     for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                     put(92,2);put(96,1);put(100,context);put(108,10);put(112,1);put(116,handle);
                     memcpy(packet+128,"o\0context\0mem_context",22);
+                    if(trophy_state) {
+                        const auto user=uint32_t(strtoul(getenv("PS3_CURRENT_USER_ID"),nullptr,10));
+                        if(ps3_native_trophy_register_host(context,handle,user,[](void*,u32,u32,u32){},nullptr)) return 166;
+                        if(!strcmp(argv[2],"trophy_state_bits")) for(int id:{1,31,32,63,64,95,96,127}) {
+                            int32_t platinum;if(ps3_native_trophy_unlock_host(context,handle,user,id,&platinum)) return 167;
+                        }
+                        packet[128]='m';
+                        if(!strcmp(argv[2],"trophy_state_duplicate")) put(108,2);
+                        if(!strcmp(argv[2],"trophy_state_attachment")) put(52,16);
+                    }
                     if(trophy_info) {
                         const auto user=uint32_t(strtoul(getenv("PS3_CURRENT_USER_ID"),nullptr,10));
                         if(strcmp(argv[2],"trophy_info_unregistered")) {
@@ -1563,6 +1575,17 @@ int main(int argc, char** argv) {
                         puts("SAVE utility ownership: original response, exclusive lease and repeated-acquire rejection");return 0;
                     }
                     if(trophy) {
+                        if(trophy_state) {
+                            const bool populated=strcmp(argv[2],"trophy_state_empty")!=0;
+                            if(size!=192 || word(12)!=76 || strings!=144 || word(52)!=16 || word(tree+4)!=3 ||
+                               word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36)!=128 || word(tree+44)!=13 ||
+                               word(tree+48)!=6 || word(tree+52) || word(tree+56)!=16 || word(tree+60) ||
+                               word(tree+64)!=1 || word(tree+68) || word(tree+72) ||
+                               strcmp((char*)response+strings,"result") || strcmp((char*)response+strings+7,"count") ||
+                               strcmp((char*)response+strings+13,"flag_array")) return 168;
+                            for(unsigned i=0;i<4;++i) if(word(file+4*i)!=(populated?(i?0x80000001u:0x80000002u):0)) return 169;
+                            puts("NPTR unlock state: exact BE32 bit boundaries, total count, durable reload and no estimated unlocks");return 0;
+                        }
                         if(trophy_info) {
                             const bool data=!strcmp(argv[2],"trophy_info_data");
                             const auto node=tree+44;

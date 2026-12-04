@@ -248,6 +248,16 @@ extern "C" uint64_t ps3_native_trophy_required_space(const char* identity,uint32
     return required;
 } catch(...) { blocked("host failure while validating required space"); }
 
+extern "C" void ps3_native_trophy_unlock_state_read(const char* identity,uint32_t user,uint32_t* flags,uint32_t* count) try {
+    std::lock_guard lock(storage_mutex);
+    const auto& prepared=package(identity);std::vector<uint8_t> state;
+    if(!flags || !count || !load(prepared,user,state)) blocked("unlock state requires an installed authenticated catalog");
+    uint32_t result[4]{};
+    // Original np_trophy_util 15B38..15BA4 clears four words and packs ID % 32.
+    for(size_t i=0;i<prepared.entries.size();++i) if(read64(state.data()+64+8*i)) result[i/32]|=uint32_t(1)<<(i%32);
+    std::memcpy(flags,result,sizeof result);*count=uint32_t(prepared.entries.size());
+} catch(...) { blocked("host failure while reading trophy unlock state"); }
+
 extern "C" void ps3_native_trophy_game_info_read(const char* identity,uint32_t user,int32_t language,ps3_native_trophy_game_info* output) try {
     std::lock_guard lock(storage_mutex);
     const auto& prepared=package(identity);std::vector<uint8_t> state;

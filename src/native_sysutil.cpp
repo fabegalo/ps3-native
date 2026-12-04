@@ -309,7 +309,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         }
         const bool install=tree_size==76 && text(word(tree),"i");
         const bool status=tree_size==76 && (install || text(word(tree),"h"));
-        if((status || (tree_size==60 && text(word(tree),"o"))) && word(tree+4)==(status?3u:2u) && (status || !word(0x34))) {
+        const bool unlock_state=tree_size==60 && text(word(tree),"m");
+        if((status || unlock_state || (tree_size==60 && text(word(tree),"o"))) && word(tree+4)==(status?3u:2u) && (status || !word(0x34))) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             unsigned seen=0;
             for(unsigned field=28;field<tree_size;field+=16) {
@@ -327,7 +328,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                     (bit==1?result.payload:result.handle)=word(tree+field+8);
                 }
             }
-            result.id=install?'i':status?'h':'o';return seen==(status?7u:3u);
+            result.id=install?'i':status?'h':unlock_state?'m':'o';return seen==(status?7u:3u);
         }
         if(tree_size==60 && text(word(tree),"8") && word(tree+4)==2 && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u,28u,44u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -770,6 +771,23 @@ std::vector<uint8_t> trophy_platinum_reply(int32_t platinum) {
     put(136,18);put(140,1);put(144,uint32_t(platinum));return reply;
 }
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    if(call.id=='m') {
+        char identity[13];const auto user=current_user();
+        const auto status=ps3_native_trophy_game_identity_host(int32_t(call.payload),int32_t(call.handle),user,identity);
+        if(status) return np_result("NPTR",uint32_t(status));
+        uint32_t flags[4],count;ps3_native_trophy_unlock_state_read(identity,user,flags,&count);
+        // VSH 192118..192280/1911C0: count plus a 16-byte flag_array attachment.
+        std::vector<uint8_t> reply(192);
+        auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+        std::memcpy(reply.data(),"NPTR",4);put(4,0x110);put(8,64);put(12,76);put(16,144);put(24,144);put(28,24);
+        for(unsigned field:{32u,40u,48u}) put(field,176);
+        put(52,16);put(68,3);for(unsigned field:{72u,76u,80u,84u,88u}) put(field,UINT32_MAX);
+        put(92,7);put(96,1);put(100,count);put(108,13);put(112,6);put(120,16);put(128,1);
+        std::memcpy(reply.data()+144,"result\0count\0flag_array",24);
+        for(unsigned i=0;i<4;++i) put(176+4*i,flags[i]);
+        std::fprintf(stderr,"[sysutil-server] trophy unlock-state identity=%s count=%u bits=%08X:%08X:%08X:%08X\n",identity,count,flags[0],flags[1],flags[2],flags[3]);
+        return reply;
+    }
     if(call.id=='2') {
         char identity[13];const auto user=current_user();
         const auto status=ps3_native_trophy_game_identity_host(int32_t(call.payload),int32_t(call.handle),user,identity);
