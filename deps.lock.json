@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "625bb012907255678fd7e4c66960cf60d21dbd8f66f159a8d4b7813475a89e2f",
+        "sha256": "05f670981b6166f212a25226db7ee8b3f964291b9e8d70a8013de0fadaf7300e",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
