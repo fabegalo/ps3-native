@@ -144,6 +144,7 @@ extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
 void cellGcm_rsx_process_fifo(void);
 void rsx_raise_user_cmd(u32);
 u32 gcm_io_offset_to_ea(u32);
+u32 cellGcmResolveLocated(int,u32);
 int cellGcm_take_flip_pending(void);
 unsigned cellGcm_flip_request_count(void);
 u32 ps3_spu_printf_callback(u32);
@@ -184,6 +185,8 @@ static u32 synthetic_report_target;
 static unsigned synthetic_report_calls;
 static bool synthetic_report_early;
 static unsigned synthetic_submits;
+static u32 synthetic_unmap_io, synthetic_unmap_ea;
+static bool synthetic_unmap_early;
 static u32 synthetic_semaphore_target;
 static bool synthetic_semaphore_early;
 static u32 synthetic_scanout_reports, synthetic_scanout_driver;
@@ -218,6 +221,7 @@ static int synthetic_scanout(void*, u32 offset, u32 pitch, u32 width, u32 height
 }
 static int synthetic_submit(void*) {
     ++synthetic_submits;
+    if (synthetic_unmap_ea && gcm_io_offset_to_ea(synthetic_unmap_io) != synthetic_unmap_ea) synthetic_unmap_early = true;
     if (synthetic_reference_control) {
         const u32 previous[2] = {0xA5A5A5A5, 0x12345678};
         if (synthetic_reference_checks >= 2 || vm_read32(synthetic_reference_control + 8) != previous[synthetic_reference_checks])
@@ -5182,6 +5186,44 @@ int main(int argc, char** argv) {
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
             if (!strcmp(argv[1], "rsx_context_iomap_overlap")) { iomap(id, 0, mapped, 0x100000, attributes); return 2; }
+            if (!strncmp(argv[1], "rsx_context_iounmap", 19)) {
+                auto unmap = [&](u64 object, u64 io, u64 size) {
+                    memory.gpr[11] = 673; memory.gpr[3] = object; memory.gpr[4] = io; memory.gpr[5] = size;
+                    lv2_syscall(&memory); return (u32)memory.gpr[3];
+                };
+                if (unmap(id+1,0,0x100000) != (u32)CELL_EINVAL || unmap(id,0,0) != (u32)CELL_EINVAL ||
+                    unmap(id,1,0x100000) != (u32)CELL_EINVAL || unmap(id,0,0x100001) != (u32)CELL_EINVAL ||
+                    unmap(id,0xFF00000,0x200000) != (u32)CELL_EINVAL || gcm_io_offset_to_ea(0) != mapped) return 101;
+                rsx_backend backend{}; backend.submit = synthetic_submit; rsx_set_backend(&backend);
+                synthetic_unmap_io = 0; synthetic_unmap_ea = mapped;
+                if (!strcmp(argv[1], "rsx_context_iounmap_backend")) { backend.submit = nullptr; unmap(id,0,0x100000); return 2; }
+                if (unmap(0x100000000ull+id,0x100000000ull,0x100100000ull) || synthetic_unmap_early ||
+                    synthetic_submits != 1 || gcm_io_offset_to_ea(0)) return 102;
+                synthetic_unmap_ea = 0;
+                if (!strcmp(argv[1],"rsx_context_iounmap_main")) { cellGcmResolveLocated(0,0); return 2; }
+                vm_write32(0x31230, 0xA5A5A5A5);
+                if (cellGcmAddressToOffset(mapped,(u32*)(uintptr_t)0x31230) != CELL_GCM_ERROR_FAILURE ||
+                    vm_read32(0x31230) != 0xA5A5A5A5 || unmap(id,0,0x100000)) return 103;
+                memory.gpr[11]=348; memory.gpr[3]=0x500000; memory.gpr[4]=0x400; memory.gpr[5]=0x31210;
+                lv2_syscall(&memory); if(memory.gpr[3]) return 104;
+                const u32 extra = vm_read32(0x31210);
+                if (iomap(id,0x1000000,extra,0x300000,attributes) ||
+                    iomap(id,0x1400000,extra+0x300000,0x200000,attributes)) return 105;
+                if(cellGcmGetOffsetTable((CellGcmOffsetTable*)(uintptr_t)0x31240)) return 106;
+                const u32 ea_table=vm_read32(0x31244), io_table=vm_read32(0x31240);
+                if(unmap(id,0x1100000,0x100000) || gcm_io_offset_to_ea(0x1000000)!=extra ||
+                    gcm_io_offset_to_ea(0x1100000) || gcm_io_offset_to_ea(0x1200000)!=extra+0x200000 ||
+                    vm_read16(ea_table+17*2)!=0xFFFF || vm_read16(io_table+((extra>>20)+1)*2)!=0xFFFF) return 107;
+                if(unmap(id,0x1200000,0x300000) || gcm_io_offset_to_ea(0x1200000) ||
+                    gcm_io_offset_to_ea(0x1400000) || gcm_io_offset_to_ea(0x1500000)!=extra+0x400000) return 108;
+                for(unsigned i=0;i<600;++i) {
+                    if(iomap(id,0x1100000,extra+0x100000,0x100000,attributes) || unmap(id,0x1100000,0x100000)) return 109;
+                }
+                if(cellGcmUnmapEaIoAddress(extra) || cellGcmUnmapIoAddress(0x1500000) ||
+                    gcm_io_offset_to_ea(0x1000000) || gcm_io_offset_to_ea(0x1500000)) return 110;
+                rsx_set_backend(nullptr); vm_shutdown();
+                puts("Verified ordered IO unmap, partial ranges, holes, mirrors, retained mappings and metadata reuse"); return 0;
+            }
             auto attribute = [&](u64 object, u64 packet, u64 get, u64 put, u64 value = 0) {
                 memory.gpr[11] = 674; memory.gpr[3] = object; memory.gpr[4] = packet;
                 memory.gpr[5] = get; memory.gpr[6] = put; memory.gpr[7] = value; memory.gpr[8] = 0;

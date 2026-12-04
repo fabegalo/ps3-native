@@ -28,6 +28,7 @@ extern int cellGcm_syscall_bind_context(u32, u32);
 extern u32 cellGcm_syscall_bringup(u32);
 extern void cellGcm_rsx_process_fifo(void);
 extern void cellGcm_syscall_set_fifo(u32, u32);
+extern u32 cellGcmResolveIO(u32);
 static rsx_state state;
 static u8 scene_vp[32];
 static void method(u32 address, u32 value)
@@ -392,6 +393,42 @@ int main(int argc, char** argv)
     rsx_test_vp_mov_out(expected_vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 1, 1);
     rsx_test_fp_mov_r0_col0(expected_fp, RSX_TEST_FP_SWZ_IDENT);
     if (memcmp(scene_vp, expected_vp, 32) || memcmp(vm_base + 0xC0030000u, expected_fp, 16)) return 82;
+    if (argc == 2 && !strcmp(argv[1], "io_unmap")) {
+        if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
+            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 119;
+        if (vm_commit(0x10100000, 0x200000)) return 120;
+        memcpy(vm_base+0x10120000,vm_base+0xC0020000,128);
+        memcpy(vm_base+0x10220000,vm_base+0xC0020000,128);
+        for (u32 i=0;i<4;++i) word(0x10220008+i*32,0x3F800000); /* Hidden behind the first draw. */
+        cellGcm_syscall_iomap(0x10100000,0x100000,0x100000);
+        UINT before=0, after=0;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 121;
+        const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        zcull_probe_scene(fifo_emit,local_word,0);
+        fifo_emit(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,0x80120000);
+        fifo_emit(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+12,0x80120010);
+        fifo_emit(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00);fifo_emit(NV4097_CLEAR_SURFACE,3);
+        fifo_emit(0x17CC,1);
+        fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
+        word(cellGcm_control_guest_addr(),fifo_size);
+        cellGcm_syscall_iounmap(0x100000,0x100000);
+        const u64 completed=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        if(s_d3d.draw_count || completed<=fence || completed<s_d3d.fence_values[s_d3d.frame_index]) return 124;
+        u64 stamp=0;u32 samples=0;
+        const int got_report = report(&stamp,&samples);
+        fprintf(stderr,"[iounmap] first samples=%u timestamp=%llu fence=%llu initial=%llu completed=%llu\n",samples,(unsigned long long)stamp,(unsigned long long)s_d3d.fence_values[s_d3d.frame_index],(unsigned long long)fence,(unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence));
+        if(cellGcmResolveIO(0x120000) || !got_report || samples!=4096 || !stamp) return 122;
+        cellGcm_syscall_iomap(0x10200000,0x100000,0x100000);
+        fifo_emit(0x17C8,1);
+        fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
+        word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+        const int second_report = report(&stamp,&samples);
+        fprintf(stderr,"[iounmap] remapped samples=%u timestamp=%llu\n",samples,(unsigned long long)stamp);
+        if(!second_report || samples ||
+           FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 123;
+        puts("Verified real GPU IO unmap completion, remapped vertex bindings, ZPASS 4096 then 0 and no implicit present");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "texture_identity") || !strcmp(argv[1], "texture_identity_wrong_oracle"))) {
         const int wrong = !strcmp(argv[1], "texture_identity_wrong_oracle");
         const int result = texture_identity_probe(wrong);
