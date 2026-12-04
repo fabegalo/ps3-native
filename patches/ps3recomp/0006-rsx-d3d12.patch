@@ -694,18 +694,76 @@
      }
  }
  
-@@ -2446,6 +2761,10 @@
+@@ -2444,8 +2759,68 @@
+ /* The diagnostic switches below are tested on every drain pass, and GCM_RECDBG
+  * on every semaphore method. getenv walks the whole environment and showed in
   * RSX-thread profiles, so each is read once and cached, like the other knobs. */
++#ifdef PS3_NATIVE_STRICT
++/* CPU packet 0x102 and FIFO 0xE924 reach the same LV1 flip routine. */
++int cellGcm_syscall_request_flip(u32 head, u32 argument)
++{
++    FLIP_LOCK();
++    const int valid = head == 1 && s_prepared.active && s_prepared.kernel && s_prepared.ready &&
++        !s_prepared.requested && s_prepared.head == head && argument == (0x80000000u | s_prepared.buffer);
++    if (valid) s_prepared.requested = 1;
++    FLIP_UNLOCK();
++    return valid;
++}
++static int gcm_kernel_scanout(int fifo)
++{
++    extern int rsx_display_completed(u32, u32, u64);
++    FLIP_LOCK();
++    if (s_prepared.ack_wait || !s_prepared.ack_edge) { FLIP_UNLOCK(); return 0; }
++    const int valid = s_prepared.active && s_prepared.kernel && s_prepared.ready;
++    const u32 argument = s_prepared.buffer;
++    const CellGcmDisplayInfo display = s_prepared.display;
++    const u32 buffer = s_prepared.buffer, head = s_prepared.head;
++    u64 edge = s_prepared.ack_edge;
++    const int scanned = s_prepared.scanned;
++    const u32 mode = __atomic_load_n(&s_flip_mode[head],__ATOMIC_ACQUIRE);
++    const u64 start = ppu_timebase_now();
++    const u64 deadline = mode == CELL_GCM_DISPLAY_HSYNC ? gcm_hsync_deadline_locked(start,head) : 0;
++    FLIP_UNLOCK();
++    rsx_backend* backend = rsx_get_backend();
++    const int result = valid && (mode == CELL_GCM_DISPLAY_VSYNC || deadline) && backend && backend->scanout ?
++        (scanned ? 1 : backend->scanout(backend->userdata, display.offset, display.pitch, display.width, display.height,mode)) : -1;
++    if (result < 0) {
++        fprintf(stderr, "[native-blocked] original display flip needs retained selected-buffer scanout head=%u buffer=%u argument=0x%X offset=0x%X pitch=%u size=%ux%u protocol=%d\n",
++            head, buffer, argument, display.offset, display.pitch, display.width, display.height, valid);
++        fflush(stderr); ps3_native_stop();
++    }
++    if (!result) return 0;
++    FLIP_LOCK();
++    if (!s_prepared.scanned) {
++        s_prepared.scanned=1;s_prepared.completion_after=deadline;
++    }
++    const u64 now=ppu_timebase_now(), complete_after=s_prepared.completion_after;
++    FLIP_UNLOCK();
++    if (complete_after && now<complete_after) return 0;
++    if (complete_after) edge=now;
++    if (fifo) { s_fifo_getoff += 8; vm_write32(GCM_CONTROL_GUEST_ADDR + 4,s_fifo_getoff); }
++    FLIP_LOCK(); gcm_set_current_display_buffer(buffer); s_prepared.active = 0; FLIP_UNLOCK();
++    if (!rsx_display_completed(head, buffer, edge)) {
++        fprintf(stderr, "[native-blocked] original display completion lost its kernel context\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    __atomic_add_fetch(&s_original_frames_presented, 1, __ATOMIC_RELEASE);
++    return 1;
++}
++#endif
++
  static void gcm_rsx_process_fifo_unlocked(void)
  {
 +#ifdef PS3_NATIVE_STRICT
 +    FLIP_LOCK(); const int prepared_wait = s_prepared.active && s_prepared.ready && !s_prepared.kernel; FLIP_UNLOCK();
 +    if (prepared_wait) return;
++    FLIP_LOCK(); const int cpu_flip = s_prepared.active && s_prepared.kernel && s_prepared.requested; FLIP_UNLOCK();
++    if (cpu_flip && !gcm_kernel_scanout(0)) return;
 +#endif
      { static unsigned _n = 0; static unsigned long long _t0 = 0;
        extern unsigned long long ps3_ms_now(void);
        _n++;
-@@ -2678,7 +2997,102 @@
+@@ -2678,7 +3053,76 @@
          if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off))
              park_off = 0;
  
@@ -763,38 +821,12 @@
 +            const int valid = s_prepared.active && s_prepared.kernel && s_prepared.ready && !s_prepared.ack_wait &&
 +                s_prepared.ack_edge && (selector == 15 || selector == s_prepared.buffer) &&
 +                argument == (0x80000100u | selector);
-+            const CellGcmDisplayInfo display = s_prepared.display;
-+            const u32 buffer = s_prepared.buffer, head = s_prepared.head;
-+            u64 edge = s_prepared.ack_edge;
-+            const int scanned = s_prepared.scanned;
-+            const u32 mode = __atomic_load_n(&s_flip_mode[head],__ATOMIC_ACQUIRE);
-+            const u64 start = ppu_timebase_now();
-+            const u64 deadline = mode == CELL_GCM_DISPLAY_HSYNC ? gcm_hsync_deadline_locked(start,head) : 0;
 +            FLIP_UNLOCK();
-+            rsx_backend* backend = rsx_get_backend();
-+            const int result = valid && (mode == CELL_GCM_DISPLAY_VSYNC || deadline) && backend && backend->scanout ?
-+                (scanned ? 1 : backend->scanout(backend->userdata, display.offset, display.pitch, display.width, display.height,mode)) : -1;
-+            if (result < 0) {
-+                fprintf(stderr, "[native-blocked] original display flip needs retained selected-buffer scanout head=%u buffer=%u argument=0x%X offset=0x%X pitch=%u size=%ux%u protocol=%d\n",
-+                    head, buffer, argument, display.offset, display.pitch, display.width, display.height, valid);
++            if (!valid) {
++                fprintf(stderr,"[native-blocked] original FIFO flip does not match its retained display queue\n");
 +                fflush(stderr); ps3_native_stop();
 +            }
-+            if (!result) { s_display_wait_pass=1; break; }
-+            FLIP_LOCK();
-+            if (!s_prepared.scanned) {
-+                s_prepared.scanned=1;s_prepared.completion_after=deadline;
-+            }
-+            const u64 now=ppu_timebase_now(), complete_after=s_prepared.completion_after;
-+            FLIP_UNLOCK();
-+            if (complete_after && now<complete_after) { s_display_wait_pass=1; break; }
-+            if (complete_after) edge=now;
-+            s_fifo_getoff += 8; vm_write32(GCM_CONTROL_GUEST_ADDR + 4, s_fifo_getoff);
-+            FLIP_LOCK(); gcm_set_current_display_buffer(buffer); s_prepared.active = 0; FLIP_UNLOCK();
-+            if (!rsx_display_completed(head, buffer, edge)) {
-+                fprintf(stderr, "[native-blocked] original display completion lost its kernel context\n");
-+                fflush(stderr); ps3_native_stop();
-+            }
-+            __atomic_add_fetch(&s_original_frames_presented, 1, __ATOMIC_RELEASE);
++            if (!gcm_kernel_scanout(1)) { s_display_wait_pass=1; break; }
 +            break;
 +        }
          if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
@@ -808,7 +840,7 @@
              /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
               * this word into the FIFO instead of calling any import. Fire the
               * flip (status/count/handler) and STOP this drain so the ticker's
-@@ -2727,6 +3141,9 @@
+@@ -2727,6 +3171,9 @@
               * 3 MB ring at boot, wraps, and a walker stopping at every flip
               * then crawled ~1 KB a tick while the title wrote over the
               * commands ahead of it. */
@@ -818,7 +850,7 @@
              if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES)
                  { why = "flip"; break; }
              continue;
-@@ -2846,14 +3263,16 @@
+@@ -2846,14 +3293,16 @@
                  s_report_hold_pass = 1;
                  break;
              }
@@ -837,7 +869,7 @@
                      { static int sn = 0, recdbg = -1; if (recdbg < 0) recdbg = getenv("GCM_RECDBG") ? 1 : 0;
                        if (recdbg && PS3_LOG_FIRST(sn, 12))
                          fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
-@@ -2862,8 +3281,28 @@
+@@ -2862,8 +3311,28 @@
                          ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
                          s_ft_sema_t0 = 0;
                      }
@@ -868,7 +900,7 @@
                          /* The RSX has fetched past a RELEASE before its
                           * semaphore write lands, so a guest that sees the
                           * label must also see `get` past the command. `get`
-@@ -2886,8 +3325,12 @@
+@@ -2886,8 +3355,12 @@
               * ever writes would wedge the drain permanently, and RELEASE on
               * its own is the half that unblocks a waiting guest. */
              static int blk = -1; static unsigned blk_ms;
@@ -881,7 +913,7 @@
              if (blk) {
                  /* GCM_SEMA_ACQUIRE_MS=<ms>: a bounded wait. The hardware waits
                   * for ever; an emulated producer that never comes (a boot-time
-@@ -3161,9 +3604,9 @@
+@@ -3161,9 +3634,9 @@
       * for good that way in about one New Marais run in five ("stuck-get" at a
       * self-jump with no "jump-park" before it). */
      { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
@@ -893,7 +925,7 @@
        else if (s_fifo_getoff == last && s_fifo_getoff != put) {
            if (++stuck >= 8) { gcm_fifo_dump_around(s_fifo_getoff);
                               gcm_fifo_resync_why("stuck-get", &s_fifo_getoff, put); stuck = 0; }
-@@ -3461,11 +3904,24 @@
+@@ -3461,11 +3934,24 @@
      if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
          return CELL_GCM_ERROR_INVALID_VALUE;
  
@@ -918,7 +950,7 @@
  
      /* Tell the live engine too, or it has no registered scanout to present and
       * falls back to whatever surface happens to be current. Display buffers are
-@@ -3682,33 +4138,53 @@
+@@ -3682,33 +4168,53 @@
  /* NID: 0xA2478CA3 */
  s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
  {
@@ -998,7 +1030,7 @@
  }
  
  /* NID: 0x1BFAB6EE */
-@@ -3853,6 +4329,9 @@
+@@ -3853,6 +4359,9 @@
          return CELL_OK;
      }
  
@@ -1008,7 +1040,7 @@
      /* Auto-map unmapped main memory. On real hardware PSL1GHT pre-maps its
       * whole RSX heap in gcmInitBody, so its libraries never call MapMainMemory
       * before handing an EA to the RSX (Tiny3D's command ring lives in an
-@@ -4250,12 +4729,16 @@
+@@ -4250,12 +4759,16 @@
      if (index >= CELL_GCM_MAX_REPORT_COUNT)
          return 0;
  
@@ -1025,7 +1057,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4263,16 +4746,19 @@
+@@ -4263,16 +4776,19 @@
   * -----------------------------------------------------------------------*/
  
  /* NID: 0x0B4B62D5 */
@@ -1049,7 +1081,7 @@
      s_tiles[index].offset = offset;
      s_tiles[index].size   = size;
      s_tiles[index].pitch  = pitch;
-@@ -4281,14 +4767,18 @@
+@@ -4281,14 +4797,18 @@
      s_tiles[index].bank   = bank;
      /* SetTile binds too (as it does on RPCS3), so a
       * title that never calls BindTile still has its tiles in force. */
@@ -1070,7 +1102,7 @@
  }
  
  /* NID: 0x06EDEA25 */
-@@ -4304,20 +4794,9 @@
+@@ -4304,20 +4824,9 @@
          printf("[cellGcmSys] SetZcull(index=%u, offset=0x%X, %ux%u)\n",
                 index, offset, width, height);
  
@@ -1094,7 +1126,7 @@
  }
  
  /* NID: 0x2BB1F1E5 */
-@@ -4327,8 +4806,9 @@
+@@ -4327,8 +4836,9 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] BindTile(index=%u)\n", index);
@@ -1105,7 +1137,7 @@
      return CELL_OK;
  }
  
-@@ -4339,8 +4819,8 @@
+@@ -4339,8 +4849,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] BindZcull(index=%u)\n", index);
@@ -1116,7 +1148,7 @@
  }
  
  /* NID: 0x75843042 */
-@@ -4350,8 +4830,9 @@
+@@ -4350,8 +4860,9 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] UnbindTile(index=%u)\n", index);
@@ -1127,7 +1159,7 @@
      return CELL_OK;
  }
  
-@@ -4362,8 +4843,8 @@
+@@ -4362,8 +4873,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] UnbindZcull(index=%u)\n", index);
@@ -1138,7 +1170,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4447,7 +4928,7 @@
+@@ -4447,7 +4958,7 @@
                         u32 pitch, u8 comp, u16 base, u8 bank)
  {
      /* Delegates to existing SetTile */
@@ -1147,7 +1179,7 @@
  }
  
  /* Default FIFO size — configures command buffer size before init */
-@@ -4543,7 +5024,9 @@
+@@ -4543,7 +5054,9 @@
      printf("[cellGcmSys] Terminate\n");
  
      s_gcm_initialized = 0;
@@ -1158,7 +1190,7 @@
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
      s_debug_level = CELL_GCM_DEBUG_LEVEL0;
      s_vblank_count = 0;
-@@ -4558,9 +5041,8 @@
+@@ -4558,9 +5071,8 @@
      memset(&s_control, 0, sizeof(s_control));
      memset(s_io_mappings, 0, sizeof(s_io_mappings));
      __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
@@ -1169,7 +1201,7 @@
      memset(s_report_data, 0, sizeof(s_report_data));
      s_report_dma = 0xFEED0000u;
      memset(s_labels, 0, sizeof(s_labels));
-@@ -4644,7 +5126,7 @@
+@@ -4644,7 +5156,7 @@
          printf("[cellGcmSys] WARNING: GetZcullInfo index %u out of range\n", index);
          return NULL;
      }
@@ -1178,7 +1210,7 @@
  }
  
  /* Return display buffer info by index */
-@@ -4727,7 +5209,20 @@
+@@ -4727,7 +5239,20 @@
  s32 cellGcmSetFlipImmediate(u32 bufferId)
  {
      printf("[cellGcmSys] SetFlipImmediate(bufferId=%u)\n", bufferId);
@@ -1199,7 +1231,7 @@
  }
  
  /* Set flip status directly */
-@@ -4790,8 +5285,9 @@
+@@ -4790,8 +5315,9 @@
  
      printf("[cellGcmSys] SetInvalidateTile(index=%u)\n", index);
  
@@ -1210,7 +1242,7 @@
      return CELL_OK;
  }
  
-@@ -4886,7 +5382,7 @@
+@@ -4886,7 +5412,7 @@
  u32 cellGcm_syscall_bringup(u32 local_size)
  {
      if (!s_gcm_initialized)
@@ -1219,7 +1251,7 @@
      if (local_size)
          s_config.localSize = local_size;
      s_gcm_syscall_mode = 1;
-@@ -4898,12 +5394,53 @@
+@@ -4898,12 +5424,53 @@
   * `lwz r3,0x18(r9)` / `addi r3,r3,64`), so the syscall returns this minus 0x40
   * and the driver's own flushes land exactly where the walker reads. */
  u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
@@ -1273,7 +1305,7 @@
      populate_offset_table(ea, io, size);
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
-@@ -4913,6 +5450,9 @@
+@@ -4913,6 +5480,9 @@
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -1283,7 +1315,7 @@
  }
  
  void cellGcm_syscall_iounmap(u32 io, u32 size)
-@@ -4926,10 +5466,72 @@
+@@ -4926,10 +5496,72 @@
  /* sys_rsx_context_attribute(0x001): the driver's explicit FIFO reset. Move the
   * walker with it -- leaving s_fifo_getoff where it was makes the next drain walk
   * from a stale offset through whatever the driver has since overwritten. */
@@ -3106,7 +3138,7 @@
  #define RSX_DRIVER_INFO_SZ  0x7000u
  #define RSX_REPORTS_SZ      0x8000u
  
-@@ -185,18 +229,79 @@
+@@ -185,18 +229,80 @@
   * -----------------------------------------------------------------------*/
  
  static uint32_t s_isr_qid = 0;
@@ -3184,14 +3216,15 @@
 +    vm_write64(info, timebase);
 +    vm_write32(info + 0x10, buffer);
 +    const u8 cleared[16] = {0}; ppu_write_coherent(RSX_REPORTS_EA + 0x10, cleared, sizeof cleared);
-+    vm_write32(info + 8, vm_read32(info + 8) | 0x80000000u);
++    /* LV1 224AC4..224ACC consumes the queued bit before publishing completion. */
++    vm_write32(info + 8, (vm_read32(info + 8) & ~0x40000000u) | 0x80000000u);
 +    device_unlock();
 +    rsx_send_event(SYS_RSX_EVENT_FLIP_BASE << head);
 +    return 1;
  }
  
  /* The RSX raises this when the FIFO executes GCM_SET_USER_COMMAND (method
-@@ -211,6 +316,9 @@
+@@ -211,6 +317,9 @@
   * Called from the FIFO walker in cellGcmSys.c. */
  void rsx_raise_user_cmd(uint32_t arg)
  {
@@ -3201,7 +3234,7 @@
      { static unsigned long n = 0;
        /* Periodic, not just the first four: the question that matters is
         * whether these STOP. A freeze parks the R3000 waiting on spu4, spu4
-@@ -221,8 +329,24 @@
+@@ -221,8 +330,24 @@
            uint32_t mask = vm_read32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLERS);
            fprintf(stderr, "[usercmd] #%lu arg=0x%08X handlers=0x%X qid=%u\n",
                    n, arg, mask, s_isr_qid); fflush(stderr); } }
@@ -3226,7 +3259,7 @@
  }
  
  static void rsx_isr_queue_bringup(void)
-@@ -233,6 +357,7 @@
+@@ -233,6 +358,7 @@
          fprintf(stderr, "[sys_rsx] could not create the gcm ISR event queue\n");
          return;
      }
@@ -3234,7 +3267,7 @@
      vm_write32(RSX_DRIVER_INFO_EA + RSX_DI_HANDLER_QUEUE, s_isr_qid);
      fprintf(stderr, "[sys_rsx] gcm ISR queue id=%u published at driver_info+0x12D0\n",
              s_isr_qid);
-@@ -252,6 +377,34 @@
+@@ -252,6 +378,34 @@
   * take it from there rather than inventing a second one. */
  static int64_t sc_rsx_memory_allocate(ppu_context* ctx)
  {
@@ -3269,7 +3302,7 @@
      u32 h_ea    = (u32)ctx->gpr[3];
      u32 addr_ea = (u32)ctx->gpr[4];
      u32 size    = (u32)ctx->gpr[5];
-@@ -267,6 +420,7 @@
+@@ -267,6 +421,7 @@
                          "local=0x%08X handle=0x%08X\n",
                  size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
      return CELL_OK;
@@ -3277,7 +3310,7 @@
  }
  
  static int64_t sc_rsx_memory_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -276,6 +430,76 @@
+@@ -276,6 +431,76 @@
   *                               u64 mem_handle, u64 system_mode) */
  static int64_t sc_rsx_context_allocate(ppu_context* ctx)
  {
@@ -3354,7 +3387,7 @@
      u32 id_ea  = (u32)ctx->gpr[3];
      u32 dma_ea = (u32)ctx->gpr[4];
      u32 di_ea  = (u32)ctx->gpr[5];
-@@ -306,6 +530,7 @@
+@@ -306,6 +531,7 @@
              RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
              (unsigned long long)ctx->gpr[8]);
      return CELL_OK;
@@ -3362,7 +3395,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,11 +540,26 @@
+@@ -315,11 +541,26 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -3389,13 +3422,23 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] iomap io=0x%08X <- ea=0x%08X size=0x%X\n",
                  io, ea, size);
-@@ -336,15 +576,95 @@
+@@ -336,15 +577,105 @@
  /* 674: sys_rsx_context_attribute(u32 ctx, u32 packet_id, u64 a3..a6) */
  static int64_t sc_rsx_context_attribute(ppu_context* ctx)
  {
 +#ifdef PS3_NATIVE_STRICT
 +    extern u32 gcm_io_offset_to_ea(u32);
 +    if (!__atomic_load_n(&s_context_ready, __ATOMIC_ACQUIRE) || ctx->gpr[3] != s_context_id) return CELL_EINVAL;
++    if (ctx->gpr[4] == 0x102) {
++        extern int cellGcm_syscall_request_flip(u32, u32);
++        if (ctx->gpr[5] > 1) return -17;
++        if (ctx->gpr[6] > UINT32_MAX || ctx->gpr[7] || ctx->gpr[8] ||
++            !cellGcm_syscall_request_flip((u32)ctx->gpr[5],(u32)ctx->gpr[6])) {
++            fprintf(stderr,"[native-blocked] CPU flip requires its verified retained display queue\n");
++            fflush(stderr); ps3_native_stop();
++        }
++        return CELL_OK;
++    }
 +    if (ctx->gpr[4] == 0x104) {
 +        if (ctx->gpr[5] > 7 || ctx->gpr[8]) return -17;
 +        return cellGcmSetDisplayBuffer((u32)ctx->gpr[5], (u32)ctx->gpr[7], (u32)(ctx->gpr[7] >> 32),
@@ -3488,7 +3531,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -382,6 +702,24 @@
+@@ -382,6 +713,24 @@
   * unmap) and copes with a failure, so report only the device we have. */
  static int64_t sc_rsx_device_map(ppu_context* ctx)
  {
@@ -3513,7 +3556,7 @@
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +734,43 @@
+@@ -396,10 +745,43 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;
