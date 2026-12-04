@@ -563,11 +563,6 @@ extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint
         if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return (int32_t)CELL_ENOTMOUNTED;
         return open_bound_file(cache_root,std::filesystem::u8path(translated),flags,0600,result);
     }
-    if((flags!=1 && flags!=2) || mode) {
-        std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest?guest:"",flags,mode);
-        ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
-        storage::blocked("write open needs verified creation/descriptor binding");
-    }
     if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
     if(strpbrk(guest,"\\:") || strlen(guest)>=1024) storage::blocked("write open path syntax/length requires audit");
     for(const auto& part:std::filesystem::u8path(guest)) if(part=="..") storage::blocked("write open parent traversal");
@@ -577,9 +572,17 @@ extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint
         std::lock_guard lock(storage::catalog_mutex);
         for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
                 (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
-            if(mount.readonly) return int32_t(CELL_EROFS);
+            // Deny a valid write request before requiring a writable backend.
+            const auto access=flags&3u;
+            if(mount.readonly && !(flags&~0x6C3u) && (access==1 || access==2) &&
+               (!(flags&0x80u) || (flags&0x40u))) return int32_t(CELL_EROFS);
             break;
         }
+    }
+    if((flags!=1 && flags!=2) || mode) {
+        std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest,flags,mode);
+        ps3_native_diagnostic_pause(nullptr,"storage-open",flags);
+        storage::blocked("write open needs verified creation/descriptor binding");
     }
     if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("write open caller rights require audit");
     if((flags==1 || flags==2) && !mode) {

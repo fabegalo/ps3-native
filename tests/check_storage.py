@@ -25,6 +25,13 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
     for mode in ('hdd0','hdd0_missing','flash'):
         result=subprocess.run([sys.argv[1],'fs_udf_query',mode],env=env,capture_output=True,timeout=15)
         if result.returncode:raise AssertionError(('Mounted filesystem control',mode,result.returncode,result.stderr[-2000:]))
+    readonly_env={**env,'PS3_VFS_ROOT':str(root/'other'),'PS3_VFS_DISC':'present'}
+    for mode,expected in (('storage_readonly_open',0),('storage_readonly_unknown',86)):
+        result=subprocess.run([sys.argv[1],mode,str(root)],env=readonly_env,capture_output=True,timeout=15)
+        if result.returncode!=expected or (expected==86 and b'write open needs verified creation/descriptor binding' not in result.stderr):
+            raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+    for name in ('firmware','other'):
+        assert {p.relative_to(root/name):p.read_bytes() for p in (root/name).rglob('*') if p.is_file()}=={Path('own'):b'owned'}
     for mode,expected in (('storage_cache_write',0),('storage_cache_foreign',86)):
         result=subprocess.run([sys.argv[1],mode,str(root)],env=env,capture_output=True,timeout=15)
         if result.returncode!=expected or (expected==86 and b'mkdir caller write rights require audit' not in result.stderr):

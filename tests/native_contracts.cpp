@@ -2179,6 +2179,21 @@ int main(int argc, char** argv) {
         lv2_syscall(&ctx);
         return strcmp(argv[1],"product_mode_null") || (u32)ctx.gpr[3]!=(u32)CELL_EINVAL;
     }
+    if(argc==3 && (!strcmp(argv[1],"storage_readonly_open") || !strcmp(argv[1],"storage_readonly_unknown"))) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        for(const char* mount:{"/dev_bdvd","/dev_flash"}) for(const char* tail:{"/own","/missing/new"})
+            for(u32 flags:{1u,2u,0x241u,0x242u,0x441u,0xC1u}) {
+                const auto path=std::string(mount)+tail;strcpy((char*)vm_base+0x31000,path.c_str());
+                ppu_context c{};c.gpr[11]=801;c.gpr[3]=0x31000;c.gpr[4]=flags;
+                if(!strcmp(argv[1],"storage_readonly_unknown")) c.gpr[4]=0x10001;
+                c.gpr[5]=0x31400;c.gpr[6]=flags&0x40 ? 0600:0;
+                memset(vm_base+0x313FC,0xA5,12);lv2_syscall(&c);
+                if((u32)c.gpr[3]!=(u32)CELL_EROFS) return 2;
+                for(unsigned byte=0;byte<12;++byte) if(vm_read8(0x313FC+byte)!=0xA5) return 3;
+            }
+        puts("Read-only disc/firmware writes: existing/missing paths, create/truncate/append/exclusive denied without descriptor writes");return 0;
+    }
     if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape") || !strcmp(argv[1],"storage_info_missing") || !strcmp(argv[1],"storage_list_limit"))) {
         namespace fs=std::filesystem;
         const auto root=fs::u8path(argv[2]);
