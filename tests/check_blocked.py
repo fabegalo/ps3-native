@@ -279,6 +279,19 @@ with tempfile.TemporaryDirectory(prefix='ps3native-user-') as directory:
             raise AssertionError(('original Sysutil game data',mode,result.returncode,result.stderr[-2000:]))
     if (root/'game/TEST00001').exists():raise AssertionError('A missing game-data query installed content')
 
+with tempfile.TemporaryDirectory(prefix='ps3native-cache-') as directory:
+    root=Path(directory);env={**sysutil_env,'PS3_HDD1_ROOT':str(root)}
+    for mode in ('cache_mount','cache_relay','cache_overlap','cache_reserved','cache_escape','cache_wrong_bank'):
+        result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+        if result.returncode!=(0 if mode in ('cache_mount','cache_relay') else 86):
+            raise AssertionError(('original GDAT cache mount',mode,result.returncode,result.stderr[-2000:]))
+        if mode=='cache_mount':
+            (root/'caches/TEST00001_own-cache/keep.txt').write_bytes(b'preserve-existing-cache')
+    if sorted(p.relative_to(root).as_posix() for p in root.rglob('*'))!=['caches','caches/TEST00001_own-cache','caches/TEST00001_own-cache/keep.txt']:
+        raise AssertionError('Cache operation escaped or changed its backing tree')
+    if (root/'caches/TEST00001_own-cache/keep.txt').read_bytes()!=b'preserve-existing-cache':
+        raise AssertionError('Cache mount destroyed existing data')
+
 result=subprocess.run([sys.argv[1],'sysutil_service','bad_payload'],capture_output=True,timeout=5,env=sysutil_env)
 if result.returncode!=86 or b'Sysutil request requires implementation' not in result.stderr or b'video query completed' in result.stderr:
     raise AssertionError(('offline Sysutil payload bounds',result.returncode,result.stderr[-2000:]))

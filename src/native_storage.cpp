@@ -31,6 +31,7 @@
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int ppu_process_control_at_least(uint64_t);
+extern "C" const char* cellGame_get_title_id(void);
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 extern "C" int ps3_native_guest_range_backed(uint32_t,uint32_t);
@@ -47,6 +48,8 @@ struct Mount { std::string name;fs::path root;uint64_t device;bool readonly;uint
 std::mutex catalog_mutex,medium_mutex;
 std::vector<Mount> mounts;
 uint64_t generation=0;
+struct CacheMount { fs::path base,root;std::string id; } cache_mount;
+std::mutex cache_operation;
 fs::path base;
 std::map<uint32_t,uint64_t> medium_queues;
 uint32_t medium_source=0;
@@ -86,7 +89,15 @@ void refresh(const char* fallback) {
         next.push_back(Mount{guest,std::move(root),device,readonly,0});
     };
     add("/dev_hdd0",environment("PS3_HDD0_ROOT"),hdd,false);
-    add("/dev_hdd1",environment("PS3_HDD1_ROOT"),hdd,false);
+    auto cache_root=environment("PS3_HDD1_ROOT");
+    if(!cache_mount.root.empty()) {
+        std::error_code error;
+        const auto selected=fs::weakly_canonical(cache_mount.root,error);
+        if(cache_root!=cache_mount.base || error || !contains(fs::weakly_canonical(cache_mount.base),selected))
+            blocked("cache backing moved outside its session root");
+        cache_root=selected;
+    }
+    add("/dev_hdd1",cache_root,hdd,false);
     add("/dev_flash2",environment("PS3_FLASH2_ROOT"),flash,false);
     add("/dev_flash3",environment("PS3_FLASH3_ROOT"),flash,false);
     for(auto& mount:next) if(mount.name=="/dev_flash2" || mount.name=="/dev_flash3") {
@@ -123,7 +134,12 @@ void refresh(const char* fallback) {
     for(auto& m:next) {
         if(m.device) new_devices.insert(m.device);
         m.generation=generation;
-        for(const auto& old:mounts) if(old.name==m.name && old.root!=m.root && m.device) altered.insert(m.device);
+        for(const auto& old:mounts) if(old.name==m.name && old.root!=m.root && m.device) {
+            // Selecting a cache view does not detach the underlying HDD.
+            const bool cache_view=m.name=="/dev_hdd1" && !cache_mount.root.empty() &&
+                old.root==fs::weakly_canonical(cache_mount.base) && m.root==cache_mount.root;
+            if(!cache_view) altered.insert(m.device);
+        }
     }
     mounts=std::move(next);
     // Lock order: catalog -> config -> medium; consumers never query the catalog.
@@ -359,6 +375,7 @@ extern "C" int ps3_native_storage_directory_mode(const char* guest,uint32_t* mod
     char translated[1100];
     if(!mode || !ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return 0;
     const auto path=std::filesystem::u8path(translated);
+    if(!std::filesystem::is_directory(path)) return 0;
 #ifdef _WIN32
     if(!storage::private_directory(path)) return 0;
     *mode=0700;
@@ -369,9 +386,11 @@ extern "C" int ps3_native_storage_directory_mode(const char* guest,uint32_t* mod
 #endif
     return 1;
 } catch(const std::exception&) { storage::blocked("directory permission query failed"); }
-extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try {
+static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) try {
+    if(system_cache && (!guest || (std::strcmp(guest,"/dev_hdd1/caches") && std::strncmp(guest,"/dev_hdd1/caches/",17))))
+        storage::blocked("cache service directory is outside its namespace");
     if(const auto [volume,path]=storage::volume(guest);volume) {
-        if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("FAT mkdir caller rights require audit");
+        if(!system_cache && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("FAT mkdir caller rights require audit");
         volume->mkdir(path,mode);std::fprintf(stderr,"[storage] virtual FAT mkdir '%s' mode=%o\n",guest,mode);return CELL_OK;
     }
     if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
@@ -390,7 +409,7 @@ extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try
         }
     }
     if(root.empty()) storage::blocked("mkdir has no writable mount authority");
-    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
+    if(!system_cache && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("mkdir caller write rights require audit");
     // The existing adapter ignored mode; only the verified owner-private contract is enabled.
     if(mode!=0700) storage::blocked("mkdir mode requires a verified permission mapping");
     auto current=root;const auto relative=path.lexically_relative(root);
@@ -455,6 +474,9 @@ extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) try
     std::fprintf(stderr,"[storage] mkdir '%s' mode=0700\n",guest);return CELL_OK;
 } catch(const native_fat::Error& e) { return e.code; }
   catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) {
+    return storage_mkdir(guest,mode,false);
+}
 extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint32_t mode,FILE** result) try {
     *result=nullptr;
     if(const auto [volume,path]=storage::volume(guest);volume) {
@@ -809,3 +831,45 @@ extern "C" int32_t ps3_native_fs_existing_mount(const char* device,const char* t
     }
     return (int32_t)CELL_EBUSY;
 }
+
+extern "C" int32_t ps3_native_cache_mount(const char* id,char* output,size_t capacity) try {
+    if(!id || !output || capacity<10) storage::blocked("cache mount needs bounded host buffers");
+    const auto component=[](const std::string& name) {
+        return !name.empty() && name.size()<32 && name!="." && name!=".." && name.find_first_of("/\\:")==name.npos;
+    };
+    const std::string title=cellGame_get_title_id(),name=id;
+    if(title.size()!=9 || title.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=title.npos || !component(name)) storage::blocked("cache identity syntax requires audit");
+    const std::string identity=title+"_"+name;
+    std::lock_guard operation(storage::cache_operation);
+    storage::refresh(nullptr);
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        if(!storage::cache_mount.root.empty() && storage::cache_mount.id!=identity)
+            storage::blocked("cache switching requires descriptor invalidation and lifecycle support");
+    }
+    bool mounted;
+    { std::lock_guard lock(storage::catalog_mutex);mounted=!storage::cache_mount.root.empty(); }
+    int32_t status=1;
+    if(!mounted) {
+        const std::string parent="/dev_hdd1/caches",guest=parent+"/"+identity;
+        for(const auto& directory:{parent,guest}) {
+            const auto result=storage_mkdir(directory.c_str(),0700,true);
+            if(result && result!=int32_t(CELL_EEXIST)) storage::blocked("cache directory creation failed");
+            uint32_t mode=0;
+            if(!ps3_native_storage_directory_mode(directory.c_str(),&mode) || mode!=0700)
+                storage::blocked("cache backing is not a private directory");
+            if(directory==guest) status=result?1:0;
+        }
+        char translated[32768];
+        if(!ps3_native_storage_translate(guest.c_str(),translated,sizeof translated,nullptr))
+            storage::blocked("cache target has no mounted backing");
+        std::lock_guard lock(storage::catalog_mutex);
+        storage::cache_mount={storage::environment("PS3_HDD1_ROOT"),std::filesystem::u8path(translated),identity};
+    }
+    uint32_t mode=0;
+    if(!ps3_native_storage_directory_mode("/dev_hdd1",&mode) || mode!=0700)
+        storage::blocked("selected cache backing is unavailable");
+    std::memcpy(output,"/dev_hdd1",10);
+    std::fprintf(stderr,"[storage] native cache %s id=%s\n",status?"relayed":"created empty",identity.c_str());
+    return status;
+} catch(const std::exception&) { storage::blocked("cache mount failed; existing data preserved"); }

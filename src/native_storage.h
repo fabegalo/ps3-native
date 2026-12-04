@@ -28,3 +28,5 @@ extern "C" int32_t ps3_native_storage_volume_seek(void*,int64_t,uint32_t,uint64_
 extern "C" int32_t ps3_native_storage_volume_fstat(void*,uint8_t*);
 extern "C" int32_t ps3_native_storage_volume_sync(void*);
 extern "C" void ps3_native_storage_volume_close(void*);
+
+extern "C" int32_t ps3_native_cache_mount(const char*,char*,size_t);
