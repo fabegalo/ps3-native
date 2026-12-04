@@ -165,12 +165,12 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "a4dc2e3530c21a0daa097dcfded2f2cd6d454249ce144d307be65fb916125560",
+        "sha256": "d0e913a9eeac46be00d4b7849d5c69b201db85f08a6fcef38952f1279b535ba2",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "450991142f3d95f671800149486935eaf5b6be414adf518a4964365ad434aeee"
+            "after": "af36474068009ead40a67999e5284431cdae3d49b01be61a547ddcb2f19c6ec6"
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",

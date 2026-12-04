@@ -420,7 +420,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==480 || n==481 || n==484 || n==486 || n==30) return;
         if((n>=95 && n<=104) || n==117) return;
         if((n>=90 && n<=94) || n==114) return;
-        if(n==348 || n==349 || n==352) return;
+        if(n==348 || n==349 || n==351 || n==352) return;
         if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
         if(n==330) {
             const auto flags=ctx->gpr[4],page=flags&~0xFull;
@@ -512,7 +512,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             if (page == 0 || page == 0x200 || page == 0x400) return;
     }
     // Host clocks and allocator operations have state/result regressions.
-    if (number == 41 || number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 352) return;
+    if (number == 41 || number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 351 || number == 352) return;
     if (number == 170 && guest_backed((u32)ctx->gpr[6], 12))
         std::fprintf(stderr, "[native-blocked] SPU group type=0x%X name_bytes=%u\n",
                      vm_read32((u32)ctx->gpr[6] + 8), vm_read32((u32)ctx->gpr[6]));

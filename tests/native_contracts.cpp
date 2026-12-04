@@ -416,6 +416,27 @@ extern void own_trophy_signature(uint8_t*);
 #endif
 extern "C" int64_t sys_timer_usleep(ppu_context*);
 int main(int argc, char** argv) {
+    if(argc==2 && !strncmp(argv[1],"memory_page",11)) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_context query{};
+        auto page=[&](u64 address,u64 output) { query.gpr[11]=351;query.gpr[3]=address;query.gpr[4]=output;lv2_syscall(&query);return (u32)query.gpr[3]; };
+        const u32 out=0x32004;
+        vm_write32(out-4,0x11223344);vm_write32(out+24,0x55667788);
+        if(page(0x33001,out) || vm_read64(out)!=0x40000 || vm_read64(out+8)!=8 ||
+           vm_read32(out+16)!=4096 || vm_read32(out+20) || vm_read32(out-4)!=0x11223344 || vm_read32(out+24)!=0x55667788) return 2;
+        vm_write32(out,0xA5A5A5A5);
+        if(page(0x40000,out)!=(u32)CELL_EINVAL || vm_read32(out)!=0xA5A5A5A5 ||
+           page(0x33000,0)!=(u32)CELL_EFAULT || page(0x33000,0x3FFF0)!=(u32)CELL_EFAULT ||
+           page(0x33000,0x100032004ull)!=(u32)CELL_EFAULT || vm_read32(out)!=0xA5A5A5A5) return 3;
+        if(page(0x100033001ull,out) || vm_read32(out+16)!=4096) return 4;
+        if(!strcmp(argv[1],"memory_page_unknown")) {
+            query.gpr[3]=0x10000;query.gpr[4]=0x200;query.gpr[5]=out;
+            if(sys_memory_allocate(&query)) return 5;
+            page(vm_read32(out),out);return 6;
+        }
+        vm_shutdown();puts("PPU stack page query: backed range, 4 KiB page ABI, endian output and failure preservation");return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "spu_tls")) {
         const auto original_fn=g_spu_trampoline_fn;
         const auto original_ppu=g_active_ctx;
