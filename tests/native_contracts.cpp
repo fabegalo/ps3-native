@@ -32,6 +32,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "spu_overlay_residency.h"
 #define PPU_CONTEXT_H // ppu_recomp.h already supplies the generated context ABI.
 #include "sys_mutex.h"
+#include "sys_rwlock.h"
 #include "sys_ppu_thread.h"
 #include "sys_cond.h"
 #include "sys_semaphore.h"
@@ -2988,6 +2989,65 @@ int main(int argc, char** argv) {
         if (!ps3_native_sm_receive_boot(next, packet, 32) || query()) return 13;
         vm_shutdown(); puts("Synthetic SM packet mapping: four coherent u64s, permissions, write order, session reset and stale ingress"); return 0;
     }
+    if(argc==2 && (!strcmp(argv[1],"rwlock_queue") || !strcmp(argv[1],"rwlock_queue_priority"))) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        const u32 protocol=!strcmp(argv[1],"rwlock_queue_priority") ? 2 : 1;
+        for(unsigned i=0;i<7;++i) {
+            g_ppu_threads[i].state=PPU_THREAD_STATE_RUNNING;g_ppu_threads[i].ctx.thread_id=i+1;
+            g_ppu_threads[i].priority=i==2 ? 100 : 1000;g_ppu_threads[i].blocked=0;
+        }
+        auto call=[&](ppu_context& c,u32 number,u64 id,u64 timeout=0) {
+            c.gpr[11]=number;c.gpr[3]=id;c.gpr[4]=timeout;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        auto pending=[&](unsigned tid) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!__atomic_load_n(&g_ppu_threads[tid-1].blocked,__ATOMIC_SEQ_CST)) {
+                if(std::chrono::steady_clock::now()>deadline) std::abort();std::this_thread::yield();
+            }
+        };
+        ppu_context owner{};owner.thread_id=1;
+        memset(vm_base+0x31000,0,32);vm_write32(0x31000,protocol);vm_write32(0x31004,0x200);
+        vm_write64(0x31018,UINT64_C(0x4F776E52574C6F63));
+        vm_write32(0x31100,0xA5A5A5A5);vm_write32(0x31108,0xA5A5A5A5);
+        if(call(owner,120,0x31104,0x31000)) return 2;
+        const u32 id=vm_read32(0x31104);
+        if(vm_read32(0x31100)!=0xA5A5A5A5 || vm_read32(0x31108)!=0xA5A5A5A5 ||
+           memcmp(g_sys_rwlocks[id-1].name,"OwnRWLoc",8) || call(owner,125,id) ||
+           call(owner,125,id)!=(u32)CELL_EDEADLK || call(owner,148,id)!=(u32)CELL_EDEADLK ||
+           call(owner,123,id)!=(u32)CELL_EBUSY || call(owner,124,id)!=(u32)CELL_EPERM) return 3;
+        lv2_syscall_table again{};sys_rwlock_init(&again);
+        ppu_context foreign{};foreign.thread_id=7;
+        if(call(foreign,127,id)!=(u32)CELL_EPERM || call(owner,121,id)!=(u32)CELL_EBUSY) return 4;
+        std::atomic<unsigned> writers_done{0},readers_ready{0};unsigned order[3]{};std::thread writers[3],readers[2];
+        for(unsigned i=0;i<3;++i) {
+            writers[i]=std::thread([&,i] {
+                ppu_context c{};c.thread_id=i+2;if(call(c,125,id)) std::abort();
+                order[writers_done.fetch_add(1)]=i;if(call(c,127,id)) std::abort();
+            });pending(i+2);
+        }
+        for(unsigned i=0;i<2;++i) {
+            readers[i]=std::thread([&,i] {
+                ppu_context c{};c.thread_id=i+5;if(call(c,122,id) || writers_done.load()!=3) std::abort();
+                readers_ready.fetch_add(1);
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                while(readers_ready.load()!=2) {if(std::chrono::steady_clock::now()>deadline) std::abort();std::this_thread::yield();}
+                if(call(c,124,id)) std::abort();
+            });pending(i+5);
+        }
+        if(call(owner,121,id)!=(u32)CELL_EBUSY || call(owner,127,id)) std::abort();
+        for(auto& thread:writers) thread.join();for(auto& thread:readers) thread.join();
+        if(order[0]!=(protocol==1 ? 0u : 1u) || order[1]!=(protocol==1 ? 1u : 0u) || order[2]!=2 || readers_ready!=2) return 5;
+        if(call(owner,122,id)) return 6;
+        g_ppu_threads[1].blocked=0;g_ppu_threads[2].blocked=0;std::atomic<u32> timed{0};std::atomic<bool> joined_reader{false};
+        std::thread timeout([&] {ppu_context c{};c.thread_id=2;timed=call(c,125,id,1000000);});pending(2);
+        std::thread reader([&] {ppu_context c{};c.thread_id=3;if(call(c,122,id)) std::abort();joined_reader=true;if(call(c,124,id)) std::abort();});pending(3);
+        if(call(owner,123,id)!=(u32)CELL_EBUSY || call(owner,148,id)!=(u32)CELL_EBUSY || call(owner,121,id)!=(u32)CELL_EBUSY) std::abort();
+        timeout.join();reader.join();
+        if(timed!=(u32)CELL_ETIMEDOUT || !joined_reader || call(owner,124,id) || call(owner,125,id) ||
+           call(owner,127,id) || call(owner,121,id) || call(owner,122,id)!=(u32)CELL_ESRCH) return 7;
+        puts("RW locks: FIFO/guest priority, writer preference, reader batch, timed writer removal, ownership and retained lifecycle verified");return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "mutex_named")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
@@ -5914,7 +5974,8 @@ int main(int argc, char** argv) {
         ppu_context other{}; other.thread_id = 18;
         other.gpr[11] = 127; other.gpr[3] = rw_id; lv2_syscall(&other);
         if ((u32)other.gpr[3] != (u32)CELL_EPERM) std::abort();
-        if (argc > 1 && !strcmp(argv[1], "rw_contended")) {
+        if (argc > 1 && !strcmp(argv[1], "rw_no_thread")) {
+            other.thread_id=0;
             other.gpr[11] = 122; other.gpr[3] = rw_id; lv2_syscall(&other);
         }
     });
