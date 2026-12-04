@@ -893,9 +893,10 @@ int main(int argc, char** argv) {
         if(!attached) return 148;
         if(!strcmp(connection_mode,"command_repeat")) { connect_bank(0);return 149; }
         if(!strcmp(connection_mode,"command_connect")) return 0;
-        if(!strncmp(connection_mode,"music_",6)) {
+        if(!strncmp(connection_mode,"music_",6) || !strncmp(connection_mode,"netctl_",7)) {
+            const bool netctl=!strncmp(connection_mode,"netctl_",7);
             synthetic_video_ready=-1;
-            const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") ? 1 : 0;
+            const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") || !strcmp(connection_mode,"netctl_wrong_bank") ? 1 : 0;
             const u32 address=mapped+bank*0x8000;
             vm_write32(0x31400,2);vm_write32(0x31404,0x20);vm_write32(0x31408,0x100);vm_write32(0x3140C,0x2000);
             vm_write64(0x31410,UINT64_C(0x8006010000000020)|bank);vm_write32(0x31418,2);
@@ -913,6 +914,15 @@ int main(int argc, char** argv) {
                 for(u32 offset:{32u,40u,48u}) put(offset,128);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 strcpy((char*)packet+96,verb);
+                if(netctl) {
+                    memset(packet,0,sizeof packet);memcpy(packet,"NTCL",4);
+                    put(4,0x110);put(8,64);put(12,44);put(16,112);put(24,112);put(28,9);put(68,1);
+                    for(u32 offset:{32u,40u,48u}) put(offset,128);
+                    for(u32 offset:{72u,76u,80u,84u,88u,92u}) put(offset,UINT32_MAX);
+                    strcpy((char*)packet+112,!strcmp(connection_mode,"netctl_unknown")?"setstate":"getstate");
+                    if(!strcmp(connection_mode,"netctl_attribute")) put(92,0);
+                    if(!strcmp(connection_mode,"netctl_attachment")) { put(48,112);put(52,16); }
+                }
                 if(invoke(102,mutex,0,0,0)) return 152;
                 memcpy(vm_base+address+0x400,packet,sizeof packet);
                 vm_write32(address+8,128);vm_write32(address+12,0);vm_write32(address+16,128);
@@ -923,8 +933,13 @@ int main(int argc, char** argv) {
                     if(invoke(102,mutex,0,0,0)) return 154;
                     if(vm_read32(address+24)==2) {
                         const auto offset=vm_read32(address+12);
-                        received=vm_read32(address+16)==128 && vm_read32(address+0x400+offset)==0x4D555343 &&
-                            vm_read32(address+0x400+offset+100)==0 && cellSysutilGetBgmPlaybackPolicyHost()==unsigned(enabled);
+                        const auto response=address+0x400+offset;
+                        received=vm_read32(address+16)==128 && vm_read32(response)==(netctl?0x4E54434Cu:0x4D555343u) &&
+                            vm_read32(response+100)==(netctl?0x80130121u:0u);
+                        if(netctl) {
+                            received=received && vm_read32(response+12)==44 && vm_read32(response+68)==1 &&
+                                vm_read32(response+28)==7 && !memcmp(vm_base+response+112,"result",7) && !vm_read32(response+52);
+                        } else received=received && cellSysutilGetBgmPlaybackPolicyHost()==unsigned(enabled);
                         for(u32 field=8;field<=24;field+=4) vm_write32(address+field,0);
                     }
                     if(invoke(104,mutex,0,0,0)) return 155;
@@ -934,7 +949,8 @@ int main(int argc, char** argv) {
                 if(!received) return 156;
             }
             if(invoke(106,condition,0,0,0) || invoke(101,mutex,0,0,0)) return 157;
-            puts("MUSC policy: disable/enable/idempotence, shared state, bounded original reply and no video dependency");return 0;
+            puts(netctl?"NTCL unavailable provider: original error, no state payload, repeated bounded replies without video dependency":
+                "MUSC policy: disable/enable/idempotence, shared state, bounded original reply and no video dependency");return 0;
         }
         if(argc==3) {
             const bool unknown=!strcmp(argv[2],"request"),pending=!strcmp(argv[2],"pending");

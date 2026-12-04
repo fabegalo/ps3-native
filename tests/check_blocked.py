@@ -11,6 +11,9 @@ for mode,expected in (('music_cycle',0),('music_unknown',86),('music_wrong_bank'
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('MUSC background policy',mode,result.returncode,result.stderr[-2000:]))
 service_exe=Path(sys.argv[1]).with_name('ps3-native-service-test'+('.exe' if os.name=='nt' else ''))
+for mode,expected in (('netctl_unavailable',0),('netctl_unknown',86),('netctl_wrong_bank',86),('netctl_attribute',86),('netctl_attachment',86)):
+    result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
+    if result.returncode!=expected:raise AssertionError(('NTCL unavailable provider',mode,result.returncode,result.stderr[-2000:]))
 result=subprocess.run([str(service_exe),str(Path(sys.argv[4]).with_name('service.elf')),'failure'],capture_output=True,timeout=10)
 if result.returncode!=86 or b'original module start failed' not in result.stderr:
     raise AssertionError(('AOT service initializer failure',result.returncode,result.stderr[-2000:]))
