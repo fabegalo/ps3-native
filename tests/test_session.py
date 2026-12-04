@@ -287,6 +287,15 @@ class SessionTests(unittest.TestCase):
                 run(root, original, build)
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_CONTROL'], '40' + '00' * 31)
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_AUTHORITY'], '1122334455667788')
+                disc_root=root/'disc/PS3_GAME';disc_self=disc_root/'USRDIR/EBOOT.BIN'
+                disc_self.parent.mkdir(parents=True);disc_self.write_bytes(self_image)
+                disc={**original,'source':str(disc_root),'metadata':{'PARAM.SFO':{'CATEGORY':'DG'}}}
+                receipt=bind(root,disc,elf,generation,build,self_path=disc_self)
+                self.assertEqual(receipt['boot_path'],'/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN')
+                run(root,disc,build)
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_BOOT_PATH'],receipt['boot_path'])
+                with self.assertRaisesRegex(ValueError,'outside cataloged disc'):
+                    bind(root,disc,elf,generation,build,self_path=self_path)
                 firmware = root / 'own-flash'
                 vsh = firmware / 'vsh/module/vsh.self'
                 vsh.parent.mkdir(parents=True); vsh.write_bytes(self_image)

@@ -130,6 +130,12 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     if self_path is not None:
         self_path = Path(self_path).resolve()
         self_input = {'path': str(self_path), 'sha256': digest(self_path), **_self_metadata(self_path, elf)}
+        if boot_path is None and original.get('metadata', {}).get('PARAM.SFO', {}).get('CATEGORY') == 'DG':
+            source = Path(original['source']).resolve()
+            if (source.is_dir() and not self_path.is_relative_to(source)) or (source.is_file() and self_path != source):
+                raise ValueError('Original SELF is outside cataloged disc; provide an explicit guest boot path')
+            vfs = source.parent if source.name == 'PS3_GAME' or source.is_file() else source
+            boot_path = _boot_path('/dev_bdvd/' + self_path.relative_to(vfs).as_posix())
     _, lock = dependency(root)
     exe = build / ('ps3-native-module.exe' if os.name == 'nt' else 'ps3-native-module')
     if not exe.is_file():
