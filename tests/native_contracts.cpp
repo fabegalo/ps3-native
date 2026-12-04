@@ -3298,6 +3298,18 @@ int main(int argc, char** argv) {
                vm_read32(0x31098)!=0xA5A5A5A5 || stat_control(UINT64_MAX)!=(u32)CELL_EFAULT) return 4;
             vm_write32(0x31094,0x3FFFF);vm_write32(0x3109C,0xA5A5A5A5);
             if(stat_control(0x31084)!=(u32)CELL_EFAULT || vm_read32(0x3109C)!=0xA5A5A5A5) return 5;
+            uint32_t unit=0,after_unit=0;uint64_t before=0,after=0;
+            if(ps3_native_storage_free_size("/dev_hdd0",&unit,&before)) return 6;
+            memset(vm_base+0x31500,0xA5,0x30);
+            c.gpr[11]=817;c.gpr[3]=UINT64_MAX;c.gpr[4]=0xC0000002;c.gpr[5]=0x31504;c.gpr[6]=0x28;
+            lv2_syscall(&c);
+            if(c.gpr[3] || ps3_native_storage_free_size("/dev_hdd0",&after_unit,&after) || unit!=after_unit || vm_read32(0x31520)!=unit) return 7;
+            const auto available=vm_read64(0x31524),low=before<after ? before : after,high=before>after ? before : after;
+            if((available<low && low-available>16384) || (available>high && available-high>16384)) return 8;
+            for(u32 offset=0;offset<0x20;++offset) if(vm_base[0x31500+offset]!=0xA5) return 9;
+            if(vm_read32(0x3152C)!=0xA5A5A5A5) return 10;
+            c.gpr[11]=817;c.gpr[3]=UINT64_MAX;c.gpr[4]=0xC0000002;c.gpr[5]=UINT64_MAX;c.gpr[6]=0x28;
+            lv2_syscall(&c);if((u32)c.gpr[3]!=(u32)CELL_EFAULT) return 11;
         }
         vm_shutdown(); puts("Original filesystem control result, endian layout, pointer bounds and untouched fields verified");
         return 0;
