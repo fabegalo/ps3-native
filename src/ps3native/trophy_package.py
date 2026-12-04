@@ -60,7 +60,14 @@ def signed_catalog(data, image):
     for entry in entries:
         if entry['parent']>=0 and (entry['grade']==1 or entries[entry['parent']]['grade']!=1):
             raise ValueError('Trophy parent must be platinum')
-    return {'identity':identity,'entries':entries}
+    result={'identity':identity,'entries':entries}
+    if root.findall('title-name') or root.findall('title-detail'):
+        for field,limit in (('title-name',128),('title-detail',1024)):
+            nodes=root.findall(field)
+            if len(nodes)!=1 or len(nodes[0]) or nodes[0].text is None or '\0' in nodes[0].text or len(nodes[0].text.encode('utf-8'))>=limit:
+                raise ValueError('Invalid trophy title metadata')
+        result['title']=root.findtext('title-name');result['description']=root.findtext('title-detail')
+    return result
 
 
 def package(source, firmware):
@@ -86,15 +93,30 @@ def package(source, firmware):
     offset,length=entries['tropconf.sfm']
     if not 353<length<=1024*1024:
         raise ValueError('Trophy catalog exceeds supported bounds')
-    catalog=signed_catalog(data[offset:offset+length],audited_image(firmware))
-    return {**catalog,'size':size,'sha256':hashlib.sha256(data).hexdigest()}
+    image=audited_image(firmware)
+    catalog=signed_catalog(data[offset:offset+length],image)
+    localized=[]
+    for name,(offset,length) in entries.items():
+        if name!='trop.sfm' and not re.fullmatch(r'trop_[0-9]{2}\.sfm',name):continue
+        if not 353<length<=1024*1024:raise ValueError('Trophy localization exceeds supported bounds')
+        text=signed_catalog(data[offset:offset+length],image)
+        if text['identity']!=catalog['identity'] or text['entries']!=catalog['entries'] or 'title' not in text:
+            raise ValueError('Trophy localization does not match its authenticated catalog')
+        localized.append({'language':-1 if name=='trop.sfm' else int(name[5:7]),'title':text['title'],'description':text['description']})
+    result={**catalog,'size':size,'sha256':hashlib.sha256(data).hexdigest()}
+    if localized:result['localized']=localized
+    return result
 
 
 def generate(source,firmware,output):
     verified=package(source,firmware)
     text='#include "native_trophy.h"\nnamespace {\nstatic const uint8_t digest[]={'+','.join(str(b) for b in bytes.fromhex(verified['sha256']))+'};\n'
     text+='static const ps3_native_trophy_entry entries[]={'+','.join('{'+str(e['grade'])+','+str(int(e['hidden']))+','+str(e['parent'])+'}' for e in verified['entries'])+'};\n'
-    text+='struct Package { Package() { ps3_native_trophy_package_register("'+verified['identity']+'",'+str(verified['size'])+'ull,digest,entries,'+str(len(verified['entries']))+'); } }; Package package; }\n'
+    text+='struct Package { Package() { ps3_native_trophy_package_register("'+verified['identity']+'",'+str(verified['size'])+'ull,digest,entries,'+str(len(verified['entries']))+');'
+    for entry in verified.get('localized',[]):
+        literal=lambda value:'"'+''.join('\\%03o'%byte for byte in value.encode('utf-8'))+'"'
+        text+='ps3_native_trophy_text_register("'+verified['identity']+'",'+str(entry['language'])+','+literal(entry['title'])+','+literal(entry['description'])+');'
+    text+=' } }; Package package; }\n'
     output=Path(output)
     if not output.is_file() or output.read_text(encoding='utf-8')!=text:
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(text,encoding='utf-8',newline='\n')

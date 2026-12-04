@@ -22,7 +22,8 @@ std::array<uint8_t,64> hmac_key;
 uint32_t version;
 bool configured;
 std::mutex storage_mutex;
-struct Package { std::string identity; uint64_t size; std::array<uint8_t,32> digest;std::vector<ps3_native_trophy_entry> entries; };
+struct Text { int32_t language;std::string title,description; };
+struct Package { std::string identity; uint64_t size; std::array<uint8_t,32> digest;std::vector<ps3_native_trophy_entry> entries;std::vector<Text> texts; };
 std::vector<Package>& packages() { static std::vector<Package> values;return values; }
 extern "C" [[noreturn]] void ps3_native_stop();
 [[noreturn]] void blocked(const char* reason) {
@@ -58,6 +59,14 @@ void ps3_native_trophy_package_register(const char* identity,uint64_t size,const
     Package value{identity,size,{},{}};std::memcpy(value.digest.data(),digest,32);
     if(count) value.entries.assign(entries,entries+count);
     packages().push_back(std::move(value));
+}
+void ps3_native_trophy_text_register(const char* identity,int32_t language,const char* title,const char* description) {
+    if(!identity || !title || !description || language < -1 || language>99 || std::strlen(title)>=128 || std::strlen(description)>=1024) std::abort();
+    for(auto& prepared:packages()) if(prepared.identity==identity) {
+        for(const auto& text:prepared.texts) if(text.language==language) std::abort();
+        prepared.texts.push_back({language,title,description});return;
+    }
+    std::abort();
 }
 
 namespace {
@@ -238,6 +247,26 @@ extern "C" uint64_t ps3_native_trophy_required_space(const char* identity,uint32
         (unsigned long long)required,(unsigned long long)prepared.size,unit);
     return required;
 } catch(...) { blocked("host failure while validating required space"); }
+
+extern "C" void ps3_native_trophy_game_info_read(const char* identity,uint32_t user,int32_t language,ps3_native_trophy_game_info* output) try {
+    std::lock_guard lock(storage_mutex);
+    const auto& prepared=package(identity);std::vector<uint8_t> state;
+    if(!output || !load(prepared,user,state)) blocked("game info requires an installed authenticated catalog");
+    const Text* selected=nullptr;
+    // Original np_trophy_util 2B1B0..2B2A0: TROP_%02d.SFM, then TROP.SFM.
+    for(const auto& text:prepared.texts) if(text.language==language) selected=&text;
+    if(!selected) for(const auto& text:prepared.texts) if(text.language==-1) selected=&text;
+    if(!selected) blocked("game title has no authenticated localization or default");
+    ps3_native_trophy_game_info result{};
+    for(size_t i=0;i<prepared.entries.size();++i) {
+        const auto grade=prepared.entries[i].grade;
+        ++result.total[0];++result.total[grade];
+        if(read64(state.data()+64+8*i)) { ++result.unlocked[0];++result.unlocked[grade]; }
+    }
+    std::memcpy(result.title,selected->title.c_str(),selected->title.size()+1);
+    std::memcpy(result.description,selected->description.c_str(),selected->description.size()+1);
+    *output=result;
+} catch(...) { blocked("host failure while reading trophy game info"); }
 
 extern "C" void ps3_native_trophy_install(const char* identity,uint32_t user,uint8_t* unlocked,uint64_t* times,uint32_t* count,
     ps3_native_trophy_progress progress,void* argument) try {

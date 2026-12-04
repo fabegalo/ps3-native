@@ -30,6 +30,31 @@ def fixture(body=None):
     return image,data,catalog
 
 class TrophyPackageTests(unittest.TestCase):
+    def test_localized_metadata_signature_bounds_and_generation(self):
+        image,_,catalog=fixture()
+        def localized(title='Ação 🐦',description='Own description',grade='B'):
+            body=('<trophyconf version="1.1"><npcommid>NPWR00001_00</npcommid><title-name>'+title+'</title-name><title-detail>'+description+'</title-detail><trophy id="0" ttype="'+grade+'" hidden="no" pid="-1"/></trophyconf>').encode()
+            return fixture(body)[2]
+        def archive(parts):
+            result=bytearray(64+64*len(parts))
+            for index,(name,payload) in enumerate(parts):
+                entry=64+64*index;result[entry:entry+len(name)]=name.encode()
+                struct.pack_into('>QQI',result,entry+32,len(result),len(payload),1);result.extend(payload)
+            struct.pack_into('>IIQII',result,0,0xDCA24D00,1,len(result),len(parts),64)
+            return result
+        with tempfile.TemporaryDirectory() as tmp,patch('ps3native.trophy_package.audited_image',return_value=image):
+            source=Path(tmp)/'own.trp';out=Path(tmp)/'generated.cpp'
+            parts=[('TROPCONF.SFM',catalog),('TROP.SFM',localized('Default')),('TROP_17.SFM',localized())]
+            source.write_bytes(archive(parts));verified=package(source,'own.prx')
+            self.assertEqual(verified['localized'][1],{'language':17,'title':'Ação 🐦','description':'Own description'})
+            generate(source,'own.prx',out)
+            self.assertIn('\\303\\247',out.read_text());self.assertIn('\\360\\237\\220\\246',out.read_text())
+            self.assertNotIn('\\ud83d',out.read_text())
+            corrupt=bytearray(localized());corrupt[-20]^=1
+            for payload in (corrupt,localized(grade='G'),localized(title='x'*128),localized(description='é'*512)):
+                source.write_bytes(archive(parts[:2]+[('TROP_17.SFM',payload)]))
+                with self.assertRaises(ValueError):package(source,'own.prx')
+
     def test_authenticated_catalog_and_mutations(self):
         image,data,catalog=fixture()
         self.assertEqual(signed_catalog(catalog,image),{'identity':'NPWR00001_00','entries':[{'grade':4,'hidden':False,'parent':-1}]})

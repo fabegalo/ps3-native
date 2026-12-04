@@ -14,6 +14,14 @@ service_exe=Path(sys.argv[1]).with_name('ps3-native-service-test'+('.exe' if os.
 for mode,expected in (('netctl_unavailable',0),('netctl_unknown',86),('netctl_wrong_bank',86),('netctl_attribute',86),('netctl_attachment',86)):
     result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=sysutil_env)
     if result.returncode!=expected:raise AssertionError(('NTCL unavailable provider',mode,result.returncode,result.stderr[-2000:]))
+for mode,expected in (('trophy_info',0),('trophy_info_data',0),('trophy_info_unregistered',86),('trophy_info_node',86),('trophy_info_attachment',86)):
+    for language in ('pt-br','ja'):
+        with tempfile.TemporaryDirectory(prefix='ps3-trophy-info-') as tmp:
+            root=Path(tmp);disc=root/'disc';source=disc/'PS3_GAME/TROPDIR/NPWR00001_00/TROPHY.TRP';source.parent.mkdir(parents=True);source.write_bytes(b'Q'*8193)
+            env={**sysutil_env,'PS3_VFS_ROOT':str(disc),'PS3_VFS_DISC':'present','PS3_HDD0_ROOT':str(root/'hdd'),'PS3_CURRENT_USER_ID':'00000001','PS3_LANG':language}
+            (root/'hdd').mkdir()
+            result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('NPTR game info',mode,language,result.returncode,result.stderr[-2000:]))
 result=subprocess.run([str(service_exe),str(Path(sys.argv[4]).with_name('service.elf')),'failure'],capture_output=True,timeout=10)
 if result.returncode!=86 or b'original module start failed' not in result.stderr:
     raise AssertionError(('AOT service initializer failure',result.returncode,result.stderr[-2000:]))

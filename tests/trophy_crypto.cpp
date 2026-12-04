@@ -53,6 +53,11 @@ void own_trophy_package() {
 void own_trophy_unlock_package() {
     const ps3_native_trophy_entry entries[]={{1,0,-1},{4,1,0},{4,0,0}};own_package(entries,3);
 }
+void own_trophy_info_package() {
+    const ps3_native_trophy_entry entries[]={{1,0,-1},{2,0,-1},{3,0,-1},{4,0,-1}};own_package(entries,4);
+    ps3_native_trophy_text_register("NPWR00001_00",-1,"Own title","Own description");
+    ps3_native_trophy_text_register("NPWR00001_00",17,"A\xC3\xA7\xC3\xA3o","Descri\xC3\xA7\xC3\xA3o");
+}
 int own_trophy_test() {
     const auto* id=(const uint8_t*)"NPWR00001_00";std::array<uint8_t,160> signature{};
     if(ps3_native_trophy_signature(id,signature.data())!=-1) return 1;

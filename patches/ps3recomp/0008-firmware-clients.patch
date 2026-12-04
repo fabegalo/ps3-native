@@ -1090,7 +1090,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +375,136 @@
+@@ -291,8 +375,156 @@
      return CELL_OK;
  }
  
@@ -1149,6 +1149,26 @@
 +    }
 +    char canonical[13];snprintf(canonical,sizeof canonical,"%.9s_%02u",s_contexts[context].commId.data,(unsigned)s_contexts[context].commId.num);
 +    *size=ps3_native_trophy_required_space(canonical,user);manager_unlock();return CELL_OK;
++}
++s32 ps3_native_trophy_game_identity_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,char* identity)
++{
++    manager_lock();
++    if(handle<=0 || handle>SCE_NP_TROPHY_MAX_HANDLES) { manager_unlock();return (s32)0x80022906; }
++    if(!s_handles[handle].in_use) { manager_unlock();return (s32)0x80022911; }
++    if(context<=0 || context>SCE_NP_TROPHY_MAX_CONTEXTS) { manager_unlock();return (s32)0x80022906; }
++    if(!s_contexts[context].in_use) { manager_unlock();return (s32)0x8002290A; }
++    TrophyContext* target=&s_contexts[context];
++    if(s_handles[handle].aborted) { manager_unlock();return (s32)0x80022910; }
++    if(!target->registered) {
++        fprintf(stderr,"[native-blocked] unregistered trophy info requires original catalog lifecycle audit\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    if(!identity || !user || target->registered_user!=user) {
++        fprintf(stderr,"[native-blocked] trophy info lost its registered local user/output ownership\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    snprintf(identity,13,"%.9s_%02u",target->commId.data,(unsigned)target->commId.num);
++    manager_unlock();return CELL_OK;
 +}
 +s32 ps3_native_trophy_status_host(SceNpTrophyContext context,SceNpTrophyHandle handle,u32 user,u32* status)
 +{

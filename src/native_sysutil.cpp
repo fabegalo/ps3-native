@@ -1,6 +1,7 @@
 #include "native_sysutil.h"
 #include "native_storage.h"
 #include "native_savedata.h"
+#include "native_trophy.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_memory.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_mutex.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_cond.h"
@@ -36,6 +37,7 @@ extern "C" int32_t ps3_native_trophy_destroy_handle_host(int32_t);
 extern "C" int32_t ps3_native_trophy_destroy_context_host(int32_t);
 extern "C" int32_t ps3_native_trophy_term_host();
 extern "C" int32_t ps3_native_trophy_unlock_host(int32_t,int32_t,uint32_t,int32_t,int32_t*);
+extern "C" int32_t ps3_native_trophy_game_identity_host(int32_t,int32_t,uint32_t,char*);
 
 namespace {
 struct Region { uint64_t key; uint32_t size, alignment, address=0; uint8_t* bytes=nullptr; };
@@ -273,6 +275,16 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         return seen==(load?7u:3u) && result.payload<=1 && result.size==0x102 && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
+        if(tree_size==152 && text(word(tree),"2") && word(tree+4)==6 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u}) if(word(tree+field)!=UINT32_MAX) return false;
+            if(word(tree+20)!=124 || word(tree+24)!=124 || !text(word(tree+28),"context") ||
+               word(tree+32)!=1 || word(tree+40) || !text(word(tree+44),"mem_context") ||
+               word(tree+48)!=1 || word(tree+56) || word(tree+128) || word(tree+132)) return false;
+            for(unsigned field:{60u,76u,92u,108u,136u,140u,144u,148u}) if(word(tree+field)!=UINT32_MAX) return false;
+            for(unsigned field:{64u,68u,72u,80u,84u,88u,96u,100u,104u,112u,116u,120u}) if(word(tree+field)) return false;
+            result.size=text(word(tree+124),"gameDetails")?1:text(word(tree+124),"gameData")?2:0;
+            result.payload=word(tree+36);result.handle=word(tree+52);result.id='2';return result.size!=0;
+        }
         if(tree_size==28 && text(word(tree),"term") && !word(tree+4) && !word(0x34)) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
             result.id='T';return true;
@@ -758,6 +770,37 @@ std::vector<uint8_t> trophy_platinum_reply(int32_t platinum) {
     put(136,18);put(140,1);put(144,uint32_t(platinum));return reply;
 }
 std::vector<uint8_t> trophy_reply(const std::vector<uint8_t>& packet,const Request& call) {
+    if(call.id=='2') {
+        char identity[13];const auto user=current_user();
+        const auto status=ps3_native_trophy_game_identity_host(int32_t(call.payload),int32_t(call.handle),user,identity);
+        if(status) return np_result("NPTR",uint32_t(status));
+        ps3_native_trophy_game_info info{};
+        ps3_native_trophy_game_info_read(identity,user,cellSysutilGetSystemLanguageHost(0x111),&info);
+        // VSH 4.93 193350/191BA8/19150C: one child, strings and five grade counts.
+        const bool details=call.size==1;
+        const uint32_t attributes=details?7:5,tree_size=44+28+16*attributes;
+        const uint32_t strings=(64+tree_size+15)&~15u;
+        std::vector<uint8_t> reply(strings);std::vector<uint8_t> names;
+        auto text=[&](const char* value) { const auto offset=uint32_t(names.size());names.insert(names.end(),value,value+std::strlen(value)+1);return offset; };
+        auto put=[&](uint32_t offset,uint32_t value) { write32(reply.data()+offset,value); };
+        std::memcpy(reply.data(),"NPTR",4);put(4,0x110);put(8,64);put(12,tree_size);put(16,strings);put(24,strings);
+        put(64,text("result"));put(68,1);
+        for(unsigned field:{72u,76u,80u}) put(field,UINT32_MAX);
+        put(84,44);put(88,44);put(92,0);put(96,1);
+        put(108,text(details?"gameDetails":"gameData"));put(112,attributes);
+        for(unsigned field:{120u,124u,128u,132u}) put(field,UINT32_MAX);
+        uint32_t attr=136;
+        if(details) for(const auto& field:{std::pair{"game_title",info.title},std::pair{"game_description",info.description}}) {
+            put(attr,text(field.first));put(attr+4,3);put(attr+8,text(field.second));put(attr+12,uint32_t(std::strlen(field.second)));attr+=16;
+        }
+        const char* grades[]={"count","platinum","gold","silver","bronze"};
+        for(unsigned i=0;i<5;++i,attr+=16) { put(attr,text(grades[i]));put(attr+4,1);put(attr+8,details?info.total[i]:info.unlocked[i]); }
+        put(28,uint32_t(names.size()));const auto end=(strings+uint32_t(names.size())+15)&~15u;
+        for(unsigned field:{32u,40u,48u}) put(field,end);
+        reply.resize(end);std::memcpy(reply.data()+strings,names.data(),names.size());
+        std::fprintf(stderr,"[sysutil-server] trophy %s identity=%s total=%u unlocked=%u\n",details?"gameDetails":"gameData",identity,info.total[0],info.unlocked[0]);
+        return reply;
+    }
     if(call.id=='9') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_handle_host(int32_t(call.handle))));
     if(call.id=='1') return np_result("NPTR",uint32_t(ps3_native_trophy_destroy_context_host(int32_t(call.handle))));
     if(call.id=='T') return np_result("NPTR",uint32_t(ps3_native_trophy_term_host()));

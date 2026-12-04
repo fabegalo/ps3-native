@@ -1008,9 +1008,10 @@ int main(int argc, char** argv) {
             const bool trophy_destroy=!strcmp(argv[2],"trophy_destroy") || trophy_destroy_context;
             const bool trophy_handle=!strcmp(argv[2],"trophy_handle") || trophy_destroy;
             const bool trophy_unlock=!strncmp(argv[2],"trophy_unlock",13);
+            const bool trophy_info=!strncmp(argv[2],"trophy_info",11);
             const bool trophy_install=!strncmp(argv[2],"trophy_install",14);
             const bool trophy_status=!strncmp(argv[2],"trophy_status",13) || trophy_install || trophy_unlock;
-            const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status;
+            const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status || trophy_info;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options") || !strcmp(argv[2],"trophy_status_options_invalid") || !strcmp(argv[2],"trophy_install_options_invalid");
             if(user_list || trophy || save_owner || (cache && !cache_wrong_bank)) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
@@ -1200,8 +1201,9 @@ int main(int argc, char** argv) {
                 if(trophy_space) {
                     extern void own_trophy_package();
                     extern void own_trophy_unlock_package();
+                    extern void own_trophy_info_package();
                     if(strcmp(argv[2],"trophy_space_unprepared")) {
-                        if(trophy_unlock) own_trophy_unlock_package(); else own_trophy_package();
+                        if(trophy_info) own_trophy_info_package();else if(trophy_unlock) own_trophy_unlock_package(); else own_trophy_package();
                     }
                     SceNpCommunicationId identity{};memcpy(identity.data,"NPWR00001",9);
                     SceNpTrophyContext context=0;SceNpTrophyHandle handle=0;
@@ -1211,6 +1213,21 @@ int main(int argc, char** argv) {
                     for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                     put(92,2);put(96,1);put(100,context);put(108,10);put(112,1);put(116,handle);
                     memcpy(packet+128,"o\0context\0mem_context",22);
+                    if(trophy_info) {
+                        const auto user=uint32_t(strtoul(getenv("PS3_CURRENT_USER_ID"),nullptr,10));
+                        if(strcmp(argv[2],"trophy_info_unregistered")) {
+                            if(ps3_native_trophy_register_host(context,handle,user,[](void*,u32,u32,u32){},nullptr)) return 160;
+                            int32_t platinum;
+                            if(ps3_native_trophy_unlock_host(context,handle,user,1,&platinum)) return 161;
+                        }
+                        memset(packet,0,sizeof packet);memcpy(packet,"NPTR",4);put(4,0x110);put(8,64);put(12,152);
+                        put(16,224);put(24,224);put(28,34);put(32,272);put(40,272);put(48,272);put(68,6);
+                        for(u32 off:{72u,76u,80u,124u,140u,156u,172u,200u,204u,208u,212u}) put(off,UINT32_MAX);
+                        put(84,124);put(88,124);put(92,2);put(96,1);put(100,context);put(108,10);put(112,1);put(116,handle);put(188,22);
+                        memcpy(packet+224,!strcmp(argv[2],"trophy_info_data")?"2\0context\0mem_context\0gameData":"2\0context\0mem_context\0gameDetails",!strcmp(argv[2],"trophy_info_data")?31:34);
+                        if(!strcmp(argv[2],"trophy_info_node")) put(208,0);
+                        if(!strcmp(argv[2],"trophy_info_attachment")) {put(48,256);put(52,16);}
+                    }
                     if(trophy_status) {
                         put(12,76);put(16,144);put(24,144);put(28,30);put(32,176);put(40,176);put(48,176);put(52,16);put(68,3);
                         put(124,22);put(128,6);put(132,0);put(136,8);memset(packet+144,0,48);
@@ -1247,7 +1264,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_info?272:trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -1546,6 +1563,26 @@ int main(int argc, char** argv) {
                         puts("SAVE utility ownership: original response, exclusive lease and repeated-acquire rejection");return 0;
                     }
                     if(trophy) {
+                        if(trophy_info) {
+                            const bool data=!strcmp(argv[2],"trophy_info_data");
+                            const auto node=tree+44;
+                            if(memcmp(response,"NPTR",4) || word(tree+36) || word(tree+20)!=44 || word(tree+24)!=44 ||
+                               strcmp((char*)response+strings+word(node),data?"gameData":"gameDetails") ||
+                               word(node+4)!=(data?5u:7u) || word(52)) return 163;
+                            auto attr=node+28;
+                            if(!data) {
+                                const bool portuguese=!strcmp(getenv("PS3_LANG"),"pt-br");
+                                for(const auto* expected:{portuguese?"A\xC3\xA7\xC3\xA3o":"Own title",portuguese?"Descri\xC3\xA7\xC3\xA3o":"Own description"}) {
+                                    if(word(attr+4)!=3 || word(attr+12)!=strlen(expected) ||
+                                       strcmp((char*)response+strings+word(attr+8),expected)) return 164;
+                                    attr+=16;
+                                }
+                            }
+                            const char* names[]={"count","platinum","gold","silver","bronze"};
+                            for(unsigned i=0;i<5;++i,attr+=16) if(strcmp((char*)response+strings+word(attr),names[i]) ||
+                                word(attr+4)!=1 || word(attr+8)!=(data?(i==0 || i==2?1u:0u):(i==0?4u:1u)) || word(attr+12)) return 165;
+                            puts("NPTR game info: authenticated grades, localized UTF-8, persisted gold unlock and original nested fields");return 0;
+                        }
                         if(trophy_term) {if(size!=128 || word(tree+4)!=1 || word(tree+36)) return 99;return 0;}
                         if(trophy_destroy) {
                             if(size!=128 || word(tree+4)!=1 || word(tree+36)) return 96;
