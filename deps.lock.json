@@ -298,7 +298,7 @@
       },
       {
         "path": "patches/ps3recomp/0007-host-devices.patch",
-        "sha256": "c810c1fc8941d89d2cd0245f5fa153c1678c4a183f28537fa326f813c6c0b395",
+        "sha256": "0de3feca6e51423cae7cff670ddb64db88db084bd78e8481c6586e672bf103ba",
         "source_hash_normalization": "LF",
         "files": {
           "libs/input/cellPad.c": {
@@ -311,7 +311,7 @@
           },
           "libs/misc/cellAvconfExt.c": {
             "before": "a994079ff28e40a1bb78c1875c7373e3393728536153099447a2e62c7a15d713",
-            "after": "fc76ca81ea25dbbac77eaa18be97ca85251df08d5d34451a9ec18d2e3f7f31a6"
+            "after": "8f04a5b5089aab7243b12608f5ec427bdeb21871bf298d32f8fbd761e537a9c1"
           },
           "libs/input/cellPad.h": {
             "before": "6f264e6c1afa3b45c40b04c68fc02fa89a2037c08ab64a70f27b3c8adfe367a1",
@@ -319,7 +319,7 @@
           },
           "libs/misc/cellAvconfExt.h": {
             "before": "21c4511006ae8a6315ab880a88c96e732ee76555cba2a84cf2aad95d2138ebff",
-            "after": "94e7ef6f60910d1d655ea456b6367f580d9e9013e1813b77d14a434334ae5913"
+            "after": "8eaa007f6ef144968cb66da0c5a4135af9c6db011c0721152b7488a3b5ba39b5"
           },
           "libs/audio/cellAudio.h": {
             "before": "84fc14b3aaccd066478f9a335f3495c2591294a17cbce8f4ba08fe72bcd2458d",

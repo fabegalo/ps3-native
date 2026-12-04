@@ -52,6 +52,7 @@ void ppu_process_set_authority(uint64_t);
 #include "cellGcmSys.h"
 #include "cellSpurs.h"
 #include "cellPad.h"
+#include "../external/ps3recomp/libs/misc/cellAvconfExt.h"
 #include "rsx_tiling.h"
 #include "rsx_commands.h"
 static_assert(CELL_SYSUTIL_ERROR_TYPE==0x8002B101u && CELL_SYSUTIL_ERROR_VALUE==0x8002B102u &&
@@ -153,6 +154,8 @@ void ppu_write_coherent(uint32_t, const void*, uint32_t);
 static unsigned callbacks;
 static int own_audio_output = 1;
 extern "C" int ps3_native_audio_stereo_probe(void) { return own_audio_output; }
+extern "C" int32_t ps3_native_audio_device_info(uint32_t,uint32_t,void*);
+extern "C" int32_t ps3_native_audio_configure(uint32_t,const void*,uint32_t,uint32_t);
 static unsigned gcm_callbacks;
 static uint64_t callback_tls, callback_tid, callback_toc;
 static std::atomic<bool> continued_after_exit{false};
@@ -963,6 +966,8 @@ int main(int argc, char** argv) {
             const bool state=!strcmp(argv[2],"state"),state_error=!strcmp(argv[2],"state_error");
             const bool audio_state=!strncmp(argv[2],"audio_state",11);
             const bool audio_count=!strncmp(argv[2],"audio_count",11);
+            const bool audio_info=!strncmp(argv[2],"audio_info",10);
+            const bool audio_config=!strcmp(argv[2],"audio_config");
             const bool request_wrap=!strcmp(argv[2],"device_request_wrap"),reply_wrap=!strcmp(argv[2],"device_reply_wrap");
             const bool device=!strcmp(argv[2],"device") || request_wrap || reply_wrap;
             const bool bad_payload=!strcmp(argv[2],"bad_payload");
@@ -1026,7 +1031,7 @@ int main(int argc, char** argv) {
             const u32 basic_queue=basic_cycle ? callback_queue : 0;
             if(basic_cycle && !basic_queue) return 53;
             if(basic_full && sys_event_queue_push_generation(basic_queue,sys_event_queue_generation(basic_queue),1,2,3,4)) return 55;
-            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !audio_count && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video")) return 15;
+            if(!unknown && !pending && !failed && !state && !state_error && !audio_state && !audio_count && !audio_info && !audio_config && !device && !bad_payload && !configure && !gamma && !wrong_verb && !game && !np && !basic && !username && !rumble && !language && !user_list && !trophy && !save_owner && !cache && strcmp(argv[2],"video")) return 15;
             if(cache) { const u8 control[32]{};ppu_process_set_control(control,sizeof control); }
             if(game || cache) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
@@ -1073,6 +1078,17 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"audio_count_failed")) own_audio_output=-1;
                 if(!strcmp(argv[2],"audio_count_secondary")) put(192,1);
                 if(!strcmp(argv[2],"audio_count_invalid")) put(192,2);
+            }
+            if(audio_info) {
+                put(52,144);put(100,0x4C06);put(148,144);synthetic_video_ready=-1;
+                memset(packet+200,0xA5,136);
+                if(!strcmp(argv[2],"audio_info_absent")) own_audio_output=0;
+                if(!strcmp(argv[2],"audio_info_index")) put(196,1);
+                if(!strcmp(argv[2],"audio_info_invalid")) put(192,2);
+            }
+            if(audio_config) {
+                memcpy(packet+160,"set",3);put(100,0x4C09);put(52,32);put(148,28);
+                put(196,0x02000000);put(208,1);put(216,1);synthetic_video_ready=-1;
             }
             if(device) { put(52,464);put(100,0x4B05);put(148,464); }
             if(configure || wrong_verb) {
@@ -1289,7 +1305,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_info?272:trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : state || state_error || audio_state || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_info?272:trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : audio_info ? 352 : state || state_error || audio_state || audio_config || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -1877,6 +1893,26 @@ int main(int argc, char** argv) {
                            cellAvconfExt_display_gamma()!=1.0f) return 158;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 159;
                         puts("Sysutil identity gamma: primary output and exact IEEE payload preserved in the existing shared state");return 0;
+                    }
+                    if(audio_config) {
+                        u8 current[20]{};
+                        if(word(tree+36) || word(tree+100)!=28 || file>size-28 ||
+                           memcmp(response+file,packet+192,28) || cellAudioOutGetStateHost(0,0,current) ||
+                           current[11]!=1 || current[13]!=2) return 177;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 178;
+                        puts("Sysutil audio configuration: synchronous stereo/Type A commit, shared state and original reply without video dependency");return 0;
+                    }
+                    if(audio_info) {
+                        if(strcmp(argv[2],"audio_info")) {
+                            const u32 error=!strcmp(argv[2],"audio_info_invalid")?0x8002B242u:0x8002B243u;
+                            if(word(tree+36)!=error || word(12)!=44 || word(52)) return 174;
+                        } else {
+                            u8 expected[136]={2,1,1};expected[9]=2;expected[10]=4;expected[15]=1;
+                            if(word(tree+36) || word(tree+100)!=144 || file>size-144 ||
+                               word(file) || word(file+4) || memcmp(response+file+8,expected,136)) return 175;
+                        }
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 176;
+                        puts("Sysutil audio device info: original 144-byte payload, virtual analog stereo48, exact fields/errors and no video dependency");return 0;
                     }
                     if(audio_count) {
                         const auto expected=!strcmp(argv[2],"audio_count")?1u:0u;
@@ -4495,6 +4531,64 @@ int main(int argc, char** argv) {
         if(spu_ls_read32(&deployed,0x100)!=0xABCDEF01 || spu_ls_read32(&deployed,0x11C)!=0x1234ABCD) return 12;
         if(!guest_process_bind(0) || spu_thread_get_group_id(tid) || guest_process_destroy(b)) return 13;
         puts("System SPU processes: private metadata/deployment, full pointer bounds, owned handles/image records, unique physical class and process residency");return 0;
+    }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"audio_configure")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        u8 config[16]={2};config[15]=1;
+        if(argc==3) {
+            u32 option=0,wait=1;
+            if(!strcmp(argv[2],"surround")) config[0]=6;
+            if(!strcmp(argv[2],"downmixer")) config[15]=2;
+            if(!strcmp(argv[2],"option")) option=1;
+            if(!strcmp(argv[2],"wait")) wait=2;
+            if(!strcmp(argv[2],"probe")) own_audio_output=-1;
+            return ps3_native_audio_configure(0,config,option,wait);
+        }
+        if(ps3_native_audio_configure(0,nullptr,0,1)!=(int32_t)0x8002B242u ||
+           ps3_native_audio_configure(2,config,0,1)!=(int32_t)0x8002B242u ||
+           ps3_native_audio_configure(1,config,0,1)!=(int32_t)0x8002B245u) return 2;
+        for(u8 mode:{1u,0u,1u}) {
+            config[15]=mode;
+            if(ps3_native_audio_configure(0,config,0,1)) return 3;
+            std::array<u8,24> state;state.fill(0xA5);
+            if(cellAudioOutGetStateHost(0,0,state.data()) || state[11]!=mode || state[13]!=2 ||
+               state[14]!=4 || state[19]!=1 || state[20]!=0xA5) return 4;
+            memset(vm_base+0x31000,0xA5,24);
+            if(cellAudioOutGetConfiguration(0,(CellAudioOutConfiguration*)(uintptr_t)0x31000,nullptr,0) ||
+               vm_read32(0x31000)!=0x02000000 || vm_read32(0x3100C)!=mode || vm_read32(0x31010)!=0xA5A5A5A5u) return 5;
+        }
+        own_audio_output=0;config[15]=0;
+        if(ps3_native_audio_configure(0,config,0,1)!=(int32_t)0x8002B244u) return 6;
+        own_audio_output=1;u8 state[20]{};
+        if(cellAudioOutGetStateHost(0,0,state) || state[11]!=1) return 7;
+        puts("Native stereo configuration: Type A identity policy, shared state/configuration endian ABI, repeat updates and failed endpoint preserves state");return 0;
+    }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"audio_device_info")) {
+        static_assert(sizeof(CellAudioOutSoundMode)==8);
+        static_assert(sizeof(CellAudioOutDeviceInfo)==136);
+        static_assert(offsetof(CellAudioOutDeviceInfo,latency)==6);
+        static_assert(offsetof(CellAudioOutDeviceInfo,availableModes)==8);
+        static_assert(offsetof(CellAudioOutSoundMode,layout)==4);
+        std::array<uint8_t,152> bytes;bytes.fill(0xA5);
+        auto* info=bytes.data()+8;
+        if(argc==3) {
+            if(!strcmp(argv[2],"probe")) own_audio_output=-1;
+            return ps3_native_audio_device_info(!strcmp(argv[2],"secondary")?1:0,0,info);
+        }
+        if(ps3_native_audio_device_info(0,0,info)) return 4;
+        const u8 expected[136]={2,1,1,0,0,0,0,0,0,2,4,0,0,0,0,1};
+        if(memcmp(info,expected,sizeof expected)) return 5;
+        for(unsigned i=0;i<8;++i) if(bytes[i]!=0xA5 || bytes[144+i]!=0xA5) return 6;
+        bytes.fill(0xA5);
+        if(ps3_native_audio_device_info(0,0,nullptr)!=(int32_t)0x8002B242u ||
+           ps3_native_audio_device_info(2,0,info)!=(int32_t)0x8002B242u ||
+           ps3_native_audio_device_info(0,1,info)!=(int32_t)0x8002B243u ||
+           ps3_native_audio_device_info(0,UINT32_MAX,info)!=(int32_t)0x8002B243u) return 1;
+        own_audio_output=0;
+        if(ps3_native_audio_device_info(0,0,info)!=(int32_t)0x8002B243u) return 2;
+        for(auto byte:bytes) if(byte!=0xA5) return 3;
+        puts("Audio device info: original 136-byte ABI, virtual analog stereo48, exact endian/layout, errors preserve output and canaries");return 0;
     }
     if ((argc==2 || argc==3) && !strcmp(argv[1],"spu_admission")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;

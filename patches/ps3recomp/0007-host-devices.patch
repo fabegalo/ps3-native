@@ -1224,7 +1224,7 @@
 +extern void ps3_native_stop(void);
 +extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
 +extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
-+static u32 s_native_audio_configuration = 2; /* The existing mixer is stereo LPCM. */
++static u32 s_native_audio_downmixer; /* One native stereo output shared by the session. */
 +#endif
  
  /* ---------------------------------------------------------------------------
@@ -1249,7 +1249,53 @@
      (void)audioOut;
      (void)option;
  
-@@ -110,6 +130,14 @@
+@@ -70,9 +90,45 @@
+     return 0;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++/* Private adapter: the original sysutil client retains its guest export. */
++s32 ps3_native_audio_device_info(u32 audioOut, u32 deviceIndex, void* info)
++{
++    if (!info || audioOut > 1) return (s32)0x8002B242u;
++    if (audioOut == 1) {
++        fputs("[native-blocked] secondary audio device metadata requires its original protocol\n",stderr);
++        fflush(stderr);ps3_native_stop();
++    }
++    const int available=ps3_native_audio_stereo_probe();
++    if (available < 0) {
++        fputs("[native-blocked] host audio device metadata probe failed\n",stderr);
++        fflush(stderr);ps3_native_stop();
++    }
++    // VSH 4.93 0x47810C: only enumerated device indices may be selected.
++    if (deviceIndex >= (u32)available) return (s32)0x8002B243u;
++    // Explicit native analog output. VSH 4.93 0x4721B8 reports zero for
++    // analog class 0 (class/port getters 0x471388/0x471390); this is its
++    // reported policy field, not a measurement of physical host latency.
++    u8 bytes[136]={0};
++    bytes[0]=2;bytes[1]=1;bytes[2]=1;
++    bytes[9]=CELL_AUDIO_OUT_CHNUM_2;bytes[10]=CELL_AUDIO_OUT_FS_48KHZ;
++    bytes[15]=1; // Stereo left/right layout, guest big endian.
++    memcpy(info,bytes,sizeof bytes);
++    return CELL_OK;
++}
++#endif
++
+ s32 cellAudioOutGetDeviceInfo(u32 audioOut, u32 deviceIndex,
+                                CellAudioOutDeviceInfo* info)
+ {
++#ifdef PS3_NATIVE_STRICT
++    const uintptr_t address=(uintptr_t)info;
++    if (!address || address>UINT32_MAX || !ps3_native_guest_range_backed((u32)address,136)) return (s32)0x8002B242u;
++    u8 bytes[136];
++    const s32 result=ps3_native_audio_device_info(audioOut,deviceIndex,bytes);
++    if (!result) ppu_write_coherent((u32)address,bytes,sizeof bytes);
++    return result;
++#endif
+     (void)audioOut;
+     (void)deviceIndex;
+ 
+@@ -110,6 +166,15 @@
                                    CellAudioOutConfiguration* config,
                                    void* option, u32 optionSize)
  {
@@ -1257,14 +1303,15 @@
 +    const uintptr_t address = (uintptr_t)config;
 +    if (audioOut || option || !address || address > UINT32_MAX || !ps3_native_guest_range_backed((u32)address, 16)) return (s32)0x8002B242u;
 +    u8 bytes[16] = {0};
-+    bytes[0] = (u8)__atomic_load_n(&s_native_audio_configuration, __ATOMIC_ACQUIRE);
++    bytes[0] = CELL_AUDIO_OUT_CHNUM_2;
++    bytes[15] = (u8)__atomic_load_n(&s_native_audio_downmixer, __ATOMIC_ACQUIRE);
 +    ppu_write_coherent((u32)address, bytes, 16);
 +    return CELL_OK;
 +#endif
      (void)audioOut;
      (void)option;
      (void)optionSize;
-@@ -136,8 +164,39 @@
+@@ -136,8 +201,40 @@
   * CellAudioOutState { u8 state; u8 encoder; u8 reserved[2]; u32 downMixer;
   *                     CellAudioOutSoundMode soundMode; } -- written big-endian
   * a byte at a time, which needs no struct definition to get right. */
@@ -1283,7 +1330,8 @@
 +    /* VSH 4.93 0x448E3C / 0x127BD8: state, encoder, downmixer,
 +     * then the eight-byte sound mode at +12. This is the existing native output. */
 +    u8 bytes[20] = {0};
-+    bytes[13] = (u8)__atomic_load_n(&s_native_audio_configuration, __ATOMIC_ACQUIRE);
++    bytes[11] = (u8)__atomic_load_n(&s_native_audio_downmixer, __ATOMIC_ACQUIRE);
++    bytes[13] = CELL_AUDIO_OUT_CHNUM_2;
 +    bytes[14] = CELL_AUDIO_OUT_FS_48KHZ;
 +    bytes[19] = 1; /* Stereo left/right speaker layout, big endian. */
 +    memcpy(state, bytes, sizeof bytes);
@@ -1304,7 +1352,7 @@
      (void)deviceIndex;
      uint32_t ea = (uint32_t)(uintptr_t)state;
      printf("[cellAvconfExt] AudioOutGetState(audioOut=%u)\n", audioOut);
-@@ -164,8 +223,27 @@
+@@ -164,8 +261,27 @@
      return CELL_OK;
  }
  
@@ -1332,19 +1380,24 @@
      (void)audioOut;
      return 1; /* one audio output device */
  }
-@@ -218,6 +296,27 @@
-  * the title queries availability separately. NID 0x4692AB35. */
- s32 cellAudioOutConfigure(u32 audioOut, void* config, void* option, u32 waitForEvent)
- {
+@@ -213,11 +329,43 @@
+     return env > 0.0f ? env : s_gamma;
+ }
+ 
+-/* cellAudioOutConfigure(audioOut, config, option, waitForEvent) -- set the
+- * audio output mode. We accept any config and report success (request id 0);
+- * the title queries availability separately. NID 0x4692AB35. */
 +#ifdef PS3_NATIVE_STRICT
-+    const uintptr_t address = (uintptr_t)config;
-+    if (!address || address > UINT32_MAX || !ps3_native_guest_range_backed((u32)address, 16)) return (s32)0x8002B242u;
++s32 ps3_native_audio_configure(u32 audioOut,const void* config,u32 option,u32 waitForEvent)
++{
++    if (!config) return (s32)0x8002B242u;
 +    if (audioOut == 1) return (s32)0x8002B245u;
 +    if (audioOut > 1) return (s32)0x8002B242u;
-+    const u8* bytes = vm_base + address;
-+    if (bytes[0] != 2 || bytes[1] || vm_read32(address + 12) || option || waitForEvent > 1) {
-+        fprintf(stderr, "[native-blocked] audio configuration requires implementation channels=%u encoder=%u downmixer=%u option=%p wait=%u\n",
-+            bytes[0], bytes[1], vm_read32(address + 12), option, waitForEvent);
++    const u8* bytes=config;
++    const u32 downmixer=(u32)bytes[12]<<24|(u32)bytes[13]<<16|(u32)bytes[14]<<8|bytes[15];
++    if (bytes[0] != 2 || bytes[1] || downmixer>1 || option || waitForEvent > 1) {
++        fprintf(stderr, "[native-blocked] audio configuration requires implementation channels=%u encoder=%u downmixer=%u option=%u wait=%u\n",
++            bytes[0],bytes[1],downmixer,option,waitForEvent);
 +        fflush(stderr); ps3_native_stop();
 +    }
 +    int available = ps3_native_audio_stereo_probe();
@@ -1353,9 +1406,23 @@
 +        fprintf(stderr, "[native-blocked] host audio configuration probe failed\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
-+    __atomic_store_n(&s_native_audio_configuration, bytes[0], __ATOMIC_RELEASE);
-+    fprintf(stderr, "[audio] configured host stereo LPCM 48000 Hz\n");
++    // None/Type A preserve an already stereo stream. shortcut: multichannel
++    // DMA stays blocked in native_rsxaudio until original downmix routing works.
++    __atomic_store_n(&s_native_audio_downmixer,downmixer,__ATOMIC_RELEASE);
++    fprintf(stderr,"[audio] configured native stereo LPCM 48000 Hz downmixer=%u\n",downmixer);
 +    return CELL_OK;
++}
++#endif
++
++/* NID 0x4692AB35; original clients use the private Sysutil adapter above. */
+ s32 cellAudioOutConfigure(u32 audioOut, void* config, void* option, u32 waitForEvent)
+ {
++#ifdef PS3_NATIVE_STRICT
++    const uintptr_t address=(uintptr_t)config;
++    if(!address || address>UINT32_MAX || !ps3_native_guest_range_backed((u32)address,16) ||
++       (uintptr_t)option>UINT32_MAX) return (s32)0x8002B242u;
++    u8 bytes[16];for(u32 i=0;i<16;++i) bytes[i]=vm_read8((u32)address+i);
++    return ps3_native_audio_configure(audioOut,bytes,(u32)(uintptr_t)option,waitForEvent);
 +#endif
      (void)config; (void)option; (void)waitForEvent;
      printf("[cellAvconfExt] AudioOutConfigure(audioOut=%u) -> ok\n", audioOut);
@@ -1396,7 +1463,23 @@
  #endif
 --- a/libs/misc/cellAvconfExt.h
 +++ b/libs/misc/cellAvconfExt.h
-@@ -79,6 +79,9 @@
+@@ -49,6 +49,7 @@
+     u8  channel;
+     u8  fs;
+     u8  reserved;
++    u32 layout; /* Guest big endian. */
+ } CellAudioOutSoundMode;
+ 
+ typedef struct CellAudioOutDeviceInfo {
+@@ -56,6 +57,7 @@
+     u8  availableModeCount;
+     u8  state;
+     u8  reserved[3];
++    u16 latency; /* Guest big endian. */
+     CellAudioOutSoundMode availableModes[16];
+ } CellAudioOutDeviceInfo;
+ 
+@@ -79,6 +81,9 @@
                                    CellAudioOutConfiguration* config,
                                    void* option, u32 optionSize);
  s32 cellAudioOutGetState(u32 audioOut, u32 deviceIndex, void* state);

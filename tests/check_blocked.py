@@ -378,6 +378,18 @@ result=subprocess.run([sys.argv[1],'spu_admission','excess'],capture_output=True
 if result.returncode!=86 or b'SPU execution admission requires context switching resident=5 requested=2 limit=6' not in result.stderr:
     raise AssertionError(('SPU excess execution admission',result.returncode,result.stderr[-2000:]))
 
+for mode,message in [('probe',b'host audio device metadata probe failed'),
+                     ('secondary',b'secondary audio device metadata requires its original protocol')]:
+    result=subprocess.run([sys.argv[1],'audio_device_info',mode],capture_output=True,timeout=15)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError(('audio device info',mode,result.returncode,result.stderr[-2000:]))
+
+for mode in ['surround','downmixer','option','wait','probe']:
+    result=subprocess.run([sys.argv[1],'audio_configure',mode],capture_output=True,timeout=15)
+    message=b'host audio configuration probe failed' if mode=='probe' else b'audio configuration requires implementation'
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError(('native audio configuration',mode,result.returncode,result.stderr[-2000:]))
+
 for mode in ['mutation','ambiguous']:
     result=subprocess.run([sys.argv[1],'spu_system_group',mode],capture_output=True,timeout=15)
     if result.returncode!=86 or b'SPU initial image lacks exact AOT binding' not in result.stderr:
