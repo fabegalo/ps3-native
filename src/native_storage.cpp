@@ -482,6 +482,10 @@ static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) 
 extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) {
     return storage_mkdir(guest,mode,false);
 }
+namespace {
+bool file_component(const std::string&);
+int32_t open_bound_file(const std::filesystem::path&,const std::filesystem::path&,uint32_t,uint32_t,FILE**);
+}
 extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint32_t mode,FILE** result) try {
     *result=nullptr;
     if(const auto [volume,path]=storage::volume(guest);volume) {
@@ -489,6 +493,25 @@ extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint
         // This is a backend attachment to the existing kernel FD table, never a stdio stream.
         auto file=std::make_unique<storage::File>();file->volume=volume;file->flags=flags;file->entry=volume->open(path,flags,mode);
         *result=reinterpret_cast<FILE*>(file.release());return CELL_OK;
+    }
+    std::filesystem::path cache_root;
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        if(guest && !std::strncmp(guest,"/dev_hdd1/",10) && !storage::cache_mount.root.empty() &&
+           storage::cache_mount.owner==guest_process_current()) cache_root=storage::cache_mount.root;
+    }
+    if(!cache_root.empty()) {
+        const uint32_t access=flags&3;
+        if((flags&~0x6C3u) || access==3) return (int32_t)CELL_EINVAL;
+        if(!access || ((flags&0x80) && !(flags&0x40)) || ((flags&0x40) ? mode!=0600 : mode!=0))
+            storage::blocked("cache open flags or private mode require audit");
+        for(const auto& part:std::filesystem::u8path(guest).lexically_relative("/dev_hdd1")) {
+            const auto text=part.u8string();
+            if(!file_component(std::string((const char*)text.data(),text.size()))) storage::blocked("invalid cache file component");
+        }
+        char translated[1100];
+        if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return (int32_t)CELL_ENOTMOUNTED;
+        return open_bound_file(cache_root,std::filesystem::u8path(translated),flags,0600,result);
     }
     if((flags!=1 && flags!=2) || mode) {
         std::fprintf(stderr,"[storage] write open '%s' flags=%X mode=%o requires preparation\n",guest?guest:"",flags,mode);
@@ -722,6 +745,70 @@ bool file_component(const std::string& value) {
     if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CLOCK$") return false;
     return !(stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9');
 }
+int32_t open_bound_file(const fs::path& root,const fs::path& host,uint32_t flags,uint32_t create_mode,FILE** result) {
+    const uint32_t access=flags&3;
+    if(!contained(root,host)) storage::blocked("opened file escapes its mount");
+    auto current=root;
+    for(const auto& part:host.lexically_relative(root)) {
+        current/=part;std::error_code error;const auto status=fs::symlink_status(current,error);
+        if(error && error!=std::errc::no_such_file_or_directory && error!=std::errc::not_a_directory)
+            return file_error(error.value());
+        if(fs::is_symlink(status)) storage::blocked("opened file path contains a link");
+#ifdef _WIN32
+        const auto attrs=GetFileAttributesW(current.c_str());
+        if(attrs!=INVALID_FILE_ATTRIBUTES && (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) storage::blocked("opened file path contains a reparse point");
+#endif
+        if(current!=host && fs::exists(status) && !fs::is_directory(status)) return (int32_t)CELL_ENOTDIR;
+    }
+    if(fs::is_directory(host)) return (int32_t)CELL_EISDIR;
+    if(fs::exists(host) && (!fs::is_regular_file(host) || fs::hard_link_count(host)!=1)) storage::blocked("opened file has unsupported type or hard links");
+    int native_flags = access == 2 ? O_RDWR : O_WRONLY;
+    if (flags & 0x40) native_flags |= O_CREAT;
+    if (flags & 0x80) native_flags |= O_EXCL;
+    if (flags & 0x400) native_flags |= O_APPEND;
+#ifdef _WIN32
+    int descriptor = _wopen(host.c_str(), native_flags | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+#else
+    int descriptor = open(host.c_str(), native_flags | O_NOFOLLOW | O_CLOEXEC, create_mode);
+#endif
+    if (descriptor < 0) return file_error(errno);
+    bool valid = false;
+#ifdef _WIN32
+    HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
+    BY_HANDLE_FILE_INFORMATION info;
+    std::vector<wchar_t> final_name(32768);
+    DWORD length = GetFinalPathNameByHandleW(handle, final_name.data(), (DWORD)final_name.size(), FILE_NAME_NORMALIZED);
+    if (length && length < final_name.size() && GetFileInformationByHandle(handle, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && info.nNumberOfLinks == 1) {
+        std::wstring final(final_name.data(), length);
+        if (final.starts_with(L"\\\\?\\UNC\\")) final = L"\\\\" + final.substr(8);
+        else if (final.starts_with(L"\\\\?\\")) final.erase(0, 4);
+        valid = contained(root, fs::path(final));
+    }
+    if (!valid) { _close(descriptor); stop("opened file handle escapes its mount or has links"); }
+    if ((flags & 0x200) && _chsize_s(descriptor, 0)) { int error = errno; _close(descriptor); return file_error(error); }
+#else
+    struct stat info;
+    valid = !fstat(descriptor, &info) && S_ISREG(info.st_mode) && info.st_nlink == 1;
+    if (!valid) { close(descriptor); stop("opened file handle has unsupported type or links"); }
+    if ((flags & 0x200) && ftruncate(descriptor, 0)) { int error = errno; close(descriptor); return file_error(error); }
+#endif
+    const char* stream_mode = access == 2 ? "rb+" : "wb";
+    FILE* stream = fdopen(descriptor, stream_mode);
+    if (!stream) {
+        int error = errno;
+#ifdef _WIN32
+        _close(descriptor);
+#else
+        close(descriptor);
+#endif
+        return file_error(error);
+    }
+    if (setvbuf(stream, nullptr, _IONBF, 0)) { fclose(stream); return (int32_t)CELL_EIO; }
+    *result = stream;
+    return 0;
+}
+
 }
 extern "C" int32_t ps3_native_install_open(const char* guest, uint32_t flags, FILE** result) try {
     std::lock_guard lock(install_lock);
@@ -765,51 +852,7 @@ extern "C" int32_t ps3_native_install_open(const char* guest, uint32_t flags, FI
         (void)unused; if (++entries > 200) stop("installation entry budget exceeded");
     }
     if (entries == 200 && !fs::exists(host)) stop("installation entry budget exhausted");
-    int native_flags = access == 2 ? O_RDWR : O_WRONLY;
-    if (flags & 0x40) native_flags |= O_CREAT;
-    if (flags & 0x80) native_flags |= O_EXCL;
-    if (flags & 0x400) native_flags |= O_APPEND;
-#ifdef _WIN32
-    int descriptor = _wopen(host.c_str(), native_flags | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
-#else
-    int descriptor = open(host.c_str(), native_flags | O_NOFOLLOW | O_CLOEXEC, 0666);
-#endif
-    if (descriptor < 0) return file_error(errno);
-    bool valid = false;
-#ifdef _WIN32
-    HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
-    BY_HANDLE_FILE_INFORMATION info;
-    std::vector<wchar_t> final_name(32768);
-    DWORD length = GetFinalPathNameByHandleW(handle, final_name.data(), (DWORD)final_name.size(), FILE_NAME_NORMALIZED);
-    if (length && length < final_name.size() && GetFileInformationByHandle(handle, &info) &&
-        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && info.nNumberOfLinks == 1) {
-        std::wstring final(final_name.data(), length);
-        if (final.starts_with(L"\\\\?\\UNC\\")) final = L"\\\\" + final.substr(8);
-        else if (final.starts_with(L"\\\\?\\")) final.erase(0, 4);
-        valid = contained(pending.data, fs::path(final));
-    }
-    if (!valid) { _close(descriptor); stop("opened handle escapes installation or has links"); }
-    if ((flags & 0x200) && _chsize_s(descriptor, 0)) { int error = errno; _close(descriptor); return file_error(error); }
-#else
-    struct stat info;
-    valid = !fstat(descriptor, &info) && S_ISREG(info.st_mode) && info.st_nlink == 1;
-    if (!valid) { close(descriptor); stop("opened installation handle has unsupported type or links"); }
-    if ((flags & 0x200) && ftruncate(descriptor, 0)) { int error = errno; close(descriptor); return file_error(error); }
-#endif
-    const char* mode = access == 2 ? "rb+" : "wb";
-    FILE* stream = fdopen(descriptor, mode);
-    if (!stream) {
-        int error = errno;
-#ifdef _WIN32
-        _close(descriptor);
-#else
-        close(descriptor);
-#endif
-        return file_error(error);
-    }
-    if (setvbuf(stream, nullptr, _IONBF, 0)) { fclose(stream); return (int32_t)CELL_EIO; }
-    *result = stream;
-    return 0;
+    return open_bound_file(pending.data,host,flags,0666,result);
 } catch (const fs::filesystem_error&) { stop("host error while opening installation file"); }
 
 extern "C" void ps3_native_install_charge(uint64_t requested) {

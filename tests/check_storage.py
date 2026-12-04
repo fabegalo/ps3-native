@@ -27,5 +27,6 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
             raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
     cache=root/'cache/caches/TEST00001_own-cache'
     assert (cache/'own-dir').is_dir() and not (cache/'foreign').exists()
+    assert (cache/'own-dir/cache.idx').read_bytes()==b'cache-bytes'
     assert (root / 'HDD-ação' / 'own').read_bytes() == b'owned'
     assert (root / 'firmware' / 'own').read_bytes() == b'owned'

@@ -3133,7 +3133,26 @@ int main(int argc, char** argv) {
         if(ctx.gpr[3]) return 5;
         ctx.gpr[3]=0x31000;lv2_syscall(&ctx);u32 mode=0;
         if((u32)ctx.gpr[3]!=(u32)CELL_EEXIST || !ps3_native_storage_directory_mode("/dev_hdd1/own-dir",&mode) || mode!=0700) return 6;
-        puts("Mounted utility cache mkdir: unprivileged owner, private mode and existing-directory error verified");return 0;
+        auto invoke=[&](u32 number,u64 a=0,u64 b=0,u64 d=0,u64 e=0) {
+            ctx.gpr[11]=number;ctx.gpr[3]=a;ctx.gpr[4]=b;ctx.gpr[5]=d;ctx.gpr[6]=e;ctx.gpr[7]=ctx.gpr[8]=0;
+            lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+        };
+        strcpy((char*)vm_base+0x31000,"/dev_hdd1/own-dir/cache.idx");
+        vm_write32(0x31200,0xA5A5A5A5);
+        if(invoke(801,0x31000,0x43,0x31200,0600)!=(u32)CELL_EINVAL || vm_read32(0x31200)!=0xA5A5A5A5 ||
+            invoke(801,0x31000,0x42,0x31200,0600)) return 8;
+        const u32 fd=vm_read32(0x31200);memcpy(vm_base+0x31400,"cache-bytes",11);
+        if(invoke(803,fd,0x31400,11,0x31208) || vm_read64(0x31208)!=11 ||
+            invoke(818,fd,0,0,0x31210) || vm_read64(0x31210) ||
+            invoke(802,fd,0x31500,11,0x31208) || vm_read64(0x31208)!=11 || memcmp(vm_base+0x31500,"cache-bytes",11) ||
+            invoke(804,fd)) return 9;
+        if(invoke(801,0x31000,0x42,0x31200,0600)) return 10;
+        const u32 reopened=vm_read32(0x31200);
+        if(invoke(802,reopened,0x31500,11,0x31208) || vm_read64(0x31208)!=11 ||
+            memcmp(vm_base+0x31500,"cache-bytes",11) || invoke(804,reopened)) return 11;
+        vm_write32(0x31200,0xA5A5A5A5);
+        if(invoke(801,0x31000,0xC2,0x31200,0600)!=(u32)CELL_EEXIST || vm_read32(0x31200)!=0xA5A5A5A5) return 12;
+        puts("Mounted utility cache: owner mkdir, real write/read/seek/close, create without truncation and exclusive-open error verified");return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;

@@ -3120,9 +3120,9 @@
 +        FILE* stream=nullptr;
 +        const auto result=ps3_native_storage_open(path,(uint32_t)ctx->gpr[4],(uint32_t)mode,&stream);
 +        if(result) return result;
-+        if(!ps3_native_storage_volume_path(path)) { fprintf(stderr,"[native-blocked] write open backend binding requires audit\n");fflush(stderr);ps3_native_stop(); }
-+        const int descriptor=fd_alloc_file(stream,path,uint8_t(ctx->gpr[4]&3),true);
-+        if(descriptor<0) { ps3_native_storage_volume_close(stream);return (int32_t)CELL_FS_EMFILE; }
++        const bool volume=ps3_native_storage_volume_path(path)!=0;
++        const int descriptor=fd_alloc_file(stream,path,uint8_t(ctx->gpr[4]&3),volume);
++        if(descriptor<0) { if(volume) ps3_native_storage_volume_close(stream);else fclose(stream);return (int32_t)CELL_FS_EMFILE; }
 +        fs_guest_count((uint32_t)ctx->gpr[5],(uint32_t)descriptor,4);return CELL_OK;
 +    }
 +    ctx->gpr[6] = arg; ctx->gpr[7] = ctx->gpr[8];
