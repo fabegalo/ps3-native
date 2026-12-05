@@ -53,7 +53,7 @@ class UiServiceTests(unittest.TestCase):
                 displacement = word & 0x3FFFFFC
                 if displacement & 0x2000000: displacement -= 0x4000000
                 calls.append(CODE + i * 4 + displacement)
-        self.assertEqual(calls, [0x354C84, 0x5FBE3C, 0x357254])
+        self.assertEqual(calls, [0x5151E4, 0x354C84, 0x5FBE3C, 0x357254])
         self.assertEqual(words[-4:], [0x3860FFFF, 0x39600029, 0x44000002, 0x4E800020])
         self.assertLess(len(words) * 4, 4096)
 

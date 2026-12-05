@@ -2206,6 +2206,11 @@ int main(int argc, char** argv) {
     }
     if(argc==2 && !strncmp(argv[1],"product_mode_",13)) {
         lv2_init_syscalls();uint8_t control[32]{};
+        const bool secondary=!strncmp(argv[1],"product_mode_secondary_",23);
+        guest_process_id process=0;
+        if(secondary) {
+            if(vm_init() || !(process=guest_process_create()) || !guest_process_bind(process)) return 6;
+        }
         if(!strcmp(argv[1],"product_mode_masked")) control[27]=8;
         if(strcmp(argv[1],"product_mode_attributes")) ppu_process_set_control(control,sizeof control);
         ppu_context ctx{};ctx.gpr[11]=873;
@@ -2220,9 +2225,12 @@ int main(int argc, char** argv) {
             ctx.gpr[3]=0;lv2_syscall(&ctx);if((u32)ctx.gpr[3]!=(u32)CELL_EINVAL) return 5;
             vm_shutdown();puts("Explicit product-mode diagnostic: one byte, intact canaries, null/wide errors");return 0;
         }
-        ctx.gpr[3]=!strcmp(argv[1],"product_mode_unbound") ? 0x10000 : 0;
+        ctx.gpr[3]=!strcmp(argv[1],"product_mode_unbound") ||
+                   !strcmp(argv[1],"product_mode_secondary_unbound") ? 0x10000 : 0;
         lv2_syscall(&ctx);
-        return strcmp(argv[1],"product_mode_null") || (u32)ctx.gpr[3]!=(u32)CELL_EINVAL;
+        if(secondary && (!guest_process_bind(0) || !guest_process_destroy(process))) return 7;
+        return (strcmp(argv[1],"product_mode_null") && strcmp(argv[1],"product_mode_secondary_null")) ||
+            (u32)ctx.gpr[3]!=(u32)CELL_EINVAL;
     }
     if(argc==3 && (!strcmp(argv[1],"storage_readonly_open") || !strcmp(argv[1],"storage_readonly_unknown"))) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;

@@ -1,6 +1,7 @@
-/* BSD-3-Clause. Read-only syscalls 609/808/822/867 probe; no firmware-derived code.
+/* BSD-3-Clause. Read-only syscalls 609/808/822/867/873 probe; no firmware-derived code.
  * Requires a permitted process. Record firmware/model/authority/boot conditions.
- * Arguments: hexadecimal device ID, --stat /guest/path, or --blocks /guest/path [1..3].
+ * Arguments: hexadecimal device ID, --stat /guest/path, --blocks /guest/path [1..3],
+ * --appliance-info, or --product-mode.
  * --blocks optionally nulls one output to expose original partial-copy behavior.
  * No geometry is inferred here. */
 #include <stdint.h>
@@ -55,6 +56,16 @@ int main(int argc,char** argv) {
         printf("\"}\n");return !intact?3:result?2:0;
     }
 
+    if(argc==2 && !strcmp(argv[1],"--product-mode")) {
+        struct { uint8_t before[8],value[1],after[8]; } output;
+        for(unsigned i=0;i<sizeof output;++i) ((uint8_t*)&output)[i]=0xA5;
+        const int32_t result=query(873,(uintptr_t)output.value,0);int intact=1;
+        for(unsigned i=0;i<8;++i) if(output.before[i]!=0xA5 || output.after[i]!=0xA5) intact=0;
+        printf("{\"probe\":\"ps3-native-product-mode-v1\",\"syscall\":873,\"result\":\"%08x\","
+               "\"canaries_intact\":%s,\"bytes\":\"%02x\"}\n",
+               (unsigned)result,intact?"true":"false",(unsigned)output.value[0]);
+        return !intact?3:result?2:0;
+    }
     if(argc==2 && !strcmp(argv[1],"--appliance-info")) {
         struct { uint8_t before[8],value[8],after[8]; } output;
         for(unsigned i=0;i<sizeof output;++i) ((uint8_t*)&output)[i]=0xA5;

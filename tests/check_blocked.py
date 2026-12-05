@@ -355,9 +355,10 @@ for mode,overrides,message in [
     if result.returncode!=86 or message not in result.stderr or b'[native-paused]' in result.stderr:
         raise AssertionError(('diagnostic pause boundary',mode,result.returncode,result.stderr[-1000:]))
 
-result=subprocess.run([sys.argv[1],'product_mode_unbound'],capture_output=True,timeout=5)
-if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
-    raise AssertionError(('unbound product mode',result.returncode,result.stderr[-1000:]))
+for mode in ('product_mode_unbound','product_mode_secondary_unbound'):
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)
+    if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
+        raise AssertionError(('unbound product mode',mode,result.returncode,result.stderr[-1000:]))
 for mode,message in [('product_mode_masked',b'syscall whitelist profile requires audit number=873'),
                      ('product_mode_attributes',b'original SELF control attributes')]:
     result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)

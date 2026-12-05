@@ -12,6 +12,9 @@ from ps3native.dependency import dependency
 VSH_SHA256 = '54f6216dd498da243132377b830fa17c74cbe564ec8b8ebd40c0a2b071a525fa'
 CODE, DATA, TOC = 0x800000, 0x810000, 0x6F5558
 CRT_MAIN_SLOT, CRT_MAIN_WORD = 0x104B8, 0x480AAC01
+# Original VSH 0xCB590..0xCB5CC supplies this block before constructing PAF.
+X3_CALLBACKS = (0x6D5FC8, 0x6D5FD0, 0x6D5FF0, 0x66AE18,
+                0x6DDCA0, 0x6DDC70, 0x6DDC98, 0)
 
 
 def image_offset(image, address, size):
@@ -46,6 +49,20 @@ def program():
         words.extend([d(15, 9, 0, DATA >> 16), d(14, 0, 0, number), d(36, 0, 9, 0xC0)])
     # The original static CRT initializes its TLS, allocator and constructors.
     stage(3)
+    words.append(d(15, 9, 0, DATA >> 16))
+    for i, callback in enumerate(X3_CALLBACKS):
+        words.extend([d(15, 0, 0, callback >> 16), d(24, 0, 0, callback), d(36, 0, 9, 0x200 + i * 4)])
+    words.extend([d(15, 3, 0, DATA >> 16), d(14, 3, 3, 0x200)])
+    # Original dependency preparation; 0x515294 additionally starts X3 device managers.
+    call(0x5151E4)
+    words.append((11 << 26) | (3 << 16))
+    init_checks = [len(words)]; words.append(0)
+    # The original initializer must install the original allocator descriptors.
+    for i, callback in enumerate(X3_CALLBACKS[:3]):
+        words.extend([d(15, 9, 0, 0x74), d(32, 9, 9, 0xF458 + i * 4),
+                      d(15, 10, 0, callback >> 16), d(24, 10, 10, callback),
+                      (31 << 26) | (9 << 16) | (10 << 11)])
+        init_checks.append(len(words)); words.append(0)
     words.extend([d(15, 3, 0, DATA >> 16), d(14, 3, 3, 0x100)])
     call(0x354C84)  # Original PAF default parameter constructor.
     # VSH 0xD3A6C uses this compact profile; 0x4377FC requests its actual 5 MiB.
@@ -65,7 +82,7 @@ def program():
     words.extend([d(14, 3, 0, 0), d(14, 11, 0, 41), 0x44000002])
     failed = len(words)
     words.extend([d(14, 3, 0, -1), d(14, 11, 0, 41), 0x44000002, 0x4E800020])
-    for index, condition in ((no_memory, 12), (wrong_application, 4)):
+    for index, condition in [(no_memory, 12), (wrong_application, 4)] + [(i, 4) for i in init_checks]:
         words[index] = (16 << 26) | (condition << 21) | (2 << 16) | ((failed - index) * 4)
     return words
 
@@ -184,7 +201,7 @@ def generate(root, original, generation, output, self_source):
             text = source.read_text(encoding='utf-8')
             names.update(re.findall(r'^void (func_[0-9A-F]{8})\(ppu_context\* ctx\) \{', text, re.M))
             if re.search(r'const\s+func_entry\s+function_table\[\]\s*=', text): tables.append(str(source))
-    if len(tables) != 1 or not names or any(f'func_{a:08X}' not in names for a in (0x10230, 0x10338, 0x5FBE60, 0x10200, 0x354C84, 0x5FBE3C, 0x357254)):
+    if len(tables) != 1 or not names or any(f'func_{a:08X}' not in names for a in (0x10230, 0x10338, 0x5FBE60, 0x10200, 0x5151E4, 0xCA630, 0xCA654, 0xCA9D8, 0x354C84, 0x5FBE3C, 0x357254)):
         raise ValueError('Original UI initializer is missing from AOT')
     sys.path.insert(0, str(root / 'external/ps3recomp/tools'))
     from ppu_disasm import decode
@@ -225,7 +242,9 @@ def generate(root, original, generation, output, self_source):
                       outputs={name: digest(output / name) for name in files}, sources=sorted(sources),
                       functions=len(names), table_source=tables[0], original_ui_rendered=False,
                       crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=CODE),
-                      paf_parameters=dict(original_caller=0xD3A6C,mode=2,local_memory_bytes=5*1024*1024))
+                      paf_parameters=dict(original_caller=0xD3A6C,mode=2,local_memory_bytes=5*1024*1024),
+                      original_dependencies=dict(initializer=0x5151E4,original_combined_entry=0x515294,caller=0xCB5CC,
+                                                 callbacks=X3_CALLBACKS,allocator_table=0x73F458))
     (output / 'receipt.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
     return provenance
 

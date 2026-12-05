@@ -17,14 +17,23 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
 void ui_boot_func_00800000(ppu_context*);
 void ui_crt_func_00010230(ppu_context*);
 void ui_crt_func_00010338(ppu_context*);
-static unsigned calls[5]{};
+static unsigned calls[6]{};
 static const char* mode;
 static void check(bool okay) { if(!okay) std::abort(); }
 void ui_crt_func_005FBE60(ppu_context*) { check(vm_read32(0x8100C0)==0);++calls[0]; }
 void ui_crt_func_00010200(ppu_context*) { check(vm_read32(0x8100C0)==0);++calls[1]; }
 void ui_crt_func_00800000(ppu_context* c) { ui_boot_func_00800000(c); }
+void ui_boot_func_005151E4(ppu_context* c) {
+    const u32 expected[]={0x6D5FC8,0x6D5FD0,0x6D5FF0,0x66AE18,0x6DDCA0,0x6DDC70,0x6DDC98,0};
+    check(c->gpr[3]==0x810200 && calls[0]==1 && calls[1]==1 && !calls[2] &&
+        vm_read32(0x8100C0)==3);++calls[5];
+    for(unsigned i=0;i<8;++i) check(vm_read32(0x810200+i*4)==expected[i]);
+    for(unsigned i=0;i<3;++i) vm_write32(0x73F458+i*4,
+        !std::strcmp(mode,"bad_allocator") && i==1?0:expected[i]);
+    c->gpr[3]=!std::strcmp(mode,"dependency_failed")?1:0;
+}
 void ui_boot_func_00354C84(ppu_context* c) {
-    check(c->gpr[3]==0x810100 && vm_read32(0x8100C0)==3);++calls[2];vm_write32(0x810100,0x12345678);
+    check(calls[5]==1 && c->gpr[3]==0x810100 && vm_read32(0x8100C0)==3);++calls[2];vm_write32(0x810100,0x12345678);
 }
 void ui_boot_func_005FBE3C(ppu_context* c) { check(c->gpr[3]==64);++calls[3];c->gpr[3]=!std::strcmp(mode,"no_memory")?0:0x6C0800; }
 void ui_boot_func_00357254(ppu_context* c) {
@@ -47,8 +56,11 @@ int main(int argc,char** argv) {
     const auto main=ppu_thread_register_main();
     if(!main || g_ppu_threads[main-1].state!=PPU_THREAD_STATE_FINISHED) return 5;
     const bool okay=!std::strcmp(mode,"okay");
-    if(bool(g_ppu_threads[main-1].exit_status)==okay || calls[0]!=1 || calls[1]!=1 || calls[2]!=1 || calls[3]!=1 ||
-       calls[4]!=unsigned(std::strcmp(mode,"no_memory")!=0) || vm_read32(0x8100C0)!=(calls[4]?4u:3u)) return 6;
+    const bool dependency_failed=!std::strcmp(mode,"dependency_failed") || !std::strcmp(mode,"bad_allocator");
+    if(bool(g_ppu_threads[main-1].exit_status)==okay || calls[0]!=1 || calls[1]!=1 || calls[5]!=1 ||
+       calls[2]!=unsigned(!dependency_failed) || calls[3]!=unsigned(!dependency_failed) ||
+       calls[4]!=unsigned(!dependency_failed && std::strcmp(mode,"no_memory")!=0) ||
+       vm_read32(0x8100C0)!=(calls[4]?4u:3u)) return 6;
     if(!ppu_thread_unregister_main(main) || !guest_process_bind(0) || vm_read32(0x73191C)!=0xBADF00D || !guest_process_destroy(process)) return 7;
     puts("UI bootstrap: isolated original addresses, argument ABI, pending state and failure exits verified with own fixtures");return 0;
 }
