@@ -2308,6 +2308,14 @@ int main(int argc, char** argv) {
            invoke(818,child_file,0,0,0x31300) || vm_read64(0x31300) || invoke(820,child_file)!=(u32)CELL_EBADF) return 7;
         path("/dev_flash/own");vm_write32(0x31204,0x5A5A5A5A);
         if(invoke(801,0x31000,0x241,0x31204,0600)!=(u32)CELL_EROFS || vm_read32(0x31204)!=0x5A5A5A5A) return 8;
+        uint8_t control[32]={0x40};if(!ppu_process_set_control(control,sizeof control)) return 19;
+        path("/dev_hdd0/child-dir");
+        if(invoke(811,0x31000,0700) || invoke(811,0x31000,0700)!=(u32)CELL_EEXIST ||
+           !std::filesystem::is_directory(std::filesystem::u8path(argv[2])/std::filesystem::u8path("HDD-ação")/"child-dir")) return 20;
+        path("/dev_hdd0");
+        if(invoke(822,0x31000,0x32500,0x32510,0x32520) || !vm_read64(0x32500) ||
+           !vm_read64(0x32510) || !vm_read64(0x32520) ||
+           invoke(840,0x31000,0x32540,0x32550) || !vm_read64(0x32540) || vm_read64(0x32550)>vm_read64(0x32540)) return 21;
         path("/dev_flash");if(invoke(805,0x31000,0x31208)) return 9;
         const u32 child_dir=vm_read32(0x31208);
         if(invoke(806,child_dir,0x31708,0x31820) || vm_read64(0x31820)!=258 ||
