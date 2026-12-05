@@ -28,6 +28,9 @@ int ps3_native_guest_range_backed(u32 address, u32 size)
 }
 extern int cellGcm_syscall_bind_context(u32, u32);
 extern void cellGcm_register_rsx_host(void);
+extern int cellGcmVideoNext(u64,u64*);
+extern void cellGcmVideoTick(u64);
+extern u64 ppu_timebase_now(void);
 extern u32 cellGcm_syscall_bringup(u32);
 extern void cellGcm_rsx_process_fifo(void);
 extern void cellGcm_syscall_set_fifo(u32, u32);
@@ -149,13 +152,17 @@ static void context_draw_fifo(void) {
     fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
 }
 static int context_probe(int wrong_oracle) {
+    const guest_shared_id device=guest_shared_create(VM_RSX_DEVICE_SIZE);
+    if(!device || !guest_process_map_shared(device,VM_RSX_DEVICE_BASE,0,VM_RSX_DEVICE_SIZE)) return 13;
     const guest_process_id child=guest_process_create();
     if (!child || !guest_process_bind(child) ||
+        !guest_process_map_shared(device,VM_RSX_DEVICE_BASE,0,VM_RSX_DEVICE_SIZE) ||
         !guest_process_map_private(0x10000000,0x100000) ||
         !guest_process_map_private(0xCF900000,0x200000) ||
         !guest_process_map_private(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
         cellGcm_syscall_bringup_at(0x200000,0xCF900000)!=0xCF900000u ||
         !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 1;
+    if(!guest_shared_close(device)) return 14;
     cellGcm_syscall_iomap(0x10000000,0,0x100000);
     if (!guest_process_bind(0) || cellGcm_syscall_bringup(0x200000)!=0xC0000000u ||
         vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
@@ -169,6 +176,9 @@ static int context_probe(int wrong_oracle) {
         if (!guest_process_bind(owner)) return 4;
         fixture_local=n?0xCF900000u:0xC0000000u;
         fifo_size=0;
+        if(pass==1) {
+            fifo_emit(0x60,0x56616661);fifo_emit(0x64,0x30);fifo_emit(0x6C,1);
+        }
         if (pass<2) {
             zcull_probe_scene(fifo_emit,local_word,0);
             fifo_emit(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
@@ -197,6 +207,14 @@ static int context_probe(int wrong_oracle) {
                 previous_stamp<timestamps[n]) return 12;
         }
         cellGcm_rsx_process_fifo();
+        if(pass==1) {
+            if(guest_word(VM_RSX_DEVICE_BASE+0x30)!=1 || !guest_process_bind(0)) return 15;
+            word(VM_RSX_DEVICE_BASE+0x30,0);
+            const u64 epoch=ppu_timebase_now(),period=79800000ull*1001/60000;u64 edge=0;
+            if(cellGcmVideoNext(epoch,&edge) || !cellGcmVideoNext(epoch+period,&edge)) return 16;
+            cellGcmVideoTick(edge);
+            if(guest_word(VM_RSX_DEVICE_BASE+0x30) || !guest_process_bind(child)) return 17;
+        }
         u64 stamp=0;u32 samples=UINT32_MAX;
         if (!report(&stamp,&samples) || samples!=((pass==0 || (pass>=4 && pass<6))?4096:0) ||
             !stamp || stamp<timestamps[n]) return 5;

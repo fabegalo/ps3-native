@@ -5456,10 +5456,21 @@ int main(int argc, char** argv) {
                 vm_read32(synthetic_reference_control + 4) != 0x1010 || vm_read32(synthetic_reference_control + 8) != 0x87654321) return 52;
             synthetic_reference_control = 0;
             if (attribute(id, 1, 0, 0)) return 53;
-            if (!strcmp(argv[1], "rsx_context_device_release")) {
-                const u32 bad_release[] = {0x40060, 0x56616661, 0x40064, 0x30, 0x4006C, 0};
-                for (u32 i = 0; i < 6; ++i) vm_write32(mapped + 0x1000 + i * 4, bad_release[i]);
-                attribute(id, 1, 0x1000, 0x1018); cellGcm_rsx_process_fifo(); return 37;
+            if (!strcmp(argv[1], "rsx_context_device_release") || !strcmp(argv[1], "rsx_context_device_payload")) {
+                const bool payload=!strcmp(argv[1],"rsx_context_device_payload");
+                const u32 release[] = {0x40060,0x56616661,0x40064,0x30,0x4006C,payload?1u:0u};
+                vm_write32(VM_RSX_DEVICE_BASE+0x30,0);
+                for (u32 i=0;i<6;++i) vm_write32(mapped+0x1000+i*4,release[i]);
+                attribute(id,1,0x1000,0x1018);cellGcm_rsx_process_fifo();
+                if(!payload || vm_read32(VM_RSX_DEVICE_BASE+0x30)!=1 ||
+                    vm_read32(cellGcm_control_guest_addr()+4)!=0x1018) return 37;
+                vm_write32(VM_RSX_DEVICE_BASE+0x30,0);
+                u64 edge=0;const u64 epoch=ppu_timebase_now(),period=79800000ull*1001/60000;
+                if(cellGcmVideoNext(epoch,&edge) || !cellGcmVideoNext(epoch+period,&edge)) return 74;
+                cellGcmVideoTick(edge);
+                if(vm_read32(VM_RSX_DEVICE_BASE+0x30)) return 75;
+                puts("Original NV406E payload is stored; VBlank does not synthesize an unqueued acknowledgement");
+                return 0;
             }
             if (!strcmp(argv[1], "rsx_context_main_surface")) {
                 vm_write32(mapped + 0x1000, 0x40194); vm_write32(mapped + 0x1004, 0xFEED0001);
