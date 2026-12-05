@@ -107,12 +107,47 @@ static int tile7_probe(void) {
     puts("{\"probe_complete\":true,\"compression_semantics_verified\":false}");
     return 1;
 }
+static uint32_t load_local_word(uint32_t offset) {
+    if (offset > 0x200000 - 4) exit(2);
+    volatile const unsigned char* p = local + offset;
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+static int aa2_probe(void) {
+    /* Sweep an edge through one pixel in 1/16-pixel steps, on both axes.
+     * Observe both raw colour/depth sample words; infer no sample positions.
+     * No compression is bound, so a compressed-memory decoder is unnecessary. */
+    for (unsigned axis = 0; axis < 2; ++axis) for (unsigned step = 0; step <= 16; ++step) {
+        if (!complete()) return 0;
+        zcull_probe_scene(emit, store, base_offset);
+        emit(0x208, 0x3148); emit(0x20C, 512); emit(0x22C, 512);
+        rsxSetAntialiasingControl(context, 1, 0, 0, 0xFFFF);
+        /* The 64-pixel viewport maps NDC [-1,1] to [0,64]. */
+        const float edge = (axis ? -1.0f : 1.0f) * (float)step / 512.0f;
+        uint32_t bits; memcpy(&bits, &edge, 4);
+        store(base_offset + 0x20000 + (axis ? 2 : 1) * 32 + axis * 4, bits);
+        store(base_offset + 0x20000 + (axis ? 3 : 2) * 32 + axis * 4, bits);
+        __sync_synchronize(); emit(0x1714, 0); /* INVALIDATE_VERTEX_CACHE_FILE */
+        emit(0x1D90, 0xFF000000); emit(0x1D8C, 0xFFFFFF5A); emit(0x1D94, 0xF3);
+        probe_draw(emit);
+        if (!complete()) return 0;
+        const uint32_t at = 32 * 512 + 32 * 8;
+        printf("{\"probe\":\"ps3-native-aa2-edge-v1\",\"backend\":\"ps3\",\"aa\":3,"
+               "\"samples\":2,\"pitch\":512,\"axis\":%u,\"step_16ths\":%u,\"pixel\":[32,32],"
+               "\"colour_words\":[\"%08x\",\"%08x\"],\"depth_stencil_words\":[\"%08x\",\"%08x\"]}\n",
+               axis, step, load_local_word(at), load_local_word(at + 4),
+               load_local_word(0x100000 + at), load_local_word(0x100000 + at + 4));
+        fflush(stdout);
+    }
+    puts("{\"probe_complete\":true,\"sample_positions_verified\":false}");
+    return 1;
+}
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
+    if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
     if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile_depth_probe(!strcmp(argv[1],"--tile10")?10:9)) ? 0 : 2;
     printf("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"ps3\",\"local_base\":%u,"
            "\"width\":64,\"height\":64,\"samples\":1}\n", base_offset);
