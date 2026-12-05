@@ -2214,6 +2214,35 @@ int main(int argc, char** argv) {
         if(!strcmp(argv[1],"product_mode_masked")) control[27]=8;
         if(strcmp(argv[1],"product_mode_attributes")) ppu_process_set_control(control,sizeof control);
         ppu_context ctx{};ctx.gpr[11]=873;
+        if(!strncmp(argv[1],"product_mode_virtual",20)) {
+            if(vm_init() || vm_commit(0x10000,0x1000)) return 8;
+            g_ppu_main_stack_addr=0x10000;g_ppu_main_stack_size=0x1000;
+            uint8_t value=0xA5;
+            if(ps3_native_sm_product_mode(&value) || value!=0xA5 || !ps3_native_sm_begin() ||
+               !ps3_native_sm_product_mode(&value) || value!=0xFF || ps3_native_sm_product_mode(nullptr)) return 9;
+            const auto query=[&](u64 address) { ctx.gpr[3]=address;lv2_syscall(&ctx);return (u32)ctx.gpr[3]; };
+            memset(vm_base+0x10000,0xA5,32);
+            if(query(0x10009) || query(0)!=(u32)CELL_EINVAL || query(UINT64_C(0x100010009))!=(u32)CELL_EFAULT ||
+               query(0x20000)!=(u32)CELL_EFAULT) return 10;
+            for(unsigned i=0;i<32;++i) if(vm_base[0x10000+i]!=(i==9?0xFF:0xA5)) return 11;
+            const auto child=guest_process_create();
+            if(!child || !guest_process_bind(child) || !guest_process_map_private(0x10000,0x1000) ||
+               !ppu_process_set_control(control,sizeof control)) return 12;
+            memset(guest_process_base()+0x10000,0x5A,32);
+            if(query(0x10009)) return 13;
+            for(unsigned i=0;i<32;++i) if(guest_process_base()[0x10000+i]!=(i==9?0xFF:0x5A)) return 14;
+            if(!guest_process_bind(0) || !guest_process_destroy(child)) return 15;
+            for(unsigned i=0;i<32;++i) if(vm_base[0x10000+i]!=(i==9?0xFF:0xA5)) return 16;
+#ifdef _WIN32
+            _putenv_s("PS3_PRODUCT_MODE","");
+#else
+            unsetenv("PS3_PRODUCT_MODE");
+#endif
+            if(!ps3_native_sm_begin()) return 17;
+            value=0xA5;if(ps3_native_sm_product_mode(&value) || value!=0xA5) return 18;
+            if(!strcmp(argv[1],"product_mode_virtual_reset")) { query(0x10009);return 19; }
+            vm_shutdown();puts("Virtual product mode: one session policy, process-local one-byte copyout, bounds and reset");return 0;
+        }
         if(!strcmp(argv[1],"product_mode_experimental")) {
             if(vm_init() || vm_commit(0x10000,0x1000)) return 1;
             g_ppu_main_stack_addr=0x10000;g_ppu_main_stack_size=0x1000;

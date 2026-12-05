@@ -359,6 +359,13 @@ for mode in ('product_mode_unbound','product_mode_secondary_unbound'):
     result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)
     if result.returncode!=86 or b'product mode requires verified LV1 repository ss/param/product/mode' not in result.stderr:
         raise AssertionError(('unbound product mode',mode,result.returncode,result.stderr[-1000:]))
+for mode,overrides,message in [
+        ('product_mode_virtual_reset',{'PS3_PRODUCT_MODE':'factory-inactive'},b'product mode requires verified LV1 repository'),
+        ('product_mode_virtual',{'PS3_PRODUCT_MODE':'factory-active'},b'single explicit factory-inactive virtual policy'),
+        ('product_mode_virtual',{'PS3_PRODUCT_MODE':'factory-inactive','PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff'},b'single explicit factory-inactive virtual policy')]:
+    result=subprocess.run([sys.argv[1],mode],env={**os.environ,**overrides},capture_output=True,timeout=5)
+    if result.returncode!=86 or message not in result.stderr:
+        raise AssertionError(('virtual product-mode boundary',mode,overrides,result.returncode,result.stderr[-1000:]))
 for mode,message in [('product_mode_masked',b'syscall whitelist profile requires audit number=873'),
                      ('product_mode_attributes',b'original SELF control attributes')]:
     result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)

@@ -15,6 +15,7 @@ std::mutex mutex;
 uint64_t epoch = 0;
 bool available = false;
 bool event_queue_ready = false;
+bool factory_inactive = false;
 std::array<uint8_t, 16> boot{};
 uint64_t big_endian(const uint8_t* data, unsigned size) {
     uint64_t value = 0;
@@ -27,6 +28,15 @@ extern "C" uint64_t ps3_native_sm_begin(void) {
     std::lock_guard lock(mutex);
     if (epoch == UINT64_MAX) return 0;
     ++epoch; available = false; event_queue_ready = false; boot.fill(0);
+    factory_inactive = false;
+    if (const char* mode = std::getenv("PS3_PRODUCT_MODE")) {
+        if (std::strcmp(mode, "factory-inactive") || std::getenv("PS3_PRODUCT_MODE_DIAGNOSTIC")) {
+            std::fputs("[native-blocked] product mode requires a single explicit factory-inactive virtual policy\n", stderr);
+            std::fflush(stderr); ps3_native_stop();
+        }
+        factory_inactive = true;
+        std::fputs("[native-virtual] product mode factory-inactive byte=0xFF; declared session policy, not hardware capture\n", stderr);
+    }
     if (const char* diagnostic = std::getenv("PS3_SM_BOOT_DIAGNOSTIC")) {
         const char* path = std::getenv("PS3_BOOT_PATH");
         if (std::strcmp(diagnostic, "reference") || !path || std::strcmp(path, "/dev_flash/vsh/module/vsh.self")) {
@@ -41,6 +51,12 @@ extern "C" uint64_t ps3_native_sm_begin(void) {
         std::fflush(stderr);
     }
     return epoch;
+}
+extern "C" int ps3_native_sm_product_mode(uint8_t* value) {
+    std::lock_guard lock(mutex);
+    if (!epoch || !factory_inactive || !value) return 0;
+    *value = 0xFF;
+    return 1;
 }
 extern "C" int32_t ps3_native_sm_enable_events(void) {
     // 4.93 LV2 0xA5CC sets sysmgr +0x8C8 only for this attribute threshold;

@@ -197,7 +197,11 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none'):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None):
+    if product_mode is not None and product_mode != 'factory-inactive':
+        raise ValueError('Virtual product mode must be explicitly factory-inactive')
+    if product_mode is not None and experimental_product_mode:
+        raise ValueError('Virtual and experimental product modes cannot be combined')
     if type(virtual_storage) is not bool:
         raise ValueError('Virtual storage must be an explicit boolean')
     if usb_devices != 'none':
@@ -254,6 +258,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
     env['PS3_USB_DEVICES'] = usb_devices
     env['PS3_BLUETOOTH_DEVICES'] = bluetooth_devices
+    if product_mode is not None: env['PS3_PRODUCT_MODE'] = product_mode
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_product_mode: env['PS3_PRODUCT_MODE_DIAGNOSTIC'] = 'reference-ff'
@@ -327,6 +332,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'diagnostic_only': True, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
+            'virtual_product_mode': product_mode,
             'experimental_pause_threads': experimental_pause_threads,
             'storage_profile': 'virtual-fat16-v1' if virtual_storage else 'host-directories',
             'paused_threads': paused,

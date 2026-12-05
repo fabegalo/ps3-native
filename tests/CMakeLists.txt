@@ -347,6 +347,8 @@ add_test(NAME runtime.process_debug COMMAND ps3-native-contracts process_debug)
 add_test(NAME runtime.system_manager COMMAND ps3-native-contracts sm_params)
 add_test(NAME runtime.product_mode.arguments COMMAND ps3-native-contracts product_mode_null)
 add_test(NAME runtime.product_mode.process_arguments COMMAND ps3-native-contracts product_mode_secondary_null)
+add_test(NAME runtime.product_mode.virtual COMMAND ps3-native-contracts product_mode_virtual)
+set_tests_properties(runtime.product_mode.virtual PROPERTIES TIMEOUT 10 ENVIRONMENT "PS3_PRODUCT_MODE=factory-inactive")
 set_tests_properties(runtime.product_mode.arguments PROPERTIES TIMEOUT 5)
 add_test(NAME runtime.product_mode.experimental COMMAND ps3-native-contracts product_mode_experimental)
 set_tests_properties(runtime.product_mode.experimental PROPERTIES TIMEOUT 5 ENVIRONMENT

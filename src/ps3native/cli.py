@@ -39,6 +39,7 @@ def main(argv=None):
         p.add_argument('source', nargs='?', type=Path)
         if command == 'run':
             p.add_argument('--enter-button', choices=['cross', 'circle'], help='Explicit confirmation-button preference')
+            p.add_argument('--product-mode', choices=['factory-inactive'], help='Declare factory service mode inactive in the virtual session; not a physical PS3 measurement')
             p.add_argument('--experimental-sm-boot', action='store_true', help='VSH-only diagnostic with unverified System Manager reference values and separate local state')
             p.add_argument('--experimental-memory-boot', action='store_true', help='Explicit VSH-only 240 MiB reference quota; requires experimental SM boot')
             p.add_argument('--experimental-product-mode', action='store_true', help='VSH-only diagnostic with unverified product-mode byte 0xFF, separate state and a 20-second limit; requires experimental SM boot')
@@ -63,6 +64,8 @@ def main(argv=None):
             print(json.dumps({'runnable': False, 'blocker': 'Original VSH/XMB loading, PRX dependency binding and system/game lifecycle are not implemented.'}))
             return 3
         if getattr(args, 'fixture', None):
+            if getattr(args, 'product_mode', None) is not None:
+                raise ValueError('Virtual product mode requires a bound original session')
             if any(getattr(args, name, False) for name in ('experimental_sm_boot', 'experimental_memory_boot', 'experimental_product_mode', 'experimental_pause_threads', 'virtual_storage')):
                 raise ValueError('Experimental System Manager boot requires a bound original VSH')
             if args.source:
@@ -112,7 +115,7 @@ def main(argv=None):
                 result = run(ROOT, result, args.build_dir.resolve(), enter_button=args.enter_button,
                              experimental_sm_boot=args.experimental_sm_boot,
                              experimental_memory_boot=args.experimental_memory_boot,
-                             experimental_product_mode=args.experimental_product_mode,
+                             experimental_product_mode=args.experimental_product_mode, product_mode=args.product_mode,
                              experimental_pause_threads=args.experimental_pause_threads, virtual_storage=args.virtual_storage)
                 print(json.dumps(result, ensure_ascii=True, indent=2))
                 return result['exit'] if not result['stop'] else 3
