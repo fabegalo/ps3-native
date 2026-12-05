@@ -243,7 +243,10 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             std::memcpy(result.cancellation.data(),bytes.data()+word(0x30)+offset,64);
             const auto* parameter=result.cancellation.data();
             const bool completed=!read32(parameter+8) && !read32(parameter+12) && !read32(parameter+16);
-            const bool callback_error=read32(parameter+8)==0x8002B401u && read32(parameter+12)==UINT32_MAX && read32(parameter+16)<=INT32_MAX;
+            const auto callback_result=read32(parameter+12),callback_argument=read32(parameter+16);
+            const bool callback_error=read32(parameter+8)==0x8002B401u &&
+                ((callback_result==UINT32_MAX && callback_argument<=INT32_MAX) ||
+                 (callback_result==uint32_t(-4) && !callback_argument)); // Original ERR_NODATA, no error message/size argument.
             // Original libsysutil EB48..EB54 adds 0x10 for OK_LAST_NOCONFIRM.
             const auto option=read32(parameter);
             if(((option&~0x10u)!=0x102 && (option&~0x10u)!=0x202) || ((option&0x10u) && !completed) ||

@@ -9,6 +9,8 @@ static void probe_scalar(probe_word_fn emit, uint32_t address, float value) {
     uint32_t bits; memcpy(&bits, &value, 4); emit(address, bits);
 }
 static void zcull_probe_scene(probe_word_fn emit, probe_word_fn store, uint32_t base) {
+    emit(0x194, 0xFEED0000u); emit(0x18C, 0xFEED0000u);
+    emit(0x1B4, 0xFEED0000u); emit(0x1B8, 0xFEED0000u); emit(0x198, 0xFEED0000u);
     emit(0x00000208, 0x148);
     emit(0x00000210, base);
     emit(0x00000214, base + 0x100000);

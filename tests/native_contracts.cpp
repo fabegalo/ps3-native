@@ -1618,6 +1618,10 @@ int main(int argc, char** argv) {
                                 put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
                                 put(160,save_option);put(168,save_done?0:0x8002B401);put(172,save_done?0:UINT32_MAX);put(176,save_done?0:100);memcpy(packet+192,"OWN00002",9);
                                 put(164,save_type1?1:0);
+                                if(std::strstr(argv[2],"_nodata")) {
+                                    put(172,std::strstr(argv[2],"_nodata_result_bad")?uint32_t(-5):uint32_t(-4));
+                                    put(176,std::strstr(argv[2],"_nodata_bad")?1:0);
+                                }
                                 if(std::strstr(argv[2],"_abort_bad")) packet[199]='3';
                                 if(std::strstr(argv[2],"_abort_type1_mismatch") || std::strstr(argv[2],"_done_type1_mismatch")) put(164,0);
                                 packet_size=224;const auto cursor=vm_read32(mapped+8);
@@ -5606,7 +5610,10 @@ int main(int argc, char** argv) {
             }
             if (!strcmp(argv[1], "rsx_context_main_surface")) {
                 vm_write32(mapped + 0x1000, 0x40194); vm_write32(mapped + 0x1004, 0xFEED0001);
-                attribute(id, 1, 0x1000, 0x1008); cellGcm_rsx_process_fifo(); return 50;
+                if(attribute(id, 1, 0x1000, 0x1008)) return 50;
+                cellGcm_rsx_process_fifo();
+                return vm_read32(cellGcm_control_guest_addr()+4)!=0x1008;
+
             }
             if (attribute(id, 0x104, 1, (64ull << 32) | 64, (256ull << 32) | 0x10000)) return 38;
             const bool cpu_flip=!strcmp(argv[1],"rsx_context_cpu_flip");

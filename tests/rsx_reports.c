@@ -204,6 +204,7 @@ static int context_probe(int wrong_oracle) {
         if (pass<2) {
             zcull_probe_scene(fifo_emit,local_word,0);
             fifo_emit(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+            fifo_emit(NV4097_SET_CONTEXT_DMA_COLOR_B,n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
             for (u32 i=0;i<4;++i) {
                 local_word(0x20010+i*32,n?0:0x3F800000);
                 local_word(0x20014+i*32,n?0x3F800000:0);
@@ -229,6 +230,8 @@ static int context_probe(int wrong_oracle) {
                 previous_stamp<timestamps[n]) return 12;
         }
         cellGcm_rsx_process_fifo();
+        if(!s_d3d.current_rsx_state || s_d3d.current_rsx_state->surface_color_dma[1] !=
+            (n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER)) return 18;
         if(pass==1) {
             if(guest_word(VM_RSX_DEVICE_BASE+0x30)!=1 || !guest_process_bind(0)) return 15;
             word(VM_RSX_DEVICE_BASE+0x30,0);
@@ -624,6 +627,102 @@ int main(int argc, char** argv)
         if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 105;
         draw(); if (!report(&stamp, &samples) || samples) return 106;
         puts("Verified real GPU ZPASS 4096 then 0: unused ZCULL aliases preserve depth across submissions");
+        rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "main_clear_", 11)) {
+        const int wrong=!strcmp(argv[1],"main_clear_wrong_oracle");
+        if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+           !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 146;
+        const u32 io=0x80000,ea=cellGcmResolveIO(io),pitch=320;
+        if(ea!=0x10080000) return 147;
+        memset(vm_base+ea-16,0xA5,pitch*64+32);
+        method(NV4097_SET_CONTEXT_DMA_COLOR_A,CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,!strcmp(argv[1],"main_clear_unmapped")?0x200000:io);
+        method(NV4097_SET_SURFACE_PITCH_A,!strcmp(argv[1],"main_clear_pitch")?pitch-32:pitch);
+        if(!strcmp(argv[1],"main_clear_offset")) method(NV4097_SET_SURFACE_COLOR_AOFFSET,io+4);
+        if(!strcmp(argv[1],"main_clear_format")) method(NV4097_SET_SURFACE_FORMAT,0x144);
+        if(!strcmp(argv[1],"main_clear_multisample")) method(NV4097_SET_SURFACE_FORMAT,0x3148);
+        if(!strcmp(argv[1],"main_clear_tiled") && cellGcmSetTile(12,1,io,0x10000,512,0,0,0)) return 148;
+        UINT before=0,after=0;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 149;
+        const u32 patterns[]={0xFF123456,0,0xFFFFFFFF,0x7FDCBA98};
+        for(u32 n=0;n<4;++n) {
+            const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,patterns[n]);
+            method(NV4097_CLEAR_SURFACE,!strcmp(argv[1],"main_clear_partial_channels")?0x10:0xF0);
+            if(s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<=fence) return 150;
+            for(u32 y=0;y<64;++y) {
+                for(u32 x=0;x<64;++x) if(guest_word(ea+y*pitch+x*4)!=(patterns[n]^(wrong?1u:0u))) return wrong?1:151;
+                for(u32 x=256;x<pitch;++x) if(vm_base[ea+y*pitch+x]!=0xA5) return 152;
+            }
+        }
+        method(NV4097_SET_SCISSOR_HORIZONTAL,16u|(16u<<16));
+        method(NV4097_SET_SCISSOR_VERTICAL,16u|(16u<<16));
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0x01020304);method(NV4097_CLEAR_SURFACE,0xF0);
+        for(u32 y=0;y<64;++y) for(u32 x=0;x<64;++x)
+            if(guest_word(ea+y*pitch+x*4)!=((x>=16 && x<32 && y>=16 && y<32)?0x01020304:patterns[3])) return 153;
+        for(u32 y=0;y<64;++y) for(u32 x=256;x<pitch;++x) if(vm_base[ea+y*pitch+x]!=0xA5) return 154;
+        for(u32 i=0;i<16;++i) if(vm_base[ea-16+i]!=0xA5 || vm_base[ea+pitch*64+i]!=0xA5) return 155;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 156;
+        puts("Real GPU main-memory clears: four ARGB patterns, padded rows, scissor preservation, coherent big-endian copyout, completed fences, unchanged canaries and no presentation");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "surface_dma_", 12)) {
+        if (cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 140;
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+        method(NV4097_SET_CONTEXT_DMA_COLOR_B,CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
+        method(NV4097_SET_CONTEXT_DMA_ZETA,CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);method(NV4097_SET_STENCIL_TEST_ENABLE,0);
+        if(state.surface_color_dma[0]!=CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER ||
+           state.surface_color_dma[1]!=CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER ||
+           state.surface_zeta_dma!=CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER) return 141;
+        if (!strcmp(argv[1],"surface_dma_main") || !strcmp(argv[1],"surface_dma_draw"))
+            method(NV4097_SET_CONTEXT_DMA_COLOR_A,CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
+        if (!strcmp(argv[1],"surface_dma_main")) method(NV4097_SET_SURFACE_FORMAT,0x144);
+        if (!strcmp(argv[1],"surface_dma_unbound")) method(NV4097_SET_CONTEXT_DMA_COLOR_A,0);
+        if (!strcmp(argv[1],"surface_dma_draw")) { draw();return 142; }
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF123456);
+        if (!strcmp(argv[1],"surface_dma_depth")) { method(NV4097_CLEAR_SURFACE,3);return 143; }
+        method(NV4097_CLEAR_SURFACE,0xF0);
+        if(!d3d12_submit(NULL)) return 144;
+        u8 actual[4];const u8 expected[4]={0x12,0x34,0x56,0xFF};
+        const int rt=off_rt_find(0x180000);
+        if(rt<0 || !texture_pixel_at(0x180000,32,32,actual) || memcmp(actual,expected,4)) return 145;
+        // Rebinding active A without consuming it cannot access main memory.
+        method(NV4097_SET_CONTEXT_DMA_COLOR_A,CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER);
+        method(NV4097_SET_CONTEXT_DMA_COLOR_A,CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER);
+        puts("GPU: unused main/unbound surface contexts preserved; local clear pixels verified; active unsupported main/depth access remains guarded");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "zcull_msaa_", 11)) {
+        CellGcmZcullInfo region = {0x100000,64,64,0,2,3,0,1,5,128,255,1};
+        if (!strcmp(argv[1], "zcull_msaa_dirty")) {
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET, 0x180000);
+            method(NV4097_CLEAR_SURFACE, 3);
+            if (!d3d12_submit(NULL)) return 132;
+            const int depth = off_ds_find(region.offset);
+            if (depth < 0 || !s_d3d.off_ds[depth].gen) return 139;
+        }
+        if (!strcmp(argv[1], "zcull_msaa_unknown")) region.aaFormat = 4;
+        local_word(0x100000, 0x12345678);
+        const u64 fence = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        UINT before, after;
+        if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &before)) ||
+            rsx_zcull_set(0, &region, 0x200000) || rsx_zcull_find(region.offset) != 0 ||
+            memcmp(rsx_zcull_get(0), &region, sizeof region) || off_ds_find(region.offset) >= 0 ||
+            guest_word(0xC0100000) != 0x12345678) return 133;
+        region.offset = 0x110000;
+        if (rsx_zcull_set(1, &region, 0x200000) || rsx_zcull_find(region.offset) != 1 ||
+            off_ds_find(region.offset) >= 0) return 134;
+        region.bound = 0;
+        if (rsx_zcull_set(1, &region, 0x200000)) return 135;
+        method(NV4097_SET_SURFACE_FORMAT, 0x3148);
+        if (!strcmp(argv[1], "zcull_msaa_draw")) { draw(); return 136; }
+        if (!strcmp(argv[1], "zcull_msaa_clear")) { method(NV4097_CLEAR_SURFACE, 3); return 137; }
+        if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) <= fence ||
+            FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &after)) || before != after) return 138;
+        puts("ZCULL MSAA registration preserves physical bytes, unused aliases, region identity and GPU completion; depth sample contents remain uninitialized and unsupported consumers remain blocked");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "color_tile_", 11)) {

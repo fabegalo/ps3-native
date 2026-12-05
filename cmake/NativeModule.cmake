@@ -135,6 +135,17 @@ function(native_audio_format directory symbol)
 endfunction()
 
 set(PS3_NATIVE_FIRMWARE_DIR "" CACHE PATH "Verified original PRX AOT generation")
+set(PS3_NATIVE_EXTRA_FIRMWARE_DIRS "" CACHE STRING "Additional verified original PRX AOT generations")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py"
+    --resolve "${PROJECT_SOURCE_DIR}" "${PS3_NATIVE_AUDIO_SERVICE_DIR}"
+    "${PS3_NATIVE_FIRMWARE_DIR}" ${PS3_NATIVE_EXTRA_FIRMWARE_DIRS}
+    OUTPUT_VARIABLE resolved_audio_service OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE audio_dependency_rc)
+if(NOT audio_dependency_rc EQUAL 0)
+    message(FATAL_ERROR "Original audio service dependency resolution failed")
+endif()
+set(PS3_NATIVE_AUDIO_SERVICE_DIR "${resolved_audio_service}")
+set(PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR "${resolved_audio_service}" CACHE INTERNAL "Verified session audio service" FORCE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py")
 if(PS3_NATIVE_FIRMWARE_DIR)
     execute_process(COMMAND "${Python3_EXECUTABLE}" -c
         "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from ps3native.firmware import firmware_artifacts; firmware_artifacts(Path(sys.argv[2]), Path(sys.argv[3]))"
@@ -175,7 +186,6 @@ function(verified_prx_identity directory symbol output)
     set(${output} "if (module == ${symbol}()) { static const NativePrxIdentity identity{module, \"${filename}\", ${supported_cpp}, ${exports_begin}u, ${exports_end}u, \"${guest_path}\", ${memory_bytes}u, ${stop_opd}u, ${attributes}u}; return &identity; }\n" PARENT_SCOPE)
 endfunction()
 
-set(PS3_NATIVE_EXTRA_FIRMWARE_DIRS "" CACHE STRING "Additional verified original PRX AOT generations")
 if(PS3_NATIVE_FIRMWARE_DIR OR PS3_NATIVE_EXTRA_FIRMWARE_DIRS OR PS3_NATIVE_AUDIO_SERVICE_DIR)
     set(registry "#include \"native_lle.h\"\n")
     set(entries "")

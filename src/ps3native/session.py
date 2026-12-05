@@ -159,7 +159,9 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     if extra_firmware:
         for directory in extra_firmware[1].split(';'):
             firmware_files.update(firmware_artifacts(root, Path(directory)))
-    audio_service = re.search(r'^PS3_NATIVE_AUDIO_SERVICE_DIR:PATH=(.+)$', cache, re.M)
+    audio_service = re.search(r'^PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR:INTERNAL=(.+)$', cache, re.M)
+    if 'PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR:INTERNAL=' not in cache:
+        audio_service = re.search(r'^PS3_NATIVE_AUDIO_SERVICE_DIR:PATH=(.+)$', cache, re.M)
     if audio_service:
         firmware_files.update(firmware_artifacts(root, Path(audio_service[1])))
     ui_service = re.search(r'^PS3_NATIVE_UI_SERVICE_AOT:PATH=(.+)$', cache, re.M)

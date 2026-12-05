@@ -11,6 +11,48 @@ from ps3native.prx_identity import identity
 from ps3native.session import _self_metadata
 
 
+def resolve_service(root, explicit, modules):
+    """Resolve the audited cellAudio dependency from the shared preparation pool."""
+    modules = [Path(p).resolve() for p in modules if p]
+    receipts = [json.loads((p / 'receipt.json').read_text(encoding='utf-8')) for p in modules]
+    if any(r.get('library') == '_cellAudio' for r in receipts):
+        if explicit:
+            raise ValueError('Original audio must have one owner: service or original VSH')
+        return ''
+    clients = [(p, r) for p, r in zip(modules, receipts) if r.get('library') == 'cellAudio']
+    if not clients and not explicit:
+        return ''
+    # Original client/provider ABI audited together; this is firmware metadata,
+    # independent of the game, its title ID and the location of its files.
+    client_hash = '1e9a8281acd1b5b75af21139a07775c5e01091452d1a8629f62ccea5129f7d70'
+    provider_hash = '5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653'
+    for path, receipt in clients:
+        firmware_artifacts(root, path)
+        if receipt.get('key', {}).get('source_sha256') != client_hash:
+            raise ValueError('Original audio client revision needs a verified service dependency')
+    candidates = [Path(explicit).resolve()] if explicit else sorted({
+        receipt.parent for module, _ in clients for receipt in module.parent.glob('*/receipt.json')})
+    compatible = []
+    for path in candidates:
+        receipt = json.loads((path / 'receipt.json').read_text(encoding='utf-8'))
+        if receipt.get('library') != '_cellAudio':
+            if explicit:
+                raise ValueError('Expected the original system audio provider')
+            continue
+        key = receipt.get('key', {})
+        if clients and any(key.get('upstream_commit') != r['key'].get('upstream_commit') for _, r in clients):
+            if explicit:
+                raise ValueError('Original audio service runtime revision differs from its client')
+            continue
+        if key.get('source_sha256') != provider_hash or dma_contract(receipt) == (0, 0):
+            raise ValueError('Original audio provider revision needs a verified service dependency')
+        firmware_artifacts(root, path)
+        compatible.append(path)
+    if not compatible:
+        raise ValueError('Original cellAudio requires a prepared sys_audio service in the shared firmware cache')
+    return str(compatible[0])
+
+
 def dma_contract(receipt):
     # Retail 4.93: original formatter 0x9264 -> 0x90A8 -> 0xBAF0.
     # firmware_artifacts verifies the receipt's inputs and every output first.
@@ -154,7 +196,9 @@ def generate(root, audio, io, output):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['--mapped']:
+    if sys.argv[1:2] == ['--resolve']:
+        print(resolve_service(Path(sys.argv[2]), sys.argv[3], sys.argv[4:]))
+    elif sys.argv[1:2] == ['--mapped']:
         generate_mapped(*sys.argv[2:])
     else:
         generate(*sys.argv[1:])

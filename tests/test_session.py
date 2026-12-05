@@ -70,6 +70,50 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(dma_contract(receipt), (0, 0))
         self.assertEqual(dma_contract({}), (0, 0))
 
+    def test_original_audio_dependency_is_shared_and_verified(self):
+        import json
+        from ps3native.audio_service import resolve_service
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            client = root / 'pool/client'; provider = root / 'pool/provider'
+            client.mkdir(parents=True); provider.mkdir()
+            client_receipt = {'library':'cellAudio', 'key': {
+                'source_sha256':'1e9a8281acd1b5b75af21139a07775c5e01091452d1a8629f62ccea5129f7d70',
+                'upstream_commit':'own-pin'}}
+            provider_receipt = {'library':'_cellAudio', 'key': {
+                'source_sha256':'5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653',
+                'upstream_commit':'own-pin'}, 'outputs': {
+                'relocated/sys_audio_image.bin':'8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'}}
+            def save():
+                (client/'receipt.json').write_text(json.dumps(client_receipt))
+                (provider/'receipt.json').write_text(json.dumps(provider_receipt))
+            save()
+            with patch('ps3native.audio_service.firmware_artifacts') as verify:
+                self.assertEqual(resolve_service(root, '', []), '')
+                verify.assert_not_called()
+                self.assertEqual(resolve_service(root, '', [client]), str(provider.resolve()))
+                self.assertEqual(verify.call_args_list[-2].args, (root,client.resolve()))
+                self.assertEqual(verify.call_args_list[-1].args, (root,provider.resolve()))
+                self.assertEqual(resolve_service(root, '', [client,provider]), '')
+                with self.assertRaisesRegex(ValueError, 'one owner'):
+                    resolve_service(root, str(provider), [client,provider])
+                self.assertEqual(resolve_service(root, str(provider), [client]), str(provider.resolve()))
+                provider_receipt['key']['upstream_commit'] = 'other-pin'; save()
+                with self.assertRaisesRegex(ValueError, 'prepared sys_audio'):
+                    resolve_service(root, '', [client])
+                with self.assertRaisesRegex(ValueError, 'runtime revision'):
+                    resolve_service(root, str(provider), [client])
+                provider_receipt['key']['upstream_commit'] = 'own-pin'; save()
+                verify.side_effect = ValueError('tampered original')
+                with self.assertRaisesRegex(ValueError, 'tampered original'):
+                    resolve_service(root, '', [client])
+                verify.side_effect = None
+                client_receipt['key']['source_sha256'] = '0'*64; save()
+                with self.assertRaisesRegex(ValueError, 'client revision'):
+                    resolve_service(root, '', [client])
+                self.assertEqual(json.loads((client/'receipt.json').read_text()),client_receipt)
+                self.assertEqual(json.loads((provider/'receipt.json').read_text()),provider_receipt)
+
     def test_input_preference_requires_bounded_persisted_value(self):
         from ps3native.session import _input_environment
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,6 +213,17 @@ class SessionTests(unittest.TestCase):
                 firmware.assert_called_once_with(root,root/'audio-cache')
                 self.assertIn(str(audio_input),receipt['generation'])
                 self.assertIn('src/native_service.cpp',receipt['own_sources'])
+                cache = build/'CMakeCache.txt'
+                legacy_cache = cache.read_text()
+                firmware.reset_mock()
+                cache.write_text(legacy_cache+'PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR:INTERNAL=\n')
+                receipt=bind(root, original, elf, generation, build)
+                firmware.assert_not_called()
+                self.assertNotIn(str(audio_input),receipt['generation'])
+                cache.write_text(legacy_cache+f'PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR:INTERNAL={root / "resolved-audio"}\n')
+                receipt=bind(root, original, elf, generation, build)
+                firmware.assert_called_once_with(root,root/'resolved-audio')
+                self.assertIn(str(audio_input),receipt['generation'])
                 with self.assertRaisesRegex(ValueError, 'does not match'):
                     run(root, {**original, 'id': 'different-input'}, build)
                 launch.return_value.poll.return_value = 0
