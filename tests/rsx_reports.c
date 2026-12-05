@@ -3,6 +3,7 @@
 #include "../external/ps3recomp/libs/video/rsx_d3d12_backend.c"
 #include "rsx_test_programs.h"
 #include "cellGcmSys.h"
+#include "rsx_context.h"
 #include "vm.h"
 #include "zcull_scene.h"
 #include "zcull_cases.h"
@@ -12,8 +13,9 @@ uint8_t* vm_base;
  * the standalone host adapter's deliberately empty guest-allocation table. */
 int ps3_native_guest_range_backed(u32 address, u32 size)
 {
-    if (!vm_base || !size || (u64)address + size > 0x100000000ull) return 0;
-    uintptr_t at = (uintptr_t)vm_base + address, end = at + size;
+    u8* base=guest_process_current()?guest_process_base():vm_base;
+    if (!base || !size || (u64)address + size > 0x100000000ull) return 0;
+    uintptr_t at = (uintptr_t)base + address, end = at + size;
     while (at < end) {
         MEMORY_BASIC_INFORMATION info;
         if (!VirtualQuery((const void*)at, &info, sizeof info) || info.State != MEM_COMMIT ||
@@ -25,6 +27,7 @@ int ps3_native_guest_range_backed(u32 address, u32 size)
     return 1;
 }
 extern int cellGcm_syscall_bind_context(u32, u32);
+extern void cellGcm_register_rsx_host(void);
 extern u32 cellGcm_syscall_bringup(u32);
 extern void cellGcm_rsx_process_fifo(void);
 extern void cellGcm_syscall_set_fifo(u32, u32);
@@ -45,10 +48,11 @@ static void scalar(u32 address, float value)
 }
 static void word(u32 address, u32 value)
 {
-    u8* p = vm_base + address;
+    u8* p = (guest_process_current()?guest_process_base():vm_base) + address;
     for (u32 i = 0; i < 4; ++i) p[i] = (u8)(value >> (24 - i * 8));
 }
-static void local_word(u32 offset, u32 value) { word(0xC0000000u + offset, value); }
+static u32 fixture_local=0xC0000000u;
+static void local_word(u32 offset, u32 value) { word(fixture_local + offset, value); }
 static u32 fifo_size;
 static void fifo_emit(u32 address, u32 value)
 {
@@ -139,6 +143,81 @@ static int texture_pixel(u32 offset, u8 rgba[4])
     memcpy(rgba, mapped, 4);
     D3D12_RANGE written = {0, 0}; readback->lpVtbl->Unmap(readback, 0, &written);
     readback->lpVtbl->Release(readback); return 1;
+}
+static void context_draw_fifo(void) {
+    fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
+    fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
+}
+static int context_probe(int wrong_oracle) {
+    const guest_process_id child=guest_process_create();
+    if (!child || !guest_process_bind(child) ||
+        !guest_process_map_private(0x10000000,0x100000) ||
+        !guest_process_map_private(0xCF900000,0x200000) ||
+        !guest_process_map_private(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+        cellGcm_syscall_bringup_at(0x200000,0xCF900000)!=0xCF900000u ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 1;
+    cellGcm_syscall_iomap(0x10000000,0,0x100000);
+    if (!guest_process_bind(0) || cellGcm_syscall_bringup(0x200000)!=0xC0000000u ||
+        vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 2;
+    cellGcm_register_rsx_host();
+    UINT before=0,after=0;
+    if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 3;
+    u64 timestamps[2]={0};int slots[2]={-1,-1};
+    for (unsigned pass=0;pass<8;++pass) {
+        const unsigned n=pass&1;const guest_process_id owner=n?child:0;
+        if (!guest_process_bind(owner)) return 4;
+        fixture_local=n?0xCF900000u:0xC0000000u;
+        fifo_size=0;
+        if (pass<2) {
+            zcull_probe_scene(fifo_emit,local_word,0);
+            fifo_emit(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+            for (u32 i=0;i<4;++i) {
+                local_word(0x20010+i*32,n?0:0x3F800000);
+                local_word(0x20014+i*32,n?0x3F800000:0);
+                local_word(0x20018+i*32,0);
+            }
+            fifo_emit(NV4097_SET_COLOR_CLEAR_VALUE,n?0xFF00FF00:0xFFFF0000);
+            fifo_emit(NV4097_SET_ZSTENCIL_CLEAR_VALUE,n?0xFFFFFF6B:0xFFFFFF5A);
+            fifo_emit(NV4097_CLEAR_SURFACE,0xF3);
+            fifo_emit(0x17CC,n?0:1);
+        }
+        if (pass==5) fifo_emit(0x17CC,1);
+        if (pass>=4) {
+            fifo_emit(NV4097_SET_DEPTH_TEST_ENABLE,0);fifo_emit(NV4097_SET_STENCIL_TEST_ENABLE,1);
+            fifo_emit(NV4097_SET_STENCIL_FUNC,0x202);fifo_emit(NV4097_SET_STENCIL_FUNC_MASK,255);
+            fifo_emit(NV4097_SET_STENCIL_MASK,0);
+            fifo_emit(NV4097_SET_STENCIL_FUNC_REF,(n?0x6B:0x5A)+(pass>=6));
+        }
+        fifo_emit(0x17C8,1);context_draw_fifo();
+        cellGcm_syscall_set_fifo(fifo_size,0);
+        if (pass==2 || pass==3) {
+            u64 previous_stamp=0;u32 previous_samples=UINT32_MAX;
+            if(!report(&previous_stamp,&previous_samples) || previous_samples!=(n?0:4096) ||
+                previous_stamp<timestamps[n]) return 12;
+        }
+        cellGcm_rsx_process_fifo();
+        u64 stamp=0;u32 samples=UINT32_MAX;
+        if (!report(&stamp,&samples) || samples!=((pass==0 || (pass>=4 && pass<6))?4096:0) ||
+            !stamp || stamp<timestamps[n]) return 5;
+        timestamps[n]=stamp;u8 pixel[4];
+        if (!texture_pixel(0x180000,pixel)) return 6;
+        const u8 expected[4]={n || wrong_oracle?0:255,n || wrong_oracle?255:0,0,255};
+        if (memcmp(pixel,expected,4)) {
+            fprintf(stderr,"context pixel mismatch pass=%u actual=%02X%02X%02X%02X\n",pass,pixel[0],pixel[1],pixel[2],pixel[3]);return 7;
+        }
+        if(pass<2) slots[n]=off_ds_find(0x100000);
+        else if(off_ds_find(0x100000)!=slots[n]) return 8;
+    }
+    if (slots[0]<0 || slots[1]<0 || slots[0]==slots[1] ||
+        FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 9;
+    if (!guest_process_bind(0)) return 10;
+    rsx_context_lock_gpu();rsx_context_unlock_gpu();
+    rsx_d3d12_backend_shutdown();
+    if (!guest_process_destroy(child)) return 11;
+    vm_shutdown();
+    puts("Verified real GPU context colors, preserved separate depth/stencil, ZPASS 4096/0, timestamps and no presentation");
+    return 0;
 }
 static int texture_identity_probe(int wrong_oracle)
 {
@@ -369,6 +448,20 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
+    if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle")))
+    {
+        const int wrong=!strcmp(argv[1],"contexts_wrong_oracle");const int result=context_probe(wrong);
+        return wrong?(result==7?1:2):result;
+    }
+    if (argc==2 && !strcmp(argv[1],"initial_report")) {
+        u64 stamp=0x1122334455667788ull;u32 count=0xAABBCCDD;
+        const u64 before=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        if (s_d3d.report_value_known || !report(&stamp,&count) || !stamp || count ||
+            !s_d3d.report_value_known || s_d3d.report_completed_fence<=before ||
+            s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<s_d3d.report_completed_fence) return 114;
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
+    if (!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 115;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 110;
     state.depth_dirty = 0;

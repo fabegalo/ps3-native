@@ -267,12 +267,12 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "3e2603ee09c11837f307be06ac53bb60dce5cd678e1c4fba7e19b2f80d84f800",
+        "sha256": "7b318d4f87e892d8e506ff7bf31ce8a0d3400258a23331a0d6e3ac5aeab7c02b",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "5c140efc2c4f5662868909cbce1db5434d771a57005ab915fc9bf64907f67a86"
+            "after": "d9365c86a0583c3efa34d35db01f445fb771303a0eddd53c91b97902547587fb"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -284,15 +284,15 @@
           },
           "libs/video/rsx_commands.h": {
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
-            "after": "745305c1dac3802b85fccec9f1ea6a82b263279f1fc5de3196cffd39eba7ddca"
+            "after": "1e95013e5a928d8a0ca2e3b731381d1c9da110ed94cea81ae129655fa9021bac"
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "10980d5bbc31227bb638691d86cece36b62fcbaf5d13b35ce22b7e0eafc06fd5"
+            "after": "ddda7e52b556ac7358e6c5d9a63927b00078d1cb639bfa82fc6732038e4a7efe"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
-            "after": "64f59db560e13b2b945262da4fa724c69cbca7974a08a557561ea85195abe131"
+            "after": "ef6246441a714a19d90649de617548d2327cfd755f70879cc947813d1781ae54"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
@@ -300,7 +300,15 @@
           },
           "libs/video/cellGcmSys.h": {
             "before": "b348d7345de7743560daccce1c252bd17b3016ca9feb77c80146816669a2b5ae",
-            "after": "9f127fe097c1610caf200b3899a73caf9ca3c1ee9e05fe1ecdb2102590be50f5"
+            "after": "b3df1a7fe07fd24e621a8c3598b6dea49d50ff55a7babedb11051a9addc3c846"
+          },
+          "libs/video/rsx_tiling.c": {
+            "before": "609c9bf3414c243f96ea6bed694f78a0f9c266b42e8380aa154d0fad5a42cfb4",
+            "after": "0c820801fa6e7f3f88ad8cff582f9888fd0cadcb7079aa50a0649d08d187d09f"
+          },
+          "libs/video/rsx_vertex_fetch.c": {
+            "before": "888102288a598901018ac526898791987d41edbd7452815cc494be1dd3f3148d",
+            "after": "8ede182fb26bf12cd0a6f791f2c7f9e07edcd23050dac83a4bb429167203bbb9"
           }
         }
       },
@@ -388,12 +396,12 @@
       },
       {
         "path": "patches/ps3recomp/0009-session-host.patch",
-        "sha256": "633928a4e9fb353450611d7384262d236d6e61b1b227b1939529bb50ad51a075",
+        "sha256": "8b22404f1c389b34083f538a773fe0b849a73704801ed5fe7caa7049e31385bc",
         "source_hash_normalization": "LF",
         "files": {
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
-            "after": "08f6f9ff5b688b810753c8a9459383dc84d049ecd00b8619cf97867899758135"
+            "after": "742e3b3bfa50da2cb1db200986fe744a360de7b7038df90948b3fb87953c8c36"
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
@@ -402,6 +410,20 @@
           "runtime/platform/win32_dirent.h": {
             "before": "cdb446f876ca1dec04a1268014bc7b4b33c67b06730c0a283201a11b0ae26501",
             "after": "4b6683ffd7184d22160e100d8308c706a9ce89a11a424554677b0fbcb547aede"
+          }
+        }
+      },
+      {
+        "path": "patches/ps3recomp/0010-rsx-context.patch",
+        "sha256": "8f247adff037f748958331926460a8f51c17bc7bd1ddd983f7c98d407d53b446",
+        "files": {
+          "libs/video/rsx_context.h": {
+            "before": null,
+            "after": "08de0f0a6f8a8d250de2f871faf9478fe3733c6c583f97dbae2b31face6911ef"
+          },
+          "libs/video/rsx_context.c": {
+            "before": null,
+            "after": "017a8cfd30945fdb2c22e7d60241a08a5662f9401d6a8f7650fc987542e95b6b"
           }
         }
       }

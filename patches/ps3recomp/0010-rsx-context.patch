@@ -1,0 +1,146 @@
+--- /dev/null
++++ b/libs/video/rsx_context.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#ifndef PS3_NATIVE_RSX_CONTEXT_H
++#define PS3_NATIVE_RSX_CONTEXT_H
++#ifdef PS3_NATIVE_STRICT
++#include "../../runtime/memory/guest_process.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++void rsx_context_lock(void);
++int rsx_context_try_lock(void);
++void rsx_context_unlock(void);
++void rsx_context_lock_gpu(void);
++void rsx_context_unlock_gpu(void);
++void rsx_context_register_host(void (*wake)(void),void (*activate)(void));
++int rsx_context_is_host(void);
++int rsx_context_host_ready(void);
++/* The caller holds the RSX lock. A granted CPU lease defers host GPU work. */
++int rsx_context_service_locked(void);
++int rsx_context_select_locked(guest_process_id process);
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+--- /dev/null
++++ b/libs/video/rsx_context.c
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#ifdef PS3_NATIVE_STRICT
++#include "rsx_context.h"
++#include "rsx_commands.h"
++#include "../../runtime/platform/win32_compat.h"
++#include <stdatomic.h>
++#include <stdio.h>
++
++_Noreturn void ps3_native_stop(void);
++static SRWLOCK execution_lock=SRWLOCK_INIT,request_lock=SRWLOCK_INIT;
++static CONDITION_VARIABLE request_changed=CONDITION_VARIABLE_INIT;
++static _Atomic int host_ready;
++static _Thread_local int host_thread,cpu_lease;
++static guest_process_id gpu_owner;
++static unsigned leases;
++static void (*wake_host)(void);
++static void (*activate_context)(void);
++struct context_request { guest_process_id process;int done;struct context_request* next; };
++static struct context_request *requests,*request_tail;
++
++static _Noreturn void context_failure(const char* why) {
++    fprintf(stderr,"[native-blocked] RSX context admission: %s\n",why);
++    fflush(stderr);ps3_native_stop();
++}
++void rsx_context_lock(void) { AcquireSRWLockExclusive(&execution_lock); }
++int rsx_context_try_lock(void) { return TryAcquireSRWLockExclusive(&execution_lock)!=0; }
++void rsx_context_unlock(void) { ReleaseSRWLockExclusive(&execution_lock); }
++int rsx_context_is_host(void) { return host_thread; }
++int rsx_context_host_ready(void) { return atomic_load_explicit(&host_ready,memory_order_acquire); }
++
++void rsx_context_register_host(void (*wake)(void),void (*activate)(void)) {
++    rsx_context_lock();
++    if (rsx_context_host_ready() || !wake || !activate ||
++        !guest_process_bind(guest_process_current())) context_failure("host registration is not an idle unique worker");
++    wake_host=wake;activate_context=activate;host_thread=1;
++    atomic_store_explicit(&host_ready,1,memory_order_release);
++    rsx_context_unlock();
++}
++
++int rsx_context_select_locked(guest_process_id process) {
++    if (!host_thread) context_failure("only the host worker may change the backend owner");
++    if (leases) return 0;
++    if (gpu_owner==process) {
++        if (!guest_process_bind(process)) context_failure("owner binding crossed a live AOT frame");
++        return 1;
++    }
++    rsx_backend* backend=rsx_get_backend();
++    if (!backend || !backend->submit || !backend->switch_context)
++        context_failure("backend does not implement isolated contexts");
++    if (!guest_process_retain(process)) context_failure("requested owner is unavailable");
++    /* Deferred uploads still resolve through the previous owner's tables. */
++    if (!guest_process_bind(gpu_owner) || !backend->submit(backend->userdata))
++        context_failure("previous owner did not complete GPU work");
++    if (!guest_process_bind(process) || !backend->switch_context(backend->userdata,process))
++        context_failure("backend rejected the requested owner");
++    const guest_process_id previous=gpu_owner;
++    gpu_owner=process;activate_context();guest_process_release(previous);
++    return 1;
++}
++
++int rsx_context_service_locked(void) {
++    if (!host_thread) context_failure("CPU thread attempted to service host admission");
++    if (leases) return 0;
++    AcquireSRWLockExclusive(&request_lock);
++    struct context_request* request=requests;
++    if (request) {
++        requests=request->next;
++        if (!requests) request_tail=NULL;
++    }
++    ReleaseSRWLockExclusive(&request_lock);
++    if (!request) return 1;
++    if (!rsx_context_select_locked(request->process)) context_failure("unowned CPU lease");
++    leases=1;
++    AcquireSRWLockExclusive(&request_lock);
++    request->done=1;WakeAllConditionVariable(&request_changed);
++    ReleaseSRWLockExclusive(&request_lock);
++    return 0;
++}
++
++void rsx_context_lock_gpu(void) {
++    if (cpu_lease) context_failure("recursive GPU lease");
++    rsx_context_lock();
++    if (!rsx_context_host_ready()) return;
++    const guest_process_id process=guest_process_current();
++    if (host_thread) {
++        if (!rsx_context_select_locked(process)) context_failure("host operation crossed a CPU lease");
++        return;
++    }
++    if (gpu_owner==process && !leases) { leases=1;cpu_lease=1;return; }
++    if (!guest_process_retain(process)) context_failure("CPU owner is unavailable");
++    struct context_request request={process,0,NULL};
++    AcquireSRWLockExclusive(&request_lock);
++    if (request_tail) request_tail->next=&request;else requests=&request;
++    request_tail=&request;
++    ReleaseSRWLockExclusive(&request_lock);
++    rsx_context_unlock();wake_host();
++    AcquireSRWLockExclusive(&request_lock);
++    while (!request.done)
++        if (!SleepConditionVariableSRW(&request_changed,&request_lock,INFINITE,0))
++            context_failure("CPU admission wait failed");
++    ReleaseSRWLockExclusive(&request_lock);
++    rsx_context_lock();
++    if (gpu_owner!=process || leases!=1) context_failure("CPU grant lost its backend owner");
++    cpu_lease=1;guest_process_release(process);
++}
++
++void rsx_context_unlock_gpu(void) {
++    const int notify=cpu_lease;
++    if (notify) {
++        if (leases!=1 || gpu_owner!=guest_process_current()) context_failure("CPU release does not own its GPU lease");
++        leases=0;cpu_lease=0;
++    }
++    rsx_context_unlock();
++    if (notify) wake_host();
++}
++#endif

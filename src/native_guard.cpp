@@ -424,7 +424,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==403) return;
         if(n==675) return;
         if(n==668 || n==669 || n==670 || n==672) return;
-        if(n==674 && ctx->gpr[4]==1) return;
+        if(n==674 && (ctx->gpr[4]==1 || ctx->gpr[4]==0x101 || ctx->gpr[4]==0x104 ||
+                      ctx->gpr[4]==0x108 || ctx->gpr[4]==0x10A)) return;
         if(n==348 || n==349 || n==351 || n==352) return;
         if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
         if(n==330) {
@@ -432,7 +433,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
         }
         if(n==141 || n==147) return;
-        if(n==871) return;
+        if(n==871 || n==512) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
         if(n==170 || n==171 || n==172 || n==248) return;

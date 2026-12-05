@@ -52,6 +52,9 @@ uint32_t gcm_io_offset_to_ea(uint32_t);
 uint32_t cellGcm_semaphore_address(uint32_t);
 CellGcmZcullInfo* rsx_zcull_get(uint32_t);
 void cellGcm_check_secondary_fifo(void);
+int cellGcmVideoNext(uint64_t,uint64_t*);
+void cellGcmVideoTick(uint64_t);
+uint64_t ppu_timebase_now(void);
 void sys_rsx_visit_contexts(void (*)(void*),void*);
 int sys_memory_bind_process(uint64_t,uint32_t);
 }
@@ -149,8 +152,14 @@ int main(int argc, char** argv) {
         vm_write32(0xC0000000,0xDEADBEEF);
         c.gpr[11]=675;c.gpr[3]=0x31400;c.gpr[4]=0x31410;c.gpr[5]=8;lv2_syscall(&c);CHECK(!c.gpr[3]);
         vm_write32(VM_RSX_DEVICE_BASE+0x30,0);
+        u8 control[32]{};control[0]=0x40;CHECK(ppu_process_set_control(control,sizeof control));
         const auto child=guest_process_create();CHECK(child && guest_process_bind(child) && guest_process_map_private(0x30000,0x10000));
-        CHECK(sys_memory_bind_process(0,UINT32_MAX));
+        control[0]=0;CHECK(ppu_process_set_control(control,sizeof control));
+        c.gpr[11]=512;c.gpr[3]=guest_process_pid();c.gpr[4]=UINT64_MAX;lv2_syscall(&c);CHECK(!c.gpr[3]);
+        control[0]=0x40;CHECK(ppu_process_set_control(control,sizeof control));
+        c.gpr[11]=512;c.gpr[3]=guest_process_pid();lv2_syscall(&c);CHECK(c.gpr[3]==1);
+        CHECK(guest_process_bind(0));c.gpr[11]=512;c.gpr[3]=guest_process_pid();lv2_syscall(&c);CHECK(c.gpr[3]==1);
+        CHECK(guest_process_bind(child) && sys_memory_bind_process(0,UINT32_MAX));
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         const auto child_handle=memory(0x500000,false);
         vm_write32(0x31200,0xA5A5A5A5);
@@ -160,6 +169,29 @@ int main(int argc, char** argv) {
             vm_read64(0x31220)==info && vm_read64(0x31230)==reports && vm_read32(info+8)==0x500000 &&
             !vm_read32(info+0x10B8+0x40+0x14) && !vm_read32(reports+0x20));
         const auto child_queue=vm_read32(info+0x12D0);CHECK(child_queue);
+        auto attribute=[&](u32 id,u32 packet,u64 first,u64 second,u64 third) {
+            c.gpr[11]=674;c.gpr[3]=id;c.gpr[4]=packet;c.gpr[5]=first;
+            c.gpr[6]=second;c.gpr[7]=third;c.gpr[8]=0;lv2_syscall(&c);return u32(c.gpr[3]);
+        };
+        CHECK(attribute(root_context,0x10A,0,0,0x80000000)==u32(CELL_EINVAL) &&
+            !vm_read32(info+0x10B8+0x08));
+        CHECK(!attribute(child_context,0x10A,0,0,0x80000000) &&
+            vm_read32(info+0x10B8+0x08)==0x80000000);
+        CHECK(attribute(child_context,0x10A,2,0,1)==u32(-17));
+        CHECK(!attribute(child_context,0x101,1,CELL_GCM_DISPLAY_VSYNC,0));
+        CHECK(!attribute(child_context,0x104,0,(64ull<<32)|64,(256ull<<32)|0x10000) &&
+            cellGcmGetDisplayInfo(0)->offset==0x10000 && cellGcmGetDisplayInfo(0)->width==64);
+        CHECK(!attribute(child_context,0x108,1,4,1));
+        const u64 epoch=ppu_timebase_now(),period=79800000ull*1001/60000;u64 edge=0;
+        CHECK(guest_process_bind(0) && !cellGcmGetDisplayInfo(0)->width &&
+            !cellGcmVideoNext(epoch,&edge) && cellGcmVideoNext(epoch+period,&edge));
+        cellGcmVideoTick(edge);CHECK(vm_read64(info+0x10B8+0x40+0x30)==1);
+        CHECK(guest_process_bind(child) && !vm_read64(info+0x10B8+0x40+0x30) &&
+            !attribute(child_context,0x108,1,2,1));
+        CHECK(guest_process_bind(0) && cellGcmVideoNext(epoch+2*period,&edge));
+        cellGcmVideoTick(edge);CHECK(vm_read64(info+0x10B8+0x40+0x30)==2);
+        CHECK(guest_process_bind(child) && vm_read64(info+0x10B8+0x40+0x30)==1 &&
+            vm_read64(info+0x10B8+0x40+0x20)==edge);
         vm_write32(reports+0x20,0x87654321);
         if(failures) return 2;
         if(!std::strcmp(argv[1],"rsx_context_terminate")) { cellGcmTerminate();return 99; }
