@@ -32,7 +32,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | Alvo | Demonstrado localmente | Ainda pendente |
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Tela inicial/menu, Classic 1-1 concluída com **29.850 pontos**, gravação de saves, progresso offline de troféus e carregamento da Classic 1-2 | Campanha completa, compatibilidade ampla e validação da fidelidade do áudio |
-| **God of War** | God of War I: clientes originais de áudio/sincronização, jobs SPU, clears/draws na GPU e tratamento de save ausente | Seletor: estatísticas ZCULL desconhecidas; God of War I: rasterização/exportação das amostras MSAA 2× diagonal; menu e gameplay |
+| **God of War** | God of War I: áudio/jobs SPU originais; diagnóstico limitado de MSAA nativo chega ao pedido de textura C32_2X1 expandida | Calibração/exportação das amostras RSX 2× (2432×684); menu e gameplay. Seletor: estatísticas ZCULL desconhecidas |
 | **El Chavo** | Intro original, seis workers SPU, jobs AOT por DMA e criação do registro original na flash virtual | Inicialização do PAF chega à consulta PS Code do AIM; indicador original de save, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
 | **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release | Evidência de execução em Linux, macOS, ARM64 e Steam Deck |

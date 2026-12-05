@@ -141,13 +141,34 @@ static int aa2_probe(void) {
     puts("{\"probe_complete\":true,\"sample_positions_verified\":false}");
     return 1;
 }
+static int overlap_probe(void) {
+    zcull_probe_scene(emit,store,base_offset);
+    emit(0x1A8,0x66626660);
+    if(!bind_region(0,base_offset+0x100000,0) || !bind_region(1,base_offset+0x110000,0)) return 0;
+    emit(0x1D84,3);emit(0x1804,1);emit(0x17CC,1);
+    for(unsigned stage=0;stage<4;++stage) {
+        const unsigned n=stage&1;
+        emit(0x214,base_offset+(n?0x110000:0x100000));
+        emit(0x1D8C,0xFFFFFF00|(n?0x6B:0x5A));emit(0x1D94,3);
+        emit(0x17C8,1);probe_draw(emit);
+        if(!read_report("overlap_full_clear_visible",1,4096)) return 0;
+        emit(0x17C8,1);probe_draw(emit);
+        if(!read_report("overlap_full_clear_hidden",1,0)) return 0;
+        if(stage) printf("{\"probe\":\"ps3-native-zcull-overlap-v1\",\"backend\":\"ps3\","
+            "\"stage\":%u,\"other_depth_stencil_word\":\"%08x\"}\n",stage,
+            load_local_word((n?0x100000:0x110000)+32*256+32*4));
+    }
+    puts("{\"probe_complete\":true,\"stale_cull_history_restore_verified\":false}");
+    return 1;
+}
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
     if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
+    if (argc == 2 && !strcmp(argv[1], "--zcull-overlap")) return overlap_probe() ? 0 : 2;
     if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile_depth_probe(!strcmp(argv[1],"--tile10")?10:9)) ? 0 : 2;
     printf("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"ps3\",\"local_base\":%u,"
            "\"width\":64,\"height\":64,\"samples\":1}\n", base_offset);

@@ -1,11 +1,19 @@
 import subprocess
 import sys
+import os
 
 for mode, reason in (('inline_constants_object', b'unaudited RSX image object'),
+                     ('mrt_unknown', b'MRT draw requires original per-target masks and blend enables'),
+                     ('mrt_main_unmapped', b'main colour draw format, mapping or pitch unsupported'),
+                     ('mrt_main_pitch', b'main colour draw format, mapping or pitch unsupported'),
+                     ('mrt_main_readonly', b'main colour draw format, mapping or pitch unsupported'),
+                     ('mrt_main_partial_clear', b'partial color clear requires shader clear'),
+                     ('mrt_main_zero_mask', b'masked interior main colour needs a non-consuming attachment'),
+                     ('zcull_alias_reset_stale', b'overlapping ZCULL use needs verified invalidation'),
                      ('msaa_clear_extent', b'compressed depth format, pitch or extent unsupported'),
                      ('msaa_clear_export', b'multisample depth texture needs verified sample export'),
                      ('surface_dma_main', b'main colour clear format, mapping or GPU operation unsupported'),
-                     ('surface_dma_draw', b'active RSX colour surface DMA needs verified backing'),
+                     ('surface_dma_draw', b'main colour draw format, mapping or pitch unsupported'),
                      ('surface_dma_unbound', b'active RSX colour surface DMA needs verified backing'),
                      ('surface_dma_depth', b'active RSX depth surface DMA needs verified backing'),
                      ('main_clear_unmapped', b'main colour clear format, mapping or GPU operation unsupported'),
@@ -62,3 +70,14 @@ for mode,reason in [('compressed_cpu_read',b'compressed RSX memory access'),
     if result.returncode!=86 or reason not in result.stderr:
         raise AssertionError(('mode10',mode,result.returncode,result.stderr[-2000:]))
 print('Mode 10: physical bytes/aliases, incompatible geometry, missing initialization and dirty export remain blocked')
+
+experimental={**os.environ,'PS3_MSAA_DIAGNOSTIC':'d3d12-standard-2x'}
+for mode,reason in [('msaa_clear_export',b'multisample depth texture needs verified sample export'),
+                    ('zcull_msaa_draw',b'multisample rasterization needs a verified sample layout')]:
+    result=subprocess.run([sys.argv[1],mode],env=experimental,capture_output=True,timeout=20)
+    if result.returncode!=86 or reason not in result.stderr:
+        raise AssertionError(('native-msaa-diagnostic',mode,result.returncode,result.stderr[-2000:]))
+result=subprocess.run([sys.argv[1],'probe'],env=experimental,capture_output=True,timeout=20)
+if result.returncode or b'"type":2,"available":false' not in result.stdout:
+    raise AssertionError(('native-msaa-diagnostic reports',result.returncode,result.stderr[-2000:]))
+print('Native MSAA diagnostics retain unknown sample-export, AA-control and ZCULL_STATS guards')

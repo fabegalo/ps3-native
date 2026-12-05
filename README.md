@@ -32,7 +32,7 @@ It follows the seven shared boundaries of [x360-native](https://github.com/fabeg
 | Target | Demonstrated locally | Still pending |
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Title/menu, Classic 1-1 completed with **29,850 points**, save writes, offline trophy progress and Classic 1-2 loaded | Full campaign, broad compatibility and audio fidelity validation |
-| **God of War** | God of War I: original audio/synchronization clients, SPU jobs, GPU clears/draws and missing-save handling | Selector: unknown ZCULL statistics; God of War I: 2× diagonal MSAA rasterization/sample export; menu and gameplay |
+| **God of War** | God of War I: original audio/SPU jobs; bounded native-MSAA diagnostic reaches an expanded C32_2X1 texture request | RSX 2× sample calibration/export (2432×684); menu and gameplay. Selector: unknown ZCULL statistics |
 | **El Chavo** | Original intro, six SPU workers, streamed AOT jobs and original registry creation in virtual flash | PAF initialization reaches the AIM PS Code query; original save indicator, menu and gameplay |
 | **Original VSH/XMB** | Partial original firmware execution through AOT | Complete boot, navigation and system/game return |
 | **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions | Runtime evidence on Linux, macOS, ARM64 and Steam Deck |

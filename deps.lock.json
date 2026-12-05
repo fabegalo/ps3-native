@@ -267,7 +267,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "efc1918a0b260dd54fa13721865f5829dbe0561ff2a9d53abd9fd03e82e0ccc4",
+        "sha256": "2748bc83ed0b874770fd3aeb1783fc525ef653650b7512cdb81df50005dff8be",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -284,15 +284,15 @@
           },
           "libs/video/rsx_commands.h": {
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
-            "after": "f794abcd43690101e5caf08d77a433db767b21ec2b46eacd9ce796adf4b5387a"
+            "after": "1261216ce355fa0d5fc3359b3d76a1fd2007160eef95345c1f36dcb04d166d1d"
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "a4364c7d393612abba4fae8f25b9bc1dabc165d49aa3b5106cf261ad37c05536"
+            "after": "0be425bd1917e19d09cb06bcb972cefc658f9f87f1a7915c47a7960916b77a23"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
-            "after": "b2a0c2ac43ead21ace28f12325e547bb8aa4f8f15bcc97fc08d6de6bd2e5a0e8"
+            "after": "0ce9add68914667258df6ef109dd2bd57cabab9c1fc095ba8ba9489aa9d15528"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
