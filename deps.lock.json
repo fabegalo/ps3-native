@@ -165,16 +165,16 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "a48f71f2b880e241cb7c8789f3ba0df99a52426f86635fcc59710f75e65c9bde",
+        "sha256": "5d1b564d3838d364e6dfef1dd55e4b4178f1c86cef4de7e461c4ef37454c007f",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "af36474068009ead40a67999e5284431cdae3d49b01be61a547ddcb2f19c6ec6"
+            "after": "c14b20d767e3e77a41d6cf9e2f1a8efc7e9442842b63431d354c4c37320b082b"
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",
-            "after": "20cccf19bb3b43d9fabf14a5efe483cded5c55177f86bec95c2d68c9df3eaaa3"
+            "after": "eb36492d090c690b45ee710a332daf69386b417e3fb7bd1bc9e230aa0c34b2f9"
           },
           "runtime/memory/vm.h": {
             "before": "b6b9bc0ad4b5211324ade84a94a51e668aef0b7ce0bb8aea185eef45f38976ae",
@@ -196,7 +196,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "3257d0554ec624d43268c2bb06c53977f15ec4f2203e2a0be605c950506514e5",
+        "sha256": "222026cec6280ab3ce3428b2cb02adfa39e71431682fe431cbc801bfb988ca6c",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -209,7 +209,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "c690ba1986cf4623b40551b3ef84af9faf99b169c9acd5a44b062175934f2090"
+            "after": "109b964ce8a6a24114fcfc81b71ba17df3319200e80be60da398d5d7145e1418"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -353,7 +353,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "4a36cb591e818739b4e89f02559ce1920b4021553a722e6216db3e9e03b93d6c",
+        "sha256": "5c1eac3c44724af397c1216f4b1906289f7a0187e6c222873b97f987b0c7feec",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -366,7 +366,7 @@
           },
           "libs/system/cellGame.c": {
             "before": "9335bec993e67bf8ec52c1686d044a6a7945bc935e45f069c39bbf7379f5b39d",
-            "after": "0c0f22e855bbf20f3f8e6cb911c1c4d21d9428953eb7086edacb85270fa1291b"
+            "after": "9fcc7f285358bc77ad128ae3274afd8d83fb9c662d384fe13070545adb610104"
           },
           "libs/system/sysPrxForUser.c": {
             "before": "463546f9b063be0e7cf59d3987d984f6fa25fc75c6c2c403839d4e03cae30ae7",
@@ -378,7 +378,7 @@
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",
-            "after": "a2d551890e7449be0d9bcd12e687de1b772051c0993f7f433916dab8ce00d080"
+            "after": "86ae566f3d95f24ee1ddbc381234f15ac15017e4e1ea2698817eb446c131ce0d"
           },
           "libs/system/sysPrxForUser.h": {
             "before": "478b3ca692483392cd9eb6a30748ce41112767bd6273bc504494aea24624b4aa",

@@ -69,7 +69,7 @@
  #include <errno.h>
  #include <sys/stat.h>
 +#ifdef PS3_NATIVE_STRICT
-+extern void ps3_native_stop(void);
++extern _Noreturn void ps3_native_stop(void);
 +extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
 +#endif
  
@@ -232,7 +232,14 @@
      if (sfo_read_string(sfo_path, "TITLE_ID", tmp, sizeof(tmp)) == 0 && tmp[0]) {
          strncpy(s_title_id, tmp, sizeof(s_title_id) - 1);
          s_title_id[sizeof(s_title_id) - 1] = '\0';
-@@ -329,19 +394,45 @@
+@@ -323,25 +388,52 @@
+     if (sfo_read_string(sfo_path, "CATEGORY", tmp, sizeof(tmp)) == 0 && tmp[0]) {
+         if (strcmp(tmp, "HG") == 0)      s_game_type = CELL_GAME_GAMETYPE_HDD;
+         else if (strcmp(tmp, "DG") == 0) s_game_type = CELL_GAME_GAMETYPE_DISC;
++        if (!strcmp(tmp, "DG") || !strcmp(tmp, "HG")) s_parameter_strings_present |= 8;
+         printf("[cellGame] CATEGORY '%s' -> game type %u\n", tmp, (unsigned)s_game_type);
+     }
+     if (sfo_read_string(sfo_path, "TITLE", tmp, sizeof(tmp)) == 0 && tmp[0]) {
          strncpy(s_title, tmp, sizeof(s_title) - 1); s_title[sizeof(s_title) - 1] = '\0';
      }
      if (sfo_read_string(sfo_path, "VERSION", tmp, sizeof(tmp)) == 0 && tmp[0]) {
@@ -278,11 +285,54 @@
  /* The title id when the booted title is an HDD game (CATEGORY "HG"), else NULL:
   * its /dev_hdd0/game/<id>/ IS the booted game directory (sys_fs.c). */
  const char* cellGame_get_hdd_title_id(void)
-@@ -371,10 +462,35 @@
-     return CELL_GAME_ERROR_NOTPATCH;
+@@ -349,32 +441,60 @@
+     return s_game_type == CELL_GAME_GAMETYPE_HDD && s_title_id[0] ? s_title_id : NULL;
  }
  
+-/* Whether the title was started as a game patch (CATEGORY GP over a disc
+- * game). The port boots the title itself, never a patch.
+- *
+- * libsysutil_game (FW 4.93) cellGamePatchCheck(size, reserved): a non-NULL
+- * `reserved` is PARAM (0x8002CB07), tested before anything else. `size` is not
+- * tested up front: the firmware looks at it only once the title is known to be
+- * a patch, to decide whether to write the sizes, so a NULL `size` changes
+- * nothing on a non-patch boot. RPCS3 does not test `reserved`. The non-patch
+- * answer stays the local NOTPATCH: the firmware's static non-patch literal
+- * (0x8002CB06, its INTERNAL value) was only proven on a successful lookup and
+- * the live boot value is unobserved, so that mapping awaits a console probe. */
++#ifdef PS3_NATIVE_STRICT
++s32 cellGamePatchCheckHost(CellGameContentSize* size)
++{
++    (void)size;
++    const char* path = getenv("PS3_BOOT_PATH");
++    // basic_plugins 4.93 0x2D624: plain disc -> type 1/attributes 0;
++    // 0x2D314 -> 0x2D4AC -> 0x2D46C returns CB27 before any size write.
++    if ((s_parameter_strings_present & 8) && s_game_type == CELL_GAME_GAMETYPE_DISC &&
++        path && !strcmp(path, "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN")) return CELL_GAME_ERROR_NOTPATCH;
++    fprintf(stderr, "[native-blocked] patch check requires a verified plain-disc launch; patch/other boot contexts remain unaudited\n");
++    fflush(stderr); ps3_native_stop();
++}
++#endif
+ s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved)
+ {
++    // The original client rejects reserved before submitting GAME patchCheck.
++    if (reserved) return CELL_GAME_ERROR_PARAM;
++#ifdef PS3_NATIVE_STRICT
++    return cellGamePatchCheckHost(size);
++#else
+     (void)size;
+-    if (reserved) {
+-        printf("[cellGame] PatchCheck(reserved=0x%X) -> PARAM\n", reserved);
+-        return CELL_GAME_ERROR_PARAM;
+-    }
+-    printf("[cellGame] PatchCheck() -> not a patch\n");
+     return CELL_GAME_ERROR_NOTPATCH;
+-}
+-
 -s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
++#endif
++}
++
 +s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size, char* dirName)
 +{
 +    u32 host_type = 0, host_attributes = 0;
@@ -315,7 +365,7 @@
  
      /* Build paths based on title ID */
      snprintf(s_content_info_path, sizeof(s_content_info_path),
-@@ -390,29 +506,18 @@
+@@ -390,29 +510,18 @@
      for (char* p = s_tmp_path; *p; p++) if (*p == '/') *p = '\\';
  #endif
  
@@ -357,7 +407,7 @@
      }
  
      s_boot_checked = 1;
-@@ -422,11 +527,52 @@
+@@ -422,11 +531,52 @@
      strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
      s_check_dir[sizeof(s_check_dir) - 1] = '\0';
      printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
@@ -410,7 +460,7 @@
      printf("[cellGame] ContentPermit() -> %s\n",
             s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
  
-@@ -467,11 +613,82 @@
+@@ -467,11 +617,82 @@
          memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
      }
  
@@ -493,7 +543,7 @@
      /* dirName is a GUEST address -- translate BEFORE any use. The old code
       * printf'd the raw EA as a host char* and crashed (LBP: read fault at
       * 0x94AEA0 = the guest EA of its dir string). */
-@@ -652,8 +869,23 @@
+@@ -652,8 +873,23 @@
   * returns what the title wrote. ponytail: in memory only, not persisted to a
   * PARAM.SFO on disk. Add that when a title is found that writes the data, exits,
   * and expects to read it back on the next run. */
@@ -517,7 +567,7 @@
      /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
       * dereference here faults. See [[guest-pointer-abi]]. */
      uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
-@@ -741,9 +973,35 @@
+@@ -741,9 +977,35 @@
      return CELL_OK;
  }
  
@@ -1064,7 +1114,18 @@
  /* ---------------------------------------------------------------------------
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
-@@ -135,6 +135,9 @@
+@@ -96,9 +96,7 @@
+ #define CELL_GAME_ERROR_IN_SHUTDOWN    (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x24)
+ #define CELL_GAME_ERROR_INVALID_ID     (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x25)
+ #define CELL_GAME_ERROR_EXIST          (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x26)
+-/* The firmware's static non-patch literal is 0x8002CB06 (its INTERNAL value),
+- * but the live boot lookup value is unobserved; see the PatchCheck notes. The
+- * local name keeps the SDK's 0xCB27 until a console probe settles the mapping. */
++/* basic_plugins 4.93 plain-disc branch; other launch contexts require audit. */
+ #define CELL_GAME_ERROR_NOTPATCH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x27)
+ #define CELL_GAME_ERROR_INVALID_THEME_FILE (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x28)
+ #define CELL_GAME_ERROR_BOOTPATH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x50)
+@@ -135,6 +133,9 @@
  
  /* Central title-id accessor (so other modules don't hardcode placeholders). */
  const char* cellGame_get_title_id(void);
@@ -1074,7 +1135,11 @@
  const char* cellGame_get_hdd_title_id(void);
  const char* cellGame_get_title(void);
  
-@@ -151,10 +154,15 @@
+@@ -148,13 +149,19 @@
+  * Functions
+  * -----------------------------------------------------------------------*/
+ 
++s32 cellGamePatchCheckHost(CellGameContentSize* size);
  s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved);
  s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
                         char* dirName);
@@ -1090,7 +1155,7 @@
  
  s32 cellGameDataCheckCreate(u32 version, const char* dirName, u32 errDialog,
                              void* funcStat, u32 container);
-@@ -167,7 +175,10 @@
+@@ -167,7 +174,10 @@
  s32 cellGameGetParamInt(s32 id, s32* value);
  
  s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);

@@ -492,8 +492,15 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
     for (unsigned i=0; i<8; ++i) toc_bytes[i] = uint8_t(saved_toc >> (56-i*8));
     ppu_write_coherent((uint32_t)sp + 0x28, toc_bytes, 8);
     const auto input_output=ctx->gpr[4];
+    static const char* trace_library=std::getenv("PS3_NATIVE_PRX_TRACE");
+    static std::atomic<unsigned> trace_count{0};
+    const bool trace=trace_library && !std::strcmp(trace_library,m->library) && trace_count.fetch_add(1)<64;
+    if(trace) std::fprintf(stderr,"[native-prx-trace] enter %s nid=%08X tid=%llu lr=%08X args=%llX,%llX,%llX,%llX,%llX\n",
+        m->library,nid,(unsigned long long)ctx->thread_id,(uint32_t)ctx->lr,(unsigned long long)ctx->gpr[3],
+        (unsigned long long)ctx->gpr[4],(unsigned long long)ctx->gpr[5],(unsigned long long)ctx->gpr[6],(unsigned long long)ctx->gpr[7]);
     input_original_hook(m,nid,ctx,false);
     ps3_native_call_opd(ctx, e->opd);
+    if(trace) std::fprintf(stderr,"[native-prx-trace] return %s nid=%08X result=%llX\n",m->library,nid,(unsigned long long)ctx->gpr[3]);
     input_original_hook(m,nid,ctx,true);
     input_original_result(m,nid,ctx,input_output);
     return 1;

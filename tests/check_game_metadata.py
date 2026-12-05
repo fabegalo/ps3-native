@@ -49,6 +49,29 @@ with tempfile.TemporaryDirectory(prefix='ps3-game-metadata-') as directory:
         check(106, reload=alternate, rejected=True)
     if source.read_bytes() != before:
         raise AssertionError('Metadata query modified its source')
+    for category, boot, bad_node, expected in (
+            ('DG', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN', False, 0),
+            ('HG', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN', False, 86),
+            ('GP', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN', False, 86),
+            (None, '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN', False, 86),
+            ('DG', '/dev_hdd0/game/TEST00001/USRDIR/EBOOT.BIN', False, 86),
+            ('DG', None, False, 86), ('DG', '/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN', True, 86)):
+        source.write_bytes(sfo({**fields, **({'CATEGORY': category} if category else {})}))
+        snapshot = source.read_bytes()
+        options = {key: value for key, value in env.items() if key not in ('PS3_BOOT_PATH', 'OWN_PATCH_BAD_NODE')}
+        options['OWN_GAME_METADATA_SOURCE'] = str(source)
+        if boot is not None:
+            options['PS3_BOOT_PATH'] = boot
+        if bad_node:
+            options['OWN_PATCH_BAD_NODE'] = '1'
+        result = subprocess.run([sys.argv[1], 'sysutil_service', 'game_patch'], capture_output=True, timeout=10, env=options)
+        if result.returncode != expected or source.read_bytes() != snapshot:
+            raise AssertionError(('patchCheck', category, boot, result.returncode, result.stderr[-1000:]))
+        message = b'Sysutil request requires implementation' if bad_node else b'patch check requires a verified plain-disc launch'
+        if expected == 86 and message not in result.stderr:
+            raise AssertionError(result.stderr[-1000:])
+        if not expected and b'verified plain disc returns NOTPATCH' not in result.stdout:
+            raise AssertionError(result.stdout[-1000:])
 
 for mode in ('game_string', 'game_string_unknown', 'game_string_mode', 'game_string_overlap'):
     result = subprocess.run([sys.argv[1], 'sysutil_service', mode], capture_output=True, timeout=10, env=env)

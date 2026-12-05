@@ -1030,6 +1030,7 @@ int main(int argc, char** argv) {
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
             const bool game_string=!strncmp(argv[2],"game_string",11);
             const bool game_metadata=!strcmp(argv[2],"game_string_metadata");
+            const bool game_patch=!strcmp(argv[2],"game_patch");
             const bool game_string_bad=game_string && !game_metadata && strcmp(argv[2],"game_string");
             const bool game_create=!strncmp(argv[2],"game_create",11);
             const bool game_create_bad=game_create && strcmp(argv[2],"game_create");
@@ -1082,7 +1083,7 @@ int main(int argc, char** argv) {
             const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status || trophy_info || trophy_state;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options") || !strcmp(argv[2],"trophy_status_options_invalid") || !strcmp(argv[2],"trophy_install_options_invalid");
             const bool second_bank=user_list || trophy || save_owner || (cache && !cache_wrong_bank) ||
-                (game_create && strcmp(argv[2],"game_create_wrong_bank"));
+                (game_create && strcmp(argv[2],"game_create_wrong_bank")) || game_patch;
             if(second_bank) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
@@ -1093,7 +1094,7 @@ int main(int argc, char** argv) {
             if(cache) { const u8 control[32]{};ppu_process_set_control(control,sizeof control); }
             if(game || cache) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
-                if(game_metadata) {
+                if(game_metadata || game_patch) {
                     const auto* source=std::getenv("OWN_GAME_METADATA_SOURCE");
                     if(!source) return 144;
                     cellGame_init_from_paramsfo(source);
@@ -1222,6 +1223,13 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"game_string_unknown")) put(100,0xFFFFFFFFu);
                 if(!strcmp(argv[2],"game_string_mode")) put(116,1);
                 if(!strcmp(argv[2],"game_string_overlap")) put(108,7);
+            }
+            if(game_patch) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,28);
+                put(16,96);put(24,96);put(28,11);put(32,112);put(40,112);put(48,112);
+                for(u32 at:{72u,76u,80u,84u,88u}) put(at,UINT32_MAX);
+                memcpy(packet+96,"patchCheck",11);
+                if(std::getenv("OWN_PATCH_BAD_NODE")) put(68,1);
             }
             if(game_create) {
                 memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,60);
@@ -1869,6 +1877,17 @@ int main(int argc, char** argv) {
                         }
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 137;
                         puts("Original GDAT cacheInit: actual empty/reused cache, single HDD1 view and preserved contents");return 0;
+                    }
+                    if(game_patch) {
+                        if(size!=144 || memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(52) ||
+                           word(tree+4)!=2 || strcmp((char*)response+strings,"open") || word(tree+28)!=5 || word(tree+32)!=1 ||
+                           word(tree+36)!=u32(CELL_GAME_ERROR_NOTPATCH) || word(tree+44)!=UINT32_MAX) return 167;
+                        CellGameContentSize untouched;memset(&untouched,0xA5,sizeof untouched);
+                        if(cellGamePatchCheckHost(&untouched)!=CELL_GAME_ERROR_NOTPATCH ||
+                           cellGamePatchCheck(&untouched,1)!=CELL_GAME_ERROR_PARAM) return 168;
+                        for(unsigned char value:std::bit_cast<std::array<unsigned char,sizeof untouched>>(untouched)) if(value!=0xA5) return 169;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 170;
+                        puts("Original GAME patchCheck: verified plain disc returns NOTPATCH, two-slot response, size output untouched");return 0;
                     }
                     if(game_create && !np_step) {
                         if(memcmp(response,"GAME",4) || strings!=144 || word(12)!=76 || word(52) ||
@@ -5027,6 +5046,61 @@ int main(int argc, char** argv) {
            !guest_process_destroy(other) || call(2,0x31000) || vm_read32(0x31000)!=1) return 8;
         vm_shutdown();puts("SPU group log: verified disable, session scope, signed command ABI, BE copyout, canaries and errors; enabled producer remains blocked");return 0;
     }
+    if((argc==2 || argc==3) && !strcmp(argv[1],"spu_system_workload")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};uint8_t control[32]{};control[0]=0x40;
+        if(!ppu_process_set_control(control,sizeof control)) return 2;
+        auto call=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 h=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            c.gpr[7]=f;c.gpr[8]=h;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        auto create=[&](u32 type,u32 count) {
+            vm_write32(0x31008,type);return call(170,0x31020,count,128,0x31000);
+        };
+        if(create(0x20A,1) || call(169,6)) return 3;
+        vm_write32(0x31020,0xA5A5A5A5);
+        if(create(0x20,1)!=(u32)CELL_EINVAL || vm_read32(0x31020)!=0xA5A5A5A5 ||
+           create(0x20,6)) return 4;
+        const u32 first=vm_read32(0x31020);
+        if(create(0x20,2)!=(u32)CELL_EBUSY || vm_read32(0x31020)!=first ||
+           create(0x18,1)!=(u32)CELL_EBUSY || call(169,6) || call(171,first)) return 5;
+        if(create(0x20,6)) return 6;
+        const u32 next=vm_read32(0x31020);
+        if(argc==3) {
+            const u32 words[]={0x00000200,0x40200000,0x40200000,0x40200000};
+            for(unsigned i=0;i<4;++i) vm_write32(0x31500+i*4,words[i]);
+            vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
+            vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
+            // Deliberately reverse logical numbers relative to context slots.
+            for(unsigned i=0;i<6;++i)
+                if(call(172,0x31024,next,5-i,0x31600,0x31900,0x31800)) return 8;
+            if(call(250,UINT32_MAX,0)!=(u32)CELL_ESRCH || call(250,next,0x40)!=(u32)CELL_EINVAL ||
+               call(250,next,0x20) || call(250,next,0x100000001ull) || call(250,next,0)) return 9;
+            memset(vm_base+0x31B00,0xA5,80);
+            if(call(253,UINT32_MAX,UINT64_MAX)!=(u32)CELL_ESRCH ||
+               call(253,next,0x3FFF0)!=(u32)CELL_EFAULT ||
+               call(253,next,UINT64_C(0x100031B00))!=(u32)CELL_EFAULT ||
+               vm_read32(0x31B00)!=0xA5A5A5A5) return 12;
+            const u64 before=ppu_timebase_now();
+            if(call(253,next,0x31B00)) return 13;
+            const u64 first_time=vm_read64(0x31B08),after=ppu_timebase_now();
+            if(!(u32)first_time || first_time<before || first_time>after || vm_read32(0x31B40)!=0xA5A5A5A5) return 14;
+            for(unsigned i=0;i<64;++i) if((i<8 || i>=16) && vm_read8(0x31B00+i)) return 15;
+            if(call(253,next,0x31B00) || vm_read64(0x31B08)<first_time) return 16;
+            const auto observer=guest_process_create();
+            if(!observer || !guest_process_bind(observer) || call(250,next,1)!=(u32)CELL_ESRCH ||
+               call(253,next,0x31B00)!=(u32)CELL_ESRCH || !guest_process_bind(0) || create(0,1)) return 10;
+            if(call(250,vm_read32(0x31020),0)!=(u32)CELL_EINVAL ||
+               call(253,vm_read32(0x31020),0x31B00)!=(u32)CELL_EINVAL) return 11;
+            vm_shutdown();puts("SPU cooperative state: victim slots, clear, mask ABI, verified no-handoff counters, real timebase, bounded copyout and process isolation");return 0;
+        }
+        if(next==first || call(171,first)!=(u32)CELL_ESRCH || call(171,next) || create(0x18,5)) return 7;
+        const u32 exclusive=vm_read32(0x31020);
+        if(call(250,UINT32_MAX,0)!=(u32)CELL_ESRCH || call(250,exclusive,0)!=(u32)CELL_EINVAL) return 8;
+        vm_shutdown();puts("SPU system workload: N-1 exclusive reservation, singleton, invalid count, coexistence with system audio, destroy and recreate");return 0;
+    }
     if ((argc==2 || argc==3) && !strcmp(argv[1],"spu_admission")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
@@ -5369,6 +5443,42 @@ int main(int argc, char** argv) {
            vm_read32(vm_read32(0x31020))!=0x55667788 || !guest_process_bind(0) ||
            guest_process_destroy(producer) || guest_process_destroy(consumer)) return 16;
         puts("LV2 named memory: owned imports, real aliases, PPU/SPU granules and ABA rejection, scoped notifications, unchanged physical charge and masked ACLs; live references retain processes");return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"mapper_lock_line")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};
+        auto invoke=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        const auto observer=guest_process_create();
+        if(!observer) return 2;
+        // Access belongs to the reserved region, not the object's handle or
+        // its numerical address segment. Check both SPU classes independently.
+        for(u64 rights: {0ull,2ull,1ull,8ull,3ull}) {
+            c.gpr[3]=0x10000000;c.gpr[4]=rights;c.gpr[5]=0;c.gpr[6]=0x31000;
+            // The launch gate deliberately permits only all-access regions.
+            // Exercise the LV2 permission query directly for narrower fixtures.
+            if(sys_mmapper_allocate_address(&c)) return 3;
+            const u32 region=vm_read32(0x31000);
+            if(invoke(14,region,2)!=(u32)CELL_EINVAL ||
+               invoke(332,UINT64_C(0xFFFF000000000000),0x10000,0x200,0x31004)) return 4;
+            const u32 object=vm_read32(0x31004);
+            if(invoke(334,region,object,0x40000)) return 5;
+            for(u64 flags: {1ull,2ull,3ull}) {
+                const u32 expected=(!rights || (rights&flags)==flags) ? 0 : (u32)CELL_EPERM;
+                if(invoke(14,region+0x1234,flags)!=expected ||
+                   invoke(14,region+0xFFFF,flags)!=expected) return 6;
+            }
+            if(invoke(14,region,0)!=(u32)CELL_EINVAL ||
+               invoke(14,region,UINT64_C(0x100000002))!=(u32)CELL_EINVAL ||
+               invoke(14,region+0x10000,2)!=(u32)CELL_EINVAL ||
+               !guest_process_bind(observer) || invoke(14,region,2)!=(u32)CELL_EINVAL ||
+               !guest_process_bind(0) || invoke(335,region,0x31008) ||
+               invoke(14,region,2)!=(u32)CELL_EINVAL || invoke(329,object) || invoke(331,region)) return 7;
+        }
+        vm_shutdown();puts("LV2 lock-line query: mapper permissions, both SPU classes, boundaries, unmap and process isolation");return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "mapper_search")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;

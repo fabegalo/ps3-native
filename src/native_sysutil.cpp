@@ -518,6 +518,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             else if(!text(word(tree),"managerRegisterCallbackExt")) return false;
         } else {
             if(text(word(tree),"close")) result.id=1;
+            else if(text(word(tree),"patchCheck")) result.id=6;
             else if(!text(word(tree),"bootCheck")) return false;
         }
         for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -1315,9 +1316,9 @@ std::vector<uint8_t> game_string_reply(uint32_t id) {
     std::fprintf(stderr,"[sysutil-server] GAME getStr id=%u completed from PARAM.SFO state\n",id);
     return reply;
 }
-std::vector<uint8_t> game_data_reply(const char* directory) {
+std::vector<uint8_t> game_data_reply(const char* directory,bool patch=false) {
     CellGameContentSize size{};
-    const int32_t status=cellGameDataCheckHost(CELL_GAME_GAMETYPE_GAMEDATA,directory,&size);
+    const int32_t status=patch ? cellGamePatchCheckHost(&size) : cellGameDataCheckHost(CELL_GAME_GAMETYPE_GAMEDATA,directory,&size);
     // VSH 4.93 0x12BFB0..0x12C068: two slots; every nonnegative status,
     // including RET_NONE, includes the measured twelve-byte size structure.
     const bool measured=status>=0;const uint32_t strings_size=measured ? 27 : 15,files=measured ? 160 : 144;
@@ -1332,7 +1333,7 @@ std::vector<uint8_t> game_data_reply(const char* directory) {
         put(108,15);put(112,6);put(120,12);
         put(files,uint32_t(size.hddFreeSizeKB));put(files+4,uint32_t(size.sizeKB));put(files+8,uint32_t(size.sysSizeKB));
     } else put(108,UINT32_MAX);
-    std::fprintf(stderr,"[sysutil-server] GAME data open status=0x%08X\n",uint32_t(status));
+    std::fprintf(stderr,"[sysutil-server] GAME %s status=0x%08X\n",patch?"patchCheck":"data open",uint32_t(status));
     return reply;
 }
 void notify(uint64_t key) {
@@ -1421,7 +1422,7 @@ void receive(std::stop_token stop) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
                     std::deque<Output> following;
-                    const auto reply=call.netctl ? netctl_reply() : call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.cache ? cache_reply(call.directory,call.id==1) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==5 ? named_result("GAME","setStr",cellGameSetParamStringHost(int32_t(call.payload),call.value.c_str())) : call.id==4 ? game_create_reply(packet,call) : call.id==2 ? game_data_reply(call.directory.c_str()) : call.id==3 ? game_string_reply(call.payload) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
+                    const auto reply=call.netctl ? netctl_reply() : call.command ? command_reply(i,call) : call.music ? music_reply(call.id) : call.cache ? cache_reply(call.directory,call.id==1) : call.save ? save_reply(call,following) : call.trophy ? trophy_reply(packet,call) : call.game ? (call.id==6 ? game_data_reply(nullptr,true) : call.id==5 ? named_result("GAME","setStr",cellGameSetParamStringHost(int32_t(call.payload),call.value.c_str())) : call.id==4 ? game_create_reply(packet,call) : call.id==2 ? game_data_reply(call.directory.c_str()) : call.id==3 ? game_string_reply(call.payload) : game_reply(call.id==1)) : call.np ? (call.id==3 ? cached_info_reply(call.payload) : np_reply(call.id)) :
                         call.basic ? (call.id==1 ? basic_presence_reply() : call.id==2 ? basic_event_reply() : basic_reply(call.context)) :
                         call.sysparam ? (call.id==0x131 ? username_reply() : system_parameter_reply(call.id)) : call.user ? user_list_reply() : video_reply(packet,call,ready);
                     for(auto& part:following) bank.outgoing.push_back(std::move(part));
