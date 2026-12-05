@@ -2857,7 +2857,7 @@
 +extern "C" [[noreturn]] void ps3_native_stop(void);
 +extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 +extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
-+extern "C" int32_t ps3_native_install_open(const char*, uint32_t, FILE**);
++extern "C" int32_t ps3_native_install_open(const char*, uint32_t, uint32_t, FILE**);
 +extern "C" void ps3_native_install_charge(uint64_t);
 +extern "C" int32_t ps3_native_fs_existing_mount(const char*,const char*,const char*,const char*);
 +extern "C" int32_t ps3_native_storage_mkdir(const char*,uint32_t);
@@ -3153,7 +3153,7 @@
 +    }
 +    if (flags) {
 +        FILE* stream = nullptr;
-+        const int32_t result = ps3_native_install_open(gpath, flags, &stream);
++        const int32_t result = ps3_native_install_open(gpath, flags, flags & 0x40 ? 0666 : 0, &stream);
 +        if (result) { ctx->gpr[3] = (int64_t)result; return; }
 +        const int descriptor = fd_alloc_file(stream, gpath, (uint8_t)(flags & 3));
 +        if (descriptor < 0) { fclose(stream); ctx->gpr[3] = (int64_t)CELL_FS_EMFILE; return; }

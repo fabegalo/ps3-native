@@ -122,10 +122,15 @@ class FilesystemTests(unittest.TestCase):
             hdd = base / ('estado ação ' + 'x' * 80)
             hdd.mkdir()
             env = dict(os.environ, PS3_VFS_ROOT=str(root), PS3_HDD0_ROOT=str(hdd))
-            def sfo(category):
-                key, value = b'CATEGORY\0', category.encode() + b'\0'
-                return (struct.pack('<4s4I', b'\0PSF', 0x101, 36, 36 + len(key), 1)
-                        + struct.pack('<HHIII', 0, 0x204, len(value), len(value), 0) + key + value)
+            def sfo(category, title='TEST00001'):
+                fields = [('CATEGORY', category)] + ([('TITLE_ID', title)] if title is not None else [])
+                keys, values, entries = bytearray(), bytearray(), bytearray()
+                for key, value in fields:
+                    raw = value.encode() + b'\0'
+                    entries += struct.pack('<HHIII', len(keys), 0x204, len(raw), len(raw), len(values))
+                    keys += key.encode() + b'\0'; values += raw
+                key_offset = 20 + len(entries)
+                return struct.pack('<4s4I', b'\0PSF', 0x101, key_offset, key_offset + len(keys), len(fields)) + entries + keys + values
             (game / 'PARAM.SFO').write_bytes(sfo('DG'))
             def check(mode, expected=0):
                 before = {p.relative_to(base): p.read_bytes() for p in base.rglob('*') if p.is_file()}
@@ -154,6 +159,9 @@ class FilesystemTests(unittest.TestCase):
             self.assertEqual((data / 'USRDIR/ação/cache.idx').read_bytes(), b'own-data')
             self.assertFalse((data / 'USRDIR/foreign').exists())
             self.assertFalse((hdd / 'game/TEST00002').exists())
+            for title in (None, 'OTHER0001'):
+                (data / 'PARAM.SFO').write_bytes(sfo('GD', title))
+                check('fs_data_content', 86)
             (data / 'PARAM.SFO').write_bytes(sfo('DG'))
             check('fs_data_broken')
             (data / 'PARAM.SFO').write_bytes(b'\0PSF' + bytes(16))

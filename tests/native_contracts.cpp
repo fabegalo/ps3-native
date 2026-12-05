@@ -1024,11 +1024,15 @@ int main(int argc, char** argv) {
             const bool configure=!strncmp(argv[2],"configure",9),wrong_verb=!strcmp(argv[2],"wrong_verb");
             const bool gamma=!strncmp(argv[2],"gamma",5);
             const bool unsupported=configure && strcmp(argv[2],"configure");
-            const bool cache=!strncmp(argv[2],"cache",5),cache_wrong_bank=!strcmp(argv[2],"cache_wrong_bank");
-            const bool cache_bad=cache && strcmp(argv[2],"cache_mount") && strcmp(argv[2],"cache_relay");
+            const bool cache_clear=!strncmp(argv[2],"cache_clear",11);
+            const bool cache=!strncmp(argv[2],"cache",5),cache_wrong_bank=!strcmp(argv[2],"cache_wrong_bank") || !strcmp(argv[2],"cache_clear_wrong_bank");
+            const bool cache_bad=cache && !cache_clear && strcmp(argv[2],"cache_mount") && strcmp(argv[2],"cache_relay");
             const bool game=!strncmp(argv[2],"game",4),game_error=!strcmp(argv[2],"game_error");
             const bool game_string=!strncmp(argv[2],"game_string",11);
-            const bool game_string_bad=game_string && strcmp(argv[2],"game_string");
+            const bool game_metadata=!strcmp(argv[2],"game_string_metadata");
+            const bool game_string_bad=game_string && !game_metadata && strcmp(argv[2],"game_string");
+            const bool game_create=!strncmp(argv[2],"game_create",11);
+            const bool game_create_bad=game_create && strcmp(argv[2],"game_create");
             const bool game_data=!strncmp(argv[2],"game_data",9),game_data_busy=!strcmp(argv[2],"game_data_busy");
             const bool game_data_escape=!strcmp(argv[2],"game_data_escape"),game_data_bad=!strcmp(argv[2],"game_data_malformed");
             const bool game_busy=!strcmp(argv[2],"game_busy"),game_malformed=!strcmp(argv[2],"game_malformed");
@@ -1077,7 +1081,9 @@ int main(int argc, char** argv) {
             const bool trophy_status=!strncmp(argv[2],"trophy_status",13) || trophy_install || trophy_unlock;
             const bool trophy_space=!strncmp(argv[2],"trophy_space",12) || trophy_status || trophy_info || trophy_state;
             const bool trophy_malformed=!strcmp(argv[2],"trophy_overlap") || !strcmp(argv[2],"trophy_options") || !strcmp(argv[2],"trophy_status_options_invalid") || !strcmp(argv[2],"trophy_install_options_invalid");
-            if(user_list || trophy || save_owner || (cache && !cache_wrong_bank)) mapped+=0x8000;
+            const bool second_bank=user_list || trophy || save_owner || (cache && !cache_wrong_bank) ||
+                (game_create && strcmp(argv[2],"game_create_wrong_bank"));
+            if(second_bank) mapped+=0x8000;
             const bool basic=!strncmp(argv[2],"basic_",6),basic_cycle=!strcmp(argv[2],"basic_cycle") || basic_full;
             const bool basic_bad=!strcmp(argv[2],"basic_malformed") || !strcmp(argv[2],"basic_overlap") || !strcmp(argv[2],"basic_legacy");
             const u32 basic_queue=basic_cycle ? callback_queue : 0;
@@ -1087,15 +1093,42 @@ int main(int argc, char** argv) {
             if(cache) { const u8 control[32]{};ppu_process_set_control(control,sizeof control); }
             if(game || cache) {
                 cellGame_set_title_id(game_error ? "" : "TEST00001");
+                if(game_metadata) {
+                    const auto* source=std::getenv("OWN_GAME_METADATA_SOURCE");
+                    if(!source) return 144;
+                    cellGame_init_from_paramsfo(source);
+                    if(const auto* reload=std::getenv("OWN_GAME_METADATA_RELOAD")) cellGame_init_from_paramsfo(reload);
+                }
                 if((game_busy || game_data_busy || (game_close && !game_unopened)) && cellGameBootCheckHost(nullptr,nullptr,nullptr,nullptr)) return 35;
+                if(game_create && cellGameDataCheckHost(3,"TEST00001-DATA",nullptr)!=2) return 147;
+            }
+            if(cache_clear && strcmp(argv[2],"cache_clear_unmounted")) {
+                namespace fs=std::filesystem;
+                const auto* backing=std::getenv("PS3_HDD1_ROOT");if(!backing) return 154;
+                char path[32]{};if(ps3_native_cache_mount("own-cache",path,sizeof path)) return 155;
+                const auto root=fs::u8path(backing),selected=root/"caches/TEST00001_own-cache";
+                fs::create_directory(selected/"nested");
+                { std::ofstream out(selected/"first");out<<"cache-one"; }
+                { std::ofstream out(selected/"nested/second");out<<"cache-two"; }
+                if(!strcmp(argv[2],"cache_clear_link")) {
+                    std::error_code error;fs::create_hard_link(root/"outside",selected/"linked",error);
+                    if(error) { std::fprintf(stderr,"fixture hard link unavailable: %s\n",error.message().c_str());return 77; }
+                }
+                if(!strcmp(argv[2],"cache_clear_foreign")) {
+                    const auto process=guest_process_create();if(!process || !guest_process_bind(process)) return 156;
+                    return ps3_native_cache_clear();
+                }
+                if(!strcmp(argv[2],"cache_clear_open")) {
+                    static std::ifstream held;held.open(selected/"first");if(!held) return 157;
+                }
             }
             vm_write32(0x31200,2);vm_write32(0x31204,0x20);vm_write32(0x31208,0x100);
-            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020)|unsigned(user_list || trophy || save_owner || (cache && !cache_wrong_bank)));
+            vm_write32(0x3120C,0x2000);vm_write64(0x31210,UINT64_C(0x8006010000000020)|unsigned(second_bank));
             vm_write32(0x31218,2);c.gpr[3]=0x31100;c.gpr[4]=0x31200;
             if(sys_mutex_create(&c)) return 16;
             const u32 mutex=vm_read32(0x31100);
             vm_write32(0x31240,0x100);vm_write32(0x31244,2);
-            vm_write64(0x31248,UINT64_C(0x8006010000000030)|unsigned(user_list || trophy || save_owner || (cache && !cache_wrong_bank)));
+            vm_write64(0x31248,UINT64_C(0x8006010000000030)|unsigned(second_bank));
             c.gpr[3]=0x31104;c.gpr[4]=mutex;c.gpr[5]=0x31240;
             if(sys_cond_create(&c)) return 17;
             const u32 condition=vm_read32(0x31104);
@@ -1182,9 +1215,27 @@ int main(int argc, char** argv) {
                 put(68,2);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 put(92,7);put(96,1);put(100,100);put(108,17);put(112,1);
                 memcpy(packet+128,"getStr\0elmDataId\0elmMode",25);
+                if(game_metadata) {
+                    const auto* id=std::getenv("OWN_GAME_METADATA_ID");if(!id) return 145;
+                    put(100,u32(std::strtoul(id,nullptr,10)));
+                }
                 if(!strcmp(argv[2],"game_string_unknown")) put(100,0xFFFFFFFFu);
                 if(!strcmp(argv[2],"game_string_mode")) put(116,1);
                 if(!strcmp(argv[2],"game_string_overlap")) put(108,7);
+            }
+            if(game_create) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,60);
+                put(16,128);put(24,128);put(28,26);put(32,160);put(40,160);put(48,160);put(52,224);
+                put(68,2);for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                put(92,7);put(96,6);put(104,212);put(108,18);put(112,1);
+                memcpy(packet+128,"create\0elmSetData\0elmMode",26);
+                memcpy(packet+160,"Own game data",14);memcpy(packet+288,"TEST00001",10);memcpy(packet+300,"07.91",6);
+                if(!strcmp(argv[2],"game_create_identity")) memcpy(packet+288,"OTHER0001",10);
+                if(!strcmp(argv[2],"game_create_size")) put(104,211);
+                if(!strcmp(argv[2],"game_create_offset")) put(100,13);
+                if(!strcmp(argv[2],"game_create_mode")) put(116,1);
+                if(!strcmp(argv[2],"game_create_duplicate")) put(108,7);
+                if(!strcmp(argv[2],"game_create_reserved")) packet[160+146]=1;
             }
             if(cache) {
                 memset(packet,0,sizeof packet);memcpy(packet,"GDAT",4);put(4,0x110);put(8,64);put(12,44);
@@ -1195,6 +1246,14 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"cache_overlap")) put(100,UINT32_MAX);
                 if(!strcmp(argv[2],"cache_reserved")) put(144+0x440,1);
                 if(!strcmp(argv[2],"cache_escape")) memcpy(packet+144,"../escape",10);
+            }
+            if(cache_clear) {
+                memset(packet,0,sizeof packet);memcpy(packet,"GDAT",4);put(4,0x110);put(8,64);put(12,28);
+                put(16,96);put(24,96);put(28,11);put(32,112);put(40,112);put(48,112);
+                for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                memcpy(packet+96,"cacheClear",11);
+                if(!strcmp(argv[2],"cache_clear_node")) put(68,1);
+                if(!strcmp(argv[2],"cache_clear_payload")) put(52,16);
             }
             if(np) {
                 memset(packet,0,sizeof packet);memcpy(packet,"NPMG",4);put(4,0x110);put(8,64);put(12,28);
@@ -1358,7 +1417,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
             }
-            u32 packet_size=unknown ? 4 : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_info?272:trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : audio_info ? 352 : state || state_error || audio_state || audio_config || configure || wrong_verb ? 224 : 208;
+            u32 packet_size=unknown ? 4 : cache_clear ? (!strcmp(argv[2],"cache_clear_payload")?128:112) : cache ? 1248 : save_owner ? 176 : trophy ? (trophy_info?272:trophy_term?112:trophy_destroy?128:trophy_unlock?176:trophy_status?192:trophy_space?160:trophy_handle?144:480) : game_create ? 384 : game_string ? 160 : game_data ? 192 : username || rumble || language || user_list || np_cached ? 144 : basic ? 288 : np ? 128 : game ? 112 : device ? 656 : audio_info ? 352 : state || state_error || audio_state || audio_config || configure || wrong_verb ? 224 : 208;
             const u32 position=request_wrap ? 0x7C00-64 : reply_wrap ? 0x7C00-packet_size-64 : 0;
             if(unknown) vm_write32(mapped+0x400,0xDEADBEEF);
             else for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(position+i)%0x7C00,packet[i]);
@@ -1366,7 +1425,7 @@ int main(int argc, char** argv) {
             vm_write32(mapped+20,2);vm_write32(mapped+24,1);
             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 19;
             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 20;
-            if(cache_bad || unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_string_bad || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
+            if(cache_bad || unknown || bad_payload || unsupported || wrong_verb || game_malformed || game_create_bad || game_string_bad || game_data_bad || np_unknown || np_subject_bad || basic_bad || username_bad || user_list_bad || trophy_missing || trophy_malformed) { std::this_thread::sleep_for(std::chrono::seconds(1));return 21; }
             if(pending) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             unsigned np_step=0;
             u32 save_read_total=0;
@@ -1786,6 +1845,15 @@ int main(int argc, char** argv) {
                         puts("NPTR context: authenticated original wire layout and rejected corrupt RSA signature");return 0;
                     }
                     if(cache) {
+                        if(cache_clear) {
+                            if(size!=144 || memcmp(response,"GDAT",4) || strings!=112 || word(12)!=44 || word(52) || word(tree+4)!=1 ||
+                               strcmp((char*)response+strings,"getGameDataStat") || word(tree+28)!=16 || word(tree+32)!=1 ||
+                               word(tree+36) || strcmp((char*)response+strings+16,"elmResult")) return 158;
+                            char path[32]{};
+                            if(ps3_native_cache_mount("own-cache",path,sizeof path)!=1 || strcmp(path,"/dev_hdd1") || ps3_native_cache_clear()) return 159;
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 160;
+                            puts("Original GDAT cacheClear: actual clear, mounted identity retained, repeat clear and one-result envelope");return 0;
+                        }
                         const u32 expected=!strcmp(argv[2],"cache_relay")?1:0;
                         if(memcmp(response,"GDAT",4) || strings!=128 || word(12)!=60 || word(52) || word(tree+4)!=2 ||
                            strcmp((char*)response+strings,"getGameDataStat") || word(tree+28)!=16 || word(tree+32)!=1 ||
@@ -1802,15 +1870,70 @@ int main(int argc, char** argv) {
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 137;
                         puts("Original GDAT cacheInit: actual empty/reused cache, single HDD1 view and preserved contents");return 0;
                     }
+                    if(game_create && !np_step) {
+                        if(memcmp(response,"GAME",4) || strings!=144 || word(12)!=76 || word(52) ||
+                           word(tree+4)!=3 || strcmp((char*)response+strings,"create") ||
+                           word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36) ||
+                           word(tree+44)!=17 || word(tree+48)!=3 || word(tree+52)!=52 ||
+                           word(tree+60)!=36 || word(tree+64)!=3) return 148;
+                        const std::string info=(char*)response+strings+word(tree+52);
+                        const std::string user=(char*)response+strings+word(tree+68);
+                        if(info.find("/dev_hdd0/.native-install/TEST00001-DATA-")!=0 || user!=info+"/USRDIR" ||
+                           word(tree+56)!=info.size() || word(tree+72)!=user.size()) return 149;
+                        char unchanged[128];memset(unchanged,0xA5,sizeof unchanged);CellGameSetInitParams init{};
+                        if(cellGameCreateGameDataHost(&init,unchanged,unchanged)!=CELL_GAME_ERROR_EXIST) return 150;
+                        for(unsigned char value:unchanged) if(value!=0xA5) return 151;
+                        const auto* probe=std::getenv("OWN_INSTALL_PROBE");
+                        const auto filename=info+(probe && !strcmp(probe,"sfo") ? "/PARAM.SFO" : probe && !strcmp(probe,"escape") ? "/../outside" : "/ICON0.PNG");
+                        if(probe && !strcmp(probe,"owner")) {
+                            const auto process=guest_process_create();if(!process || !guest_process_bind(process)) return 161;
+                            FILE* file=nullptr;return ps3_native_install_open(filename.c_str(),0x241,0600,&file);
+                        }
+                        memcpy(vm_base+0x33500,filename.c_str(),filename.size()+1);
+                        c.gpr[11]=801;c.gpr[3]=0x33500;c.gpr[4]=0x241;c.gpr[5]=0x33600;
+                        c.gpr[6]=probe && !strcmp(probe,"mode") ? 0644 : 0600;c.gpr[7]=c.gpr[8]=0;lv2_syscall(&c);
+                        if(c.gpr[3]) return 162;
+                        const auto file=vm_read32(0x33600);memcpy(vm_base+0x33620,"icon",4);
+                        c.gpr[11]=803;c.gpr[3]=file;c.gpr[4]=0x33620;c.gpr[5]=4;c.gpr[6]=0x33630;lv2_syscall(&c);
+                        if(c.gpr[3] || vm_read64(0x33630)!=4) return 163;
+                        c.gpr[11]=804;c.gpr[3]=file;lv2_syscall(&c);if(c.gpr[3]) return 164;
+                        const char text[]="Titre français";
+                        const u32 strings_size=36+sizeof text,files=(144+strings_size+15)&~15u;
+                        memset(packet,0,sizeof packet);memcpy(packet,"GAME",4);put(4,0x110);put(8,64);put(12,76);
+                        put(16,144);put(24,144);put(28,strings_size);put(32,files);put(40,files);put(48,files);
+                        put(68,3);for(u32 at:{72u,76u,80u,84u,88u}) put(at,UINT32_MAX);
+                        put(92,7);put(96,1);put(100,4);put(108,17);put(112,3);put(116,36);put(120,sizeof text-1);
+                        put(124,28);put(128,1);memcpy(packet+144,"setStr\0elmDataId\0elmDataStr\0elmMode",36);
+                        memcpy(packet+180,text,sizeof text);
+                        if(probe && !strcmp(probe,"set_mode")) put(132,1);
+                        if(probe && !strcmp(probe,"set_id")) put(100,106);
+                        if(probe && !strcmp(probe,"set_length")) put(120,128);
+                        if(probe && !strcmp(probe,"set_duplicate")) put(124,7);
+                        if(!send_save_request(files)) return 165;
+                        continue;
+                    }
+                    if(game_create) {
+                        if(np_step!=1 || size!=144 || memcmp(response,"GAME",4) || strings!=112 || word(12)!=44 || word(52) ||
+                           word(tree+4)!=1 || strcmp((char*)response+strings,"setStr") || word(tree+28)!=7 ||
+                           word(tree+32)!=1 || word(tree+36) || strcmp((char*)response+strings+7,"elmResult")) return 166;
+                        char final_info[128]{},final_user[128]{};
+                        if(cellGameContentPermitHost(final_info,final_user) || strcmp(final_info,"/dev_hdd0/game/TEST00001-DATA") ||
+                           strcmp(final_user,"/dev_hdd0/game/TEST00001-DATA/USRDIR")) return 152;
+                        c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 153;
+                        puts("Original GAME create: actual shared installation, repeated-create rejection, original response paths and final permit");return 0;
+                    }
                     if(game_string) {
-                        if(size!=176 || memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(52) ||
+                        const auto* expected=game_metadata ? std::getenv("OWN_EXPECT_GAME_STRING") : "TEST00001";
+                        if(!expected) return 146;
+                        const u32 length=u32(std::strlen(expected));
+                        if(size!=((128+28+length+1+15)&~15u) || memcmp(response,"GAME",4) || strings!=128 || word(12)!=60 || word(52) ||
                            word(tree+4)!=2 || strcmp((char*)response+strings,"getStr") ||
                            word(tree+28)!=7 || word(tree+32)!=1 || word(tree+36) || word(tree+40) ||
-                           word(tree+44)!=17 || word(tree+48)!=3 || word(tree+52)!=28 || word(tree+56)!=9 ||
+                           word(tree+44)!=17 || word(tree+48)!=3 || word(tree+52)!=28 || word(tree+56)!=length ||
                            strcmp((char*)response+strings+7,"elmResult") || strcmp((char*)response+strings+17,"elmDataStr") ||
-                           strcmp((char*)response+strings+word(tree+52),"TEST00001")) return 131;
+                           strcmp((char*)response+strings+word(tree+52),expected)) return 131;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 132;
-                        puts("Original GAME getStr: title ID from shared metadata, wire strings and bounds");return 0;
+                        puts("Original GAME getStr: verified shared PARAM.SFO string, wire layout and bounds");return 0;
                     }
                     if(game_data) {
                         const u32 status=game_data_busy ? 0x8002CB23u : game_data_escape ? 0x8002CB07u : 2;
@@ -4876,6 +4999,33 @@ int main(int argc, char** argv) {
         if(ps3_native_audio_device_info(0,0,info)!=(int32_t)0x8002B243u) return 2;
         for(auto byte:bytes) if(byte!=0xA5) return 3;
         puts("Audio device info: original 136-byte ABI, virtual analog stereo48, exact endian/layout, errors preserve output and canaries");return 0;
+    }
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"spu_group_log")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_context c{};
+        auto call=[&](u64 command,u64 output=0) {
+            c.gpr[11]=254;c.gpr[3]=command;c.gpr[4]=output;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        vm_write32(0x31000,0xA5A5A5A5u);
+        if(argc==3) {
+            if(!strcmp(argv[2],"enable")) return call(0);
+            if(!strcmp(argv[2],"initial")) return call(2,0x31000);
+            if(!strcmp(argv[2],"reenable")) { if(call(1)) return 2;return call(0); }
+            return 3;
+        }
+        if(call(3,0x31000)!=(u32)CELL_EINVAL || call(UINT32_MAX)!=(u32)CELL_EINVAL ||
+           vm_read32(0x31000)!=0xA5A5A5A5u) return 4;
+        if(call(1) || call(0x100000001ull,UINT64_MAX) || vm_read32(0x31000)!=0xA5A5A5A5u) return 5;
+        if(call(2)!=(u32)CELL_EFAULT || call(2,0x100000000ull)!=(u32)CELL_EFAULT ||
+           call(2,0xFFFFFFFE)!=(u32)CELL_EFAULT || call(2,0x20000)!=(u32)CELL_EFAULT) return 6;
+        vm_write32(0x31004,0xCAFEBABEu);
+        if(call(2,0x31001) || vm_read32(0x31000)!=0xA5000000u || vm_read32(0x31004)!=0x01FEBABEu) return 7;
+        const auto other=guest_process_create();
+        if(!other || !guest_process_bind(other) || call(1,UINT64_MAX) || !guest_process_bind(0) ||
+           !guest_process_destroy(other) || call(2,0x31000) || vm_read32(0x31000)!=1) return 8;
+        vm_shutdown();puts("SPU group log: verified disable, session scope, signed command ABI, BE copyout, canaries and errors; enabled producer remains blocked");return 0;
     }
     if ((argc==2 || argc==3) && !strcmp(argv[1],"spu_admission")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;

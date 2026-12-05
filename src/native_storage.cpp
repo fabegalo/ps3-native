@@ -33,6 +33,7 @@ extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int ppu_process_control_at_least(uint64_t);
 extern "C" uint64_t guest_process_current(void);
 extern "C" const char* cellGame_get_title_id(void);
+extern "C" int cellGameDataIdentityHost(const char*,const char*);
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
 extern "C" uint64_t sys_event_queue_owned_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -536,6 +537,9 @@ int32_t open_bound_file(const std::filesystem::path&,const std::filesystem::path
 }
 extern "C" int32_t ps3_native_storage_open(const char* guest,uint32_t flags,uint32_t mode,FILE** result) try {
     *result=nullptr;
+    constexpr char install_namespace[]="/dev_hdd0/.native-install/";
+    if(guest && !std::strncmp(guest,install_namespace,sizeof install_namespace-1))
+        return ps3_native_install_open(guest,flags,mode,result);
     if(const auto [volume,path]=storage::volume(guest);volume) {
         if((flags&3) && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) storage::blocked("FAT open caller write rights require audit");
         // This is a backend attachment to the existing kernel FD table, never a stdio stream.
@@ -609,7 +613,7 @@ namespace fs = std::filesystem;
 constexpr int32_t param = (int32_t)0x8002CB07u, failure = (int32_t)0x8002CB22u;
 std::mutex install_lock;
 using Fields = std::map<std::string, std::pair<std::string, uint32_t>>;
-struct Installation { fs::path root, transaction, data, target; std::string name, guest; Fields fields; } pending;
+struct Installation { fs::path root, transaction, data, target; std::string name, guest; Fields fields; uint64_t owner=0; } pending;
 [[noreturn]] void stop(const char* reason) {
     std::fprintf(stderr, "[native-blocked] installation: %s\n", reason);
     std::fflush(stderr); ps3_native_stop();
@@ -694,7 +698,7 @@ extern "C" int ps3_native_install_validate(const char* name) {
 }
 extern "C" void ps3_native_storage_content_permit(const char* name) try {
     // The offline content service already validated the game-data metadata before closing its transaction.
-    if(!name || !component(name) || std::strcmp(name,cellGame_get_title_id())) stop("game-data write identity requires audit");
+    if(!name || !component(name) || !cellGameDataIdentityHost(name,cellGame_get_title_id())) stop("game-data write identity requires audit");
     auto root=root_path();const auto user=root/"game"/fs::u8path(name)/"USRDIR";
     if(!contained(root,user) || !fs::is_directory(user)) stop("permitted game-data directory is missing or escaping");
     for(auto path=user;path!=root;path=path.parent_path()) {
@@ -723,6 +727,8 @@ extern "C" int32_t ps3_native_install_create(const char* name, const uint8_t* in
         if (!end) return param;
         next.fields[input.key] = {std::string((const char*)init + input.offset, (size_t)(end - init - input.offset)), input.capacity};
     }
+    if(next.fields["TITLE_ID"].first!=cellGame_get_title_id()) stop("installation TITLE_ID differs from the verified content identity");
+    next.owner=guest_process_current();
     next.root = root_path(); next.name = name;
     const std::string suffix = next.name + '-' + std::string(identity, 16);
     next.transaction = next.root / ".native-install" / suffix;
@@ -748,6 +754,7 @@ extern "C" int32_t ps3_native_install_create(const char* name, const uint8_t* in
 extern "C" int32_t ps3_native_install_permit(const char* name, char* info, char* usrdir) try {
     std::lock_guard lock(install_lock);
     if (pending.name.empty() || !name || pending.name != name) return failure;
+    if(pending.owner!=guest_process_current()) stop("installation belongs to a different process");
     if (!contained(pending.root, pending.data / "PARAM.SFO") || !contained(pending.root, pending.target)) stop("installation path changed");
     uint64_t bytes = 0; unsigned entries = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pending.data)) {
@@ -787,6 +794,7 @@ extern "C" int32_t ps3_native_install_permit(const char* name, char* info, char*
 extern "C" int32_t ps3_native_install_string(int32_t id, const char* text) {
     std::lock_guard lock(install_lock);
     if (pending.name.empty()) return failure;
+    if(pending.owner!=guest_process_current()) stop("installation belongs to a different process");
     if (id < 0 || id > 21) stop("unreviewed installation string parameter");
     if (!text || std::strlen(text) >= 128) return param;
     char key[16] = "TITLE";
@@ -881,17 +889,19 @@ int32_t open_bound_file(const fs::path& root,const fs::path& host,uint32_t flags
 }
 
 }
-extern "C" int32_t ps3_native_install_open(const char* guest, uint32_t flags, FILE** result) try {
+extern "C" int32_t ps3_native_install_open(const char* guest, uint32_t flags, uint32_t mode, FILE** result) try {
     std::lock_guard lock(install_lock);
     *result = nullptr;
     const uint32_t access = flags & 3;
     if ((flags & ~0x6C3u) || access == 3) return (int32_t)CELL_EINVAL;
     if (!access || ((flags & 0x80) && !(flags & 0x40))) stop("unreviewed installation open flags");
+    if((flags&0x40) ? (mode!=0600 && mode!=0666) : mode!=0) stop("unreviewed installation open mode");
     const std::string path = guest ? guest : "", prefix = pending.guest + '/';
     if (pending.name.empty() || !path.starts_with(prefix)) {
         std::fprintf(stderr, "[storage] refused write open '%s' flags=0x%X\n", path.c_str(), flags);
         stop("write is outside the active installation");
     }
+    if(pending.owner!=guest_process_current()) stop("installation belongs to a different process");
     fs::path relative;
     for (size_t start = prefix.size(); start < path.size();) {
         auto end = path.find('/', start); if (end == path.npos) end = path.size();
@@ -923,7 +933,7 @@ extern "C" int32_t ps3_native_install_open(const char* guest, uint32_t flags, FI
         (void)unused; if (++entries > 200) stop("installation entry budget exceeded");
     }
     if (entries == 200 && !fs::exists(host)) stop("installation entry budget exhausted");
-    return open_bound_file(pending.data,host,flags,0666,result);
+    return open_bound_file(pending.data,host,flags,mode,result);
 } catch (const fs::filesystem_error&) { stop("host error while opening installation file"); }
 
 extern "C" void ps3_native_install_charge(uint64_t requested) {
@@ -950,6 +960,65 @@ extern "C" int32_t ps3_native_fs_existing_mount(const char* device,const char* t
     }
     return (int32_t)CELL_EBUSY;
 }
+
+extern "C" int32_t ps3_native_cache_clear() try {
+    namespace fs=std::filesystem;
+    std::lock_guard operation(storage::cache_operation);
+    storage::refresh(nullptr);
+    storage::CacheMount selected;
+    { std::lock_guard lock(storage::catalog_mutex);selected=storage::cache_mount; }
+    if(selected.root.empty() || selected.owner!=guest_process_current())
+        storage::blocked("cache clear requires a mounted cache owned by this process");
+    const auto base=fs::canonical(selected.base),root=fs::canonical(selected.root);
+    if(root!=base/"caches"/fs::u8path(selected.id) || root==base || !storage::contains(base,root))
+        storage::blocked("cache clear target is outside its exact mounted identity");
+    auto validate=[&](const fs::path& path) {
+        const auto status=fs::symlink_status(path);
+        if(fs::is_symlink(status) || (!fs::is_regular_file(status) && !fs::is_directory(status)) ||
+           (fs::is_regular_file(status) && fs::hard_link_count(path)!=1) ||
+           !storage::contains(root,fs::canonical(path))) storage::blocked("cache clear refuses escaping paths, links or special files");
+#ifdef _WIN32
+        const auto attributes=GetFileAttributesW(path.c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES || (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+            storage::blocked("cache clear refuses reparse points");
+        if(fs::is_regular_file(status)) {
+            HANDLE handle=CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+            if(handle==INVALID_HANDLE_VALUE) storage::blocked("cache clear found an open file or denied delete access");
+            CloseHandle(handle);
+        }
+#endif
+    };
+    for(auto path=selected.root;path!=base;path=path.parent_path()) {
+        if(path.empty() || path==path.parent_path() || fs::is_symlink(fs::symlink_status(path)))
+            storage::blocked("cache clear mount ancestry changed");
+#ifdef _WIN32
+        const auto attributes=GetFileAttributesW(path.c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES || (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+            storage::blocked("cache clear mount ancestry contains a reparse point");
+#endif
+    }
+    validate(root);
+    std::vector<fs::path> entries;
+    uint64_t bytes=0;
+    for(const auto& entry:fs::recursive_directory_iterator(root)) {
+        validate(entry.path());entries.push_back(entry.path());
+        if(entry.is_regular_file()) {
+            const auto size=entry.file_size();
+            if(size>1024ull*1024*1024-bytes) storage::blocked("cache clear exceeds the bounded storage operation budget");
+            bytes+=size;
+        }
+        // Bound the entire preflight before removing anything.
+        if(entries.size()>200 || bytes>1024ull*1024*1024) storage::blocked("cache clear exceeds the bounded storage operation budget");
+    }
+    for(auto entry=entries.rbegin();entry!=entries.rend();++entry) {
+        validate(*entry);
+        if(!fs::remove(*entry)) storage::blocked("cache clear lost a preflighted entry");
+    }
+    if(!fs::is_empty(root)) storage::blocked("cache clear did not complete");
+    std::fprintf(stderr,"[storage] native cache cleared entries=%zu id=%s\n",entries.size(),selected.id.c_str());
+    return 0;
+} catch(const std::exception&) { storage::blocked("cache clear host failure; no success published"); }
 
 extern "C" int32_t ps3_native_cache_mount(const char* id,char* output,size_t capacity) try {
     if(!id || !output || capacity<10) storage::blocked("cache mount needs bounded host buffers");
