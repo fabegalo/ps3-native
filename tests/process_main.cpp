@@ -160,6 +160,16 @@ int main(int argc, char** argv) {
         c.gpr[11]=512;c.gpr[3]=guest_process_pid();lv2_syscall(&c);CHECK(c.gpr[3]==1);
         CHECK(guest_process_bind(0));c.gpr[11]=512;c.gpr[3]=guest_process_pid();lv2_syscall(&c);CHECK(c.gpr[3]==1);
         CHECK(guest_process_bind(child) && sys_memory_bind_process(0,UINT32_MAX));
+        vm_write32(0x31300,0xAABBCCDD);
+        c.gpr[11]=500;c.gpr[3]=2;c.gpr[4]=0;c.gpr[5]=0x31300;lv2_syscall(&c);
+        CHECK(u32(c.gpr[3])==u32(CELL_EINVAL) && vm_read32(0x31300)==0xAABBCCDD);
+        for(u32 number:{501u,502u,503u}) {
+            c.gpr[11]=number;c.gpr[3]=0x100;c.gpr[4]=2;c.gpr[5]=0x31300;c.gpr[6]=16;
+            lv2_syscall(&c);CHECK(u32(c.gpr[3])==u32(CELL_ENOSYS) && vm_read32(0x31300)==0xAABBCCDD);
+        }
+        vm_write8(0x31300,2);c.gpr[11]=514;c.gpr[3]=14;c.gpr[4]=0x31300;c.gpr[5]=1;
+        lv2_syscall(&c);CHECK(!c.gpr[3] && vm_read32(0x31300)==0x02BBCCDD);
+        c.gpr[11]=510;lv2_syscall(&c);CHECK(c.gpr[3]==2);
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         const auto child_handle=memory(0x500000,false);
         vm_write32(0x31200,0xA5A5A5A5);

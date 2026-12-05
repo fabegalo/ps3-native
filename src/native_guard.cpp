@@ -434,6 +434,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         }
         if(n==141 || n==147) return;
         if(n==871 || n==512) return;
+        if((n>=500 && n<=503) || n==510 || n==514) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
         if(n==170 || n==171 || n==172 || n==248) return;
