@@ -2326,6 +2326,20 @@ int main(int argc, char** argv) {
             invoke(130,q,0,1)!=(u32)CELL_ETIMEDOUT || invoke(128,0x31000,0x31010,0,32)) return 11;
         const u32 q2=vm_read32(0x31000);
         if(invoke(612,0,q2,0x31044) || vm_read32(0x31044)!=source || invoke(130,q2,0,1)!=(u32)CELL_ETIMEDOUT) return 12;
+        std::memset(vm_base+0x31900,0xA5,128);
+        const auto observer=guest_process_create();
+        if(!observer || !guest_process_bind(observer) || !guest_process_map_private(0x30000,0x10000) ||
+            !ppu_process_set_control(control,sizeof control)) return 49;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        vm_write32(0x31010,1);vm_write32(0x31014,1);vm_write32(0x31900,0xA5A5A5A5);
+        if(invoke(128,0x31000,0x31010,0,32) || invoke(612,0,q,0x31900)!=(u32)CELL_ESRCH ||
+            vm_read32(0x31900)!=0xA5A5A5A5) return 50;
+        const u32 observer_queue=vm_read32(0x31000);
+        if(invoke(612,0,observer_queue,0x31900) || vm_read32(0x31900)!=source ||
+            invoke(610,0x31910,0x31914) || vm_read32(0x31910)!=device_revision || vm_read32(0x31914)!=2 ||
+            invoke(611,device_revision,0,2,0x31920) ||
+            std::set<u64>{vm_read64(0x31920),vm_read64(0x31928)}!=devices || !guest_process_bind(0)) return 51;
+        for(unsigned i=0;i<128;++i) if(vm_read8(0x31900+i)!=0xA5) return 52;
         const auto change=[](const char* name,const fs::path& path) {
 #ifdef _WIN32
             const std::wstring key(name,name+strlen(name));_wputenv_s(key.c_str(),path.c_str());
@@ -2341,6 +2355,8 @@ int main(int argc, char** argv) {
         change("PS3_HDD0_ROOT",root/"other");
         if(!same() || fs::u8path(first)!=root/"other"/"own" || !pair(q,UINT64_C(0x0101000000000007)) ||
             !pair(q2,UINT64_C(0x0101000000000007))) return 13;
+        if(!guest_process_bind(observer) || !pair(observer_queue,UINT64_C(0x0101000000000007)) ||
+            invoke(129,observer_queue,0) || !guest_process_bind(0) || !guest_process_destroy(observer)) return 53;
         if(invoke(611,device_revision,0,2,0x31810)!=(u32)CELL_EINVAL ||
            invoke(610,0x31800,0x31804) || vm_read32(0x31800)==device_revision || vm_read32(0x31804)!=2) return 47;
         const auto epoch=sys_event_queue_generation(q);

@@ -34,6 +34,7 @@ extern "C" int ppu_process_control_at_least(uint64_t);
 extern "C" uint64_t guest_process_current(void);
 extern "C" const char* cellGame_get_title_id(void);
 extern "C" uint64_t sys_event_queue_generation(uint32_t);
+extern "C" uint64_t sys_event_queue_owned_generation(uint32_t);
 extern "C" int32_t sys_event_queue_push_generation(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 extern "C" int ps3_native_guest_range_backed(uint32_t,uint32_t);
 extern "C" void ppu_write_coherent(uint32_t,const void*,uint32_t);
@@ -328,7 +329,8 @@ extern "C" int32_t ps3_native_storage_medium(uint32_t device,uint32_t queue,uint
     if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_EPERM);
     if(device) return int32_t(CELL_ESRCH); // No raw device handles can be opened yet.
     storage::refresh(nullptr);
-    const auto epoch=sys_event_queue_generation(queue);
+    // LV2 0x27F7EC resolves the queue in the calling process's object namespace.
+    const auto epoch=sys_event_queue_owned_generation(queue);
     if(!epoch) return int32_t(CELL_ESRCH);
     uint32_t source;
     {
