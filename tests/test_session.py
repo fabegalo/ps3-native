@@ -206,6 +206,25 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(result['experimental_product_mode'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_PRODUCT_MODE'],'factory-inactive')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state')
+                state=root/'.local/state'
+                saved=state/'dev_hdd0/own-save';saved.write_bytes(b'keep')
+                result=run(root,original,build,virtual_flash=True)
+                self.assertTrue(result['virtual_flash'])
+                self.assertEqual(result['storage_profile'],'virtual-fat16-v1')
+                env=launch.call_args.kwargs['env']
+                self.assertEqual(env['PS3_HDD0_ROOT'],str(state/'dev_hdd0'))
+                self.assertEqual(env['PS3_FLASH2_VOLUME'],str(state/'dev_flash2.fat'))
+                self.assertEqual(launch.call_args.kwargs['cwd'],state)
+                self.assertEqual(saved.read_bytes(),b'keep')
+                old=state/'dev_flash2/own-registry';old.write_bytes(b'preserve')
+                with self.assertRaisesRegex(ValueError,'cannot hide'):
+                    run(root,original,build,virtual_flash=True)
+                self.assertEqual(old.read_bytes(),b'preserve');old.unlink()
+                for invalid in ('yes',1,None):
+                    with self.assertRaisesRegex(ValueError,'Virtual flash'):
+                        run(root,original,build,virtual_flash=invalid)
+                with self.assertRaisesRegex(ValueError,'cannot be combined'):
+                    run(root,original,build,virtual_flash=True,virtual_storage=True)
                 flash=root/'firmware-ação';flash.mkdir();resource=flash/'own-resource';resource.write_bytes(b'original')
                 receipt=bind(root,original,elf,generation,build,dev_flash=flash)
                 self.assertEqual(receipt['dev_flash']['root'],str(flash.resolve()))

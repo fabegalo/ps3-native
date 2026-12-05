@@ -7,7 +7,7 @@ import time
 import re
 import struct
 
-from ps3native.catalog import digest, inventory
+from ps3native.catalog import digest, inventory, linked
 from ps3native.dependency import dependency
 from ps3native.boot_subset import pointer_table_seeds, select_boot
 from ps3native.preparation import spu_artifacts
@@ -197,7 +197,9 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, virtual_flash=False):
+    if type(virtual_flash) is not bool or (virtual_flash and virtual_storage):
+        raise ValueError('Virtual flash must be explicit and cannot be combined with separate virtual storage')
     if product_mode is not None and product_mode != 'factory-inactive':
         raise ValueError('Virtual product mode must be explicitly factory-inactive')
     if product_mode is not None and experimental_product_mode:
@@ -251,6 +253,16 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                     '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
     if virtual_storage:
         state = root / ('.local/state-virtual-storage-diagnostic' if experimental_sm_boot else '.local/state-virtual-storage')
+    if virtual_flash:
+        for name in ('dev_flash2', 'dev_flash3'):
+            directory = state / name
+            try:
+                alias = linked(directory)
+            except FileNotFoundError:
+                alias = False
+            if alias or (directory.exists() and (not directory.is_dir() or
+                    any(linked(p) or not p.is_dir() for p in directory.rglob('*')))):
+                raise ValueError('Virtual flash cannot hide existing directory-backed files or links')
     state.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     # Diagnostic overrides in the upstream must not silently change guest behavior.
@@ -279,7 +291,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                PS3_FLASH3_ROOT=str(state / 'dev_flash3'), PS3_STDIO_UNBUFFERED='1')
     env.update(_user_environment(state))
     env.update(_input_environment(state))
-    if virtual_storage:
+    if virtual_storage or virtual_flash:
         env.update(PS3_STORAGE_PROFILE='virtual-fat16-v1', PS3_FLASH2_VOLUME=str(state / 'dev_flash2.fat'),
                    PS3_FLASH3_VOLUME=str(state / 'dev_flash3.fat'))
     metadata = original.get('metadata', {}).get('PARAM.SFO', {})
@@ -334,7 +346,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'experimental_product_mode': experimental_product_mode,
             'virtual_product_mode': product_mode,
             'experimental_pause_threads': experimental_pause_threads,
-            'storage_profile': 'virtual-fat16-v1' if virtual_storage else 'host-directories',
+            'storage_profile': 'virtual-fat16-v1' if virtual_storage or virtual_flash else 'host-directories',
+            'virtual_flash': virtual_flash,
             'paused_threads': paused,
             'experimental_memory_boot': experimental_memory_boot, 'usb_devices': usb_devices,
             'bluetooth_devices': bluetooth_devices}
