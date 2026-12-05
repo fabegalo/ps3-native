@@ -298,7 +298,11 @@ extern "C" void ps3_native_trophy_install(const char* identity,uint32_t user,uin
         write_file(pending/"resources.trp",bytes);progress(argument,6,1,2);
         write_file(pending/"state.bin",state);progress(argument,6,2,2);
 #ifdef _WIN32
-        if(!MoveFileExW(pending.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH)) blocked("trophy transaction commit failed; preserving pending files");
+        if(!MoveFileExW(pending.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH)) {
+            const DWORD error=GetLastError();
+            std::fprintf(stderr,"[trophy-storage] initial commit Win32 error=%lu\n",error);
+            blocked("trophy transaction commit failed; preserving pending files");
+        }
 #else
         blocked("atomic trophy transaction unavailable on this platform");
 #endif
