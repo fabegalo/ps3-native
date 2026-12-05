@@ -497,6 +497,71 @@ static int msaa_clear_probe(int wrong)
     puts("GPU: both samples preserve colour/depth/stencil, F1 mask, scissor, pending clear order and surface switches; no raster-position or physical-encoding claim");
     return 0;
 }
+/* Native D3D12 coverage contract, not an RSX sample-position calibration.
+ * A full-pixel quad makes the sample positions irrelevant to the oracle. */
+static int native_msaa_probe(int wrong)
+{
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+    method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF5A);method(NV4097_CLEAR_SURFACE,0xF3);
+    draw();if(s_d3d.draw_count!=2) return 2;
+    const D3D12DrawRecord seed=s_d3d.draws[1];const u32 parity=s_d3d.vp_parity;
+    if(!d3d12_submit(NULL)) return 3;
+    u32 dim[16][3];const u32 unnorm=dr_unnorm_units(&seed,dim);
+    ID3D12PipelineState* one=vp_get_fp_pso(seed.vs_idx,seed.fp_addr,seed.blend_key,1,
+        DXGI_FORMAT_R8G8B8A8_UNORM,seed.fp_ctrl,seed.cmask,seed.cull,dr_cube_mask(&seed),unnorm,dim,seed.zs_key,1,UINT_MAX);
+    const int entries=s_d3d.vp_fp_n;
+    if(!one || vp_get_fp_pso(seed.vs_idx,seed.fp_addr,seed.blend_key,1,DXGI_FORMAT_R8G8B8A8_UNORM,
+        seed.fp_ctrl,seed.cmask,seed.cull,0,unnorm,dim,seed.zs_key,3,UINT_MAX) || entries!=s_d3d.vp_fp_n) return 4;
+    UINT before=0,after=0;if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 5;
+    ID3D12PipelineState* pipelines[4]={0};const u32 masks[]={3,1,2,0,3};
+    static u8 depth_pixels[64*128*4];
+    for(u32 stage=0;stage<5;++stage) {
+        const u32 mask=masks[stage];s_d3d.vp_parity=parity;
+        ID3D12PipelineState* two=vp_get_fp_pso(seed.vs_idx,seed.fp_addr,seed.blend_key,1,
+            DXGI_FORMAT_R8G8B8A8_UNORM,seed.fp_ctrl,seed.cmask,seed.cull,dr_cube_mask(&seed),unnorm,dim,seed.zs_key,2,mask);
+        if(!two || two==one || (pipelines[mask] && pipelines[mask]!=two)) return 6;
+        for(u32 m=0;m<4;++m) if(m!=mask && pipelines[m]==two) return 7;
+        pipelines[mask]=two;
+        if(!d3d12_report(NULL,0x17C8,1,NULL,NULL) || !d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 8;
+        D3D12DrawRecord clear={0};clear.is_vp=clear.is_clear=1;clear.tex_slot=-1;
+        clear.zcull_region=clear.compressed_tile=-1;clear.rt_off=0x190000;clear.zeta_off=0x110000;
+        clear.rt_w=clear.rt_h=64;clear.rt_fmt=0x3148;clear.samples=2;clear.sample_mask=UINT_MAX;
+        clear.clear_mask=0xF3;clear.cc[3]=1;clear.clear_z=1;clear.clear_s=0x5A;
+        clear.clear_has_rect=1;clear.clear_rect=(D3D12_RECT){0,0,64,64};
+        s_d3d.draws[0]=clear;s_d3d.draws[1]=seed;s_d3d.draw_count=2;
+        D3D12DrawRecord* dr=&s_d3d.draws[1];dr->rt_off=clear.rt_off;dr->zeta_off=clear.zeta_off;
+        dr->rt_fmt=clear.rt_fmt;dr->samples=2;dr->sample_mask=mask;
+        u64 timestamp=0;u32 count=UINT_MAX;
+        const u32 expected_count=((mask&1u)+((mask>>1)&1u))*4096;
+        if(!report(&timestamp,&count) || !timestamp) return 9;
+        if(count!=(expected_count^(wrong?1u:0u))) {
+            fprintf(stderr,"native MSAA coverage mask=%u count=%u expected=%u\n",mask,count,expected_count);return wrong?96:10;
+        }
+        u8 rgba[4];const u8 level=mask==3?255:mask?128:0;const u8 expected_rgba[]={level,level,level,255};
+        const int read=texture_pixel(0x190000,rgba);
+        /* The test-only native UNORM resolve may round half intensity either
+         * way; coverage and the independent sample depths remain exact. */
+        const int half=mask==1 || mask==2;
+        const int colour_ok=read && rgba[3]==255 && (half?
+            rgba[0]>=127 && rgba[0]<=128 && rgba[1]>=127 && rgba[1]<=128 && rgba[2]>=127 && rgba[2]<=128:
+            !memcmp(rgba,expected_rgba,4));
+        if(!colour_ok) {
+            fprintf(stderr,"native MSAA colour mask=%u read=%d actual=%02X%02X%02X%02X expected=%02X%02X%02X%02X\n",
+                mask,read,rgba[0],rgba[1],rgba[2],rgba[3],expected_rgba[0],expected_rgba[1],expected_rgba[2],expected_rgba[3]);return 11;
+        }
+        if(!msaa_depth_snapshot(off_ds_find(0x110000),depth_pixels)) return 12;
+        for(u32 y=0;y<64;++y) for(u32 x=0;x<128;++x) {
+            const u32 expected_depth=(mask&(1u<<(x&1)))?0x800000u:0xFFFFFFu;
+            const u8 expected[]={(u8)(expected_depth>>8),(u8)expected_depth,0x5A,(u8)(expected_depth>>16)};
+            if(memcmp(depth_pixels+(y*128+x)*4,expected,4)) {
+                fprintf(stderr,"native MSAA depth mask=%u pixel=%u,%u sample=%u\n",mask,x/2,y,x&1);return 13;
+            }
+        }
+    }
+    if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 14;
+    puts("GPU native two-sample pipelines: distinct/reused cache entries, masks 0/1/2/3, actual coverage counts, colour, independent depth/stencil, fences and no present; RSX mapping not certified");
+    return 0;
+}
 static int inline_constants_probe(const char* mode)
 {
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
@@ -642,6 +707,10 @@ int main(int argc, char** argv)
     rsx_test_vp_mov_out(expected_vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 1, 1);
     rsx_test_fp_mov_r0_col0(expected_fp, RSX_TEST_FP_SWZ_IDENT);
     if (memcmp(scene_vp, expected_vp, 32) || memcmp(vm_base + 0xC0030000u, expected_fp, 16)) return 82;
+    if(argc==2 && (!strcmp(argv[1],"native_msaa") || !strcmp(argv[1],"native_msaa_wrong_oracle"))) {
+        const int wrong=!strcmp(argv[1],"native_msaa_wrong_oracle"),result=native_msaa_probe(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();return wrong?(result==96?1:2):result;
+    }
     if(argc==2 && !strncmp(argv[1],"msaa_clear",10)) {
         if(!strcmp(argv[1],"msaa_clear_extent")) method(NV4097_SET_SURFACE_ZETA_OFFSET,0x108100);
         const int wrong=!strcmp(argv[1],"msaa_clear_wrong_oracle");
