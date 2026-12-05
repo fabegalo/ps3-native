@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "fcfc36fba66140b5f03aa0310193ebfc0feebb9e7f57da4d94868b66d0e24dce",
+        "sha256": "d796aeaa86aa5642ae19f394d0b78414ec4b769e30c127e27c1d0c9552a9740b",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -56,7 +56,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "7a48b37f2789215d1881559683d1106accddfbb1ce4375def0781914ba42e3c6"
+            "after": "3f18657090b87b14e1257a3e202852ffc4aafab2212331e693b24f6cfe8f2cd0"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -64,7 +64,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "f5f0b8d15bacdc3133a09397c3bfbfb3bb8ce33a2d5b61b213a415bf81efc667"
+            "after": "555ff4939bb4642be21c6fac8e60d2e0aed809cae21133ce230a635b301b697e"
           }
         }
       },

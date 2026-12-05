@@ -2276,6 +2276,65 @@ int main(int argc, char** argv) {
             }
         puts("Read-only disc/firmware writes: existing/missing paths, create/truncate/append/exclusive denied without descriptor writes");return 0;
     }
+    if(argc==3 && !strcmp(argv[1],"storage_processes")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_context c{};
+        const auto invoke=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=0;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        const auto path=[&](const char* value) { std::strcpy((char*)guest_process_base()+0x31000,value); };
+        memset(vm_base+0x30000,0xA5,0x10000);path("/dev_hdd0/own");
+        if(invoke(801,0x31000,0,0x31200)) return 2;
+        const u32 root_file=vm_read32(0x31200);
+        if(invoke(802,root_file,0x31400,2,0x31300) || vm_read64(0x31300)!=2 || memcmp(vm_base+0x31400,"ow",2)) return 3;
+        const std::vector<uint8_t> before(vm_base+0x30000,vm_base+0x40000);
+        const auto child=guest_process_create();
+        if(!child || !guest_process_bind(child) || !guest_process_map_private(0x30000,0x10000)) return 4;
+        auto* memory=guest_process_base();memset(memory+0x30000,0x5A,0x10000);
+        const auto foreign_read=invoke(802,root_file,0x31400,1,0x31300);
+        const auto foreign_count=vm_read64(0x31300);
+        const auto foreign_close=invoke(804,root_file);
+        if(foreign_read!=(u32)CELL_EBADF || foreign_count!=UINT64_C(0x5A5A5A5A5A5A5A5A) || foreign_close!=(u32)CELL_EBADF) {
+            std::fprintf(stderr,"Foreign filesystem descriptor: read=%08X count=%016llX close=%08X\n",foreign_read,(unsigned long long)foreign_count,foreign_close);return 5;
+        }
+        path("/dev_hdd0/own");
+        if(invoke(808,0x31000,0x31600) || vm_read64(0x31624)!=5 ||
+           invoke(801,0x31000,0,0x31200) || vm_read32(0x31200)!=root_file) return 6;
+        const u32 child_file=vm_read32(0x31200);
+        if(invoke(802,child_file,0x31400,5,0x31300) || vm_read64(0x31300)!=5 || memcmp(memory+0x31400,"owned",5) ||
+           invoke(809,child_file,0x31600) || vm_read64(0x31624)!=5 ||
+           invoke(818,child_file,0,0,0x31300) || vm_read64(0x31300) || invoke(820,child_file)!=(u32)CELL_EBADF) return 7;
+        path("/dev_flash/own");vm_write32(0x31204,0x5A5A5A5A);
+        if(invoke(801,0x31000,0x241,0x31204,0600)!=(u32)CELL_EROFS || vm_read32(0x31204)!=0x5A5A5A5A) return 8;
+        path("/dev_flash");if(invoke(805,0x31000,0x31208)) return 9;
+        const u32 child_dir=vm_read32(0x31208);
+        if(invoke(806,child_dir,0x31708,0x31820) || vm_read64(0x31820)!=258 ||
+           vm_read64(0x31700)!=UINT64_C(0x5A5A5A5A5A5A5A5A) || vm_read64(0x3180A)!=UINT64_C(0x5A5A5A5A5A5A5A5A)) return 10;
+        path("/dev_flash/own");if(invoke(801,0x31000,0,0x3120C)) return 11;
+#ifdef _WIN32
+        const auto host_path=(std::filesystem::u8path(argv[2])/"firmware"/"own").wstring();
+        auto exclusive=CreateFileW(host_path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(exclusive!=INVALID_HANDLE_VALUE) { CloseHandle(exclusive);return 17; }
+        if(GetLastError()!=ERROR_SHARING_VIOLATION) return 18;
+#endif
+        if(!guest_process_bind(0) || memcmp(vm_base+0x30000,before.data(),before.size()) ||
+           invoke(804,child_dir)!=(u32)CELL_EBADF || !guest_process_destroy(child)) return 12;
+#ifdef _WIN32
+        exclusive=CreateFileW(host_path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(exclusive==INVALID_HANDLE_VALUE) return 13;
+        CloseHandle(exclusive);
+#endif
+        if(invoke(802,root_file,0x31400,3,0x31300) || vm_read64(0x31300)!=3 || memcmp(vm_base+0x31400,"ned",3) ||
+           invoke(804,root_file)) return 14;
+        const auto next=guest_process_create();
+        if(!next || !guest_process_bind(next) || !guest_process_map_private(0x30000,0x10000)) return 15;
+        memset(guest_process_base()+0x30000,0,0x10000);
+        if(invoke(804,child_file)!=(u32)CELL_EBADF || invoke(807,child_dir)!=(u32)CELL_EBADF ||
+           !guest_process_bind(0) || !guest_process_destroy(next)) return 16;
+        puts("Filesystem process isolation: same descriptor numbers, independent positions and copyout, readonly firmware, real close on teardown");return 0;
+    }
     if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape") || !strcmp(argv[1],"storage_info_missing") || !strcmp(argv[1],"storage_list_limit"))) {
         namespace fs=std::filesystem;
         const auto root=fs::u8path(argv[2]);
