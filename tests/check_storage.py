@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
         if mode=='storage_list_limit': reason=b'device list allocation requires modeled kernel capacity'
         if expected == 86 and reason not in result.stderr:
             raise AssertionError(result.stderr[-2000:])
-    for mode in ('hdd0','hdd0_missing','flash'):
+    for mode in ('hdd0','hdd0_missing','flash','process','process_flash'):
         result=subprocess.run([sys.argv[1],'fs_udf_query',mode],env=env,capture_output=True,timeout=15)
         if result.returncode:raise AssertionError(('Mounted filesystem control',mode,result.returncode,result.stderr[-2000:]))
     readonly_env={**env,'PS3_VFS_ROOT':str(root/'other'),'PS3_VFS_DISC':'present'}

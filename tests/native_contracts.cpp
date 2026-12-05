@@ -3592,21 +3592,29 @@ int main(int argc, char** argv) {
     }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
+        lv2_init_syscalls();
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
-        lv2_init_syscalls(); ppu_context c{};
+        const bool isolated=argc==3 && !strncmp(argv[2],"process",7);
+        guest_process_id process=0;
+        if(isolated) {
+            memset(vm_base+0x30000,0x6D,0x10000);process=guest_process_create();
+            if(!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000)) return 12;
+        }
+        auto* memory=guest_process_base();
+        ppu_context c{};
         const bool ufs=argc==3 && (!strcmp(argv[2],"hdd0") || !strcmp(argv[2],"hdd0_missing"));
         const bool cache=argc==3 && !strcmp(argv[2],"cache");
-        const bool flash=argc==3 && !strcmp(argv[2],"flash");
+        const bool flash=argc==3 && (!strcmp(argv[2],"flash") || !strcmp(argv[2],"process_flash"));
         const bool fat=flash || cache || (argc==3 && (!strcmp(argv[2],"flash2") || !strcmp(argv[2],"flash3")));
         const char* path = ufs ? (!strcmp(argv[2],"hdd0_missing") ? "/dev_hdd0/missing" : "/dev_hdd0/own") : flash ? "/dev_flash" : cache ? "/dev_hdd1" : fat ? (!strcmp(argv[2],"flash3") ? "/dev_flash3/own" : "/dev_flash2/own") :
             argc == 3 && !strcmp(argv[2], "mount") ? "/dev_usb000/own" : "/dev_bdvd/PS3_GAME/own";
-        memcpy(vm_base + 0x31200, path, strlen(path) + 1);
-        memset(vm_base + 0x31000, 0xA5, 0x28);
+        memcpy(memory + 0x31200, path, strlen(path) + 1);
+        memset(memory + 0x31000, 0xA5, 0x28);
         vm_write32(0x31004, 0x20); vm_write32(0x31008, 0x10); vm_write32(0x3100C, 0x18);
         vm_write32(0x31010, (u32)strlen(path)); vm_write32(0x31014, 0x31200); vm_write32(0x31018, 0);
         auto query = [&](u64 argument) {
             c.gpr[11] = 817; c.gpr[3] = UINT64_MAX;
-            c.gpr[4] = argc == 3 && !strcmp(argv[2], "opcode") ? 0xC0000099u : 0xFFFFFFFFC0000006ull;
+            c.gpr[4] = argc == 3 && (!strcmp(argv[2], "opcode") || !strcmp(argv[2], "process_opcode")) ? 0xC0000099u : 0xFFFFFFFFC0000006ull;
             c.gpr[5] = argument; c.gpr[6] = 0x20; lv2_syscall(&c); return (u32)c.gpr[3];
         };
         if (query(UINT64_MAX) != (u32)CELL_EFAULT || query(0x31004) ||
@@ -3642,10 +3650,14 @@ int main(int argc, char** argv) {
             if(c.gpr[3] || ps3_native_storage_free_size("/dev_hdd0",&after_unit,&after) || unit!=after_unit || vm_read32(0x31520)!=unit) return 7;
             const auto available=vm_read64(0x31524),low=before<after ? before : after,high=before>after ? before : after;
             if((available<low && low-available>16384) || (available>high && available-high>16384)) return 8;
-            for(u32 offset=0;offset<0x20;++offset) if(vm_base[0x31500+offset]!=0xA5) return 9;
+            for(u32 offset=0;offset<0x20;++offset) if(memory[0x31500+offset]!=0xA5) return 9;
             if(vm_read32(0x3152C)!=0xA5A5A5A5) return 10;
             c.gpr[11]=817;c.gpr[3]=UINT64_MAX;c.gpr[4]=0xC0000002;c.gpr[5]=UINT64_MAX;c.gpr[6]=0x28;
             lv2_syscall(&c);if((u32)c.gpr[3]!=(u32)CELL_EFAULT) return 11;
+        }
+        if(isolated) {
+            if(!guest_process_bind(0) || !guest_process_destroy(process)) return 13;
+            for(unsigned i=0;i<0x10000;++i) if(vm_base[0x30000+i]!=0x6D) return 14;
         }
         vm_shutdown(); puts("Original filesystem control result, endian layout, pointer bounds and untouched fields verified");
         return 0;

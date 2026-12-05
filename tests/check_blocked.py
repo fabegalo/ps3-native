@@ -552,6 +552,7 @@ if result.returncode != 86 or b'requires original SELF control attributes' not i
     raise AssertionError(('unbound process control', result.returncode, result.stderr[-2000:]))
 
 for mode, expected in (('opcode', b'filesystem control requires audit'),
+                       ('process_opcode', b'isolated process LV2/SPU/RSX'),
                        ('mount', b'filesystem control C0000006 mount requires audit')):
     result = subprocess.run([sys.argv[1], 'fs_udf_query', mode], capture_output=True, timeout=15)
     if result.returncode != 86 or expected not in result.stderr:
