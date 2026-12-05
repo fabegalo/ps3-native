@@ -2,6 +2,11 @@ import subprocess
 import sys
 
 for mode, reason in (('inline_constants_object', b'unaudited RSX image object'),
+                     ('color_tile_cpu', b'compressed RSX memory access'),
+                     ('color_tile_draw', b'compressed colour draw, format or alias'),
+                     ('color_tile_pitch', b'compressed colour draw, format or alias'),
+                     ('color_tile_uninitialized', b'compressed colour needs full guest initialization'),
+                     ('color_tile_dirty_unbind', b'compressed RSX tiles need validated ownership transition'),
                      ('inline_constants_unbound', b'RSX image method before an audited object binding'),
                      ('inline_constants_format', b'unaudited RSX inline color format'),
                      ('inline_constants_reinit', b'RSX image method before an audited object binding'),
