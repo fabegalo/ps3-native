@@ -2,6 +2,8 @@
  * Build only with the user's existing open PSL1GHT installation.
  * --zcull-priority captures isolated/dual AA0/AA4 bindings at one depth
  * address in both orders. It assigns no golden counter values or priority.
+ * --colour-initial records NV3089 local-to-main pixels for CPU zero/pattern
+ * seeds with compression 0/7; only the subsequent GPU-clear control has an oracle.
  * The host protocol test validates the sequence, not NV47 behavior. */
 #include <rsx/rsx.h>
 #include <malloc.h>
@@ -9,10 +11,13 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include "zcull_cases.h"
+#include "colour_initial_cases.h"
 
 static gcmContextData* context;
 static volatile unsigned char* local;
 static uint32_t base_offset, serial;
+static volatile unsigned char* colour_copy;
+static uint32_t colour_copy_offset;
 static void emit(uint32_t method, uint32_t value) {
     if (context->current + 2 > context->end) {
         fprintf(stderr, "probe command capacity exceeded\n"); exit(2);
@@ -136,6 +141,49 @@ static uint32_t load_local_word(uint32_t offset) {
     volatile const unsigned char* p = local + offset;
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
+static int colour_initial_observe(unsigned seed, unsigned compression, unsigned cleared) {
+    if (!complete()) return 0;
+    if (!cleared) {
+        for (unsigned i = 0; i < 0x10000; ++i) local[i] = seed ? (unsigned char)(i * 37u + 19u) : 0;
+        __sync_synchronize();
+        if (gcmSetTileInfo(2, 0, base_offset, 0x10000, 512, compression, 0, 0) || gcmBindTile(2)) return 0;
+    } else {
+        zcull_probe_scene(emit, store, base_offset);
+        emit(0x20C, 512); emit(0x1D90, 0x12345678); emit(0x1D94, 0xF0);
+    }
+    for (unsigned i = 0; i < 64 * 320; ++i) colour_copy[i] = 0xA5;
+    __sync_synchronize();
+    rsxSetTransferImage(context, GCM_TRANSFER_LOCAL_TO_MAIN, colour_copy_offset, 320, 0, 0,
+        base_offset, 512, 0, 0, 64, 64, 4);
+    rsxSetWaitForIdle(context);
+    if (!complete()) return 0;
+    __sync_synchronize();
+    uint32_t hash = 2166136261u;
+    for (unsigned y = 0; y < 64; ++y) {
+        for (unsigned x = 0; x < 320; ++x) {
+            const unsigned char value = colour_copy[y * 320 + x];
+            if (x >= 256 && value != 0xA5) { fputs("colour copy changed padding\n", stderr); return 0; }
+            if (x < 256) {
+                if (cleared && value != (unsigned char)(0x12345678u >> (24 - 8 * (x & 3)))) {
+                    fputs("colour copy failed the GPU-clear control\n", stderr); return 0;
+                }
+                hash = (hash ^ value) * 16777619u;
+            }
+        }
+    }
+    printf("{\"probe\":\"ps3-native-colour-initial-v1\",\"backend\":\"ps3\",\"seed\":%u,\"comp\":%u,"
+        "\"cleared\":%u,\"width\":64,\"height\":64,\"source_pitch\":512,\"destination_pitch\":320,"
+        "\"fnv1a32\":\"%08x\",\"argb_bytes\":\"", seed, compression, cleared, hash);
+    for (unsigned y = 0; y < 64; ++y) for (unsigned x = 0; x < 256; ++x) printf("%02x", colour_copy[y * 320 + x]);
+    puts("\"}"); fflush(stdout);
+    return !cleared || gcmUnbindTile(2) == 0;
+}
+static int colour_initial_probe(void* io) {
+    colour_copy = (volatile unsigned char*)io + 0x80000;
+    if (rsxAddressToOffset((const void*)colour_copy, &colour_copy_offset) || !colour_initial_cases(colour_initial_observe)) return 0;
+    puts("{\"probe_complete\":true,\"initial_colour_semantics_verified\":false}");
+    return 1;
+}
 static int aa2_probe(void) {
     /* Sweep an edge through one pixel in 1/16-pixel steps, on both axes.
      * Observe both raw colour/depth sample words; infer no sample positions.
@@ -186,11 +234,12 @@ static int overlap_probe(void) {
     return 1;
 }
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--colour-initial") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
+    if (argc == 2 && !strcmp(argv[1], "--colour-initial")) return colour_initial_probe(io) ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-overlap")) return overlap_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-priority")) return priority_probe() ? 0 : 2;

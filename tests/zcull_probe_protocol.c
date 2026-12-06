@@ -1,8 +1,15 @@
 #include "zcull_cases.h"
+#include "colour_initial_cases.h"
 #include <stdio.h>
 
 static unsigned reports,binds,unbounds,draws,formats;
 static int bad,reject_bind,reject_report;
+static unsigned colours;
+static int reject_colour;
+static int observe_colour(unsigned seed,unsigned compression,unsigned cleared) {
+    if (seed != colours / 4 || compression != ((colours / 2) % 2 ? 7u : 0u) || cleared != colours % 2) bad = 1;
+    ++colours; return !(reject_colour && colours == 3);
+}
 static void emit(uint32_t method,uint32_t value) {
     if(method==0x1808 && value==8) ++draws;
     if(method==0x208) formats|=1u<<((value>>12)&15);
@@ -22,6 +29,10 @@ static int read_report(const char* name,uint32_t type,uint32_t expected) {
 }
 static void reset(void) { reports=binds=unbounds=draws=formats=0;bad=reject_bind=reject_report=0; }
 int main(void) {
+    if (!colour_initial_cases(observe_colour) || bad || colours != 8) return 4;
+    colours = 0; reject_colour = 1;
+    if (colour_initial_cases(observe_colour) || bad || colours != 3) return 5;
+    puts("Colour initial probe protocol: eight zero/asymmetric, compression 0/7 and GPU-clear observations; observer failure stops; no initial-pixel oracle");
     if(!zcull_priority_cases(emit,read_report,bind,unbind,0x1000000) || bad ||
        reports!=80 || binds!=6 || unbounds!=32 || draws!=16 || formats!=0x11) return 1;
     reset();reject_bind=1;

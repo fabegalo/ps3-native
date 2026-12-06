@@ -9,7 +9,7 @@ PROBE_OBJECT := $(PROBE_BUILD)/ps3_probe.o
 PROBE_ELF := $(PROBE_BUILD)/ps3_probe.elf
 .PHONY: all
 all: $(PROBE_ELF)
-$(PROBE_OBJECT): tests/zcull_ps3_probe.c tests/zcull_scene.h tests/zcull_cases.h
+$(PROBE_OBJECT): tests/zcull_ps3_probe.c tests/zcull_scene.h tests/zcull_cases.h tests/colour_initial_cases.h
 	mkdir -p $(PROBE_BUILD)
 	$(CC) -std=gnu11 -O2 -Wall -mcpu=cell $(MACHDEP) $(LIBPSL1GHT_INC) -Itests -c $< -o $@
 $(PROBE_ELF): $(PROBE_OBJECT)
