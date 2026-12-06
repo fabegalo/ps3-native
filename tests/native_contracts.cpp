@@ -227,7 +227,8 @@ static int synthetic_submit(void*) {
     if (synthetic_reference_control) {
         const u32 previous[2] = {0xA5A5A5A5, 0x12345678};
         if (synthetic_reference_checks >= 2 ||
-            vm_read32(synthetic_reference_control + 4) != 0x1008 + synthetic_reference_checks * 8 ||
+            vm_read32(synthetic_reference_control + 4) < 0x1008 + synthetic_reference_checks * 8 ||
+            vm_read32(synthetic_reference_control + 4) > 0x1010 ||
             vm_read32(synthetic_reference_control + 8) != previous[synthetic_reference_checks])
             synthetic_reference_early = true;
         ++synthetic_reference_checks;
@@ -5937,6 +5938,28 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strncmp(argv[1],"rsx_context_prefetch",20)) {
+                rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
+                memset(vm_base+mapped+0x1000,0,128);
+                const u32 commands[]={0x40060,0x66616661,0x40064,0x50,0x40068,1,0x40064,0x60,0x4006C,7};
+                for(unsigned i=0;i<10;++i) vm_write32(mapped+0x1000+i*4,commands[i]);
+                vm_write32(reports+0x50,0);vm_write32(reports+0x60,0);
+                cellGcm_syscall_set_fifo(0x1080,0x1000);cellGcm_rsx_process_fifo();
+                const bool remap=!strcmp(argv[1],"rsx_context_prefetch_remap");
+                if(vm_read32(reports+0x60) || (!remap && vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1080)) return 148;
+                if(remap) {
+                    memory.gpr[11]=348;memory.gpr[3]=0x100000;memory.gpr[4]=0x400;memory.gpr[5]=0x31230;
+                    lv2_syscall(&memory);if(memory.gpr[3]) return 149;
+                    const u32 replacement=vm_read32(0x31230);
+                    memcpy(vm_base+replacement,vm_base+mapped,0x100000);
+                    vm_write32(replacement+0x1024,9);
+                    cellGcm_syscall_iounmap(0,0x100000);cellGcm_syscall_iomap(replacement,0,0x100000);
+                } else vm_write32(mapped+0x1024,9);
+                vm_write32(reports+0x50,1);cellGcm_rsx_process_fifo();
+                if(vm_read32(reports+0x60)!=7 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1080) return 148;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("FIFO GET exposes fetched bytes while pending execution retains them across backing reuse");return 0;
+            }
             if (!strncmp(argv[1],"rsx_context_acquire",19)) {
                 rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
                 const u32 commands[]={0x40060,0x66616661,0x40064,0x50,
@@ -6391,9 +6414,12 @@ int main(int argc, char** argv) {
             }
             if (attribute(id, 0x104, 1, (64ull << 32) | 64, (256ull << 32) | 0x10000)) return 38;
             const bool cpu_flip=!strcmp(argv[1],"rsx_context_cpu_flip");
+            const bool crossline=!strcmp(argv[1],"rsx_context_flip_crossline");
+            const u32 flip_base=crossline?0x1038:0x1000;
+            const u32 flip_header=flip_base+0x44,flip_put=flip_base+(cpu_flip?0x44:0x4C);
             const u32 original_flip[] = {0x4E944, 1, 0x40060, 0x56616661, 0x40064, 0x30, 0x4006C, 0,
                 0x40064, 0x30, 0x40068, 1, 2, 0x40064, 0x10, 0x4006C, UINT32_MAX, 0x4E924, 0x8000010F};
-            for (u32 i = 0; i < 19; ++i) vm_write32(mapped + 0x1000 + i * 4, original_flip[i]);
+            for (u32 i = 0; i < 19; ++i) vm_write32(mapped + flip_base + i * 4, original_flip[i]);
             vm_write32(mapped, 0x40060); vm_write32(mapped + 4, 0x66616661);
             vm_write32(mapped + 8, 0x40194); vm_write32(mapped + 12, 0xFEED0000); vm_write32(mapped + 16, 0x20000);
             vm_write32(driver + 0x12C0, 0x52);
@@ -6403,7 +6429,7 @@ int main(int argc, char** argv) {
             u64 edge = 0;
             const u64 epoch = ppu_timebase_now(), period = 1331330;
             if(cellGcmVideoHsyncDeadline(epoch,1)) return 80;
-            if (cellGcmVideoNext(epoch, &edge) || attribute(id, 1, 0x1000, cpu_flip?0x1044:0x104C)) return 39;
+            if (cellGcmVideoNext(epoch, &edge) || attribute(id, 1, flip_base, flip_put)) return 39;
             if(cellGcmVideoHsyncDeadline(epoch-1,1) || cellGcmVideoHsyncDeadline(epoch,2) ||
                cellGcmVideoHsyncDeadline(epoch,1)!=epoch+4260) return 81;
             cellGcm_syscall_set_alternate_timing(1,1);
@@ -6422,8 +6448,8 @@ int main(int argc, char** argv) {
             cellGcm_rsx_process_fifo();
             const u64 queue_finished = ppu_timebase_now();
             // GET covers the acquire argument; execution still awaits the original VBlank acknowledgement.
-            if (synthetic_submits != before_queue + 1 || vm_read32(VM_RSX_CONTEXT_BASE + 0x44) < 0x1030 ||
-                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) > (cpu_flip?0x1044u:0x104Cu) ||
+            if (synthetic_submits != before_queue + 1 || vm_read32(VM_RSX_CONTEXT_BASE + 0x44) < flip_base+0x30 ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) > flip_put ||
                 vm_read32(VM_RSX_DEVICE_BASE + 0x30) || vm_read32(reports + 0x10) != 0xA5A5A5A5 ||
                 vm_read32(driver + 0x1100) != 0x40000002 || synthetic_scanout_calls) return 40;
             auto receive = [&](u64 flags) {
@@ -6449,18 +6475,21 @@ int main(int argc, char** argv) {
             if(cpu_flip) {
                 cellGcm_rsx_process_fifo();
                 if(synthetic_scanout_calls || cellGcm_original_frames_presented() ||
-                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1044 ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=flip_header ||
                     attribute(id,0x102,2,0x80000001)!=(u32)-17 ||
                     attribute(id,0x102,1,0x80000001)) return 85;
             }
             if (!strcmp(argv[1], "rsx_context_scanout_backend")) semaphore_backend.scanout = nullptr;
             cellGcm_rsx_process_fifo();
-            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1044 || synthetic_scanout_calls != 1 ||
+            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != flip_put || synthetic_scanout_calls != 1 ||
                 vm_read32(reports + 0x10) != UINT32_MAX || (vm_read32(driver + 0x1100) & 0x80000000u) ||
                 cellGcm_original_frames_presented()) return 44;
+            if(crossline) {
+                vm_write32(mapped+flip_header,0);vm_write32(mapped+flip_header+4,0);
+            }
             if(hsync) {
                 for(unsigned poll=0;poll<9;++poll) cellGcm_rsx_process_fifo();
-                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1044 || cellGcm_original_frames_presented()) return 84;
+                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=flip_put || cellGcm_original_frames_presented()) return 84;
                 while(ppu_timebase_now()<edge) std::this_thread::yield();
             }
             const u64 scanout_start=ppu_timebase_now();
@@ -6470,7 +6499,7 @@ int main(int argc, char** argv) {
                 while(!cellGcm_original_frames_presented() && std::chrono::steady_clock::now()<limit) cellGcm_rsx_process_fifo();
             }
             if (!receive(0x10) || synthetic_scanout_calls != (hsync?11u:2u) || synthetic_scanout_early ||
-                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != (cpu_flip?0x1044u:0x104Cu) || vm_read32(driver + 0x1108) != 1 ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != flip_put || vm_read32(driver + 0x1108) != 1 ||
                 (hsync ? vm_read64(driver+0x10F8)<scanout_start+4260 : vm_read64(driver+0x10F8)!=edge) || vm_read32(driver + 0x1100) != 0x80000002 ||
                 cellGcm_original_frames_presented() != 1) return 45;
             for (u32 i = 0; i < 16; i += 4) if (vm_read32(reports + 0x10 + i)) return 46;

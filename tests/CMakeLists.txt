@@ -406,6 +406,8 @@ add_test(NAME rsx.report.publication COMMAND ps3-native-contracts rsx_context_re
 set_tests_properties(rsx.report.publication PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.object_routing COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_gcm_objects.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME rsx.lv2.context COMMAND ps3-native-contracts rsx_context)
+add_test(NAME rsx.lv2.context.flip_crossline COMMAND ps3-native-contracts rsx_context_flip_crossline)
+set_tests_properties(rsx.lv2.context.flip_crossline PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.context.strict_order COMMAND ps3-native-contracts rsx_context_iomap_strict)
 add_test(NAME rsx.lv2.context.zcull_views COMMAND ps3-native-contracts rsx_context_zcull_views)
 add_test(NAME rsx.lv2.device_payload COMMAND ps3-native-contracts rsx_context_device_payload)
