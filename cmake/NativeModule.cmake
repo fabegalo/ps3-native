@@ -276,6 +276,8 @@ if(PS3_NATIVE_SPU_DIR)
         if(status STREQUAL "registered")
             string(JSON name GET "${spu_inventory}" programs ${i} name)
             target_sources(ps3-native-module PRIVATE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c")
+            set_property(SOURCE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c" APPEND PROPERTY
+                COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
             # This original SPURS loader entry resets r1, abandoning the old guest stack.
             if(name STREQUAL "spu_5b62b86c8979609c33633d53cb0074d1b31a519d5222dec892f5a19da00dfb38")
                 string(JSON image_id GET "${spu_inventory}" programs ${i} image_id)
