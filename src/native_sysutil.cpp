@@ -318,12 +318,13 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 (bit==1?result.payload:result.size)=word(tree+field+8);
             }
         }
-        // VSH 4.93 135124/1311E0 maps types 0/1 to class 4 with no side-effect flags.
+        // VSH 4.93 135124/1311E0 maps ownership types 0..3 to class 4 with no flags.
+        // Backend operations remain restricted independently from this lease.
         // 1351BC uses only the low option byte for ownership. 133B5C tests
         // bit 0x10000 for backend mode; both audited 0x102/0x202 keep it clear.
         // Preserve the full option in the lease; later operations validate separately.
         result.id=load?1:0;
-        return seen==(load?7u:3u) && result.payload<=1 && (result.size==0x102 || result.size==0x202) && (!load || result.handle==UINT32_MAX);
+        return seen==(load?7u:3u) && result.payload<=(load?1u:3u) && (result.size==0x102 || result.size==0x202) && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
         if(tree_size==152 && text(word(tree),"2") && word(tree+4)==6 && !word(0x34)) {

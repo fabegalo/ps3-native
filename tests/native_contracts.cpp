@@ -1217,6 +1217,8 @@ int main(int argc, char** argv) {
             const bool save_owner=!strncmp(argv[2],"save_owner",10);
             const bool save_read=save_owner && std::strstr(argv[2],"_read");
             const bool save_type1=save_owner && std::strstr(argv[2],"_type1");
+            const u32 save_owner_type=save_type1?1:std::strstr(argv[2],"save_owner_type2")?2:
+                std::strstr(argv[2],"save_owner_type3")?3:std::strstr(argv[2],"save_owner_type4")?4:0;
             const u32 save_option=save_owner && std::strstr(argv[2],"_v2") ? 0x202:0x102;
             const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
             const bool save_done=save_owner && std::strstr(argv[2],"_done");
@@ -1581,7 +1583,7 @@ int main(int argc, char** argv) {
                 put(16,128);put(24,128);put(28,39);put(32,176);put(40,176);put(48,176);put(68,2);
                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                 put(92,13);put(96,1);put(108,25);put(112,1);put(116,save_option);
-                put(100,save_type1?1:0);
+                put(100,save_owner_type);
                 memcpy(packet+128,"getOwnerShip\0elmUtilType\0elmUtilOption",39);
                 if(!strcmp(argv[2],"save_owner_option")) put(116,0x103);
                 if(!strcmp(argv[2],"save_owner_duplicate")) put(108,13);
