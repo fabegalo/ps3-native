@@ -4499,6 +4499,65 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("Original PRX tables: pending weak imports, real error OPD, late AOT binding, opaque variable exports and invalid bounds verified");
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "spu_atomic_readers")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        static spu_context readers[6]{};
+        memset(vm_base+0x30000,0x11,128);
+        auto read_line=[](spu_context& c) {
+            spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+            return spu_rdch(&c,MFC_RdAtomicStat)._u32[0]==4;
+        };
+        for(auto& c:readers) {
+            spu_context_init(&c,0);c.mfc_lsa=0x8000;c.mfc_eal=0x30000;
+            if(!read_line(c)) return 2;
+        }
+        std::atomic<bool> begin{false},valid{true};
+        std::thread workers[6];
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned k=0;k<6;++k) workers[k]=std::thread([&,k] {
+            auto& c=readers[k];
+            while(!begin.load(std::memory_order_acquire)) std::this_thread::yield();
+            for(unsigned i=0;i<30000;++i) {
+                if(!read_line(c) || !c.resv_valid || (c.event_status & SPU_EVENT_LR) ||
+                   memcmp(c.ls+0x8000,c.resv_line,128)) valid=false;
+                for(unsigned j=0;j<128;++j) if(c.ls[0x8000+j]!=0x11) valid=false;
+            }
+        });
+        begin.store(true,std::memory_order_release);
+        for(auto& worker:workers) worker.join();
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        spu_lockline_lock();memset(vm_base+0x30000,0x22,128);
+        spu_coh_notify_write_range(0x30000,128);spu_lockline_unlock();
+        for(auto& c:readers) {
+            if(c.resv_valid || !(c.event_status & SPU_EVENT_LR)) valid=false;
+            for(unsigned j=0;j<128;++j) if(c.ls[0x8000+j]!=0x11 || c.resv_line[j]!=0x11) valid=false;
+            if(!read_line(c)) valid=false;
+            for(unsigned j=0;j<128;++j) if(c.ls[0x8000+j]!=0x22 || c.resv_line[j]!=0x22) valid=false;
+            spu_coh_unregister(&c);
+        }
+        // Reusing a context in a different process must replace its holder identity.
+        auto& moved=readers[0];spu_context_init(&moved,0);
+        moved.mfc_lsa=0x8000;moved.mfc_eal=0x30000;
+        if(!read_line(moved)) return 4;
+        const auto child=guest_process_create();
+        if(!child || !guest_process_bind(child) || !guest_process_map_private(0x30000,0x10000)) return 5;
+        memset(vm_base+0x30000,0x33,128);
+        if(!read_line(moved) || !read_line(moved)) return 6;
+        if(!guest_process_bind(0)) return 7;
+        vm_write32(0x30000,0x44444444);
+        if(!moved.resv_valid || (moved.event_status & SPU_EVENT_LR)) valid=false;
+        if(!guest_process_bind(child)) return 8;
+        vm_write32(0x30000,0x55555555);
+        if(moved.resv_valid || !(moved.event_status & SPU_EVENT_LR)) valid=false;
+        spu_coh_unregister(&moved);
+        if(!guest_process_bind(0) || !guest_process_destroy(child)) return 9;
+        vm_shutdown();
+        std::printf("GETLLAR: six readers, 180,000 snapshots in %lld us; peer invalidation and process migration\n",
+                    (long long)elapsed);
+        return valid ? 0 : 3;
+    }
     if (argc == 2 && !strcmp(argv[1], "spu_atomic_snapshot")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
