@@ -5964,6 +5964,56 @@ int main(int argc, char** argv) {
                     vm_read32(synthetic_report_target + 12)) return 143;
                 return 0;
             }
+            if (!strcmp(argv[1],"rsx_context_snapshot_vp")) {
+                struct Snapshot {
+                    rsx_state state{};
+                    std::atomic<unsigned> clears{0};
+                    std::atomic<bool> start{false}, half{false}, done{false};
+                } observed;
+                rsx_backend backend{}; backend.userdata=&observed;
+                backend.set_render_target=[](void* user,const rsx_state* state) {static_cast<Snapshot*>(user)->state=*state;};
+                backend.clear=[](void* user,u32,u32,float,u8) {
+                    auto& s=*static_cast<Snapshot*>(user);
+                    if (!s.clears.fetch_add(1)) {
+                        s.start.store(true);
+                        while (!s.half.load()) std::this_thread::yield();
+                    } else s.done.store(true);
+                };
+                backend.submit=[](void*) {return 1;};
+                rsx_set_backend(&backend);
+                vm_write32(mapped+0x1000,0x40000|NV4097_CLEAR_SURFACE);vm_write32(mapped+0x1004,0);
+                vm_write32(mapped+0x1008,(16u<<18)|NV4097_SET_TRANSFORM_PROGRAM);
+                for (unsigned i=0;i<16;++i) vm_write32(mapped+0x100C+i*4,0x11111111);
+                vm_write32(mapped+0x104C,0x40000|NV4097_CLEAR_SURFACE);vm_write32(mapped+0x1050,0);
+                u8 replacement[128];memcpy(replacement,vm_base+mapped+0x1000,128);
+                memset(replacement+12,0x22,64);
+                cellGcm_syscall_set_fifo(0x1054,0x1000);
+                std::thread writer([&] {
+                    while (!observed.start.load()) std::this_thread::yield();
+                    spu_lockline_lock();memcpy(vm_base+mapped+0x1000,replacement,64);
+                    observed.half.store(true);
+                    while (!observed.done.load()) std::this_thread::yield();
+                    memcpy(vm_base+mapped+0x1040,replacement+64,64);
+                    spu_coh_notify_write(mapped+0x1000);spu_lockline_unlock();
+                });
+                cellGcm_rsx_process_fifo();writer.join();
+                if (observed.clears.load()!=2 || observed.state.vp_ucode_write!=64 ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1054) return 144;
+                for (unsigned i=0;i<64;++i) if (observed.state.vp_ucode[i]!=0x11) return 144;
+                // A load slot plus 32 constant words crosses the cache-line boundary.
+                vm_write32(mapped+0x1100,(33u<<18)|NV4097_SET_TRANSFORM_CONSTANT_LOAD);
+                vm_write32(mapped+0x1104,7);
+                for (unsigned i=0;i<32;++i) vm_write32(mapped+0x1108+i*4,0x3F800000+i);
+                vm_write32(mapped+0x1188,0x40000|NV4097_CLEAR_SURFACE);vm_write32(mapped+0x118C,0);
+                cellGcm_syscall_set_fifo(0x1190,0x1100);cellGcm_rsx_process_fifo();
+                for (unsigned i=0;i<32;++i) {
+                    u32 bits;memcpy(&bits,&observed.state.vertex_constants[7+i/4][i%4],4);
+                    if (bits!=0x3F800000+i) return 145;
+                }
+                if (vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1190) return 145;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("Vertex-program uploads retain the fetched FIFO line while an SPU replaces its backing");return 0;
+            }
             if (!strcmp(argv[1],"rsx_context_snapshot")) {
                 rsx_state observed{};rsx_backend backend{};backend.userdata=&observed;
                 backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
