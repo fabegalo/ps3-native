@@ -27,6 +27,30 @@ class SpuFunctionTables(unittest.TestCase):
         for base in (0x4000, 0x9000):
             self.assertIn(base + 0x80, self.pc_relative_callback(base))
 
+    def pc_relative_table(self, base=0x4000, table=(0x40, 0x50, 1)):
+        code = bytearray(struct.pack('>I', 0x40200000) * 128)
+        words = {0x00: 0x42004007, 0x04: 0x4200060C, 0x08: 0x330000FE,
+                     0x0C: 0x24004080, 0x10: 0x081F867E, 0x14: 0x2100058A,
+                     0x18: 0x181F8386, 0x1C: 0x0F608189, 0x20: 0x1802430A,
+                     0x24: 0x3882430B, 0x28: 0x3B82858C, 0x2C: 0x1801860D,
+                     0x30: 0x35000680, 0x40: 0x35000000,
+                     0xC0: 0x40801503, 0xC4: 0x35000000,
+                     0xD0: 0x40801603, 0xD4: 0x35000000}
+        for offset, word in words.items():
+            struct.pack_into('>I', code, offset, word)
+        for i, word in enumerate(table):
+            struct.pack_into('>I', code, 0x80 + 4 * i, word)
+        functions, _ = detect_functions(wrap(code, base=base, entry=base), verbose=False)
+        return {a for a, b in functions}
+
+    def test_pc_relative_table_keeps_its_conditional_fallthrough_proof(self):
+        for base in (0x4000, 0x9000):
+            self.assertTrue({base + 0xC0, base + 0xD0}.issubset(self.pc_relative_table(base)))
+
+    def test_pc_relative_table_rejects_single_and_unaligned_entries(self):
+        for table in ((0x41, 0x50, 1), (0x40, 1, 1), (0x40, 0x51, 1)):
+            self.assertFalse({0x40C0, 0x40D0} & self.pc_relative_table(table=table))
+
     def test_pc_relative_callback_rejects_unproved_or_clobbered_bases(self):
         for changes in ({0x04: 0x4200080C}, {0x08: 0x3300017E},
                         {0x0C: 0x4080007E}, {0x14: 0x40800007},

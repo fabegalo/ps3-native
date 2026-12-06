@@ -1650,7 +1650,39 @@
          for j in range(idx - 1, max(-1, idx - 1 - window), -1):
              w = insns[j]
              if w.mnemonic not in ("il", "ila"):
-@@ -434,6 +450,46 @@
+@@ -293,7 +309,7 @@
+ 
+ 
+ def collect_jump_table_targets(insns, code, code_start, code_end,
+-                               window=48, max_entries=32):
++                               window=48, max_entries=32, additional_bases=()):
+     """Targets reached through an in-code JUMP TABLE:
+ 
+         ila  $r14, 0x1724C          <- TABLE base (an LS address in .text)
+@@ -336,7 +352,7 @@
+     del window                       # kept in the signature for compatibility
+     valid_starts = {ins.addr for ins in insns}
+     targets = set()
+-    seen_bases = set()
++    candidates = set(additional_bases)
+     for ins in insns:
+         if ins.mnemonic not in ("il", "ila"):
+             continue
+@@ -348,11 +364,10 @@
+             tbl = int(tok, 16) if tok.lower().startswith(("0x", "-0x")) else int(tok, 10)
+         except ValueError:
+             continue
++        candidates.add(tbl)
++    for tbl in sorted(candidates):
+         if tbl == 0 or (tbl & 3) or not (code_start <= tbl < code_end):
+             continue
+-        if tbl in seen_bases:
+-            continue
+-        seen_bases.add(tbl)
+         off = tbl - code_start
+         entries = set()
+         for k in range(max_entries):
+@@ -434,6 +449,49 @@
      return targets
  
  
@@ -1667,6 +1699,9 @@
 +        mn = ins.mnemonic
 +        if mn == 'brsl' and len(ops) == 2 and int(ops[1], 0) == ins.addr + 4:
 +            known[ops[0]] = (ins.addr + 4, 'link')
++            continue
++        # Keep the fallthrough's proof; a conditional branch does not change registers.
++        if mn in ('brz', 'brnz', 'brhz', 'brhnz', 'biz', 'binz', 'bihz', 'bihnz'):
 +            continue
 +        if mn.startswith(('br', 'bi')) or mn in ('stop', 'stopd', 'iret', '.word'):
 +            known.clear()
@@ -1697,7 +1732,7 @@
  def collect_duff_targets(insns, code_start, code_end, window=12, span=64):
      """Mid-ladder entries of a Duff's device (computed jump into an unrolled
      loop). Sony's SPU job CRT clears BSS with one:
-@@ -491,6 +547,61 @@
+@@ -491,6 +549,61 @@
      return targets
  
  
@@ -1759,7 +1794,7 @@
  def collect_function_pointer_tables(buf, phs, code_start, code_end,
                                      insns_by_addr, min_run=3, max_run=1024):
      """Function-pointer tables that live in DATA, not .text.
-@@ -518,9 +629,38 @@
+@@ -518,9 +631,38 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -1800,7 +1835,7 @@
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +668,27 @@
+@@ -528,20 +670,27 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -1833,7 +1868,7 @@
      return targets
  
  
-@@ -568,8 +715,8 @@
+@@ -568,8 +717,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -1844,7 +1879,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +727,7 @@
+@@ -580,7 +729,7 @@
      return ops == ["$r0"]
  
  
@@ -1853,7 +1888,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +742,7 @@
+@@ -595,7 +744,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -1862,7 +1897,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +752,9 @@
+@@ -605,7 +754,9 @@
      return min(next_start, code_end)
  
  
@@ -1873,15 +1908,21 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -657,6 +806,7 @@
+@@ -653,10 +804,12 @@
+     # hold a small constant cannot seed a bogus function.
+     fptr_targets = collect_function_pointer_tables(
+         buf, elf["phs"], code_start, code_end, insns_by_addr)
++    pc_relative = collect_pc_relative_callback_targets(insns, code_start, code_end)
+     for t in (collect_link_register_targets(insns)
                | collect_computed_branch_targets(insns)
-               | collect_jump_table_targets(insns, code, code_start, code_end)
+-              | collect_jump_table_targets(insns, code, code_start, code_end)
++              | collect_jump_table_targets(insns, code, code_start, code_end, additional_bases=pc_relative)
                | collect_ila_continuation_targets(insns, code_start, code_end)
-+              | collect_pc_relative_callback_targets(insns, code_start, code_end)
++              | pc_relative
                | collect_duff_targets(insns, code_start, code_end)
                | fptr_targets):
          if code_start <= t < code_end and (t & 3) == 0 and t in insns_by_addr:
-@@ -679,7 +829,8 @@
+@@ -679,7 +832,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:
