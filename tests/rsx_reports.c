@@ -1087,6 +1087,36 @@ int main(int argc, char** argv)
         method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE, 1);
         draw(); return 114;
     }
+    if(argc==2 && (!strcmp(argv[1],"zcull_views") || !strcmp(argv[1],"zcull_views_ambiguous"))) {
+        CellGcmZcullInfo plain={0x100000,128,128,0,2,0,0,1,5,128,255,1};
+        CellGcmZcullInfo aa4=plain;aa4.width=aa4.height=64;aa4.aaFormat=4;aa4.cullStart=0x10000;
+        local_word(0x100000,0x12345678);
+        UINT before=0,after=0;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before)) ||
+           rsx_zcull_set(0,&plain,0x200000) || rsx_zcull_set(4,&aa4,0x200000) ||
+           off_ds_find(plain.offset)>=0 || guest_word(0xC0100000)!=0x12345678 ||
+           rsx_zcull_find(plain.offset,2,0,64,64)!=0 || rsx_zcull_find(plain.offset,2,4,64,64)!=4) return 150;
+        if(!strcmp(argv[1],"zcull_views_ambiguous")) {
+            plain.cullStart=0x20000;
+            if(rsx_zcull_set(5,&plain,0x200000)) return 151;
+            draw();return 152;
+        }
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00);method(NV4097_CLEAR_SURFACE,3);
+        if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 153;
+        draw();u64 stamp=0;u32 samples=0;
+        if(!report(&stamp,&samples) || !stamp || samples!=4096) return 154;
+        const int depth=off_ds_find(plain.offset);
+        if(depth<0 || s_d3d.off_ds[depth].samples!=1 || !s_d3d.off_ds[depth].gen) return 155;
+        ID3D12Resource* preserved=s_d3d.off_ds[depth].res;
+        aa4.sRef=127;
+        if(rsx_zcull_set(4,&aa4,0x200000) || off_ds_find(plain.offset)!=depth ||
+           s_d3d.off_ds[depth].res!=preserved || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 156;
+        draw();if(!report(&stamp,&samples) || samples ||
+           FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 157;
+        puts("GPU ZCULL views: AA0/AA4 metadata share depth address without allocating samples; real AA0 ZPASS 4096/0 survives inactive rebind, no implicit present");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc == 2 && !strncmp(argv[1], "zcull_alias_", 12)) {
         CellGcmZcullInfo first_region = {0x100000,64,64,0,2,0,0,1,5,128,255,1};
         CellGcmZcullInfo second_region = first_region; second_region.offset = 0x110000;
@@ -1261,21 +1291,22 @@ int main(int argc, char** argv)
             const int depth = off_ds_find(region.offset);
             if (depth < 0 || !s_d3d.off_ds[depth].gen) return 139;
         }
-        if (!strcmp(argv[1], "zcull_msaa_unknown")) region.aaFormat = 4;
+        if (!strcmp(argv[1], "zcull_msaa_unknown") || !strcmp(argv[1],"zcull_msaa_4_registration")) region.aaFormat = 4;
         local_word(0x100000, 0x12345678);
         const u64 fence = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
         UINT before, after;
         if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &before)) ||
-            rsx_zcull_set(0, &region, 0x200000) || rsx_zcull_find(region.offset) != 0 ||
+            rsx_zcull_set(0, &region, 0x200000) || rsx_zcull_find(region.offset,2,region.aaFormat,64,64) != 0 ||
             memcmp(rsx_zcull_get(0), &region, sizeof region) || off_ds_find(region.offset) >= 0 ||
             guest_word(0xC0100000) != 0x12345678) return 133;
         region.offset = 0x110000;
-        if (rsx_zcull_set(1, &region, 0x200000) || rsx_zcull_find(region.offset) != 1 ||
+        if (rsx_zcull_set(1, &region, 0x200000) || rsx_zcull_find(region.offset,2,region.aaFormat,64,64) != 1 ||
             off_ds_find(region.offset) >= 0) return 134;
         region.bound = 0;
         if (rsx_zcull_set(1, &region, 0x200000)) return 135;
         method(NV4097_SET_SURFACE_FORMAT, 0x3148);
         if (!strcmp(argv[1], "zcull_msaa_draw")) { draw(); return 136; }
+        if (!strcmp(argv[1],"zcull_msaa_unknown")) { method(NV4097_SET_SURFACE_FORMAT,0x4148);draw();return 136; }
         if (!strcmp(argv[1], "zcull_msaa_clear")) {
             method(NV4097_SET_SURFACE_FORMAT, 0x4148); // Unsupported four-sample mode remains guarded.
             method(NV4097_CLEAR_SURFACE, 3); return 137;
@@ -1287,31 +1318,33 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && !strncmp(argv[1], "color_tile_", 11)) {
         extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
+        const int single = strstr(argv[1], "single") != NULL;
+        const u32 samples = single ? 1 : 2, pitch = 512;
         local_word(0x100000, 0x12345678);
-        if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 7, 16, 0, 1) ||
+        if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1) ||
             cellGcmGetTileInfo(2)->format != 7 || !cellGcmGetTileInfo(2)->bound ||
-            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 7, 16, 0, 1) ||
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1) ||
             cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0) || guest_word(0xC0100000) != 0x12345678 ||
-            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, 512, 7, 16, 0, 1)) return 120;
+            cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1)) return 120;
         if (!strcmp(argv[1], "color_tile_cpu")) return *(volatile u32*)(vm_base + 0xC0100000);
         method(NV4097_SET_SURFACE_COLOR_AOFFSET, 0x100000);
-        method(NV4097_SET_SURFACE_FORMAT, 0x3108);
-        method(NV4097_SET_SURFACE_PITCH_A, !strcmp(argv[1], "color_tile_pitch") ? 256 : 512);
+        method(NV4097_SET_SURFACE_FORMAT, single ? 0x108 : 0x3108);
+        method(NV4097_SET_SURFACE_PITCH_A, !strcmp(argv[1], "color_tile_pitch") ? pitch / 2 : pitch);
         if (!strcmp(argv[1], "color_tile_draw")) { draw(); return 121; }
         UINT before = 0, after = 0;
         if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &before))) return 122;
         const u64 fence = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
-        if (!strcmp(argv[1], "color_tile_uninitialized")) method(NV4097_SET_SCISSOR_HORIZONTAL, 32u << 16);
+        if (strstr(argv[1], "uninitialized") != NULL) method(NV4097_SET_SCISSOR_HORIZONTAL, 32u << 16);
         const u32 colors[] = {0xFF123456, 0, 0xFFFFFFFF, 0x7FDCBA98};
         for (u32 i = 0; i < 4; ++i) {
             method(NV4097_SET_COLOR_CLEAR_VALUE, colors[i]);
             method(NV4097_CLEAR_SURFACE, 0xF0);
             if (!d3d12_submit(NULL)) return 123;
             const int rt = off_rt_find(0x100000);
-            if (rt < 0 || s_d3d.off_rt[rt].samples != 2 || !s_d3d.off_rt[rt].initialized) return 124;
+            if (rt < 0 || s_d3d.off_rt[rt].up || !s_d3d.off_rt[rt].compressed || s_d3d.off_rt[rt].samples != samples || !s_d3d.off_rt[rt].initialized) return 124;
             D3D12_RESOURCE_DESC desc;
             s_d3d.off_rt[rt].res->lpVtbl->GetDesc(s_d3d.off_rt[rt].res, &desc);
-            if (desc.SampleDesc.Count != 2 || desc.Width != 64 || desc.Height != 64) return 125;
+            if (desc.SampleDesc.Count != samples || desc.Width != 64 || desc.Height != 64) return 125;
             u8 pixel[4] = {0}, expected[4] = {(u8)(colors[i] >> 16), (u8)(colors[i] >> 8), (u8)colors[i], (u8)(colors[i] >> 24)};
             if (!strcmp(argv[1], "color_tile_wrong_oracle")) expected[0] ^= 1;
             const int read = texture_pixel(0x100000, pixel);
@@ -1337,11 +1370,11 @@ int main(int argc, char** argv)
         if (!strcmp(argv[1], "color_tile_dirty_unbind")) {
             cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0); return 129;
         }
-        if (cellGcmSetDisplayBuffer(0, 0x100000, 256, 64, 64) ||
-            d3d12_scanout(NULL, 0x100000, 256, 64, 64, CELL_GCM_DISPLAY_VSYNC) != -1) return 131;
+        if (!single && (cellGcmSetDisplayBuffer(0, 0x100000, 256, 64, 64) ||
+            d3d12_scanout(NULL, 0x100000, 256, 64, 64, CELL_GCM_DISPLAY_VSYNC) != -1)) return 131;
         if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) <= fence ||
             FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &after)) || before != after) return 130;
-        puts("Real GPU mode7 uniform/scissored two-sample clears, four RGBA patterns, retained contents, completed fences and no present; raster/sample order and physical encoding not certified");
+        puts("Real GPU mode7 uniform/scissored single/two-sample clears, four RGBA patterns, retained contents, completed fences and no present; raster/sample order and physical encoding not certified");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
     if ((argc == 2 || argc == 3) && !strncmp(argv[1], "compressed_", 11)) {

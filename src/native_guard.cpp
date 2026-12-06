@@ -428,6 +428,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             const auto flags=ctx->gpr[4],page=flags&~0xFull;
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
         }
+        if(n==70 || n==71 || (n>=73 && n<=76)) return;
         if(n==14 || n==141 || n==147) return;
         if(n==871 || n==873 || n==512) return;
         if((n>=500 && n<=503) || n==510 || n==514) return;
@@ -446,6 +447,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         std::fflush(stderr); ps3_native_stop();
     }
     const auto number = ctx->gpr[11];
+    if (number==70 || number==71 || (number>=73 && number<=76)) return;
     if (number == 873) return;
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.

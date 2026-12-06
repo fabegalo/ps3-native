@@ -37,6 +37,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "sys_cond.h"
 #include "sys_semaphore.h"
 #include "sys_event.h"
+#include "sys_timer.h"
 extern "C" {
 u32 cellGcm_syscall_alternate_timing(u32);
 void cellGcm_syscall_set_alternate_timing(u32,u32);
@@ -438,7 +439,6 @@ static void own_reset_outer(spu_context* c) {
 extern int own_trophy_test();
 extern void own_trophy_signature(uint8_t*);
 #endif
-extern "C" int64_t sys_timer_usleep(ppu_context*);
 static u32 sysutil_retire_condition;
 static void sysutil_retire_transport() {
     vm_shutdown();
@@ -506,6 +506,69 @@ int main(int argc, char** argv) {
         return tls_failures.load() ? 1 : 0;
     }
 #ifdef _WIN32
+    if(argc==2 && !strcmp(argv[1],"timer_events")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        auto call=[](u32 n,u64 a,u64 b=0,u64 c=0,u64 d=0,u64 e=0) {
+            ppu_context p{};p.gpr[11]=n;p.gpr[3]=a;p.gpr[4]=b;p.gpr[5]=c;p.gpr[6]=d;p.gpr[7]=e;
+            ps3_native_syscall_gate(&p);lv2_syscall(&p);return (u32)p.gpr[3];
+        };
+        if(call(70,0)!=(u32)CELL_EFAULT || call(70,0x100031000ull)!=(u32)CELL_EFAULT ||
+           call(70,0x31000) || call(70,0x31004)) return 2;
+        const u32 id=vm_read32(0x31000),other=vm_read32(0x31004);
+        if(!id || id==other || call(71,other) || call(71,other)!=(u32)CELL_ESRCH ||
+           call(73,id,0,1000)!=(u32)CELL_ENOTCONN || call(75,id,0)!=(u32)CELL_ESRCH) return 3;
+        const u32 queue=sys_event_queue_create_direct(0,8);
+        if(!queue || call(75,id,queue,0,0x123456789ull,0xABCDEF123ull) ||
+           call(75,id,queue)!=(u32)CELL_EISCONN || call(71,id)!=(u32)CELL_EISCONN ||
+           call(73,id,0,99)!=(u32)CELL_EINVAL || call(73,id,1,0)!=(u32)CELL_ETIMEDOUT) return 4;
+        auto receive=[&](bool wait) {
+            const auto limit=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);
+            do {
+                ppu_context p{};p.gpr[3]=queue;p.gpr[4]=0x32000;p.gpr[5]=1;p.gpr[6]=0x32100;
+                if(sys_event_queue_tryreceive(&p)) return false;
+                if(vm_read32(0x32100)) return true;
+                if(!wait) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            } while(std::chrono::steady_clock::now()<limit);
+            return false;
+        };
+        const u64 base=ps3_system_time_us()+30000,period=10000;
+        if(call(73,id,base,period) || call(73,id,0,period)!=(u32)CELL_EBUSY) return 5;
+        for(unsigned i=1;i<=3;++i) {
+            if(!receive(true) || vm_read64(0x32000)!=((u64(guest_process_pid())<<32)|id) ||
+               vm_read64(0x32008)!=0x123456789ull || vm_read64(0x32010)!=0xABCDEF123ull ||
+               vm_read64(0x32018)!=base+i*period || ps3_system_time_us()<base+i*period) return 6;
+        }
+        if(call(74,id)) return 7;
+        while(receive(false)) {}
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));if(receive(false)) return 8;
+        const u64 oneshot=ps3_system_time_us()+20000;
+        if(call(73,id,oneshot,0) || !receive(true) || vm_read64(0x32018)!=oneshot ||
+           ps3_system_time_us()<oneshot || receive(false)) return 9;
+        const auto child=guest_process_create();
+        if(!child || !guest_process_bind(child) || call(74,id)!=(u32)CELL_ESRCH ||
+           call(71,id)!=(u32)CELL_ESRCH || !guest_process_bind(0) || !guest_process_destroy(child)) return 10;
+        const auto generation=sys_event_queue_generation(queue);
+        if(call(129,queue,0) || sys_event_queue_create_direct(0,8)!=queue ||
+           sys_event_queue_generation(queue)==generation || call(73,id,ps3_system_time_us()+20000,0)) return 11;
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        if(receive(false) || call(76,id)!=(u32)CELL_ENOTCONN || call(75,id,queue,0xDEADBEEF)) return 16;
+        if(call(73,id,ps3_system_time_us()+20000,0) || !receive(true) || vm_read64(0x32000)!=0xDEADBEEF) return 17;
+        if(call(76,id) || call(76,id)!=(u32)CELL_ENOTCONN || call(71,id)) return 18;
+        // Concurrent allocation must publish distinct IDs into the calling process.
+        std::atomic<unsigned> failures{};std::thread workers[4];
+        for(unsigned i=0;i<4;++i) workers[i]=std::thread([&,i] {if(call(70,0x33000+i*4)) ++failures;});
+        for(auto& t:workers) t.join();
+        if(failures) return 12;
+        for(unsigned i=0;i<4;++i) {
+            const u32 value=vm_read32(0x33000+i*4);
+            for(unsigned j=0;j<i;++j) if(value==vm_read32(0x33000+j*4)) return 13;
+            if(call(71,value)) return 14;
+        }
+        if(call(129,queue,0)) return 15;
+        vm_shutdown();puts("LV2 timers: real scheduled periodic/one-shot events, absolute base, endian payload, stop, lifecycle, errors, concurrent IDs and process ownership");return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"timer_wait")) {
         ppu_context context{};
         for (uint64_t usec : {0,1,50,400,999,1000,2000}) {
@@ -5816,6 +5879,20 @@ int main(int argc, char** argv) {
                 rsx_zcull_get(0) != cellGcmGetZcullInfo(0) || !rsx_zcull_get(0)->bound ||
                 rsx_zcull_get(0)->offset != 0x20000 || rsx_zcull_get(0)->width != 64 ||
                 rsx_zcull_get(0)->height != 64 || rsx_zcull_get(0)->sRef != 128 || rsx_zcull_get(0)->sMask != 255) return 62;
+            if(!strcmp(argv[1],"rsx_context_zcull_views")) {
+                CellGcmZcullInfo view=*rsx_zcull_get(0);view.aaFormat=4;view.cullStart=0x10000;
+                if(rsx_zcull_set(4,&view,0x100000) || rsx_zcull_find(0x20000,2,0,64,64)!=0 ||
+                   rsx_zcull_find(0x20000,2,4,64,64)!=4 || rsx_zcull_find(0x20000,2,3,64,64)!=-3 ||
+                   rsx_zcull_find(0x20000,2,0,65,64)!=-3 || rsx_zcull_find(0x30000,2,0,64,64)!=-1) return 180;
+                const auto other=guest_process_create();
+                if(!other || !guest_process_bind(other) || rsx_zcull_find(0x20000,2,0,64,64)!=-1 ||
+                   rsx_zcull_set(4,&view,0x100000)!=-17 || !guest_process_bind(0)) return 181;
+                view.aaFormat=0;view.cullStart=0x20000;
+                if(rsx_zcull_set(5,&view,0x100000) || rsx_zcull_find(0x20000,2,0,64,64)!=-2) return 182;
+                synthetic_zcull_old_bound=1;synthetic_zcull_old_offset=view.offset;view.bound=0;
+                if(rsx_zcull_set(5,&view,0x100000) || rsx_zcull_find(0x20000,2,0,64,64)!=0) return 183;
+                puts("ZCULL view matching: shared address, distinct AA, bounds, ambiguity, unbind and process isolation");return 0;
+            }
             if (!strcmp(argv[1], "rsx_context_zcull_overlap")) { zcull(1, region_range, 0x30000, region_status); return 2; }
             synthetic_zcull_old_bound = 1; synthetic_zcull_old_offset = 0x20000;
             if (zcull(0, region_range, 0x20000, region_status & 0xFFFFFFFF00000000ull) || synthetic_zcull_early ||

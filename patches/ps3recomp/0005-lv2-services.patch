@@ -9,15 +9,21 @@
  /*
   * ps3recomp - Timer and time syscalls (implementation)
   */
-@@ -8,6 +13,7 @@
+@@ -8,7 +13,13 @@
  #include "sys_timer.h"
  #include "sys_ppu_thread.h"   /* ppu_thread_note_block */
  #include <time.h>
 +#include <errno.h>
  #include "sys_event.h"
++#ifdef PS3_NATIVE_STRICT
++#include "../memory/guest_process.h"
++extern int ps3_native_guest_range_backed(uint32_t,uint32_t);
++extern void ppu_write_coherent(uint32_t,const void*,uint32_t);
++#endif
  #include "../memory/vm.h"
  #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
-@@ -29,14 +35,19 @@
+ #include <string.h>
+@@ -29,14 +40,19 @@
  
  #ifdef _WIN32
  static LARGE_INTEGER s_qpc_freq;
@@ -42,7 +48,7 @@
  }
  
  int64_t lv2_usec_deadline(uint64_t usec)
-@@ -77,7 +88,7 @@
+@@ -77,7 +93,7 @@
      ensure_qpc_init();
      LARGE_INTEGER now;
      QueryPerformanceCounter(&now);
@@ -51,7 +57,19 @@
      uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
      return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
  #else
-@@ -164,6 +175,7 @@
+@@ -137,7 +153,11 @@
+     val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
+           ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
+ #endif
++#ifdef PS3_NATIVE_STRICT
++    ppu_write_coherent(addr,&val,4);
++#else
+     *p = val;
++#endif
+ }
+ 
+ static void write_be64(uint32_t addr, uint64_t val)
+@@ -164,6 +184,7 @@
  int64_t sys_timer_usleep(ppu_context* ctx)
  {
      uint64_t usec = LV2_ARG_U64(ctx, 0);
@@ -59,7 +77,7 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
      { extern unsigned long long ps3_qpc_us(void);
        static int n=0; if (PS3_LOG_FIRST(n, 60))
-@@ -270,95 +282,56 @@
+@@ -270,95 +291,56 @@
          extern void ppu_log_host_chain(const char*);
          ppu_log_host_chain("usleep1ms"); } }
  
@@ -96,7 +114,10 @@
              CloseHandle(timer);
 -        } else {
 -            Sleep((DWORD)(usec / 1000));
--        }
++            if (waited != WAIT_OBJECT_0) return (int64_t)(int32_t)CELL_EAGAIN;
++        } else if (usec >= 1000) {
++            Sleep((DWORD)(usec / 1000 > 0xFFFFFFFEull ? 0xFFFFFFFEu : usec / 1000));
+         }
 -    } else if (usec > 0) {
 -        /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
 -         * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
@@ -130,17 +151,6 @@
 -                    return CELL_OK;
 -                }
 -            }
--        }
--        ensure_qpc_init();
--        LARGE_INTEGER qpc_start, qpc_now;
--        QueryPerformanceCounter(&qpc_start);
--        const int64_t qpc_deadline = qpc_start.QuadPart +
--            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
--        do {
-+            if (waited != WAIT_OBJECT_0) return (int64_t)(int32_t)CELL_EAGAIN;
-+        } else if (usec >= 1000) {
-+            Sleep((DWORD)(usec / 1000 > 0xFFFFFFFEull ? 0xFFFFFFFEu : usec / 1000));
-+        }
 +    }
 +    if (usec) {
 +        /* Relative Windows timers can wake before the requested QPC duration.
@@ -149,7 +159,15 @@
 +        for (;;) {
 +            QueryPerformanceCounter(&now);
 +            if (now.QuadPart >= deadline) break;
-             SwitchToThread();
++            SwitchToThread();
+         }
+-        ensure_qpc_init();
+-        LARGE_INTEGER qpc_start, qpc_now;
+-        QueryPerformanceCounter(&qpc_start);
+-        const int64_t qpc_deadline = qpc_start.QuadPart +
+-            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
+-        do {
+-            SwitchToThread();
 -            QueryPerformanceCounter(&qpc_now);
 -        } while (qpc_now.QuadPart < qpc_deadline);
 -    }
@@ -181,7 +199,6 @@
 -            clock_gettime(CLOCK_MONOTONIC, &now);
 -        } while ((uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec < deadline);
 -    } else if (usec > 0) {
-+        }
 +    }
 +#else
 +    if (usec > 0) {
@@ -195,7 +212,7 @@
      }
  #endif
  
-@@ -376,8 +349,10 @@
+@@ -376,8 +358,10 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
  
  #ifdef _WIN32
@@ -206,7 +223,7 @@
      sleep(sec);
  #endif
  
-@@ -436,21 +411,11 @@
+@@ -436,21 +420,11 @@
  
      uint64_t sec, nsec;
  
@@ -231,6 +248,500 @@
  
      if (sec_addr != 0) {
          write_be64(sec_addr, sec);
+@@ -477,318 +451,189 @@
+  * Periodic timer thread
+  * -----------------------------------------------------------------------*/
+ 
+-/* Forward declaration */
+-static void timer_send_event(sys_timer_info* t);
+-
+-/* Microseconds on a monotonic host clock: the timer's expiration times. */
+-static uint64_t timer_now_us(void)
+-{
+-#ifdef _WIN32
+-    static LARGE_INTEGER f;
+-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+-    LARGE_INTEGER n; QueryPerformanceCounter(&n);
+-    return (uint64_t)(n.QuadPart / f.QuadPart) * 1000000ull +
+-           (uint64_t)(n.QuadPart % f.QuadPart) * 1000000ull / (uint64_t)f.QuadPart;
+-#else
+-    return host_monotonic_ns() / 1000ull;
+-#endif
+-}
+-
++/* The existing LV2 timer objects own deadlines and connections. The worker
++ * waits on host time, but publishes the original scheduled time, never wake time.
++ * Retail 4.93: create 0x21954, connect 0x21BCC, start 0x21DCC/0x2AB9C. */
++static uint64_t s_timer_owner[SYS_TIMER_MAX], s_timer_queue_generation[SYS_TIMER_MAX];
++#ifdef _WIN32
++static SRWLOCK s_timer_lock=SRWLOCK_INIT;
++#define TIMER_LOCK() AcquireSRWLockExclusive(&s_timer_lock)
++#define TIMER_UNLOCK() ReleaseSRWLockExclusive(&s_timer_lock)
++#else
++static pthread_mutex_t s_timer_lock=PTHREAD_MUTEX_INITIALIZER;
++#define TIMER_LOCK() pthread_mutex_lock(&s_timer_lock)
++#define TIMER_UNLOCK() pthread_mutex_unlock(&s_timer_lock)
++#endif
++static uint64_t timer_owner(void) {
++#ifdef PS3_NATIVE_STRICT
++    return guest_process_current();
++#else
++    return 0;
++#endif
++}
++static sys_timer_info* timer_find(uint32_t id) {
++    return id && id<=SYS_TIMER_MAX && g_sys_timers[id-1].active==1 &&
++        s_timer_owner[id-1]==timer_owner() ? &g_sys_timers[id-1] : NULL;
++}
++static uint64_t timer_add(uint64_t a,uint64_t b) { return b>UINT64_MAX-a?UINT64_MAX:a+b; }
++static void timer_wake(sys_timer_info* t) {
++#ifdef _WIN32
++    SetEvent(t->stop_event);
++#else
++    pthread_cond_signal(&t->cv);
++#endif
++}
++/* Called under the table lock; a recycled queue cannot inherit a producer. */
++static void timer_due(sys_timer_info* t,uint64_t now) {
++    const size_t index=(size_t)(t-g_sys_timers);
++    if(t->running && t->next_expire<=now) {
++        (void)sys_event_queue_push_generation((uint32_t)t->event_queue_id,s_timer_queue_generation[index],
++            t->source,t->data1,t->data2,t->next_expire);
++        if(!t->period_usec || t->next_expire==UINT64_MAX) t->running=0;
++        else t->next_expire=timer_add(t->next_expire,t->period_usec);
++    }
++}
+ #ifdef _WIN32
+ static DWORD WINAPI timer_thread_proc(LPVOID param)
+-{
+-    sys_timer_info* t = (sys_timer_info*)param;
++#else
++static void* timer_thread_proc(void* param)
++#endif
++{
++    sys_timer_info* t=(sys_timer_info*)param;
+     ps3_thread_name("lv2 timer");
+-
+-    while (t->running) {
+-        DWORD ms = (DWORD)(t->period_usec / 1000);
+-        if (ms == 0) ms = 1;
+-
+-        DWORD result = WaitForSingleObject(t->stop_event, ms);
+-        if (result == WAIT_OBJECT_0) {
+-            break; /* stop signaled */
++    TIMER_LOCK();
++    while(t->active==1) {
++        const uint64_t now=ps3_system_time_us();
++        timer_due(t,now);
++        const uint64_t remaining=t->running?(t->next_expire>now?t->next_expire-now:0):UINT64_MAX;
++#ifdef _WIN32
++        const DWORD ms=remaining==UINT64_MAX?INFINITE:
++            remaining/1000>=INFINITE-1?INFINITE-1:(DWORD)(remaining/1000+(remaining%1000!=0));
++        TIMER_UNLOCK();
++        WaitForSingleObject(t->stop_event,ms);
++        TIMER_LOCK();
++#else
++        if(remaining==UINT64_MAX) pthread_cond_wait(&t->cv,&s_timer_lock);
++        else {
++            struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);
++            /* Recheck long deadlines periodically without overflowing time_t. */
++            const uint64_t wait=remaining>1000000?1000000:remaining;
++            deadline.tv_sec+=(time_t)(wait/1000000);
++            deadline.tv_nsec+=(long)(wait%1000000)*1000;
++            if(deadline.tv_nsec>=1000000000) {++deadline.tv_sec;deadline.tv_nsec-=1000000000;}
++            pthread_cond_timedwait(&t->cv,&s_timer_lock,&deadline);
+         }
+-
+-        if (t->running) {
+-            timer_send_event(t);
+-        }
+-    }
+-
++#endif
++    }
++    TIMER_UNLOCK();
++#ifdef _WIN32
+     return 0;
+-}
+-#else
+-static void* timer_thread_proc(void* param)
+-{
+-    sys_timer_info* t = (sys_timer_info*)param;
+-
+-    pthread_mutex_lock(&t->mtx);
+-    while (!t->stop_flag) {
+-        struct timespec ts;
+-        clock_gettime(CLOCK_REALTIME, &ts);
+-        ts.tv_sec  += (time_t)(t->period_usec / 1000000);
+-        ts.tv_nsec += (long)((t->period_usec % 1000000) * 1000);
+-        if (ts.tv_nsec >= 1000000000L) {
+-            ts.tv_sec++;
+-            ts.tv_nsec -= 1000000000L;
+-        }
+-
+-        int rc = pthread_cond_timedwait(&t->cv, &t->mtx, &ts);
+-        if (t->stop_flag) break;
+-
+-        if (rc == ETIMEDOUT) {
+-            pthread_mutex_unlock(&t->mtx);
+-            timer_send_event(t);
+-            pthread_mutex_lock(&t->mtx);
+-        }
+-    }
+-    pthread_mutex_unlock(&t->mtx);
+-
++#else
+     return NULL;
+-}
+-#endif
+-
+-static void timer_send_event(sys_timer_info* t)
+-{
+-    if (t->event_queue_id <= 0 || t->event_queue_id > SYS_EVENT_QUEUE_MAX)
+-        return;
+-
+-    /* lv2 (and RPCS3) deliver the connect's data1/data2 and, in data3, the
+-     * EXPIRATION TIME -- which advances every period. It was 0 here, so a
+-     * consumer that paces itself by the delta between ticks saw no time pass:
+-     * Twisted Metal's BoomRangBuss audio driver wakes on this timer, derives
+-     * how many blocks to service from data3, and serviced none, ever -- so
+-     * brb_StartSession timed out and every later BRB request hung.
+-     *
+-     * The queue is pinned for the send (and a full queue drops the event):
+-     * a destroy racing this callback must not reuse the queue's native lock. */
+-    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id, t->source,
+-                                               t->data1, t->data2, &t->next_expire,
+-                                               t->period_usec);
++#endif
+ }
+ #ifdef PS3_SYNC_TEST_HOOKS
+-void sys_timer_test_send_event(sys_timer_info* t)
+-{
+-    timer_send_event(t);
+-}
+-#endif
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_create
+- *
+- * r3 = pointer to receive timer ID (u32*)
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_create(ppu_context* ctx)
+-{
+-    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
+-
+-    int slot = -1;
+-    for (int i = 0; i < SYS_TIMER_MAX; i++) {
+-        if (!g_sys_timers[i].active) { slot = i; break; }
+-    }
+-    if (slot < 0)
+-        return (int64_t)(int32_t)CELL_EAGAIN;
+-
+-    sys_timer_info* t = &g_sys_timers[slot];
+-    memset(t, 0, sizeof(*t));
+-    t->active  = 1;
+-    t->running = 0;
+-    t->event_queue_id = 0;
+-
+-#ifdef _WIN32
+-    t->stop_event    = NULL;
+-    t->thread_handle = NULL;
+-    t->timer_handle  = NULL;
+-#else
+-    pthread_mutex_init(&t->mtx, NULL);
+-    pthread_cond_init(&t->cv, NULL);
+-    t->stop_flag = 0;
+-#endif
+-
+-    uint32_t timer_id = (uint32_t)(slot + 1);
+-    if (id_out_addr != 0) {
+-        write_be32(id_out_addr, timer_id);
+-    }
+-
+-    return CELL_OK;
+-}
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_destroy
+- *
+- * r3 = timer_id
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_destroy(ppu_context* ctx)
+-{
+-    uint32_t timer_id = LV2_ARG_U32(ctx, 0);
+-
+-    if (timer_id == 0 || timer_id > SYS_TIMER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    sys_timer_info* t = &g_sys_timers[timer_id - 1];
+-    if (!t->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    /* Stop if running */
+-    if (t->running) {
+-        t->running = 0;
+-#ifdef _WIN32
+-        if (t->stop_event) SetEvent(t->stop_event);
+-        if (t->thread_handle) {
+-            WaitForSingleObject(t->thread_handle, 3000);
+-            CloseHandle(t->thread_handle);
+-        }
+-        if (t->stop_event) CloseHandle(t->stop_event);
+-#else
+-        pthread_mutex_lock(&t->mtx);
+-        t->stop_flag = 1;
+-        pthread_cond_signal(&t->cv);
+-        pthread_mutex_unlock(&t->mtx);
+-        pthread_join(t->thread, NULL);
+-        pthread_mutex_destroy(&t->mtx);
+-        pthread_cond_destroy(&t->cv);
+-#endif
+-    }
+-
+-    t->active = 0;
+-    return CELL_OK;
+-}
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_connect_event_queue
+- *
+- * r3 = timer_id
+- * r4 = queue_id
+- * r5 = source
+- * r6 = data1
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_connect_event_queue(ppu_context* ctx)
+-{
+-    uint32_t timer_id = LV2_ARG_U32(ctx, 0);
+-    uint32_t queue_id = LV2_ARG_U32(ctx, 1);
+-    uint64_t source   = LV2_ARG_U64(ctx, 2);
+-    uint64_t data1    = LV2_ARG_U64(ctx, 3);
+-    uint64_t data2    = LV2_ARG_U64(ctx, 4);
+-
+-    if (timer_id == 0 || timer_id > SYS_TIMER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    sys_timer_info* t = &g_sys_timers[timer_id - 1];
+-    if (!t->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    t->event_queue_id = (int32_t)queue_id;
+-    t->source         = source;
+-    t->data1          = data1;
+-    t->data2          = data2;
+-
+-    return CELL_OK;
+-}
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_disconnect_event_queue
+- *
+- * r3 = timer_id
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_disconnect_event_queue(ppu_context* ctx)
+-{
+-    uint32_t timer_id = LV2_ARG_U32(ctx, 0);
+-
+-    if (timer_id == 0 || timer_id > SYS_TIMER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    sys_timer_info* t = &g_sys_timers[timer_id - 1];
+-    if (!t->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    t->event_queue_id = 0;
+-    return CELL_OK;
+-}
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_start
+- *
+- * r3 = timer_id
+- * r4 = base_time (absolute start time, 0 = now)
+- * r5 = period_usec
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_start(ppu_context* ctx)
+-{
+-    uint32_t timer_id    = LV2_ARG_U32(ctx, 0);
+-    /* uint64_t base_time = LV2_ARG_U64(ctx, 1); -- ignored for now */
+-    uint64_t period      = LV2_ARG_U64(ctx, 2);
+-
+-    if (timer_id == 0 || timer_id > SYS_TIMER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    sys_timer_info* t = &g_sys_timers[timer_id - 1];
+-    if (!t->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    if (t->running)
+-        return (int64_t)(int32_t)CELL_EBUSY;
+-
+-    if (period == 0)
+-        return (int64_t)(int32_t)CELL_EINVAL;
+-
+-    t->period_usec = period;
+-    t->running     = 1;
+-    t->next_expire = timer_now_us() + period;
+-
+-#ifdef _WIN32
+-    t->stop_event    = CreateEventA(NULL, TRUE, FALSE, NULL);
+-    t->thread_handle = CreateThread(NULL, 0, timer_thread_proc, t, 0, NULL);
+-#else
+-    t->stop_flag = 0;
+-    pthread_create(&t->thread, NULL, timer_thread_proc, t);
+-#endif
+-
+-    return CELL_OK;
+-}
+-
+-/* ---------------------------------------------------------------------------
+- * sys_timer_stop
+- *
+- * r3 = timer_id
+- * -----------------------------------------------------------------------*/
+-int64_t sys_timer_stop(ppu_context* ctx)
+-{
+-    uint32_t timer_id = LV2_ARG_U32(ctx, 0);
+-
+-    if (timer_id == 0 || timer_id > SYS_TIMER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    sys_timer_info* t = &g_sys_timers[timer_id - 1];
+-    if (!t->active)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    if (!t->running)
+-        return CELL_OK;
+-
+-    t->running = 0;
+-
+-#ifdef _WIN32
+-    if (t->stop_event) SetEvent(t->stop_event);
+-    if (t->thread_handle) {
+-        WaitForSingleObject(t->thread_handle, 3000);
+-        CloseHandle(t->thread_handle);
+-        t->thread_handle = NULL;
+-    }
+-    if (t->stop_event) {
+-        CloseHandle(t->stop_event);
+-        t->stop_event = NULL;
+-    }
+-#else
+-    pthread_mutex_lock(&t->mtx);
+-    t->stop_flag = 1;
+-    pthread_cond_signal(&t->cv);
+-    pthread_mutex_unlock(&t->mtx);
+-    pthread_join(t->thread, NULL);
+-#endif
+-
+-    return CELL_OK;
++void sys_timer_test_send_event(sys_timer_info* t) {
++    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id,t->source,
++        t->data1,t->data2,&t->next_expire,t->period_usec);
++}
++#endif
++int64_t sys_timer_create(ppu_context* ctx) {
++    const uint32_t out=LV2_ARG_PTR(ctx,0);
++#ifdef PS3_NATIVE_STRICT
++    if(ctx->gpr[3]>UINT32_MAX || !out || !ps3_native_guest_range_backed(out,4))
++        return (int32_t)CELL_EFAULT;
++#else
++    if(!out) return (int32_t)CELL_EFAULT;
++#endif
++    TIMER_LOCK();
++    unsigned slot=0;
++    while(slot<SYS_TIMER_MAX && g_sys_timers[slot].active) ++slot;
++    if(slot==SYS_TIMER_MAX) {TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;}
++    sys_timer_info* t=&g_sys_timers[slot];memset(t,0,sizeof(*t));
++    t->active=1;s_timer_owner[slot]=timer_owner();s_timer_queue_generation[slot]=0;
++#ifdef _WIN32
++    t->stop_event=CreateEventW(NULL,FALSE,FALSE,NULL);
++    if(t->stop_event) t->thread_handle=CreateThread(NULL,0,timer_thread_proc,t,0,NULL);
++    if(!t->thread_handle) {
++        if(t->stop_event) CloseHandle(t->stop_event);
++        memset(t,0,sizeof(*t));TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;
++    }
++#else
++    pthread_cond_init(&t->cv,NULL);
++    if(pthread_create(&t->thread,NULL,timer_thread_proc,t)) {
++        pthread_cond_destroy(&t->cv);memset(t,0,sizeof(*t));TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;
++    }
++#endif
++    write_be32(out,slot+1);
++    TIMER_UNLOCK();return CELL_OK;
++}
++int64_t sys_timer_destroy(ppu_context* ctx) {
++    TIMER_LOCK();sys_timer_info* t=timer_find(LV2_ARG_U32(ctx,0));
++    if(!t) {TIMER_UNLOCK();return (int32_t)CELL_ESRCH;}
++    const size_t index=(size_t)(t-g_sys_timers);
++    if(t->event_queue_id && sys_event_queue_generation(t->event_queue_id)==s_timer_queue_generation[index]) {
++        TIMER_UNLOCK();return (int32_t)CELL_EISCONN;
++    }
++    t->active=-1;t->running=0;timer_wake(t);TIMER_UNLOCK();
++#ifdef _WIN32
++    WaitForSingleObject(t->thread_handle,INFINITE);
++    CloseHandle(t->thread_handle);CloseHandle(t->stop_event);
++#else
++    pthread_join(t->thread,NULL);pthread_cond_destroy(&t->cv);
++#endif
++    TIMER_LOCK();memset(t,0,sizeof(*t));s_timer_owner[index]=0;s_timer_queue_generation[index]=0;
++    TIMER_UNLOCK();return CELL_OK;
++}
++int64_t sys_timer_connect_event_queue(ppu_context* ctx) {
++    const uint32_t id=LV2_ARG_U32(ctx,0),queue=LV2_ARG_U32(ctx,1);
++    TIMER_LOCK();sys_timer_info* t=timer_find(id);
++    const uint64_t generation=sys_event_queue_owned_generation(queue);
++    if(!t || !generation) {TIMER_UNLOCK();return (int32_t)CELL_ESRCH;}
++    const size_t index=(size_t)(t-g_sys_timers);
++    if(t->event_queue_id && sys_event_queue_generation(t->event_queue_id)==s_timer_queue_generation[index]) {
++        TIMER_UNLOCK();return (int32_t)CELL_EISCONN;
++    }
++    t->event_queue_id=queue;s_timer_queue_generation[index]=generation;
++    t->source=LV2_ARG_U64(ctx,2);
++#ifdef PS3_NATIVE_STRICT
++    if(!t->source) t->source=((uint64_t)guest_process_pid()<<32)|id;
++#endif
++    t->data1=LV2_ARG_U64(ctx,3);t->data2=LV2_ARG_U64(ctx,4);
++    TIMER_UNLOCK();return CELL_OK;
++}
++int64_t sys_timer_disconnect_event_queue(ppu_context* ctx) {
++    TIMER_LOCK();sys_timer_info* t=timer_find(LV2_ARG_U32(ctx,0));
++    if(!t) {TIMER_UNLOCK();return (int32_t)CELL_ESRCH;}
++    timer_due(t,ps3_system_time_us());t->running=0;timer_wake(t);
++    const size_t index=(size_t)(t-g_sys_timers);
++    const int connected=t->event_queue_id && sys_event_queue_generation(t->event_queue_id)==s_timer_queue_generation[index];
++    t->event_queue_id=0;s_timer_queue_generation[index]=0;
++    TIMER_UNLOCK();return connected?CELL_OK:(int32_t)CELL_ENOTCONN;
++}
++int64_t sys_timer_start(ppu_context* ctx) {
++    const uint64_t base=LV2_ARG_U64(ctx,1),period=LV2_ARG_U64(ctx,2),now=ps3_system_time_us();
++    if(period && period<100) return (int32_t)CELL_EINVAL;
++    TIMER_LOCK();sys_timer_info* t=timer_find(LV2_ARG_U32(ctx,0));
++    if(!t) {TIMER_UNLOCK();return (int32_t)CELL_ESRCH;}
++    if(!t->event_queue_id) {TIMER_UNLOCK();return (int32_t)CELL_ENOTCONN;}
++    timer_due(t,now);
++    if(t->running) {TIMER_UNLOCK();return (int32_t)CELL_EBUSY;}
++    if(!period && base<=now) {TIMER_UNLOCK();return (int32_t)CELL_ETIMEDOUT;}
++    uint64_t due=base;
++    if(period) {
++        if(!base) due=timer_add(now,period);
++        else if(now<timer_add(base,period)) due=timer_add(base,period);
++        else {const uint64_t delta=(now-base)%period;due=timer_add(now,delta?period-delta:0);}
++    }
++    t->period_usec=period;t->next_expire=due;t->running=1;timer_wake(t);
++    TIMER_UNLOCK();return CELL_OK;
++}
++int64_t sys_timer_stop(ppu_context* ctx) {
++    TIMER_LOCK();sys_timer_info* t=timer_find(LV2_ARG_U32(ctx,0));
++    if(!t) {TIMER_UNLOCK();return (int32_t)CELL_ESRCH;}
++    timer_due(t,ps3_system_time_us());t->running=0;timer_wake(t);
++    TIMER_UNLOCK();return CELL_OK;
+ }
+ 
+ /* ---------------------------------------------------------------------------
 --- a/runtime/syscalls/sys_ppu_thread.c
 +++ b/runtime/syscalls/sys_ppu_thread.c
 @@ -1,3 +1,4 @@
