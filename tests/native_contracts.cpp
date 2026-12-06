@@ -419,9 +419,45 @@ static int own_isolated_service(spu_context* ctx,uint32_t stop_pc,void* state) {
     }
     return -1;
 }
+static unsigned direct_return_visits;
+static void own_direct_continuation(spu_context* c) { ++direct_return_visits;c->pc=0x480; }
+static void own_direct_return(spu_context* c) { SPU_DIRECT(c,0x480,own_direct_continuation); }
+static void own_direct_forward(spu_context* c) { SPU_DIRECT(c,0x484,own_direct_continuation); }
+static unsigned irq_test_depth, irq_test_resumes, irq_test_errors;
+extern "C" void spu_drain_call(spu_context*,uint32_t);
+static void own_irq_resume(spu_context* c) {
+    ++irq_test_resumes;
+    if(c->host_depth!=irq_test_depth || c->gpr[5]._u32[0]!=0x12345678 ||
+       c->gpr[1]._u32[0]!=0x3F000 || c->ls[0x900]!=0x5A || c->irq_saved || c->irq_frame)
+        ++irq_test_errors;
+    c->pc=0x300;
+    if(!irq_test_depth) spu_halt(c);
+}
+static void own_irq_handler(spu_context* c) {
+    c->event_status=0;
+    // The original handler owns register restoration, including in strict AOT.
+    c->gpr[5]._u32[0]=0x12345678;
+    c->host_depth++;
+    c->int_enable=1;c->pc=c->srr0;
+    g_spu_trampoline_fn=spu_indirect_branch;
+    spu_drain_call(c,c->gpr[6]._u32[0]?c->srr0:0x208);
+    ++irq_test_errors;spu_halt(c); // An iret must abandon this host call.
+}
+static void own_irq_outer(spu_context* c) {
+    c->host_depth=irq_test_depth;
+    const unsigned count=irq_test_depth?32:1;
+    for(unsigned i=0;i<count;++i) {
+        c->int_enable=1;c->event_status=0x400;c->pc=0x240;
+        g_spu_trampoline_fn=own_irq_resume;
+        if(irq_test_depth) spu_drain_call(c,0x300);
+        else { SPU_DRAIN(c); }
+        if(irq_test_resumes!=i+1 || c->host_depth!=irq_test_depth) ++irq_test_errors;
+    }
+    spu_halt(c);
+}
 static unsigned reset_entries, reset_stale, reset_expected_depth;
 static void own_reset_target(spu_context* c) {
-    if(c->host_depth!=reset_expected_depth || c->gpr[7]._u32[0]!=0x12345678 || c->ls[0x900]!=0x5A) {
+    if((!reset_expected_depth && (c->irq_frame || c->irq_saved)) || c->host_depth!=reset_expected_depth || c->gpr[7]._u32[0]!=0x12345678 || c->ls[0x900]!=0x5A) {
         std::fprintf(stderr,"reset mismatch: image=%d pc=%X depth=%u expected=%u reg=%X byte=%X\n",
             c->image_id,c->pc,c->host_depth,reset_expected_depth,c->gpr[7]._u32[0],c->ls[0x900]);
         std::abort();
@@ -430,7 +466,9 @@ static void own_reset_target(spu_context* c) {
 }
 static void own_other_reset_target(spu_context* c) { own_reset_target(c); }
 static void own_reset_inner(spu_context* c) {
-    c->host_depth=3;spu_indirect_branch(c);++reset_stale;
+    c->host_depth=3;
+    if(!reset_expected_depth) { c->irq_frame=(void*)uintptr_t(1);c->irq_saved=1; }
+    spu_indirect_branch(c);++reset_stale;
 }
 static void own_reset_outer(spu_context* c) {
     c->host_depth=1;own_reset_inner(c);++reset_stale;
@@ -789,6 +827,52 @@ int main(int argc, char** argv) {
     }
 
 #endif
+    if(argc==2 && !strcmp(argv[1],"spu_direct_return")) {
+        const auto saved_direct=g_spu_direct;
+        for(int direct:{0,1}) {
+            auto* c=new spu_context{};spu_context_init(c,0);c->steps=1;
+            g_spu_direct=direct;direct_return_visits=0;
+            for(unsigned i=0;i<32;++i) {
+                c->host_depth++;c->drain_ret_pc=0x480;
+                own_direct_return(c);spu_drain_call(c,0x480);
+                c->host_depth--;c->drain_ret_pc=0;
+                own_direct_continuation(c);
+            }
+            if(direct_return_visits!=32 || c->host_depth || g_spu_trampoline_fn) {
+                std::fprintf(stderr,"direct=%d continuation visits=%u depth=%u\n",direct,direct_return_visits,c->host_depth);return 1;
+            }
+            // With no owning call, the same transfer must execute normally.
+            own_direct_return(c);SPU_DRAIN(c);
+            if(direct_return_visits!=33) return 2;
+            c->host_depth=1;c->drain_ret_pc=0x480;
+            own_direct_forward(c);spu_drain_call(c,0x480);
+            if(direct_return_visits!=34) return 3;
+            delete c;
+        }
+        g_spu_direct=saved_direct;
+        puts("SPU direct return: exact owning continuation runs once with tail calls on/off; unowned transfer preserved");return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"spu_irq_return")) {
+        spu_begin_image(722);spu_register_function(0x100,own_irq_handler);
+        spu_register_function(0x240,own_irq_resume);spu_begin_image(0);
+        for(unsigned mode:{0u,1u,2u}) {
+            const unsigned depth=mode?1:0;
+            auto* c=new spu_context{};spu_context_init(c,0);c->image_id=722;
+            // bra 0x100, an ordinary original-style LS interrupt vector.
+            spu_ls_write32(c,0,0x30002000);c->gpr[1]._u32[0]=0x3F000;c->ls[0x900]=0x5A;
+            c->gpr[5]._u32[0]=0xCAFEBABE;c->irq_gpr[5]._u32[0]=0xDEADBEEF;
+            c->gpr[6]._u32[0]=mode==2;
+            c->int_enable=1;c->event_status=c->event_mask=0x400;
+            irq_test_depth=depth;irq_test_resumes=irq_test_errors=0;
+            const auto halted=spu_run_with_halt(own_irq_outer,c);
+            if(!halted || irq_test_resumes!=(depth?32u:1u) || irq_test_errors) {
+                std::fprintf(stderr,"SPU IRQ depth=%u resumes=%u errors=%u\n",depth,irq_test_resumes,irq_test_errors);
+                return 1;
+            }
+            delete c;
+        }
+        puts("SPU IRQ: nested and driver returns abandon handler frames and preserve original guest registers");return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"spu_stack_reset")) {
         spu_register_stack_reset_entry(0x808,720);
         for(int image=720;image<=721;++image) {

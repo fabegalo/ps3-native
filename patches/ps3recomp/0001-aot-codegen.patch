@@ -1625,7 +1625,7 @@
          """Exports/imports from the RELOCATED image (tables hold real EAs)."""
 --- a/tools/find_spu_functions.py
 +++ b/tools/find_spu_functions.py
-@@ -518,9 +518,27 @@
+@@ -518,9 +518,38 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -1633,28 +1633,39 @@
 +    stops a filled/repeated constant region from seeding. GNU constructor and
 +    destructor lists can contain a single pointer; accept those only between
 +    their explicit 0xFFFFFFFF prefix and zero terminator. Two-entry tables
-+    additionally require an ABI stack-frame save at both destinations.
++    additionally require an ABI frame save along each entry's direct path.
      """
      targets = set()
 +
 +    def saves_abi_frame(address):
-+        # Two pointers alone may be counters; require independent ABI frame saves.
-+        for pc in range(address, min(address + 16, code_end), 4):
-+            ins = insns_by_addr.get(pc)
-+            if (ins is None or ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH or
-+                    ins.mnemonic in ('bi', 'bisl', 'brsl', 'brasl', '.word')):
++        # Scheduled prologues and direct tail thunks share the callee's frame.
++        # Stop at any other control transfer; do not guess conditional outcomes.
++        pc, visited = address, set()
++        for _ in range(32):
++            if pc in visited or not code_start <= pc < code_end:
 +                return False
-+            if ins.mnemonic != 'stqd':
++            visited.add(pc)
++            ins = insns_by_addr.get(pc)
++            if ins is None:
++                return False
++            if ins.mnemonic in ('br', 'bra'):
++                pc = int(ins.operands, 16)
 +                continue
-+            reg, ra, displacement = ins.raw & 127, (ins.raw >> 7) & 127, (ins.raw >> 14) & 1023
-+            if ra == 1 and ((reg >= 80 and displacement >= 512) or (reg == 0 and displacement == 1)):
-+                return True
++            if (ins.mnemonic in _TERMINATORS_NO_FALLTHROUGH or
++                    ins.mnemonic in ('bi', 'bisl', 'bisled', 'brsl', 'brasl', '.word',
++                                     'brz', 'brnz', 'brhz', 'brhnz', 'biz', 'binz', 'bihz', 'bihnz')):
++                return False
++            if ins.mnemonic == 'stqd':
++                reg, ra, displacement = ins.raw & 127, (ins.raw >> 7) & 127, (ins.raw >> 14) & 1023
++                if ra == 1 and ((reg >= 80 and displacement >= 512) or (reg == 0 and displacement == 1)):
++                    return True
++            pc += 4
 +        return False
 +
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +546,27 @@
+@@ -528,20 +557,27 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -1687,7 +1698,7 @@
      return targets
  
  
-@@ -568,8 +593,8 @@
+@@ -568,8 +604,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -1698,7 +1709,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +605,7 @@
+@@ -580,7 +616,7 @@
      return ops == ["$r0"]
  
  
@@ -1707,7 +1718,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +620,7 @@
+@@ -595,7 +631,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -1716,7 +1727,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +630,9 @@
+@@ -605,7 +641,9 @@
      return min(next_start, code_end)
  
  
@@ -1727,7 +1738,7 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -679,7 +706,8 @@
+@@ -679,7 +717,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:

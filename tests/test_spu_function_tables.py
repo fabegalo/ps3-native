@@ -4,10 +4,31 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
-from find_spu_functions import detect_functions
+from find_spu_functions import detect_functions, collect_function_pointer_tables
+from spu_disasm import disassemble_spu
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def scheduled_pair(self, branch=0x32000780):
+        code = bytearray(0x100)
+        for offset in range(0x20, 0x3C, 4):
+            struct.pack_into('>I', code, offset, 0x40800083)
+        for offset, word in ((0x3C, 0x24004080), (0x40, 0x35000000),
+                             (0x80, 0x1C050183), (0x84, branch),
+                             (0xC0, 0x24FFC0D0), (0xC4, 0x35000000)):
+            struct.pack_into('>I', code, offset, word)
+        table = struct.pack('>2I', 0x120, 0x180)
+        instructions = {i.addr: i for i in disassemble_spu(bytes(code), 0x100)}
+        return collect_function_pointer_tables(table, [dict(type=1, off=0, filesz=8, vaddr=0x300)],
+                                               0x100, 0x200, instructions)
+
+    def test_scheduled_frame_and_direct_tail_thunk(self):
+        self.assertEqual(self.scheduled_pair(), {0x120, 0x180})
+
+    def test_tail_proof_rejects_calls_conditions_loops_and_outside_text(self):
+        for branch in (0x33000780, 0x21000783, 0x327FFF80, 0x32001380):
+            self.assertEqual(self.scheduled_pair(branch), set())
+
     def starts(self, table, second_frame=True, leading_return=False, second_save=0x24FF40D2):
         code = bytearray(0x60)
         # Entry returns; two otherwise unreachable functions preserve callee saves.
