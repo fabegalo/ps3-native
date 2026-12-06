@@ -1682,7 +1682,7 @@
          off = tbl - code_start
          entries = set()
          for k in range(max_entries):
-@@ -434,6 +449,49 @@
+@@ -434,6 +449,60 @@
      return targets
  
  
@@ -1700,6 +1700,13 @@
 +        if mn == 'brsl' and len(ops) == 2 and int(ops[1], 0) == ins.addr + 4:
 +            known[ops[0]] = (ins.addr + 4, 'link')
 +            continue
++        if mn == 'bi' and len(ops) == 1 and known.get(ops[0]) == (ins.addr + 4, 'link'):
++            continue  # The proved interrupt window resumes at the next instruction.
++        if mn in ('brsl', 'brasl', 'bisl', 'bisled') and ops[0] == '$r0':
++            # SPU ABI: ordinary calls preserve r80..r127; volatile values are unknown.
++            known = {reg: value for reg, value in known.items()
++                     if value[1] == 'base' and 80 <= int(reg[2:]) <= 127}
++            continue
 +        # Keep the fallthrough's proof; a conditional branch does not change registers.
 +        if mn in ('brz', 'brnz', 'brhz', 'brhnz', 'biz', 'binz', 'bihz', 'bihnz'):
 +            continue
@@ -1711,6 +1718,10 @@
 +        result = None
 +        if mn in ('il', 'ila') and len(ops) == 2:
 +            result = (int(ops[1], 0) & 0xFFFFFFFF, 'literal')
++        elif mn == 'ai' and len(ops) == 3:
++            source = known.get(ops[1])
++            if source and source[1] == 'link':
++                result = ((source[0] + int(ops[2], 0)) & 0xFFFFFFFF, 'link')
 +        elif mn in ('sf', 'a') and len(ops) == 3:
 +            left, right = known.get(ops[1]), known.get(ops[2])
 +            if left and right:
@@ -1732,7 +1743,7 @@
  def collect_duff_targets(insns, code_start, code_end, window=12, span=64):
      """Mid-ladder entries of a Duff's device (computed jump into an unrolled
      loop). Sony's SPU job CRT clears BSS with one:
-@@ -491,6 +549,61 @@
+@@ -491,6 +560,61 @@
      return targets
  
  
@@ -1794,7 +1805,7 @@
  def collect_function_pointer_tables(buf, phs, code_start, code_end,
                                      insns_by_addr, min_run=3, max_run=1024):
      """Function-pointer tables that live in DATA, not .text.
-@@ -518,9 +631,38 @@
+@@ -518,9 +642,38 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -1835,7 +1846,7 @@
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +670,27 @@
+@@ -528,20 +681,27 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -1868,7 +1879,7 @@
      return targets
  
  
-@@ -568,8 +717,8 @@
+@@ -568,8 +728,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -1879,7 +1890,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +729,7 @@
+@@ -580,7 +740,7 @@
      return ops == ["$r0"]
  
  
@@ -1888,7 +1899,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +744,7 @@
+@@ -595,7 +755,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -1897,7 +1908,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +754,9 @@
+@@ -605,7 +765,9 @@
      return min(next_start, code_end)
  
  
@@ -1908,7 +1919,7 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -653,10 +804,12 @@
+@@ -653,10 +815,12 @@
      # hold a small constant cannot seed a bogus function.
      fptr_targets = collect_function_pointer_tables(
          buf, elf["phs"], code_start, code_end, insns_by_addr)
@@ -1922,7 +1933,7 @@
                | collect_duff_targets(insns, code_start, code_end)
                | fptr_targets):
          if code_start <= t < code_end and (t & 3) == 0 and t in insns_by_addr:
-@@ -679,7 +832,8 @@
+@@ -679,7 +843,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:

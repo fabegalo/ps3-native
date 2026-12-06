@@ -57,6 +57,29 @@ class SpuFunctionTables(unittest.TestCase):
                         {0x14: 0x32000080}, {0x00: 0x42004087}):
             self.assertNotIn(0x4080, self.pc_relative_callback(changes=changes))
 
+    def callback_after_call(self, base_reg=126, link_reg=0, changes=None):
+        code = bytearray(struct.pack('>I', 0x40200000) * 80)
+        words = {0x00: 0x42004007, 0x04: 0x4200060C, 0x08: 0x33000080 | base_reg,
+                 0x0C: 0x24004080, 0x10: 0x08000000 | (base_reg << 14) | (12 << 7) | base_reg,
+                 0x14: 0x33000082, 0x18: 0x1C020102, 0x1C: 0x35080100,
+                 0x20: 0x35200180 | link_reg, 0x24: 0x42004007,
+                 0x28: 0x18000000 | (base_reg << 14) | (7 << 7) | 6,
+                 0x2C: 0x35000000, 0x80: 0x40801503, 0x84: 0x35000000}
+        words.update(changes or {})
+        for offset, word in words.items():
+            struct.pack_into('>I', code, offset, word)
+        functions, _ = detect_functions(wrap(code, base=0x4000, entry=0x4000), verbose=False)
+        return {a for a, b in functions}
+
+    def test_callback_keeps_nonvolatile_base_across_interrupt_window_and_abi_call(self):
+        for reg in (80, 126):
+            self.assertIn(0x4080, self.callback_after_call(base_reg=reg))
+
+    def test_callback_drops_volatile_bases_nonstandard_calls_and_changed_resume(self):
+        for options in ({'base_reg': 79}, {'link_reg': 5},
+                        {'changes': {0x18: 0x1C030102}}, {'changes': {0x24: 0x4080007E}}):
+            self.assertNotIn(0x4080, self.callback_after_call(**options))
+
     def test_local_pc_probe_seeds_conditional_indirect_resume(self):
         for branch in (0x25480110,0x25000110,0x25200110,0x25600110):
             instructions=disassemble_spu(struct.pack('>3I',0x33000082,0x1C020102,branch),0x100)
