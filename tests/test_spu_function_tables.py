@@ -4,12 +4,44 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
-from find_spu_functions import detect_functions, collect_function_pointer_tables, collect_computed_branch_targets
+from find_spu_functions import detect_functions, collect_function_pointer_tables, collect_computed_branch_targets, collect_pc_relative_callback_targets
 from spu_disasm import disassemble_spu
 from wrap_spu_elf import wrap
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def callback_diamond(self, base=0x4000, arm=0x40200000, loop=False, call_root=False):
+        words = [0] * 40
+        code = {0:0x42004007, 4:0x4200060C, 8:0x330000FE,
+                12:0x40200000, 16:0x081F867E,
+                20:0x2100038A, 24:0x40200000, 28:0x32000480,
+                48:arm, 52:0x32000180,
+                64:0x18000000 | (126<<14) | (7<<7) | 6,
+                68:0x35000000, 128:0x40200000, 132:0x35000000}
+        if loop:
+            code[64]=0x207FFE0A
+            code[68]=0x18000000 | (126<<14) | (7<<7) | 6
+            code[72]=0x35000000
+        if call_root:
+            code[144]=0x33000000 | (((64-144)//4 & 0xFFFF)<<7)
+            code[148]=0x35000000
+        for offset,word in code.items():words[offset//4]=word
+        instructions=disassemble_spu(struct.pack('>40I',*words),base)
+        return collect_pc_relative_callback_targets(instructions,base,base+len(words)*4)
+
+    def test_callback_base_survives_reconverging_branches_and_loop(self):
+        for base in (0x4000,0x9000):
+            for loop in (False,True):
+                self.assertIn(base+0x80,self.callback_diamond(base=base,loop=loop))
+
+    def test_callback_join_rejects_a_clobbered_base_or_conflicting_literal(self):
+        for arm in (0x4080007E,0x42004207):
+            for loop in (False,True):
+                self.assertFalse({0x4080,0x4084} & self.callback_diamond(arm=arm,loop=loop))
+
+    def test_callback_callee_entry_cannot_inherit_an_unrelated_base(self):
+        self.assertNotIn(0x4080,self.callback_diamond(call_root=True))
+
     def pc_relative_callback(self, base=0x4000, changes=None):
         code = bytearray(struct.pack('>I', 0x40200000) * 80)
         # Capture PC, subtract the link's module offset, then pass a callback.
@@ -26,6 +58,7 @@ class SpuFunctionTables(unittest.TestCase):
     def test_pc_relative_callback_is_prepared_at_each_load_address(self):
         for base in (0x4000, 0x9000):
             self.assertIn(base + 0x80, self.pc_relative_callback(base))
+            self.assertIn(base + 0x80, self.pc_relative_callback(base, {0x14:0x32000080}))
 
     def pc_relative_table(self, base=0x4000, table=(0x40, 0x50, 1)):
         code = bytearray(struct.pack('>I', 0x40200000) * 128)
@@ -54,7 +87,7 @@ class SpuFunctionTables(unittest.TestCase):
     def test_pc_relative_callback_rejects_unproved_or_clobbered_bases(self):
         for changes in ({0x04: 0x4200080C}, {0x08: 0x3300017E},
                         {0x0C: 0x4080007E}, {0x14: 0x40800007},
-                        {0x14: 0x32000080}, {0x00: 0x42004087}):
+                        {0x14: 0x35000500}, {0x00: 0x42004087}):
             self.assertNotIn(0x4080, self.pc_relative_callback(changes=changes))
 
     def callback_after_call(self, base_reg=126, link_reg=0, changes=None):
