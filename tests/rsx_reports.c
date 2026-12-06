@@ -1361,15 +1361,31 @@ int main(int argc, char** argv)
            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 165;
         const u32 io=0x80000,ea=cellGcmResolveIO(io),pitch=320;
         memset(vm_base+ea-16,0xA5,pitch*64+32);
+        const int initial=strstr(argv[1],"_initial")!=NULL;
+        const int alias=!strcmp(argv[1],"color_download_initial_alias");
+        const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;
         const u32 source=!strcmp(argv[1],"color_download_zero")?0:0x100000;
+        if(!strcmp(argv[1],"color_download_initial_nonzero")) local_word(source+0xFFFC,1);
         if(cellGcm_syscall_tile(2,0,source,0x10000,512,7,16,0,1)) return 166;
+        if(!strcmp(argv[1],"color_download_initial_rebind")) {
+            if(cellGcm_syscall_tile(2,0,0,0,0,0,0,0,0)) return 172;
+            local_word(source+0xFFFC,1);
+            if(cellGcm_syscall_tile(2,0,source,0x10000,512,7,16,0,1)) return 173;
+        }
         method(NV4097_SET_SURFACE_COLOR_AOFFSET,source);
         method(NV4097_SET_SURFACE_FORMAT,0x108);
         method(NV4097_SET_SURFACE_PITCH_A,512);
         if(!strcmp(argv[1],"color_download_uninitialized")) method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);
+        if(alias) method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,32u<<16);
+        if(!initial || alias) {
         method(NV4097_SET_COLOR_CLEAR_VALUE,0x7FDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
         method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16|16u);method(NV4097_SET_SCISSOR_VERTICAL,16u<<16|16u);
         method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF123456);method(NV4097_CLEAR_SURFACE,0xF0);
+        }
+        if(!strcmp(argv[1],"color_download_initial_reports")) {
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);method(NV4097_SET_SURFACE_PITCH_A,256);
+            method(NV4097_SET_DEPTH_TEST_ENABLE,0);probe_emit(0x17C8,1);probe_emit(0x17CC,1);draw();
+        }
         UINT before=0,after=0;
         if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 167;
         const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
@@ -1393,11 +1409,29 @@ int main(int argc, char** argv)
         for(u32 y=0;y<64;++y) for(u32 x=0;x<pitch/4;++x) {
             const int copied=clipped?(x>=21 && x<41 && y>=12 && y<20):x<64;
             const u32 sx=clipped?x-1:x;
-            u32 expected=copied?((sx>=16 && sx<32 && y>=16 && y<32)?0xFF123456:0x7FDCBA98):0xA5A5A5A5;
-            if(!strcmp(argv[1],"color_download_wrong_oracle") && !x && !y) expected^=1;
-            if(guest_word(ea+y*pitch+x*4)!=expected) return !strcmp(argv[1],"color_download_wrong_oracle")?1:168;
+            u32 expected=copied?(initial?0:((sx>=16 && sx<32 && y>=16 && y<32)?0xFF123456:0x7FDCBA98)):0xA5A5A5A5;
+            if(wrong && !x && !y) expected^=1;
+            if(guest_word(ea+y*pitch+x*4)!=expected) return wrong?1:168;
         }
         for(u32 n=0;n<16;++n) if(vm_base[ea-16+n]!=0xA5 || vm_base[ea+pitch*64+n]!=0xA5) return 169;
+        if(!strcmp(argv[1],"color_download_initial_retained")) {
+            method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,128u<<16);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,128u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFEDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,io,pitch,64,64)) return 175;
+            for(u32 y=0;y<64;++y) for(u32 x=0;x<pitch/4;++x)
+                if(guest_word(ea+y*pitch+x*4)!=(x<64?0xFEDCBA98u:0xA5A5A5A5u)) return 176;
+        }
+        if(!strcmp(argv[1],"color_download_initial_wrap")) {
+            if(s_d3d12_backend.copy_color_to_main(NULL,source+500,512,io,pitch,32,64)) return 177;
+            puts("Initial colour transfer rejects a row that crosses the source pitch");
+        }
+        if(!strcmp(argv[1],"color_download_initial_reports")) {
+            u64 first=0,last=0;u32 samples=0;
+            if(!report(&first,&samples) || !first || samples!=4096 ||
+               !s_d3d12_backend.copy_color_to_main(NULL,source,512,io,pitch,64,64) ||
+               !report(&last,&samples) || last<first || samples!=4096) return 174;
+        }
         if(!strcmp(argv[1],"color_download_reports")) {
             method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
             method(NV4097_SET_DEPTH_TEST_ENABLE,0);
