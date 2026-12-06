@@ -280,6 +280,11 @@ if(PS3_NATIVE_SPU_DIR)
             if(name STREQUAL "spu_5b62b86c8979609c33633d53cb0074d1b31a519d5222dec892f5a19da00dfb38")
                 string(JSON image_id GET "${spu_inventory}" programs ${i} image_id)
                 string(APPEND spu_resets "spu_register_stack_reset_entry(0x808u, ${image_id});\n")
+            elseif(name STREQUAL "spu_055d662ecafc95ebdcf34c886d98878fd2ab32d7e12447c590596f14423d6985")
+                # This firmware revision's exitWorkload entry calls its non-returning
+                # loader (0x6E8), which unconditionally replaces r1 at 0x780.
+                string(JSON image_id GET "${spu_inventory}" programs ${i} image_id)
+                string(APPEND spu_resets "spu_register_stack_reset_entry(0x844u, ${image_id});\n")
             endif()
         endif()
     endforeach()
