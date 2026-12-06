@@ -2,14 +2,42 @@
 #ifndef PS3_NATIVE_ZCULL_CASES_H
 #define PS3_NATIVE_ZCULL_CASES_H
 #include "zcull_scene.h"
+#include <stdio.h>
 typedef int (*probe_read_fn)(const char*, uint32_t, uint32_t);
 typedef int (*probe_bind_fn)(uint32_t, uint32_t, uint32_t);
+typedef int (*probe_unbind_fn)(uint32_t);
 static void probe_draw(probe_word_fn emit) {
     emit(0x1808, 8); emit(0x1814, 3u << 24); emit(0x1808, 0);
 }
 static int probe_snapshot(probe_read_fn read, const char* name, uint32_t expected_zpass) {
     for (uint32_t type = 1; type <= 5; ++type)
         if (!read(name, type, expected_zpass)) return 0;
+    return 1;
+}
+/* Same depth identity, distinct metadata: isolate each candidate, then reverse
+ * binding order. UINT32_MAX means observation only, including ZPASS here. */
+static int zcull_priority_cases(probe_word_fn emit, probe_read_fn read,
+    probe_bind_fn bind, probe_unbind_fn unbind, uint32_t base) {
+    static const char* names[4]={"identity_only_0","identity_only_4",
+        "identity_0_then_4","identity_4_then_0"};
+    emit(0x1D84,3);emit(0x1804,1);emit(0x17CC,1);
+    for(unsigned stage=0;stage<4;++stage) {
+        for(unsigned index=0;index<8;++index) if(!unbind(index)) return 0;
+        if(stage!=1 && stage!=3 && !bind(0,base+0x100000,0)) return 0;
+        if(stage!=0 && !bind(4,base+0x100000,0x5000)) return 0;
+        if(stage==3 && !bind(0,base+0x100000,0)) return 0;
+        for(unsigned view=0;view<2;++view) {
+            // Ascension aliases AA0 1280x768 with AA4 640x384. These scaled
+            // views retain the 2:1 dimensions and equal sample-storage extent.
+            emit(0x208,view?0x4148:0x148);emit(0x20C,512);emit(0x22C,512);
+            emit(0x1D8C,0xFFFFFF5A);emit(0x1D94,3);
+            for(unsigned draw=0;draw<2;++draw) {
+                char name[64];snprintf(name,sizeof name,"%s_aa%u_%s",names[stage],view?4:0,draw?"hidden":"visible");
+                emit(0x17C8,1);emit(0x17C8,2);probe_draw(emit);
+                if(!probe_snapshot(read,name,UINT32_MAX)) return 0;
+            }
+        }
+    }
     return 1;
 }
 static int zcull_probe_cases(probe_word_fn emit, probe_read_fn read, probe_bind_fn bind, uint32_t base) {

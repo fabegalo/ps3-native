@@ -1,0 +1,33 @@
+#include "zcull_cases.h"
+#include <stdio.h>
+
+static unsigned reports,binds,unbounds,draws,formats;
+static int bad,reject_bind,reject_report;
+static void emit(uint32_t method,uint32_t value) {
+    if(method==0x1808 && value==8) ++draws;
+    if(method==0x208) formats|=1u<<((value>>12)&15);
+}
+static int bind(uint32_t index,uint32_t offset,uint32_t start) {
+    static const unsigned order[]={0,4,0,4,4,0};
+    if(binds>=6 || index!=order[binds] || offset!=0x1100000 || start!=(index?0x5000u:0u)) bad=1;
+    ++binds;return !(reject_bind && binds==3);
+}
+static int unbind(uint32_t index) {
+    if(index!=unbounds%8) bad=1;
+    ++unbounds;return 1;
+}
+static int read_report(const char* name,uint32_t type,uint32_t expected) {
+    if(!name || !*name || type!=reports%5+1 || expected!=UINT32_MAX) bad=1;
+    ++reports;return !(reject_report && reports==3);
+}
+static void reset(void) { reports=binds=unbounds=draws=formats=0;bad=reject_bind=reject_report=0; }
+int main(void) {
+    if(!zcull_priority_cases(emit,read_report,bind,unbind,0x1000000) || bad ||
+       reports!=80 || binds!=6 || unbounds!=32 || draws!=16 || formats!=0x11) return 1;
+    reset();reject_bind=1;
+    if(zcull_priority_cases(emit,read_report,bind,unbind,0x1000000) || bad || reports!=40 || draws!=8) return 2;
+    reset();reject_report=1;
+    if(zcull_priority_cases(emit,read_report,bind,unbind,0x1000000) || bad || reports!=3 || draws!=1) return 3;
+    puts("ZCULL identity probe protocol: isolated baselines, reversed binds, AA0/AA4 views, 80 observations without result oracles, bind/report failures stop");
+    return 0;
+}

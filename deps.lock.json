@@ -267,7 +267,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "95d459969450d7f2577a30bd8ebcfe44b7f88cf6544370ccad78c3504710a891",
+        "sha256": "9014fb32855d8ba7f454fd052d62bb1e11c47daa3067385f93f1a62642436470",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -292,11 +292,11 @@
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
-            "after": "7c6b51db51313597a44847b8ef62125fc1757c712723f8c08a33e0388ec94e96"
+            "after": "bf7ba020f40e21c812ae1a005700afb0647dad587061ef7c4440214e7f79c41c"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
-            "after": "ae5a5140d90de384d433a13e277cb93e31dce9238d1d9536606fed04b606e50c"
+            "after": "35a52d431c4a22a73af30a4de1c566c43bde8709a4fa4c6657195150e8ba61ac"
           },
           "libs/video/cellGcmSys.h": {
             "before": "b348d7345de7743560daccce1c252bd17b3016ca9feb77c80146816669a2b5ae",

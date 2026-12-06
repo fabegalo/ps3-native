@@ -6393,7 +6393,7 @@
              has_display = 1;
 --- a/libs/video/rsx_commands.c
 +++ b/libs/video/rsx_commands.c
-@@ -45,6 +45,106 @@
+@@ -45,6 +45,107 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend* s_backend = NULL;
@@ -6474,7 +6474,8 @@
 +        if (s_zcull_owner[i]==rsx_region_owner() && old->offset == region->offset) {
 +#ifdef PS3_NATIVE_STRICT
 +            extern void ps3_native_stop(void);
-+            fprintf(stderr, "[native-blocked] overlapping ZCULL depth identity requires verified region priority new=%u old=%u offset=0x%X\n", index, i, region->offset);
++            fprintf(stderr, "[native-blocked] overlapping ZCULL depth identity requires verified region priority new=%u old=%u offset=0x%X new_geometry=%ux%u old_geometry=%ux%u new_cull=0x%X old_cull=0x%X new_aa=%u old_aa=%u\n",
++                index,i,region->offset,region->width,region->height,old->width,old->height,region->cullStart,old->cullStart,region->aaFormat,old->aaFormat);
 +            fflush(stderr); ps3_native_stop();
 +#else
 +            return -17;
@@ -6500,7 +6501,7 @@
  
  /* Last NV406E_SET_REFERENCE value seen in the FIFO. The title writes a
   * reference then spins on the GCM control register's `ref` field until the RSX
-@@ -69,6 +169,7 @@
+@@ -69,6 +170,7 @@
  void rsx_state_init(rsx_state* state)
  {
      memset(state, 0, sizeof(rsx_state));
@@ -6508,7 +6509,7 @@
      /* RSX reset value for the constant vertex attributes is (0,0,0,1); a zeroed
       * struct would leave w at 0. */
      for (int _i = 0; _i < RSX_MAX_VERTEX_ATTRIBS; _i++)
-@@ -87,6 +188,8 @@
+@@ -87,6 +189,8 @@
      /* Default depth */
      state->depth_func = 1; /* LESS */
      state->depth_mask = 1;
@@ -6517,7 +6518,7 @@
  
      /* Default cull */
      state->cull_face = 1; /* BACK */
-@@ -142,6 +245,14 @@
+@@ -142,6 +246,14 @@
  static int process_surface_method(rsx_state* state, u32 method, u32 data)
  {
      switch (method) {
@@ -6532,7 +6533,7 @@
      case NV4097_SET_SURFACE_FORMAT:
          state->surface_format = data;
          state->surface_dirty = 1;
-@@ -457,6 +568,18 @@
+@@ -457,6 +569,18 @@
      { static int _rt=-1; if(_rt<0){ const char* e=getenv("RSX_TRACE");
          _rt = e ? (atoi(e) > 1 ? atoi(e) : 250) : 0; }
        if(_rt){ static int _m=0; if(PS3_LOG_FIRST(_m, _rt)) fprintf(stderr,"[rsxm] method=0x%04X data=0x%08X\n", method, data); } }
@@ -6551,7 +6552,7 @@
      /* Vertex-program constants and microcode are most of a frame's method
       * stream (God of War HD: about 140k constant vec4s and 70k microcode
       * headers a second), and their handlers sat behind every check below.
-@@ -516,16 +639,16 @@
+@@ -516,16 +640,16 @@
      /* NV4097_SET_CONTEXT_DMA_NOTIFIES (0x0180) / NV4097_NOTIFY (0x0104): write
       * {timestamp, 0} to notify slot (ctx & 7) ^ 7 in IO page 0xF1, for the
       * CELL_GCM_CONTEXT_DMA_NOTIFY_MAIN_n objects (cellGcmGetNotifyDataAddress). */
@@ -6573,7 +6574,7 @@
                if (ea) {
                    unsigned long long ts = ps3_ms_now() * 1000000ull;
                    vm_write32(ea, (u32)(ts >> 32)); vm_write32(ea + 4, (u32)ts);
-@@ -534,17 +657,26 @@
+@@ -534,17 +658,26 @@
            }
            return 0;
        } }
@@ -6606,7 +6607,7 @@
          u32 val = method == 0x1D74 ? data
                  : (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
          if (ea) {
-@@ -564,20 +696,24 @@
+@@ -564,20 +697,24 @@
           * 0x00010000 != 1 and spun forever (gcm/cube sample hang after init).
           * Apply the same swap the hardware does so the pre-swap cancels out. */
          u32 val = (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
@@ -6638,7 +6639,7 @@
          (method >= 0x280 && method <= 0x28C))
          return process_surface_method(state, method, data);
  
-@@ -632,6 +768,15 @@
+@@ -632,6 +769,15 @@
          return 0;
      }
  
@@ -6654,7 +6655,7 @@
      /* Color mask */
      if (method == NV4097_SET_COLOR_MASK) {
          state->color_mask = data;
-@@ -675,7 +820,10 @@
+@@ -675,7 +821,10 @@
                if (!_first) fprintf(stderr, "[RSX] CLEAR_SURFACE new mask=0x%X color=0x%08X\n",
                                     data, state->color_clear_value); } }
          if (s_backend && s_backend->clear) {
@@ -6666,7 +6667,7 @@
              u8 stencil = state->zstencil_clear_value & 0xFF;
              s_backend->clear(s_backend->userdata, data,
                             state->color_clear_value, depth, stencil);
-@@ -706,6 +854,18 @@
+@@ -706,6 +855,18 @@
      }
  
      /* Depth */
@@ -6685,7 +6686,7 @@
      if (method == NV4097_SET_DEPTH_TEST_ENABLE) {
          state->depth_test_enable = data ? 1 : 0;
          state->depth_dirty = 1;
-@@ -907,6 +1067,28 @@
+@@ -907,6 +1068,28 @@
              }
          } else {
              state->in_begin_end = 0;
@@ -6714,7 +6715,7 @@
          }
          return 0;
      }
-@@ -935,8 +1117,14 @@
+@@ -935,8 +1118,14 @@
              }
          }
          ps3_ms("rsx:draw_arrays");
@@ -6730,7 +6731,7 @@
          return 0;
      }
  
-@@ -961,7 +1149,7 @@
+@@ -961,7 +1150,7 @@
          u32 count = ((data >> 24) & 0xFF) + 1;
          { static int _d=0; if (PS3_LOG_FIRST(_d, 8)) fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n", state->primitive_type, first, count, state->index_array_offset, state->index_array_dma); }
          ps3_ms("rsx:draw_indexed");
@@ -7214,7 +7215,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,6 +689,19 @@
+@@ -315,6 +689,23 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -7226,7 +7227,11 @@
 +        io64 > 0x10000000ull || bytes > 0x10000000ull - io64 ||
 +        ea64 > UINT32_MAX || bytes > 0x100000000ull - ea64 ||
 +        !sys_memory_range_backed((u32)ea64, (u32)bytes)) return CELL_EINVAL;
-+    if (ctx->gpr[7] != 0xE000000000000800ull) {
++    // Original libgcm 0x43EC selects F...0800 for STRICT_ORDERING (flag 2)
++    // and E...0800 otherwise. Both use the existing ordered/coherent FIFO
++    // path, as cellGcmMapEaIoAddressWithFlags already does; no relaxed DMA
++    // mapping exists here. Other protection/cache modes remain unaudited.
++    if (ctx->gpr[7] != 0xE000000000000800ull && ctx->gpr[7] != 0xF000000000000800ull) {
 +        fprintf(stderr, "[native-blocked] RSX IO mapping attributes require audit\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
@@ -7234,7 +7239,7 @@
      u32 io   = (u32)ctx->gpr[4];
      u32 ea   = (u32)ctx->gpr[5];
      u32 size = (u32)ctx->gpr[6];
-@@ -329,22 +716,119 @@
+@@ -329,22 +720,119 @@
  /* 673: sys_rsx_context_iounmap(u32 ctx, u32 io, u32 size) */
  static int64_t sc_rsx_context_iounmap(ppu_context* ctx)
  {
@@ -7357,7 +7362,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -377,11 +861,70 @@
+@@ -377,11 +865,70 @@
      }
  }
  
@@ -7428,7 +7433,7 @@
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +939,43 @@
+@@ -396,10 +943,43 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;

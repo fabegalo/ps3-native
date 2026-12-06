@@ -1,5 +1,8 @@
 /* BSD-3-Clause. Standalone PSL1GHT probe; no game/firmware/SDK-derived code.
- * Build only with the user's existing open PSL1GHT installation. */
+ * Build only with the user's existing open PSL1GHT installation.
+ * --zcull-priority captures isolated/dual AA0/AA4 bindings at one depth
+ * address in both orders. It assigns no golden counter values or priority.
+ * The host protocol test validates the sequence, not NV47 behavior. */
 #include <rsx/rsx.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -52,12 +55,33 @@ static int read_report(const char* name, uint32_t type, uint32_t expected) {
     __sync_synchronize();
     const uint64_t timer = report->timer;
     const uint32_t value = report->value, padding = report->zero;
+    char oracle[16];
+    if(expected==UINT32_MAX) strcpy(oracle,"null");else snprintf(oracle,sizeof oracle,"%u",expected);
     printf("{\"backend\":\"ps3\",\"case\":\"%s\",\"type\":%u,\"available\":true,"
-           "\"timestamp\":\"%016llx\",\"value\":\"%08x\",\"padding\":\"%08x\",\"zpass_expected\":%u}\n",
-           name, type, (unsigned long long)timer, value, padding, expected);
+           "\"timestamp\":\"%016llx\",\"value\":\"%08x\",\"padding\":\"%08x\",\"zpass_expected\":%s}\n",
+           name, type, (unsigned long long)timer, value, padding, oracle);
     fflush(stdout);
     /* A transport failure invalidates the probe; unknown types have no golden value. */
-    return padding == 0 && (type != 1 || value == expected);
+    return padding == 0 && (type != 1 || expected==UINT32_MAX || value == expected);
+}
+static int priority_bind(uint32_t index,uint32_t offset,uint32_t start) {
+    if(!complete()) return 0;
+    const int status=gcmBindZcull(index,offset,index==4?64:128,index==4?64:128,start,GCM_ZCULL_Z24S8,
+        index==4?4:0,GCM_ZCULL_LESS,GCM_ZCULL_LONES,GCM_SCULL_SFUNC_GREATER,128,255);
+    if(status) fprintf(stderr,"priority probe bind failed: %d\n",status);
+    return status==0;
+}
+static int priority_unbind(uint32_t index) {
+    if(!complete()) return 0;
+    const int status=gcmUnbindZcull(index);
+    if(status) fprintf(stderr,"priority probe unbind failed: %d\n",status);
+    return status==0;
+}
+static int priority_probe(void) {
+    zcull_probe_scene(emit,store,base_offset);emit(0x1A8,0x66626660);
+    puts("{\"probe\":\"ps3-native-zcull-identity-v1\",\"backend\":\"ps3\",\"widths\":[128,64],\"heights\":[128,64],\"aa_formats\":[0,4],\"stencil_ref\":128,\"cull_starts\":[0,20480],\"regions\":[0,4],\"same_depth_offset\":true}");
+    if(!zcull_priority_cases(emit,read_report,priority_bind,priority_unbind,base_offset)) return 0;
+    puts("{\"probe_complete\":true,\"region_priority_verified\":false}");return 1;
 }
 static int tile_capture(unsigned kind, const char* name, uint32_t mode, uint32_t aa, uint32_t offset) {
     if (offset > 0x200000 - 0x10000) return 0;
@@ -162,13 +186,14 @@ static int overlap_probe(void) {
     return 1;
 }
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
     if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-overlap")) return overlap_probe() ? 0 : 2;
+    if (argc == 2 && !strcmp(argv[1], "--zcull-priority")) return priority_probe() ? 0 : 2;
     if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile_depth_probe(!strcmp(argv[1],"--tile10")?10:9)) ? 0 : 2;
     printf("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"ps3\",\"local_base\":%u,"
            "\"width\":64,\"height\":64,\"samples\":1}\n", base_offset);

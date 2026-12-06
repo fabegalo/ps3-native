@@ -926,11 +926,12 @@ int main(int argc, char** argv) {
         if(!attached) return 148;
         if(!strcmp(connection_mode,"command_repeat")) { connect_bank(0);return 149; }
         if(!strcmp(connection_mode,"command_connect")) return 0;
-        if(!strncmp(connection_mode,"music_",6) || !strncmp(connection_mode,"netctl_",7)) {
+        if(!strncmp(connection_mode,"music_",6) || !strncmp(connection_mode,"netctl_",7) || !strncmp(connection_mode,"lookup_",7)) {
             const bool netctl=!strncmp(connection_mode,"netctl_",7);
+            const bool lookup=!strncmp(connection_mode,"lookup_",7);
             const bool music_status=!strncmp(connection_mode,"music_status",12);
             synthetic_video_ready=-1;
-            const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") || !strcmp(connection_mode,"netctl_wrong_bank") ? 1 : 0;
+            const unsigned bank=!strcmp(connection_mode,"music_wrong_bank") || !strcmp(connection_mode,"netctl_wrong_bank") || !strcmp(connection_mode,"lookup_wrong_bank") ? 1 : 0;
             const u32 address=mapped+bank*0x8000;
             vm_write32(0x31400,2);vm_write32(0x31404,0x20);vm_write32(0x31408,0x100);vm_write32(0x3140C,0x2000);
             vm_write64(0x31410,UINT64_C(0x8006010000000020)|bank);vm_write32(0x31418,2);
@@ -939,7 +940,8 @@ int main(int argc, char** argv) {
             vm_write32(0x31440,0x100);vm_write32(0x31444,2);vm_write64(0x31448,UINT64_C(0x8006010000000030)|bank);
             if(invoke(105,0x31504,mutex,0x31440,0)) return 151;
             const auto condition=vm_read32(0x31504);
-            for(bool enabled:{false,true,true}) {
+            for(unsigned pass=0;pass<(lookup?6u:3u);++pass) {
+                const bool enabled=pass!=0;
                 if(music_status && cellSysutilSetBgmPlaybackPolicyHost(unsigned(enabled))) return 158;
                 if(music_status) {
                     if(!strcmp(connection_mode,"music_status_unbacked"))
@@ -971,6 +973,17 @@ int main(int argc, char** argv) {
                     if(!strcmp(connection_mode,"netctl_attribute")) put(92,0);
                     if(!strcmp(connection_mode,"netctl_attachment")) { put(48,112);put(52,16); }
                 }
+                const u32 lookup_status=pass==0 || pass==4 ? 0x8002A102u : pass==2 ? 0x8002A101u : 0;
+                if(lookup) {
+                    memset(packet,0,sizeof packet);memcpy(packet,"NPLU",4);
+                    put(4,0x110);put(8,64);put(12,28);put(16,96);put(24,96);put(28,14);
+                    for(u32 offset:{32u,40u,48u}) put(offset,128);
+                    for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                    strcpy((char*)packet+96,pass==0 || pass==3 || pass==4?"c7yLookupTerm":"c7yLookupInit");
+                    if(!strcmp(connection_mode,"lookup_unknown")) strcpy((char*)packet+96,"c7yLookupPing");
+                    if(!strcmp(connection_mode,"lookup_attribute")) put(68,1);
+                    if(!strcmp(connection_mode,"lookup_attachment")) { put(48,112);put(52,16); }
+                }
                 if(invoke(102,mutex,0,0,0)) return 152;
                 memcpy(vm_base+address+0x400,packet,sizeof packet);
                 vm_write32(address+8,128);vm_write32(address+12,0);vm_write32(address+16,128);
@@ -982,9 +995,9 @@ int main(int argc, char** argv) {
                     if(vm_read32(address+24)==2) {
                         const auto offset=vm_read32(address+12);
                         const auto response=address+0x400+offset;
-                        received=vm_read32(address+16)==(music_status?176u:128u) && vm_read32(response)==(netctl?0x4E54434Cu:0x4D555343u) &&
-                            vm_read32(response+100)==(netctl?0x80130121u:0u);
-                        if(netctl) {
+                        received=vm_read32(address+16)==(music_status?176u:128u) && vm_read32(response)==(lookup?0x4E504C55u:netctl?0x4E54434Cu:0x4D555343u) &&
+                            vm_read32(response+100)==(lookup?lookup_status:netctl?0x80130121u:0u);
+                        if(netctl || lookup) {
                             received=received && vm_read32(response+12)==44 && vm_read32(response+68)==1 &&
                                 vm_read32(response+28)==7 && !memcmp(vm_base+response+112,"result",7) && !vm_read32(response+52);
                         } else received=received && cellSysutilGetBgmPlaybackPolicyHost()==unsigned(enabled);
@@ -1007,7 +1020,8 @@ int main(int argc, char** argv) {
                 if(!received) return 156;
             }
             if(invoke(106,condition,0,0,0) || invoke(101,mutex,0,0,0)) return 157;
-            puts(netctl?"NTCL unavailable provider: original error, no state payload, repeated bounded replies without video dependency":
+            puts(lookup?"NPLU offline service lifecycle: uninitialized term, init, duplicate, term, repeated term and reinitialize; no online result":
+                netctl?"NTCL unavailable provider: original error, no state payload, repeated bounded replies without video dependency":
                 "MUSC policy: disable/enable/idempotence, shared state, bounded original reply and no video dependency");return 0;
         }
         if(argc==3) {
@@ -5673,7 +5687,7 @@ int main(int argc, char** argv) {
                 memory.gpr[5] = ea; memory.gpr[6] = size; memory.gpr[7] = flags;
                 lv2_syscall(&memory); return (u32)memory.gpr[3];
             };
-            const u64 attributes = 0xE000000000000800ull;
+            const u64 attributes = !strcmp(argv[1],"rsx_context_iomap_strict") ? 0xF000000000000800ull : 0xE000000000000800ull;
             if (iomap(id + 1, 0, mapped, 0x100000, attributes) != (u32)CELL_EINVAL ||
                 iomap(id, 1, mapped, 0x100000, attributes) != (u32)CELL_EINVAL ||
                 iomap(id, 0, mapped + 1, 0x100000, attributes) != (u32)CELL_EINVAL ||
