@@ -226,7 +226,9 @@ static int synthetic_submit(void*) {
     if (synthetic_unmap_ea && gcm_io_offset_to_ea(synthetic_unmap_io) != synthetic_unmap_ea) synthetic_unmap_early = true;
     if (synthetic_reference_control) {
         const u32 previous[2] = {0xA5A5A5A5, 0x12345678};
-        if (synthetic_reference_checks >= 2 || vm_read32(synthetic_reference_control + 8) != previous[synthetic_reference_checks])
+        if (synthetic_reference_checks >= 2 ||
+            vm_read32(synthetic_reference_control + 4) != 0x1008 + synthetic_reference_checks * 8 ||
+            vm_read32(synthetic_reference_control + 8) != previous[synthetic_reference_checks])
             synthetic_reference_early = true;
         ++synthetic_reference_checks;
     }
@@ -5938,7 +5940,7 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1],"rsx_context_report_publication")) {
                 synthetic_report_target = mapped + 0x2000;
                 memset(vm_base + synthetic_report_target, 0xA5, 16);
-                struct Publication { unsigned wakes; bool torn; } observed{};
+                struct Publication { unsigned wakes; bool torn; bool early_cursor; } observed{};
                 spu_coh_watch watch{};
                 spu_lockline_lock();
                 spu_coh_watch_add(&watch, synthetic_report_target, [](void* opaque) {
@@ -5949,7 +5951,13 @@ int main(int argc, char** argv) {
                          vm_read32(synthetic_report_target + 8) != 0x89ABCDEF)) result.torn = true;
                 }, &observed);
                 spu_lockline_unlock();
-                rsx_backend backend{}; backend.report = synthetic_report; rsx_set_backend(&backend);
+                rsx_backend backend{}; backend.userdata=&observed;
+                backend.report=[](void* user,u32 method,u32 argument,u64* timestamp,u32* value) {
+                    if (vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1010)
+                        static_cast<Publication*>(user)->early_cursor=true;
+                    return synthetic_report(nullptr,method,argument,timestamp,value);
+                };
+                rsx_set_backend(&backend);
                 vm_write32(mapped + 0x1000, 0x40000 | 0x1A8);
                 vm_write32(mapped + 0x1004, 0xBAD68000);
                 vm_write32(mapped + 0x1008, 0x40000 | 0x1800);
@@ -5962,6 +5970,7 @@ int main(int argc, char** argv) {
                     vm_read64(synthetic_report_target) != 0x12345678ABCDEF01ull ||
                     vm_read32(synthetic_report_target + 8) != 0x89ABCDEF ||
                     vm_read32(synthetic_report_target + 12)) return 143;
+                if (observed.early_cursor) return 146;
                 return 0;
             }
             if (!strcmp(argv[1],"rsx_context_snapshot_vp")) {
