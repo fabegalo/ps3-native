@@ -267,12 +267,12 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "6b552c7fc28465274db78b953102a256bebd2078c3de63384605213b42b5fea7",
+        "sha256": "bd05955ec50147e5f08cd727572019b27fa2140a88ebbe771fa3a3f9d9afc621",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "533ad166d8e921483567fe93829e2f4510ed641ce1499eafc0a45ba74e430de3"
+            "after": "9dca9c2d71ccc8f4d866563a137f3b371de29ff0591ebb2d0ddaa7b22cb37fb7"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",

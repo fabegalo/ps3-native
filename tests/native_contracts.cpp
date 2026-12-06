@@ -5937,6 +5937,28 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strncmp(argv[1],"rsx_context_acquire",19)) {
+                rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
+                const u32 commands[]={0x40060,0x66616661,0x40064,0x50,
+                    0x40000000u|(2u<<18)|0x68,1,2,0x40064,0x60,0x4006C,7};
+                for (unsigned i=0;i<11;++i) vm_write32(mapped+0x1000+i*4,commands[i]);
+                vm_write32(reports+0x50,0);vm_write32(reports+0x60,0);
+                cellGcm_syscall_set_fifo(0x102C,0x1000);cellGcm_rsx_process_fifo();
+                if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)<0x1018 ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x102C) return 147;
+                vm_write32(reports+0x50,1);cellGcm_rsx_process_fifo();
+                if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)<0x101C ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x102C) return 147;
+                if (!strcmp(argv[1],"rsx_context_acquire_replace")) vm_write32(mapped+0x1018,3);
+                vm_write32(reports+0x50,2);cellGcm_rsx_process_fifo();
+                if (vm_read32(reports+0x60)!=7 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x102C) {
+                    fprintf(stderr,"Pending acquire did not resume: GET=%08X label=%u result=%u\n",
+                        vm_read32(VM_RSX_CONTEXT_BASE+0x44),vm_read32(reports+0x50),vm_read32(reports+0x60));
+                    return 147;
+                }
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("Multiple pending acquires resume without replaying prior arguments or refetching their captured bytes");return 0;
+            }
             if (!strcmp(argv[1],"rsx_context_report_publication")) {
                 synthetic_report_target = mapped + 0x2000;
                 memset(vm_base + synthetic_report_target, 0xA5, 16);
@@ -6159,11 +6181,12 @@ int main(int argc, char** argv) {
                     memory.gpr[5]=0x1000;memory.gpr[6]=0x1020;memory.gpr[7]=memory.gpr[8]=0;
                     lv2_syscall(&memory);if(memory.gpr[3]) return 113;
                     cellGcm_rsx_process_fifo();
-                    if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008) return 114;
+                    const u32 pending_get=vm_read32(VM_RSX_CONTEXT_BASE+0x44);
+                    if(pending_get<0x1010 || pending_get>0x1020) return 114;
                     synthetic_unmap_io=0x1000000;synthetic_unmap_ea=other;synthetic_submits=0;
                     if(unmap(id,0x1000000,0x100000) || synthetic_unmap_early || synthetic_submits!=1 ||
                        gcm_io_offset_to_ea(0x1000000) || gcm_io_offset_to_ea(0x1000)!=mapped+0x1000 ||
-                       vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008 ||
+                       vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=pending_get ||
                        vm_read32(VM_RSX_CONTEXT_BASE+0x40)!=0x1020 || vm_read32(reports+0x40)) return 115;
                     synthetic_unmap_ea=0;vm_write32(reports+0x30,1);cellGcm_rsx_process_fifo();
                     if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020 || vm_read32(reports+0x40)!=2) return 116;
@@ -6315,7 +6338,8 @@ int main(int argc, char** argv) {
             vm_write32(reports + 0x30, 0); vm_write32(reports + 0x40, 0);
             if (attribute(id, 1, 0x1000, 0x1020)) return 29;
             cellGcm_rsx_process_fifo();
-            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1008 || vm_read32(reports + 0x40)) return 30;
+            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) < 0x1010 ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) > 0x1020 || vm_read32(reports + 0x40)) return 30;
             vm_write32(reports + 0x30, 1); cellGcm_rsx_process_fifo();
             if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1020 || vm_read32(reports + 0x40) != 2 ||
                 attribute(id, 1, 0, 0)) return 31;
@@ -6325,7 +6349,8 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_semaphore_dma")) vm_write32(mapped + 0x1004, 0xDEADBEEF);
             if (attribute(id, 1, 0x1000, 0x1040)) return 34;
             cellGcm_rsx_process_fifo();
-            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1028 || vm_read32(reports + 0x40) != 2 ||
+            if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) < 0x1030 ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) > 0x1040 || vm_read32(reports + 0x40) != 2 ||
                 vm_read32(VM_RSX_DEVICE_BASE + 0x30) != 1) return 35;
             vm_write32(reports + 0x30, 2); cellGcm_rsx_process_fifo();
             if (vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1040 || vm_read32(reports + 0x40) != 3 ||
@@ -6396,7 +6421,9 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_queue_backend")) semaphore_backend.submit = nullptr;
             cellGcm_rsx_process_fifo();
             const u64 queue_finished = ppu_timebase_now();
-            if (synthetic_submits != before_queue + 1 || vm_read32(VM_RSX_CONTEXT_BASE + 0x44) != 0x1028 ||
+            // GET covers the acquire argument; execution still awaits the original VBlank acknowledgement.
+            if (synthetic_submits != before_queue + 1 || vm_read32(VM_RSX_CONTEXT_BASE + 0x44) < 0x1030 ||
+                vm_read32(VM_RSX_CONTEXT_BASE + 0x44) > (cpu_flip?0x1044u:0x104Cu) ||
                 vm_read32(VM_RSX_DEVICE_BASE + 0x30) || vm_read32(reports + 0x10) != 0xA5A5A5A5 ||
                 vm_read32(driver + 0x1100) != 0x40000002 || synthetic_scanout_calls) return 40;
             auto receive = [&](u64 flags) {
