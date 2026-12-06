@@ -5972,6 +5972,35 @@ int main(int argc, char** argv) {
                     unmap(id,0xFF00000,0x200000) != (u32)CELL_EINVAL || gcm_io_offset_to_ea(0) != mapped) return 101;
                 rsx_backend backend{}; backend.submit = synthetic_submit; rsx_set_backend(&backend);
                 synthetic_unmap_io = 0; synthetic_unmap_ea = mapped;
+                if (!strncmp(argv[1],"rsx_context_iounmap_get",23)) {
+                    const bool changed=!strcmp(argv[1],"rsx_context_iounmap_get_other");
+                    u32 remapped=mapped;
+                    if(changed) {
+                        memory.gpr[11]=348;memory.gpr[3]=0x100000;memory.gpr[4]=0x400;memory.gpr[5]=0x31210;
+                        lv2_syscall(&memory);if(memory.gpr[3]) return 134;
+                        remapped=vm_read32(0x31210);
+                    }
+                    const u32 commands[]={0x40064,0x40,0x4006C,2,0x40064,0x50,0x4006C,3};
+                    if(changed) for(u32 i=0;i<8;++i)
+                        vm_write32(remapped+0x1000+i*4,i==3?4:i==7?5:commands[i]);
+                    for(u32 i=0;i<8;++i) vm_write32(mapped+0x1000+i*4,commands[i]);
+                    vm_write32(reports+0x40,0);vm_write32(reports+0x50,0);
+                    cellGcm_syscall_set_fifo(0x1020,0x1000);
+                    if(unmap(id,0,0x100000)) return 130;
+                    synthetic_unmap_ea=0;
+                    for(u32 tick=0;tick<32;++tick) {
+                        cellGcm_rsx_process_fifo();
+                        if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1000 ||
+                           vm_read32(VM_RSX_CONTEXT_BASE+0x40)!=0x1020 ||
+                           vm_read32(reports+0x40) || vm_read32(reports+0x50)) return 131;
+                    }
+                    if(iomap(id,0,remapped,0x100000,attributes)) return 132;
+                    cellGcm_rsx_process_fifo();
+                    if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020 ||
+                       vm_read32(reports+0x40)!=(changed?4u:2u) || vm_read32(reports+0x50)!=(changed?5u:3u)) return 133;
+                    rsx_set_backend(nullptr);vm_shutdown();
+                    puts("Unmapped FIFO GET retains pending commands for 32 ticks, then executes both ordered releases after the original mapping returns");return 0;
+                }
                 if (!strcmp(argv[1],"rsx_context_iounmap_pending")) {
                     memory.gpr[11]=348;memory.gpr[3]=0x100000;memory.gpr[4]=0x400;memory.gpr[5]=0x31210;
                     lv2_syscall(&memory);if(memory.gpr[3]) return 111;
