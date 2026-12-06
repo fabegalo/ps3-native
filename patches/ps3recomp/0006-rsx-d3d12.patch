@@ -1839,9 +1839,9 @@
 +                u8 payload[16] = {0};
 +                for (u32 i = 0; i < 8; ++i) payload[i] = (u8)(timestamp >> (56 - i * 8));
 +                for (u32 i = 0; i < 4; ++i) payload[8 + i] = (u8)(value >> (24 - i * 8));
-+                ppu_write_coherent(address + 8, payload + 8, 8);
-+                atomic_thread_fence(memory_order_release);
-+                ppu_write_coherent(address, payload, 8);
++                /* The padding word is also a guest completion flag. Wake
++                 * reservation waiters only after the entire report is visible. */
++                ppu_write_coherent(address, payload, sizeof payload);
 +            } else {
 +                const u32 index = offset / 16;
 +                __atomic_store_n(&s_report_data[index].value, value, __ATOMIC_RELAXED);

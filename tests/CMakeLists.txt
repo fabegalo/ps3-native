@@ -402,6 +402,8 @@ add_test(NAME rsx.lv2.fifo_pending COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURR
 set_tests_properties(rsx.lv2.fifo_pending PROPERTIES TIMEOUT 90)
 add_test(NAME rsx.lv2.context.fifo_diagnostic COMMAND ps3-native-contracts rsx_context_iounmap_get)
 set_tests_properties(rsx.lv2.context.fifo_diagnostic PROPERTIES ENVIRONMENT "GCM_DRAINDBG=1")
+add_test(NAME rsx.report.publication COMMAND ps3-native-contracts rsx_context_report_publication)
+set_tests_properties(rsx.report.publication PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.object_routing COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_gcm_objects.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME rsx.lv2.context COMMAND ps3-native-contracts rsx_context)
 add_test(NAME rsx.lv2.context.strict_order COMMAND ps3-native-contracts rsx_context_iomap_strict)

@@ -5935,6 +5935,35 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strcmp(argv[1],"rsx_context_report_publication")) {
+                synthetic_report_target = mapped + 0x2000;
+                memset(vm_base + synthetic_report_target, 0xA5, 16);
+                struct Publication { unsigned wakes; bool torn; } observed{};
+                spu_coh_watch watch{};
+                spu_lockline_lock();
+                spu_coh_watch_add(&watch, synthetic_report_target, [](void* opaque) {
+                    auto& result = *static_cast<Publication*>(opaque);
+                    ++result.wakes;
+                    if (!vm_read32(synthetic_report_target + 12) &&
+                        (vm_read64(synthetic_report_target) != 0x12345678ABCDEF01ull ||
+                         vm_read32(synthetic_report_target + 8) != 0x89ABCDEF)) result.torn = true;
+                }, &observed);
+                spu_lockline_unlock();
+                rsx_backend backend{}; backend.report = synthetic_report; rsx_set_backend(&backend);
+                vm_write32(mapped + 0x1000, 0x40000 | 0x1A8);
+                vm_write32(mapped + 0x1004, 0xBAD68000);
+                vm_write32(mapped + 0x1008, 0x40000 | 0x1800);
+                vm_write32(mapped + 0x100C, 0x01002000);
+                vm_write32(VM_RSX_CONTEXT_BASE + 0x44, 0x1000);
+                vm_write32(VM_RSX_CONTEXT_BASE + 0x40, 0x1010);
+                cellGcm_rsx_process_fifo();
+                spu_lockline_lock(); spu_coh_watch_remove(&watch); spu_lockline_unlock();
+                if (!observed.wakes || observed.torn || synthetic_report_early ||
+                    vm_read64(synthetic_report_target) != 0x12345678ABCDEF01ull ||
+                    vm_read32(synthetic_report_target + 8) != 0x89ABCDEF ||
+                    vm_read32(synthetic_report_target + 12)) return 143;
+                return 0;
+            }
             if (!strcmp(argv[1],"rsx_context_snapshot")) {
                 rsx_state observed{};rsx_backend backend{};backend.userdata=&observed;
                 backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
@@ -6978,8 +7007,9 @@ int main(int argc, char** argv) {
     ctx.gpr[1] = 0xD00FFFF0;
     ppu_sysprx_register();
     lv2_init_syscalls();
-    // Own synthetic image data, independently of the actual main stack mapping.
+    // Own synthetic image data and GCM command buffer, separate from the main stack.
     sys_memory_set_image_query([](uint64_t a, uint64_t end) -> uint64_t {
+        if (a >= 0x200000 && a < 0x300000 && end > a) return 0x300000;
         return a < 0x40000 && end > 0x20000 ? 0x40000 : a;
     });
     ctx.gpr[11] = 1; lv2_syscall(&ctx);
