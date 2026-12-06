@@ -1056,14 +1056,23 @@ int main(int argc, char** argv)
         fifo_emit(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00);fifo_emit(NV4097_CLEAR_SURFACE,3);
         fifo_emit(0x17CC,1);
         fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
-        word(cellGcm_control_guest_addr(),fifo_size);
+        word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+        // Submitted draws precede a still-pending CPU semaphore, as in original GCM.
+        const u32 pending=fifo_size,label=(u32)(uintptr_t)cellGcmGetLabelAddress(9);
+        word(label,0);word(label+16,0);
+        fifo_emit(0x64,0x90);fifo_emit(0x68,1);fifo_emit(0x64,0xA0);fifo_emit(0x6C,9);
+        word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+        if(guest_word(cellGcm_control_guest_addr()+4)!=pending+8 || guest_word(label+16)) return 125;
         cellGcm_syscall_iounmap(0x100000,0x100000);
+        if(guest_word(cellGcm_control_guest_addr()+4)!=pending+8 || guest_word(label+16)) return 126;
         const u64 completed=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
         if(s_d3d.draw_count || completed<=fence || completed<s_d3d.fence_values[s_d3d.frame_index]) return 124;
         u64 stamp=0;u32 samples=0;
         const int got_report = report(&stamp,&samples);
         fprintf(stderr,"[iounmap] first samples=%u timestamp=%llu fence=%llu initial=%llu completed=%llu\n",samples,(unsigned long long)stamp,(unsigned long long)s_d3d.fence_values[s_d3d.frame_index],(unsigned long long)fence,(unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence));
         if(cellGcmResolveIO(0x120000) || !got_report || samples!=4096 || !stamp) return 122;
+        word(label,1);cellGcm_rsx_process_fifo();
+        if(guest_word(cellGcm_control_guest_addr()+4)!=fifo_size || guest_word(label+16)!=9) return 127;
         cellGcm_syscall_iomap(0x10200000,0x100000,0x100000);
         fifo_emit(0x17C8,1);
         fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
@@ -1072,7 +1081,7 @@ int main(int argc, char** argv)
         fprintf(stderr,"[iounmap] remapped samples=%u timestamp=%llu\n",samples,(unsigned long long)stamp);
         if(!second_report || samples ||
            FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 123;
-        puts("Verified real GPU IO unmap completion, remapped vertex bindings, ZPASS 4096 then 0 and no implicit present");
+        puts("Verified real GPU IO unmap completion, preserved pending FIFO and semaphore order, remapped bindings, ZPASS 4096 then 0, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "texture_identity") || !strcmp(argv[1], "texture_identity_wrong_oracle"))) {

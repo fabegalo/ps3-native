@@ -2519,7 +2519,7 @@
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
      IoMapping* m = find_free_mapping();
-@@ -4913,23 +6080,225 @@
+@@ -4913,23 +6080,245 @@
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -2566,6 +2566,14 @@
 +        (backend && (!backend->submit || !backend->submit(backend->userdata)))) {
 +        fprintf(stderr, "[native-blocked] RSX context change would discard uncompleted commands get=0x%X put=0x%X\n",
 +                s_fifo_getoff, vm_read32(GCM_CONTROL_GUEST_ADDR));
++        fprintf(stderr,"[rsx-pending] display_wait=%d words:",s_display_wait_pass);
++        const u32 put=vm_read32(GCM_CONTROL_GUEST_ADDR);
++        for(u32 n=0;n<16 && s_fifo_getoff+n*4!=put;++n) {
++            const u32 ea=gcm_io2ea(s_fifo_getoff+n*4);
++            if(!ea) break;
++            fprintf(stderr," %08X",vm_read32(ea));
++        }
++        fprintf(stderr,"\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
 +}
@@ -2593,7 +2601,19 @@
 +        }
 +        for (int j = 0; j < n; ++j) next[count++] = pieces[j];
 +    }
-+    gcm_syscall_require_idle();
++    /* 4.93 0xEB284 changes IOTLB entries without resetting or draining GET/PUT.
++     * Complete recorded EA bindings before retirement, leaving future FIFO
++     * commands (including a pending display semaphore) in their original order. */
++    if (guest_process_current() && !rsx_context_host_ready()) {
++        gcm_syscall_require_idle();
++    } else {
++        rsx_backend* backend = rsx_get_backend();
++        if (backend && (!backend->submit || !backend->submit(backend->userdata))) {
++            extern void ps3_native_stop(void);
++            fprintf(stderr,"[native-blocked] RSX IO unmap needs completed recorded GPU work\n");
++            fflush(stderr);ps3_native_stop();
++        }
++    }
 +    for (u32 page = io >> 20; page < (end >> 20); ++page) {
 +        const u16 ea_page = s_ea_address_table[page];
 +        if (ea_page != 0xFFFF) clear_offset_table((u32)ea_page << 20, page << 20, 0x100000);

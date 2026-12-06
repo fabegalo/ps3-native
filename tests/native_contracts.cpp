@@ -5889,6 +5889,29 @@ int main(int argc, char** argv) {
                     unmap(id,0xFF00000,0x200000) != (u32)CELL_EINVAL || gcm_io_offset_to_ea(0) != mapped) return 101;
                 rsx_backend backend{}; backend.submit = synthetic_submit; rsx_set_backend(&backend);
                 synthetic_unmap_io = 0; synthetic_unmap_ea = mapped;
+                if (!strcmp(argv[1],"rsx_context_iounmap_pending")) {
+                    memory.gpr[11]=348;memory.gpr[3]=0x100000;memory.gpr[4]=0x400;memory.gpr[5]=0x31210;
+                    lv2_syscall(&memory);if(memory.gpr[3]) return 111;
+                    const u32 other=vm_read32(0x31210);
+                    if(iomap(id,0x1000000,other,0x100000,attributes)) return 112;
+                    const u32 commands[]={0x40064,0x30,0x40068,1,0x40064,0x40,0x4006C,2};
+                    for(u32 i=0;i<8;++i) vm_write32(mapped+0x1000+i*4,commands[i]);
+                    vm_write32(reports+0x30,0);vm_write32(reports+0x40,0);
+                    memory.gpr[11]=674;memory.gpr[3]=id;memory.gpr[4]=1;
+                    memory.gpr[5]=0x1000;memory.gpr[6]=0x1020;memory.gpr[7]=memory.gpr[8]=0;
+                    lv2_syscall(&memory);if(memory.gpr[3]) return 113;
+                    cellGcm_rsx_process_fifo();
+                    if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008) return 114;
+                    synthetic_unmap_io=0x1000000;synthetic_unmap_ea=other;synthetic_submits=0;
+                    if(unmap(id,0x1000000,0x100000) || synthetic_unmap_early || synthetic_submits!=1 ||
+                       gcm_io_offset_to_ea(0x1000000) || gcm_io_offset_to_ea(0x1000)!=mapped+0x1000 ||
+                       vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008 ||
+                       vm_read32(VM_RSX_CONTEXT_BASE+0x40)!=0x1020 || vm_read32(reports+0x40)) return 115;
+                    synthetic_unmap_ea=0;vm_write32(reports+0x30,1);cellGcm_rsx_process_fifo();
+                    if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020 || vm_read32(reports+0x40)!=2) return 116;
+                    rsx_set_backend(nullptr);vm_shutdown();
+                    puts("IO unmap: completed recorded GPU work, preserved pending FIFO/semaphore, actual later release order");return 0;
+                }
                 if (!strcmp(argv[1], "rsx_context_iounmap_backend")) { backend.submit = nullptr; unmap(id,0,0x100000); return 2; }
                 if (unmap(0x100000000ull+id,0x100000000ull,0x100100000ull) || synthetic_unmap_early ||
                     synthetic_submits != 1 || gcm_io_offset_to_ea(0)) return 102;
