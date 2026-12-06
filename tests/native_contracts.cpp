@@ -5935,6 +5935,33 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strncmp(argv[1],"rsx_context_park",16)) {
+                rsx_state observed{};rsx_backend backend{};backend.userdata=&observed;
+                backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
+                backend.clear=[](void*,u32,u32,float,u8) { if(vm_read32(synthetic_semaphore_target)) synthetic_semaphore_early=1; };
+                backend.submit=[](void*) {return 1;}; // No GPU work in this FIFO ordering fixture.
+                rsx_set_backend(&backend);synthetic_semaphore_target=reports+0x40;
+                vm_write32(reports+0x40,0);vm_write32(reports+0x50,0);
+                const bool cycle=!strcmp(argv[1],"rsx_context_park_cycle");
+                const u32 resume=cycle?0x1008:0x1004;u32 offset=resume;
+                auto emit=[&](u32 method,u32 value) {vm_write32(mapped+offset,0x40000|method);vm_write32(mapped+offset+4,value);offset+=8;};
+                emit(NV4097_SET_DEPTH_MASK,1);emit(NV4097_CLEAR_SURFACE,0);
+                emit(0x64,0x40);emit(0x6C,2);emit(0x64,0x50);emit(0x6C,3);
+                vm_write32(mapped+0x1000,!strcmp(argv[1],"rsx_context_park_badbranch")?0x20200000:cycle?0x20001004:0x20001000);
+                if(cycle) vm_write32(mapped+0x1004,0x20001000);
+                cellGcm_syscall_set_fifo(offset,0x1000);
+                for(unsigned tick=0;tick<(cycle?10u:32u);++tick) {
+                    cellGcm_rsx_process_fifo();
+                    if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1000 || vm_read32(VM_RSX_CONTEXT_BASE+0x40)!=offset ||
+                       vm_read32(reports+0x40) || vm_read32(reports+0x50) || observed.depth_mask) return 140;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                }
+                vm_write32(mapped+0x1000,0x20000000|resume);cellGcm_rsx_process_fifo();
+                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=offset || observed.depth_mask!=1 ||
+                   vm_read32(reports+0x40)!=2 || vm_read32(reports+0x50)!=3 || synthetic_semaphore_early) return 141;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("FIFO self-JUMP retains pending draws and labels past the legacy timeout, then resumes the original patched stream in order");return 0;
+            }
             if (!strncmp(argv[1], "rsx_context_m2mf", 16)) {
                 rsx_state observed{}; rsx_backend backend{}; backend.userdata=&observed;
                 backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
