@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "0f25edfeea5961ca7f7260ba51a2d80d06a79a7b404a086776e654d5bef55643",
+        "sha256": "42b08af20c2f0a73aeb15d0823f39f6ac17411b659f36b48afb614ad7aa275a6",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -64,7 +64,7 @@
           },
           "runtime/ppu/ppu_fs.cpp": {
             "before": "3fb3b32d1dafda42c6aa7bb0271cd6e221e439291c967d7a646441d244e884d1",
-            "after": "d6ab92c4550168843351139f2c8f2120d651b840ff7dbb3371807d5d12021684"
+            "after": "1aa0399d928eccb7e6b609f417891f2d88610ecc728270958c57686871843644"
           }
         }
       },

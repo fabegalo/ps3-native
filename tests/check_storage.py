@@ -32,9 +32,12 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
             raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
     for name in ('firmware','other'):
         assert {p.relative_to(root/name):p.read_bytes() for p in (root/name).rglob('*') if p.is_file()}=={Path('own'):b'owned'}
-    for mode,expected in (('storage_cache_write',0),('storage_cache_foreign',86)):
+    for mode,expected in (('storage_cache_write',0),('storage_cache_foreign',86),
+                          ('storage_cache_rmdir_foreign',86),('storage_cache_unlink_foreign',86),
+                          ('storage_cache_rmdir_escape',86)):
         result=subprocess.run([sys.argv[1],mode,str(root)],env=env,capture_output=True,timeout=15)
-        if result.returncode!=expected or (expected==86 and b'mkdir caller write rights require audit' not in result.stderr):
+        reason=b'remove path traversal' if mode.endswith('escape') else b'remove caller write rights require audit' if 'rmdir' in mode or 'unlink' in mode else b'mkdir caller write rights require audit'
+        if result.returncode!=expected or (expected==86 and reason not in result.stderr):
             raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
         if mode=='storage_cache_write' and os.name=='nt':
             import ctypes
@@ -55,5 +58,6 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
     cache=root/'cache/caches/TEST00001_own-cache'
     assert (cache/'own-dir').is_dir() and not (cache/'foreign').exists()
     assert (cache/'own-dir/cache.idx').read_bytes()==b'cache-bytes'
+    assert not (cache/'remove-ação').exists()
     assert (root / 'HDD-ação' / 'own').read_bytes() == b'owned'
     assert (root / 'firmware' / 'own').read_bytes() == b'owned'

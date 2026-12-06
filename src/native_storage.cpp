@@ -531,6 +531,85 @@ static int32_t storage_mkdir(const char* guest,uint32_t mode,bool system_cache) 
 extern "C" int32_t ps3_native_storage_mkdir(const char* guest,uint32_t mode) {
     return storage_mkdir(guest,mode,false);
 }
+static int32_t storage_remove(const char* guest,bool directory) try {
+    std::lock_guard operation(storage::cache_operation);
+    if(storage::volume(guest).first) storage::blocked("FAT remove requires an implemented image operation");
+    if(!guest || guest[0]!='/') return int32_t(CELL_ENOENT);
+    if(strpbrk(guest,"\\:") || strlen(guest)>=1024) storage::blocked("remove path syntax/length requires audit");
+    for(const auto& part:std::filesystem::u8path(guest))
+        if(part==".." || part==".") storage::blocked("remove path traversal");
+    char translated[1100];
+    if(!ps3_native_storage_translate(guest,translated,sizeof translated,nullptr)) return int32_t(CELL_ENOTMOUNTED);
+    const auto path=std::filesystem::u8path(translated);
+    std::filesystem::path root,content;bool own_cache=false;
+    {
+        std::lock_guard lock(storage::catalog_mutex);
+        content=storage::writable_content_root(guest);
+        for(const auto& mount:storage::mounts) if(!strncmp(guest,mount.name.c_str(),mount.name.size()) &&
+                (!guest[mount.name.size()] || guest[mount.name.size()]=='/')) {
+            if(mount.readonly) return int32_t(CELL_EROFS);
+            root=mount.root;
+            own_cache=mount.name=="/dev_hdd1" && root==storage::cache_mount.root &&
+                storage::cache_mount.owner==guest_process_current();
+            break;
+        }
+    }
+    if(root.empty()) storage::blocked("remove has no writable mount authority");
+    if(!own_cache && content.empty() && !ppu_process_control_at_least(UINT64_C(0x4000000000000000)))
+        storage::blocked("remove caller write rights require audit");
+    if(!content.empty()) root=content;
+    const auto relative=path.lexically_relative(root);
+    if(relative.empty() || relative==".") storage::blocked("remove mount/content root lifecycle requires audit");
+    auto current=root;
+    for(const auto& part:relative) {
+        if(part==".." || part=="." || part.empty()) storage::blocked("remove invalid path component");
+        current/=part;std::error_code error;
+        const auto status=std::filesystem::symlink_status(current,error);
+        if(error==std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) return int32_t(CELL_ENOENT);
+        if(error==std::errc::not_a_directory) return int32_t(CELL_ENOTDIR);
+        if(error==std::errc::permission_denied) return int32_t(CELL_EACCES);
+        if(error) storage::blocked("remove path inspection failed");
+        if(std::filesystem::is_symlink(status)) storage::blocked("remove path contains a link");
+#ifdef _WIN32
+        const auto attributes=GetFileAttributesW(current.c_str());
+        if(attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+            storage::blocked("remove path contains a reparse point");
+#endif
+        if(current!=path || directory) {
+            if(!std::filesystem::is_directory(status)) return int32_t(CELL_ENOTDIR);
+        } else {
+            if(std::filesystem::is_directory(status)) return int32_t(CELL_EISDIR);
+            if(!std::filesystem::is_regular_file(status)) storage::blocked("remove file type requires audit");
+        }
+    }
+    // Each host operation removes one entry; directory removal rejects concurrent additions.
+#ifdef _WIN32
+    if(!(directory ? RemoveDirectoryW(path.c_str()) : DeleteFileW(path.c_str()))) {
+        switch(GetLastError()) {
+        case ERROR_DIR_NOT_EMPTY:return int32_t(CELL_ENOTEMPTY);
+        case ERROR_FILE_NOT_FOUND:case ERROR_PATH_NOT_FOUND:return int32_t(CELL_ENOENT);
+        case ERROR_DIRECTORY:return int32_t(CELL_ENOTDIR);
+        case ERROR_ACCESS_DENIED:return int32_t(CELL_EACCES);
+        default:storage::blocked("host remove error requires audit");
+        }
+    }
+#else
+    if(directory ? rmdir(path.c_str()) : unlink(path.c_str())) {
+        switch(errno) {
+        case ENOTEMPTY:case EEXIST:return int32_t(CELL_ENOTEMPTY);
+        case ENOENT:return int32_t(CELL_ENOENT);
+        case ENOTDIR:return int32_t(CELL_ENOTDIR);
+        case EISDIR:return int32_t(CELL_EISDIR);
+        case EACCES:return int32_t(CELL_EACCES);
+        case EROFS:return int32_t(CELL_EROFS);
+        default:storage::blocked("host remove error requires audit");
+        }
+    }
+#endif
+    std::fprintf(stderr,"[storage] %s '%s'\n",directory?"rmdir":"unlink",guest);return CELL_OK;
+} catch(const std::exception& e) { storage::blocked(e.what()); }
+extern "C" int32_t ps3_native_storage_rmdir(const char* guest) { return storage_remove(guest,true); }
+extern "C" int32_t ps3_native_storage_unlink(const char* guest) { return storage_remove(guest,false); }
 namespace {
 bool file_component(const std::string&);
 int32_t open_bound_file(const std::filesystem::path&,const std::filesystem::path&,uint32_t,uint32_t,FILE**);

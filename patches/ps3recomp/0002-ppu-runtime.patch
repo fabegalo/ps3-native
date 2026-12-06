@@ -2849,7 +2849,7 @@
  }
  #else
  #  define FS_SEEK64(f, o, w) fseeko((f), (off_t)(o), (w))
-@@ -84,6 +96,34 @@
+@@ -84,6 +96,36 @@
  #endif
  
  extern "C" uint8_t* vm_base;
@@ -2861,6 +2861,8 @@
 +extern "C" void ps3_native_install_charge(uint64_t);
 +extern "C" int32_t ps3_native_fs_existing_mount(const char*,const char*,const char*,const char*);
 +extern "C" int32_t ps3_native_storage_mkdir(const char*,uint32_t);
++extern "C" int32_t ps3_native_storage_rmdir(const char*);
++extern "C" int32_t ps3_native_storage_unlink(const char*);
 +extern "C" int ps3_native_storage_directory_mode(const char*,uint32_t*);
 +extern "C" int32_t ps3_native_storage_open(const char*,uint32_t,uint32_t,FILE**);
 +extern "C" int ps3_native_storage_volume_path(const char*);
@@ -2884,7 +2886,7 @@
  extern "C" void ppu_guest_caller(char* out, size_t n);
  extern "C" uint32_t ppu_vm_size;
  extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
-@@ -92,6 +132,13 @@
+@@ -92,6 +134,13 @@
  #include "../platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
  #include "ps3emu/log_first.h"
  #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
@@ -2898,7 +2900,7 @@
  
  /* Host root that the PS3 mount points map into (dir containing PS3_GAME). */
  extern "C" const char* ppu_vfs_root = ".";
-@@ -106,6 +153,7 @@
+@@ -106,6 +155,7 @@
  #define CELL_FS_EBADF        (-2147418070)   /* 0x8001002A: not an open fd */
  #define CELL_FS_EMFILE       (-2147418068)   /* 0x8001002C: fd table full */
  #define CELL_FS_EINVAL       (-2147418110)   /* 0x80010002 */
@@ -2906,7 +2908,7 @@
  #define CELL_FS_ENOSYS       (-2147418109)   /* 0x80010003 */
  #define CELL_FS_S_IFDIR      0x4000u
  #define CELL_FS_S_IFREG      0x8000u
-@@ -150,6 +198,23 @@
+@@ -150,6 +200,23 @@
   * prefixes are stripped; the rest is appended to the root. */
  static void host_path(char* out, size_t cap, const char* guest)
  {
@@ -2930,7 +2932,7 @@
      if (guest && (strcmp(guest, "/dev/null") == 0 || strcmp(guest, "dev/null") == 0)) {
  #ifdef _WIN32
          snprintf(out, cap, "NUL");
-@@ -159,6 +224,21 @@
+@@ -159,6 +226,21 @@
          return;
      }
  
@@ -2952,7 +2954,7 @@
      const char* rel = guest;
      /* /dev_hdd0 overlays the installed game-update dir (a disc title patched to
       * e.g. v1.30 runs the update's EBOOT and reads its patchN.farc from
-@@ -233,10 +313,44 @@
+@@ -233,10 +315,44 @@
  
  /* ---- fd / dir handle tables ---- */
  #define FS_MAX 256
@@ -2997,7 +2999,7 @@
  /* Last transfer direction on each fd's stream: 0 none, 1 read, 2 write.
   *
   * C allows a read after a write on one stream only once it has been flushed or
-@@ -248,19 +362,50 @@
+@@ -248,19 +364,50 @@
   * and the header never reached the file (size still 0), so the index never
   * validated and FIOS rebuilt it for good -- ICO stayed on a black screen.
   * fs_set_dir() repositions in place (SEEK_CUR 0) when the direction changes. */
@@ -3052,7 +3054,7 @@
  /* runtime/syscalls/sys_fs.c keeps its own descriptor table, but on hardware
   * cellFs and the raw sys_fs_* calls share ONE kernel fd space. Never hand out
   * a number the other table already owns; the bridge in sys_fs.c reads an fd
-@@ -277,29 +422,46 @@
+@@ -277,29 +424,46 @@
  extern "C" __attribute__((weak)) int sys_fs_fd_active(int fd) { (void)fd; return 0; }
  #endif
  static bool sys_fs_owns_fd(int fd) { return sys_fs_fd_active(fd) != 0; }
@@ -3103,7 +3105,7 @@
      return fd >= 0 && fd < FS_MAX ? __atomic_load_n(&g_files[fd], __ATOMIC_ACQUIRE) : nullptr;
  }
  static DIR* fd_dir(int fd)
-@@ -314,13 +476,58 @@
+@@ -314,13 +478,58 @@
      return fd_file(fd);
  }
  
@@ -3165,7 +3167,7 @@
      host_path(hpath, sizeof hpath, gpath);
  
      /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
-@@ -348,13 +555,17 @@
+@@ -348,13 +557,17 @@
       * instead read as "no disc" and it drew nothing but a clear colour.
       * S_IFMT/S_IFDIR rather than S_ISDIR: MSVC's CRT does not define the macro. */
      {
@@ -3185,7 +3187,7 @@
      if (hfd < 0) {
          fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
-@@ -369,15 +580,13 @@
+@@ -369,15 +582,13 @@
          close(hfd);
          ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
      }
@@ -3202,7 +3204,7 @@
      { char who[64] = "?";
        if (ps3_env_once("FS_CALLER")) { ppu_guest_caller(who, sizeof who);
            fprintf(stderr, "[fs] open '%s' -> fd %d  (opened by %s)\n", gpath, fd, who);
-@@ -397,6 +606,37 @@
+@@ -397,6 +608,37 @@
      }
      ctx->gpr[3] = CELL_OK;
  }
@@ -3240,7 +3242,7 @@
  
  /* cellFsSdataOpen(path, flags, fd*, arg*, size): opens a PS3 SDATA/EDAT
   * encrypted-data file and returns an fd whose reads yield the DECRYPTED
-@@ -495,13 +735,20 @@
+@@ -495,13 +737,20 @@
          std::lock_guard<std::mutex> hold(g_fd_lock);
          f = g_files[fd];
          if (f) {
@@ -3265,7 +3267,7 @@
  }
  
  /* Pre-fault a guest range so the kernel can write into it.
-@@ -526,8 +773,52 @@
+@@ -526,8 +775,52 @@
      p[len - 1] = p[len - 1];
  }
  
@@ -3318,7 +3320,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -602,6 +893,36 @@
+@@ -602,6 +895,36 @@
  
  static void cellFsWrite(ppu_context* ctx)
  {
@@ -3355,7 +3357,7 @@
      int fd          = (int)(uint32_t)ctx->gpr[3];
      uint32_t buf    = (uint32_t)ctx->gpr[4];
      uint64_t nbytes = ctx->gpr[5];
-@@ -688,12 +1009,24 @@
+@@ -688,12 +1011,24 @@
  
  static void cellFsLseek(ppu_context* ctx)
  {
@@ -3381,7 +3383,7 @@
      if (ps3_env_once("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
          fprintf(stderr, "[fs] lseek fd=%d off=%lld whence=%u  (by %s)\n", fd, (long long)off, wh, w); }
      /* An unknown whence, or a seek that would land before the start of the
-@@ -722,8 +1055,34 @@
+@@ -722,8 +1057,34 @@
   * field right after the stat (the fd at obj+0x10c), which later fails lseek.
   * Layout: mode@0 uid@4 gid@8 atime@0x0C mtime@0x14 ctime@0x1C size@0x24 blksize@0x2C. */
  static void write_stat(uint32_t sb, uint32_t mode, uint64_t size,
@@ -3418,7 +3420,7 @@
      vm_write32(sb + 0x00, mode);
      vm_write32(sb + 0x04, 0);            /* uid */
      vm_write32(sb + 0x08, 0);            /* gid */
-@@ -734,31 +1093,86 @@
+@@ -734,31 +1095,86 @@
      vm_write64(sb + 0x2C, 0x200);        /* blksize */
  }
  
@@ -3513,7 +3515,7 @@
      int fd      = (int)(uint32_t)ctx->gpr[3];
      uint32_t sb = (uint32_t)ctx->gpr[4];
      FILE* f = fd_file(fd);
-@@ -799,29 +1213,100 @@
+@@ -799,29 +1215,100 @@
  
  static void cellFsOpendir(ppu_context* ctx)
  {
@@ -3617,7 +3619,7 @@
      if (!e) { if (nread_ptr) vm_write64(nread_ptr, 0); ctx->gpr[3] = CELL_OK; return; }
      char full[1300]; struct stat st;
      snprintf(full, sizeof full, "%s/%s", g_dir_path[fd], e->d_name);
-@@ -861,6 +1346,9 @@
+@@ -861,6 +1348,9 @@
          ctx->gpr[3] = 0x8001002Au; // CELL_EBADF
          return;
      }
@@ -3627,7 +3629,7 @@
      uint32_t count = 0;
      ctx->gpr[3] = CELL_OK;
      for (; count < bytes / 312; ++count) {
-@@ -901,8 +1389,17 @@
+@@ -901,8 +1391,17 @@
      if (fd >= 0 && fd < FS_MAX) {
          std::lock_guard<std::mutex> hold(g_fd_lock);
          d = g_dirs[fd];
@@ -3645,7 +3647,7 @@
      if (d) closedir(d);
      ctx->gpr[3] = CELL_OK;
  }
-@@ -974,6 +1471,23 @@
+@@ -974,6 +1473,23 @@
  }
  static void cellFsFsync(ppu_context* ctx)
  {
@@ -3669,7 +3671,7 @@
      int fd = (int)(uint32_t)ctx->gpr[3];
      if (FILE* f = fd_file(fd)) fflush(f);
      ctx->gpr[3] = CELL_OK;
-@@ -1217,6 +1731,263 @@
+@@ -1217,6 +1733,269 @@
  static void cellFsReadWithOffset(ppu_context* ctx)  { fs_io_with_offset(ctx, 0); }
  static void cellFsWriteWithOffset(ppu_context* ctx) { fs_io_with_offset(ctx, 1); }
  
@@ -3731,10 +3733,12 @@
 +        fs_guest_count(a+0x28,(uint32_t)result,4);fs_guest_count(a+0x30,total,8);
 +        return result;
 +    }
-+    if(op==0xE0000005u || op==0xE0000001u || op==0xE0000004u) {
++    if(op==0xE0000005u || op==0xE0000001u || op==0xE0000004u || op==0xE0000007u || op==0xE0000006u) {
 +        const bool stat=op==0xE0000001u;
-+        const bool open=op==0xE0000004u;
-+        const uint32_t size=stat ? 0x50 : open ? 0x30 : 0x28,output=stat ? 0x18 : open ? 0x28 : 0x20;
++        const bool open=op==0xE0000004u,remove_directory=op==0xE0000007u;
++        const bool remove=remove_directory || op==0xE0000006u;
++        const uint32_t size=stat ? 0x50 : open ? 0x30 : remove ? 0x20 : 0x28;
++        const uint32_t output=stat || remove ? 0x18 : open ? 0x28 : 0x20;
 +        if(!argument || argument>UINT32_MAX ||
 +           !ps3_native_guest_range_backed((uint32_t)argument,size)) return (int32_t)CELL_FS_EFAULT;
 +        const auto a=(uint32_t)argument;
@@ -3771,6 +3775,10 @@
 +                // 0x2AFD84 -> 0x198F5C; completion 0x2A8E0C publishes status and the packed 52-byte stat.
 +                result=stat_guest_path(path.c_str(),a+output+4);
 +            }
++        } else if(remove) {
++            // 4.93 syscalls 813/814 -> E0000007/6; status-only completion at +18.
++            fprintf(stderr,"[storage] %s control path='%s'\n",remove_directory?"rmdir":"unlink",path.c_str());
++            result=remove_directory ? ps3_native_storage_rmdir(path.c_str()) : ps3_native_storage_unlink(path.c_str());
 +        } else {
 +            const auto mode=vm_read32(a+0x18);
 +            fprintf(stderr,"[storage] mkdir control path='%s' mode=%o\n",path.c_str(),mode);

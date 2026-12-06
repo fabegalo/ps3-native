@@ -3885,17 +3885,23 @@ int main(int argc, char** argv) {
         ctx.gpr[4] = ctx.gpr[5] = UINT64_MAX;
         lv2_syscall(&ctx); return 1;
     }
-    if(argc==3 && (!strcmp(argv[1],"storage_cache_write") || !strcmp(argv[1],"storage_cache_foreign"))) {
+    if(argc==3 && (!strcmp(argv[1],"storage_cache_write") || !strcmp(argv[1],"storage_cache_foreign") ||
+                  !strcmp(argv[1],"storage_cache_rmdir_foreign") || !strcmp(argv[1],"storage_cache_unlink_foreign") ||
+                  !strcmp(argv[1],"storage_cache_rmdir_escape"))) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();u8 control[32]{};ppu_process_set_control(control,sizeof control);
         cellGame_set_title_id("TEST00001");char mounted[1055]{};
         const auto result=ps3_native_cache_mount("own-cache",mounted,sizeof mounted);
         if((result!=0 && result!=1) || strcmp(mounted,"/dev_hdd1")) return 2;
-        if(!strcmp(argv[1],"storage_cache_foreign")) {
+        if(!strcmp(argv[1],"storage_cache_rmdir_escape")) { ps3_native_storage_rmdir("/dev_hdd1/../other");return 43; }
+        if(!strcmp(argv[1],"storage_cache_foreign") || !strcmp(argv[1],"storage_cache_rmdir_foreign") || !strcmp(argv[1],"storage_cache_unlink_foreign")) {
             const auto other=guest_process_create();if(!other || !guest_process_bind(other)) return 3;
             if(!ppu_process_set_control(control,sizeof control)) return 7;
-            ps3_native_storage_mkdir("/dev_hdd1/foreign",0700);return 4;
+            if(!strcmp(argv[1],"storage_cache_rmdir_foreign")) ps3_native_storage_rmdir("/dev_hdd1/own-dir");
+            else if(!strcmp(argv[1],"storage_cache_unlink_foreign")) ps3_native_storage_unlink("/dev_hdd1/own-dir/cache.idx");
+            else ps3_native_storage_mkdir("/dev_hdd1/foreign",0700);
+            return 4;
         }
         strcpy((char*)vm_base+0x31000,"/dev_hdd1/own-dir");ppu_context ctx{};
         ctx.gpr[11]=811;ctx.gpr[3]=0x31000;ctx.gpr[4]=0700;lv2_syscall(&ctx);
@@ -3962,7 +3968,34 @@ int main(int argc, char** argv) {
         std::printf("Native capacity bytes=%llu\n",(unsigned long long)capacity);
         std::printf("Native geometry sector=%llu allocation=%llu logical=%llu\n",(unsigned long long)sector,(unsigned long long)allocation,(unsigned long long)logical);
 #endif
-        puts("Mounted utility cache: owner mkdir, real I/O, retained contents, measured block geometry and partial-copy bounds verified");return 0;
+        const auto remove_control=[&](const char* path,u32 expected,u32 opcode=0xE0000007) {
+            strcpy((char*)vm_base+0x31000,path);memset(vm_base+0x31600,0xA5,0x28);
+            vm_write32(0x31604,0x20);vm_write32(0x31608,0x10);vm_write32(0x3160C,0x18);
+            vm_write32(0x31610,(u32)strlen(path)+1);vm_write32(0x31614,0x31000);
+            if(invoke(817,UINT64_MAX,opcode,0x31604,0x20) || vm_read32(0x3161C)!=expected) return false;
+            for(u32 at:{0u,0x18u,0x20u,0x24u}) if(vm_read32(0x31600+at)!=0xA5A5A5A5) return false;
+            return true;
+        };
+        const char* empty="/dev_hdd1/remove-ação";
+        if(ps3_native_storage_mkdir(empty,0700) || !remove_control(empty,0) ||
+           !remove_control(empty,(u32)CELL_ENOENT) ||
+           !remove_control("/dev_hdd1/own-dir",(u32)CELL_ENOTEMPTY) ||
+           !remove_control("/dev_hdd1/own-dir/cache.idx",(u32)CELL_ENOTDIR) ||
+           ps3_native_storage_rmdir("/dev_flash")!=(int32_t)CELL_EROFS) return 44;
+        strcpy((char*)vm_base+0x31000,empty);
+        if(invoke(801,0x31000,0x42,0x31200,0600)) return 46;
+        const u32 removed_fd=vm_read32(0x31200);
+        if(invoke(803,removed_fd,0x31400,11,0x31208) || invoke(804,removed_fd) ||
+           !remove_control(empty,0,0xE0000006) || !remove_control(empty,(u32)CELL_ENOENT,0xE0000006) ||
+           !remove_control("/dev_hdd1/own-dir",(u32)CELL_EISDIR,0xE0000006) ||
+           ps3_native_storage_unlink("/dev_flash/own")!=(int32_t)CELL_EROFS) return 47;
+        for(u32 opcode:{0xE0000007u,0xE0000006u}) {
+            vm_write32(0x31614,0x3FFFF);vm_write32(0x3161C,0xA5A5A5A5);
+            if(invoke(817,UINT64_MAX,opcode,0x31604,0x20)!=(u32)CELL_EFAULT ||
+               vm_read32(0x3161C)!=0xA5A5A5A5 ||
+               invoke(817,UINT64_MAX,opcode,UINT64_MAX,0x20)!=(u32)CELL_EFAULT) return 45;
+        }
+        puts("Mounted utility cache: owner mkdir/rmdir/unlink, real I/O, retained contents, measured geometry and partial-copy bounds verified");return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;

@@ -17,6 +17,8 @@ extern "C" int32_t ps3_native_storage_info(uint64_t,uint64_t);
 extern "C" int32_t ps3_native_storage_configuration(uint64_t,uint64_t);
 extern "C" int32_t ps3_native_storage_device_list(uint32_t,uint32_t,uint32_t,uint64_t);
 extern "C" int32_t ps3_native_storage_mkdir(const char*,uint32_t);
+extern "C" int32_t ps3_native_storage_rmdir(const char*);
+extern "C" int32_t ps3_native_storage_unlink(const char*);
 extern "C" int ps3_native_storage_directory_mode(const char*,uint32_t*);
 extern "C" int32_t ps3_native_storage_open(const char*,uint32_t,uint32_t,FILE**);
 extern "C" int ps3_native_storage_volume_path(const char*);
