@@ -10,6 +10,29 @@ from wrap_spu_elf import wrap
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def pc_relative_callback(self, base=0x4000, changes=None):
+        code = bytearray(struct.pack('>I', 0x40200000) * 80)
+        # Capture PC, subtract the link's module offset, then pass a callback.
+        words = {0x00: 0x42004007, 0x04: 0x4200060C, 0x08: 0x330000FE,
+                 0x0C: 0x24004080, 0x10: 0x081F867E, 0x14: 0x3400808A,
+                 0x18: 0x181F8386, 0x1C: 0x33000100, 0x20: 0x35000000,
+                 0x80: 0x4080270F, 0x84: 0x35000000}
+        words.update(changes or {})
+        for offset, word in words.items():
+            struct.pack_into('>I', code, offset, word)
+        functions, _ = detect_functions(wrap(code, base=base, entry=base), verbose=False)
+        return {a for a, b in functions}
+
+    def test_pc_relative_callback_is_prepared_at_each_load_address(self):
+        for base in (0x4000, 0x9000):
+            self.assertIn(base + 0x80, self.pc_relative_callback(base))
+
+    def test_pc_relative_callback_rejects_unproved_or_clobbered_bases(self):
+        for changes in ({0x04: 0x4200080C}, {0x08: 0x3300017E},
+                        {0x0C: 0x4080007E}, {0x14: 0x40800007},
+                        {0x14: 0x32000080}, {0x00: 0x42004087}):
+            self.assertNotIn(0x4080, self.pc_relative_callback(changes=changes))
+
     def test_local_pc_probe_seeds_conditional_indirect_resume(self):
         for branch in (0x25480110,0x25000110,0x25200110,0x25600110):
             instructions=disassemble_spu(struct.pack('>3I',0x33000082,0x1C020102,branch),0x100)

@@ -579,7 +579,7 @@
          # Runtime keys cannot distinguish collisions, including identical text
          # with differing data or one image's text matching another's full ELF.
          owners = {}
-@@ -163,12 +292,49 @@
+@@ -163,12 +292,50 @@
              report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
                                      ', '.join(sorted(stale)))
          extra = {}
@@ -624,13 +624,15 @@
              name, sep, value = spec.partition('=')
              if not sep or name not in {p['name'] for p in unique.values()}:
                  raise ValueError('--extra-funcs requires discovered content name=ADDR[,ADDR...]')
-             extra[name] = [int(s.strip(), 0) for s in value.split(',')]
+-            extra[name] = [int(s.strip(), 0) for s in value.split(',')]
 -        imgs, text_fps, image_ids = [], {}, {}
++            extra.setdefault(name, []).extend(int(s.strip(), 0) for s in value.split(','))
++            extra[name] = sorted(set(extra[name]))
 +        imgs, text_fps, image_ids, code_map, load_map = [], {}, {}, {}, {}
          from find_spu_functions import detect_functions
          from build_spu_workloads import debase_includes
          for digest, program in sorted(unique.items()):
-@@ -181,7 +347,18 @@
+@@ -181,7 +348,18 @@
              (outdir / 'image.elf').write_bytes(blob)
              try:
                  ranges = code_ranges(info)
@@ -650,7 +652,7 @@
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
                  for address in extra.get(name, []):
-@@ -195,12 +372,11 @@
+@@ -195,12 +373,11 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
@@ -667,7 +669,7 @@
                  result = subprocess.run(command, capture_output=True, text=True)
                  (outdir / 'lift.log').write_text(result.stdout + result.stderr)
                  if result.returncode:
-@@ -214,7 +390,8 @@
+@@ -214,7 +391,8 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -677,7 +679,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -227,11 +404,62 @@
+@@ -227,11 +405,62 @@
                      raise ValueError('generated header is missing entry symbol')
              except (ValueError, OSError, KeyError, SystemExit) as error:
                  program.update(status='unsupported', reason=str(error))
@@ -740,7 +742,7 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -241,10 +469,13 @@
+@@ -241,10 +470,13 @@
          report['complete'] = not report['errors'] and all(p['status'] in ('registered', 'handled')
                                                            for p in report['programs'])
          usable = not report['errors'] and (report['complete'] or args.allow_partial)
@@ -756,7 +758,7 @@
              sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
              # Bracket arguments preserve spaces and avoid expansion of $ in paths.
              cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
-@@ -257,12 +488,25 @@
+@@ -257,12 +489,25 @@
              if 'name' in program:
                  outdir = stage / program['name']
                  if outdir.exists():
@@ -783,7 +785,7 @@
          print(f"[build_spu_workloads] {len(imgs) if usable else 0}/{len(report['programs'])} candidates registered; "
                f"complete={report['complete']}; report={destination / 'inventory.json'}")
          return 0 if usable else 1
-@@ -272,7 +516,8 @@
+@@ -272,7 +517,8 @@
          for filename in [registry.name, 'sources.cmake']:
              (stage / filename).unlink(missing_ok=True)
          (stage / 'inventory.json').write_text(json.dumps(report, indent=2) + '\n')
@@ -1648,7 +1650,54 @@
          for j in range(idx - 1, max(-1, idx - 1 - window), -1):
              w = insns[j]
              if w.mnemonic not in ("il", "ila"):
-@@ -491,6 +507,61 @@
+@@ -434,6 +450,46 @@
+     return targets
+ 
+ 
++def collect_pc_relative_callback_targets(insns, code_start, code_end):
++    """Prove a module base from a local PC capture before seeding callback addresses."""
++    known, targets = {}, set()
++    valid = {i.addr for i in insns if i.mnemonic != '.word'}
++    previous = None
++    for ins in insns:
++        if previous is not None and ins.addr != previous + 4:
++            known.clear()
++        previous = ins.addr
++        ops = [part.strip() for part in ins.operands.split(',')]
++        mn = ins.mnemonic
++        if mn == 'brsl' and len(ops) == 2 and int(ops[1], 0) == ins.addr + 4:
++            known[ops[0]] = (ins.addr + 4, 'link')
++            continue
++        if mn.startswith(('br', 'bi')) or mn in ('stop', 'stopd', 'iret', '.word'):
++            known.clear()
++            continue
++        if mn.startswith(('stq', 'hbr')) or mn in ('nop', 'lnop', 'sync', 'dsync', 'wrch'):
++            continue
++        result = None
++        if mn in ('il', 'ila') and len(ops) == 2:
++            result = (int(ops[1], 0) & 0xFFFFFFFF, 'literal')
++        elif mn in ('sf', 'a') and len(ops) == 3:
++            left, right = known.get(ops[1]), known.get(ops[2])
++            if left and right:
++                if mn == 'sf' and left[1] == 'literal' and right[1] == 'link':
++                    base = (right[0] - left[0]) & 0xFFFFFFFF
++                    if base == code_start:
++                        result = (base, 'base')
++                elif mn == 'a' and {left[1], right[1]} == {'literal', 'base'}:
++                    target = (left[0] + right[0]) & 0xFFFFFFFF
++                    if code_start <= target < code_end and target in valid and not target & 3:
++                        targets.add(target)
++        if ops and ops[0].startswith('$r'):
++            known.pop(ops[0], None)
++            if result is not None:
++                known[ops[0]] = result
++    return targets
++
++
+ def collect_duff_targets(insns, code_start, code_end, window=12, span=64):
+     """Mid-ladder entries of a Duff's device (computed jump into an unrolled
+     loop). Sony's SPU job CRT clears BSS with one:
+@@ -491,6 +547,61 @@
      return targets
  
  
@@ -1710,7 +1759,7 @@
  def collect_function_pointer_tables(buf, phs, code_start, code_end,
                                      insns_by_addr, min_run=3, max_run=1024):
      """Function-pointer tables that live in DATA, not .text.
-@@ -518,9 +589,38 @@
+@@ -518,9 +629,38 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -1751,7 +1800,7 @@
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +628,27 @@
+@@ -528,20 +668,27 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -1784,7 +1833,7 @@
      return targets
  
  
-@@ -568,8 +675,8 @@
+@@ -568,8 +715,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -1795,7 +1844,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +687,7 @@
+@@ -580,7 +727,7 @@
      return ops == ["$r0"]
  
  
@@ -1804,7 +1853,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +702,7 @@
+@@ -595,7 +742,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -1813,7 +1862,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +712,9 @@
+@@ -605,7 +752,9 @@
      return min(next_start, code_end)
  
  
@@ -1824,7 +1873,15 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -679,7 +788,8 @@
+@@ -657,6 +806,7 @@
+               | collect_computed_branch_targets(insns)
+               | collect_jump_table_targets(insns, code, code_start, code_end)
+               | collect_ila_continuation_targets(insns, code_start, code_end)
++              | collect_pc_relative_callback_targets(insns, code_start, code_end)
+               | collect_duff_targets(insns, code_start, code_end)
+               | fptr_targets):
+         if code_start <= t < code_end and (t & 3) == 0 and t in insns_by_addr:
+@@ -679,7 +829,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:

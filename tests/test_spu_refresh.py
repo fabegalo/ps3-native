@@ -23,6 +23,25 @@ def digest(data):
 
 
 class SpuRefreshTests(unittest.TestCase):
+    def test_repeated_image_entries_preserve_all_verified_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / 'callbacks.elf'
+            image.write_bytes(wrap(struct.pack('>16I', 0x35000000, *([0x40200000] * 15)),
+                                   base=0x10000, entry=0x10000))
+            output = root / 'output'
+            command = [sys.executable, str(TOOLS / 'build_spu_workloads.py'), '--input', str(image),
+                       '--lifted', str(output), '--out', str(output / 'spu_workloads.c')]
+            first = subprocess.run(command, capture_output=True, timeout=30)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            name = json.loads((output / 'inventory.json').read_text())['programs'][0]['name']
+            result = subprocess.run(command + ['--refresh', '--extra-funcs', name + '=0x10010',
+                                    '--extra-funcs', name + '=0x10020,0x10010'],
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            program = json.loads((output / 'inventory.json').read_text())['programs'][0]
+            self.assertTrue({0x10010, 0x10020}.issubset({a for a, b in program['diagnostics']['functions']}))
+
     def test_refresh_adds_images_without_overwriting_foreign_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
