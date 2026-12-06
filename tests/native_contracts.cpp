@@ -5935,6 +5935,37 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strcmp(argv[1],"rsx_context_snapshot")) {
+                rsx_state observed{};rsx_backend backend{};backend.userdata=&observed;
+                backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
+                backend.clear=[](void*,u32,u32,float,u8) {};
+                backend.submit=[](void*) {return 1;};
+                rsx_set_backend(&backend);
+                u8 line[128]{};
+                for(unsigned word=0;word<32;++word) {
+                    const u32 value=word?1u:(0x40000000u|(31u<<18)|NV4097_SET_DEPTH_MASK);
+                    for(unsigned byte=0;byte<4;++byte) line[word*4+byte]=u8(value>>(24-byte*8));
+                }
+                memset(vm_base+mapped+0x1000,0,128);
+                vm_write32(mapped+0x1080,0x40000|NV4097_CLEAR_SURFACE);vm_write32(mapped+0x1084,0);
+                cellGcm_syscall_set_fifo(0x1088,0x1000);
+                std::atomic<bool> half_ready{false},read_attempt{false};
+                std::thread writer([&] {
+                    spu_lockline_lock();
+                    memcpy(vm_base+mapped+0x1000,line,64);
+                    half_ready.store(true,std::memory_order_release);
+                    while(!read_attempt.load(std::memory_order_acquire)) std::this_thread::yield();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    memcpy(vm_base+mapped+0x1040,line+64,64);
+                    spu_coh_notify_write(mapped+0x1000);spu_lockline_unlock();
+                });
+                while(!half_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+                read_attempt.store(true,std::memory_order_release);
+                cellGcm_rsx_process_fifo();writer.join();
+                if(observed.depth_mask!=1 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1088) return 142;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("RSX consumes a complete FIFO cache line across a serialized split SPU commit");return 0;
+            }
             if (!strncmp(argv[1],"rsx_context_park",16)) {
                 rsx_state observed{};rsx_backend backend{};backend.userdata=&observed;
                 backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
