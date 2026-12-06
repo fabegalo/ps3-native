@@ -299,6 +299,28 @@ Snapshot inspect(uint32_t user,const std::string& name) try {
     const auto parent=save_parent(root,user);recover(root,parent,user,name);
     return inspect_directory(root,parent/name,user,name);
 } catch(...) { blocked("host failure while inspecting native save; files preserved"); }
+std::vector<std::string> names(uint32_t user,const std::string& prefix) try {
+    identity(user,prefix);const auto root=storage_root();
+    char selected[16];std::snprintf(selected,sizeof selected,"%08u",user);
+    std::vector<std::string> result;
+    for(const auto& parent:{root/"home"/selected/"savedata",save_parent(root,user)}) {
+        check_path(root,parent);
+        if(!std::filesystem::exists(parent)) continue;
+        size_t entries=0;
+        for(const auto& entry:std::filesystem::directory_iterator(parent)) {
+            if(++entries>65536) blocked("save catalog exceeds validation budget");
+            const auto encoded=entry.path().filename().u8string();std::string name(encoded.begin(),encoded.end());
+            // Recovery records belong to the same save; inspect validates/restores its committed generation.
+            for(const char* marker:{".pending-",".previous-",".recovery-"})
+                if(name.starts_with(marker)) { name.erase(0,std::strlen(marker));break; }
+            if(!name.starts_with(prefix)) continue;
+            identity(user,name);check_path(root,entry.path());result.push_back(std::move(name));
+        }
+    }
+    std::sort(result.begin(),result.end());result.erase(std::unique(result.begin(),result.end()),result.end());
+    std::erase_if(result,[&](const auto& name) { return !inspect(user,name).exists; });
+    return result;
+} catch(...) { blocked("host failure while enumerating saves; files preserved"); }
 std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const uint8_t* metadata,uint32_t recreate) try {
     if(!user || !metadata || name.empty() || name.size()>=32 || name=="." || name==".." ||
        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)

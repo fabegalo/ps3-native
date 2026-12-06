@@ -169,6 +169,28 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
         result.id=1;return seen==7;
     }
     if(result.save) {
+        if(tree_size==124 && text(word(tree),"getDirList") && word(tree+4)==6 && !word(0x34)) {
+            for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
+            unsigned seen=0;
+            for(unsigned field=28;field<tree_size;field+=16) {
+                const auto attr=tree+field;
+                const unsigned bit=text(word(attr),"elmUserId")?1:text(word(attr),"elmSearchType")?2:
+                    text(word(attr),"elmSortType")?4:text(word(attr),"elmSortOrder")?8:
+                    text(word(attr),"elmDirNamePlefix")?16:text(word(attr),"elmDirListNumMax")?32:0;
+                if(!bit || (seen&bit)) return false;seen|=bit;
+                const auto value=word(attr+8),length=word(attr+12);
+                if(bit==16) {
+                    if(word(attr+4)!=3 || !length || length>=32 || value>=strings_size || length>=strings_size-value ||
+                       bytes[strings+value+length] || std::memchr(bytes.data()+strings+value,0,length)) return false;
+                    result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+value),length);
+                    if(result.directory.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=result.directory.npos) return false;
+                } else {
+                    if(word(attr+4)!=1 || length || ((bit==1 || bit==2)?value!=0:(bit==32?value>65536:value>1))) return false;
+                    if(bit==32) result.handle=value;
+                }
+            }
+            result.id=7;return seen==63;
+        }
         const bool reading=tree_size==92 && text(word(tree),"readData");
         if(tree_size==92 && (reading || text(word(tree),"writeData")) && word(tree+4)==4) {
             for(unsigned field:{8u,12u,16u,20u,24u}) if(word(tree+field)!=UINT32_MAX) return false;
@@ -266,11 +288,11 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             // Original libsysutil EB48..EB54 adds 0x10 for OK_LAST_NOCONFIRM.
             const auto option=read32(parameter);
             if(((option&~0x10u)!=0x102 && (option&~0x10u)!=0x202) || ((option&0x10u) && !completed) ||
-               read32(parameter+4)>1 || (!completed && !callback_error)) return false;
+               read32(parameter+4)>3 || (!completed && (!callback_error || read32(parameter+4)>1))) return false;
             for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
             const auto* name=reinterpret_cast<const char*>(parameter+32);
             const auto* end=static_cast<const char*>(std::memchr(name,0,32));
-            if(!end || end==name) return false;
+            if(!end || (end==name && read32(parameter+4)<2)) return false;
             result.directory.assign(name,end);result.id=3;result.payload=read32(parameter+4);result.size=read32(parameter);return true;
         }
         if(tree_size==108 && text(word(tree),"getSaveDataStat") && word(tree+4)==5 && !word(0x34)) {
@@ -319,12 +341,12 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             }
         }
         // VSH 4.93 135124/1311E0 maps ownership types 0..3 to class 4 with no flags.
-        // Backend operations remain restricted independently from this lease.
+        // The two list-auto types share backend initialization; list/stat/file operations validate separately.
         // 1351BC uses only the low option byte for ownership. 133B5C tests
         // bit 0x10000 for backend mode; both audited 0x102/0x202 keep it clear.
         // Preserve the full option in the lease; later operations validate separately.
         result.id=load?1:0;
-        return seen==(load?7u:3u) && result.payload<=(load?1u:3u) && (result.size==0x102 || result.size==0x202) && (!load || result.handle==UINT32_MAX);
+        return seen==(load?7u:3u) && result.payload<=3 && (result.size==0x102 || result.size==0x202) && (!load || result.handle==UINT32_MAX);
     }
     if(result.trophy) {
         if(tree_size==152 && text(word(tree),"2") && word(tree+4)==6 && !word(0x34)) {
@@ -749,6 +771,36 @@ std::vector<uint8_t> save_write_result(uint32_t count) {
     return reply;
 }
 std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) try {
+    if(call.id==7) {
+        if(!save_lease.active || (save_lease.type!=2 && save_lease.type!=3) || !save_lease.store ||
+           save_lease.store->user!=current_user() || save_lease.store->transaction || save_lease.store->reading) {
+            std::fputs("[native-blocked] SAVE listing requires a matching list-auto session\n",stderr);ps3_native_stop();
+        }
+        const auto names=native_savedata::names(current_user(),call.directory);
+        // shortcut: ordering is immaterial for zero/one match; audit original collation before admitting multiple matches.
+        if(names.size()>1) { std::fputs("[native-blocked] SAVE multiple matches require verified original sorting\n",stderr);ps3_native_stop(); }
+        const auto listed=std::min<size_t>(names.size(),call.handle);
+        // VSH 4.93 1361F8/136474 and original client B601FC0..B602148: three attributes, then 48-byte rows.
+        std::vector<uint8_t> reply(208);std::memcpy(reply.data(),"SAVE",4);
+        for(const auto [offset,value]:{std::pair{4u,0x110u},{8u,64u},{12u,76u},{16u,144u},{24u,144u},
+            {28u,50u},{32u,208u},{40u,208u},{48u,208u},{68u,3u},{92u,14u},{96u,1u},
+            {108u,24u},{112u,1u},{116u,uint32_t(names.size())},{124u,34u},{128u,1u},{132u,uint32_t(listed)}})
+            write32(reply.data()+offset,value);
+        for(unsigned offset:{72u,76u,80u,84u,88u}) write32(reply.data()+offset,UINT32_MAX);
+        std::memcpy(reply.data()+144,"resGetDirList\0elmResult\0elmDirNum\0elmListedDirNum",50);
+        if(listed) {
+            std::vector<uint8_t> rows(48*listed);
+            for(size_t i=0;i<listed;++i) {
+                const auto snapshot=native_savedata::inspect(current_user(),names[i]);
+                if(!snapshot.exists) { std::fputs("[native-blocked] SAVE catalog changed during enumeration\n",stderr);ps3_native_stop(); }
+                std::memcpy(rows.data()+48*i,names[i].c_str(),names[i].size()+1);
+                std::memcpy(rows.data()+48*i+32,snapshot.metadata.data()+1288,8);
+            }
+            next.push_back({std::move(rows),true});
+        }
+        std::fprintf(stderr,"[sysutil-server] SAVE directory list prefix=%s total=%zu listed=%zu\n",call.directory.c_str(),names.size(),listed);
+        return reply;
+    }
     if(call.id==2) return save_stat(call,next);
     if(call.id==6) {
         if(!save_lease.active || !save_lease.store || !save_lease.store->reading ||
@@ -815,7 +867,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
             }
             native_savedata::commit(*save_lease.store->transaction);
         }
-        // VSH 4.93 138210..138328: types 0/1 bypass the error dialog;
+        // VSH 4.93 138228: successful completion bypasses the dialog for all audited types;
         // discard the backend session, release class 4, preserve the client error.
         save_lease.last_abort=call.cancellation;save_lease.store.reset();save_lease.active=false;
         save_lease.type=save_lease.option=0;

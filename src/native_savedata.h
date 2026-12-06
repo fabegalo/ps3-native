@@ -18,6 +18,7 @@ struct Snapshot {
     std::vector<FileStat> files;
 };
 Snapshot inspect(uint32_t user,const std::string& name);
+std::vector<std::string> names(uint32_t user,const std::string& prefix);
 struct Transaction {
     std::filesystem::path root,pending,target,previous,recovery;
     uint32_t user;

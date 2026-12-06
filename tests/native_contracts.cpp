@@ -1,5 +1,6 @@
 #include "native_sysutil.h"
 #include "native_save_crypto.h"
+#include "native_savedata.h"
 #include <fstream>
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
@@ -1217,8 +1218,8 @@ int main(int argc, char** argv) {
             const bool save_owner=!strncmp(argv[2],"save_owner",10);
             const bool save_read=save_owner && std::strstr(argv[2],"_read");
             const bool save_type1=save_owner && std::strstr(argv[2],"_type1");
-            const u32 save_owner_type=save_type1?1:std::strstr(argv[2],"save_owner_type2")?2:
-                std::strstr(argv[2],"save_owner_type3")?3:std::strstr(argv[2],"save_owner_type4")?4:0;
+            const u32 save_owner_type=save_type1?1:std::strstr(argv[2],"_type2")?2:
+                std::strstr(argv[2],"_type3")?3:std::strstr(argv[2],"_type4")?4:0;
             const u32 save_option=save_owner && std::strstr(argv[2],"_v2") ? 0x202:0x102;
             const bool save_abort=save_owner && !strncmp(argv[2],"save_owner_stat_abort",21);
             const bool save_done=save_owner && std::strstr(argv[2],"_done");
@@ -1233,6 +1234,15 @@ int main(int argc, char** argv) {
             const bool save_stat=!strncmp(argv[2],"save_owner_stat",15);
             const bool save_native=save_stat && std::strstr(argv[2],"_native");
             const bool save_load=!strncmp(argv[2],"save_owner_load",15) || save_stat;
+            const bool save_list=save_load && std::strstr(argv[2],"_list");
+            const bool save_list_native=save_list && std::strstr(argv[2],"_native");
+            if(save_list_native) {
+                std::array<uint8_t,1552> metadata{};memcpy(metadata.data(),"Own list fixture",17);memcpy(metadata.data()+1288,"PROFILE",8);
+                auto saved=native_savedata::begin(1,"LIST00001",metadata.data());native_savedata::commit(*saved);
+                if(std::strstr(argv[2],"_multiple")) {
+                    saved=native_savedata::begin(1,"LIST00002",metadata.data());native_savedata::commit(*saved);
+                }
+            }
             const bool trophy_missing=!strcmp(argv[2],"trophy_missing"),trophy_bad=!strcmp(argv[2],"trophy_bad_signature");
             const bool trophy_term=!strncmp(argv[2],"trophy_term",11);
             const bool trophy_destroy_context=!strcmp(argv[2],"trophy_destroy_context");
@@ -1634,9 +1644,18 @@ int main(int argc, char** argv) {
                         if(end==2) { puts("SAVE read: authenticated bytes, metadata before raw stream, wrap, nonterminal ownership and exact terminal count");return 0; }
                         continue;
                     }
-                    u8 response[2048]{};if(size>sizeof response || (size<64 && !(save_native && np_step==3 && size==56))) return 24;
+                    u8 response[2048]{};if(size>sizeof response || (size<64 && !(save_native && np_step==3 && size==56) && !(save_list && np_step==3 && size==48))) return 24;
                     for(u32 i=0;i<size;++i) response[i]=vm_read8(mapped+0x400+(read+i)%0x7C00);
                     auto word=[&](u32 offset) { return u32(response[offset])<<24|u32(response[offset+1])<<16|u32(response[offset+2])<<8|response[offset+3]; };
+                    if(save_list && np_step==3 && std::strstr(argv[2],"_done")) {
+                        if(size!=144 || memcmp(response,"SAVE",4) || strcmp((char*)response+word(24),"resAbort") || word(100)) return 176;
+                        puts("SAVE list completion: empty directory allowed, backend and class lease released without UI");return 0;
+                    }
+                    if(save_list && np_step==3) {
+                        if(size!=48 || strcmp((char*)response,"LIST00001") || strcmp((char*)response+32,"PROFILE")) return 170;
+                        for(unsigned i=40;i<48;++i) if(response[i]) return 171;
+                        puts("SAVE list: real committed metadata, original 48-byte rows, bounded strings and zero reserved bytes");return 0;
+                    }
                     if(save_native && np_step==3) {
                         if(size!=56 || word(0)!=(std::strstr(argv[2],"_secure")?0u:1u) || word(4) || word(8) || word(12)!=save_bytes+2 ||
                            !word(20) || !word(28) || !word(36) || strcmp((char*)response+40,"DATA.BIN")) return 122;
@@ -1647,6 +1666,29 @@ int main(int argc, char** argv) {
                     }
                     const auto strings=word(24),file=word(48),tree=word(8);
                     if(save_owner) {
+                        if(save_list && np_step==2) {
+                            const bool listed=save_list_native && !std::strstr(argv[2],"_zero");
+                            if(size!=208 || memcmp(response,"SAVE",4) || strings!=144 || word(12)!=76 || word(52) || word(tree+4)!=3 ||
+                               strcmp((char*)response+strings,"resGetDirList") || strcmp((char*)response+strings+14,"elmResult") ||
+                               strcmp((char*)response+strings+24,"elmDirNum") || strcmp((char*)response+strings+34,"elmListedDirNum") ||
+                               word(tree+28)!=14 || word(tree+32)!=1 || word(tree+36) || word(tree+44)!=24 || word(tree+48)!=1 ||
+                               word(tree+52)!=unsigned(save_list_native) || word(tree+60)!=34 || word(tree+64)!=1 || word(tree+68)!=unsigned(listed)) return 172;
+                            vm_write32(mapped+12,(read+size)%0x7C00);vm_write32(mapped+16,0);vm_write32(mapped+20,0);vm_write32(mapped+24,0);++np_step;
+                            c.gpr[3]=condition;if(sys_cond_signal(&c)) return 173;
+                            if(std::strstr(argv[2],"_done")) {
+                                memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,60);
+                                put(16,128);put(24,128);put(28,20);put(32,160);put(40,160);put(48,160);put(52,64);put(68,2);
+                                for(unsigned offset:{72u,76u,80u,84u,88u,108u}) put(offset,UINT32_MAX);
+                                put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
+                                put(160,save_option);put(164,std::strstr(argv[2],"_mismatch")?1:save_owner_type);
+                                --np_step;if(!send_save_request(224)) return 177;continue;
+                            }
+                            c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 174;
+                            if(listed) continue;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                            if(vm_read32(mapped+16) || vm_read32(mapped+24)) return 175;
+                            puts("SAVE list: actual match counts, maximum respected and no empty raw stream");return 0;
+                        }
                         if(save_native && np_step==4) {
                             if(size!=1856 || word(tree+32)!=6 || word(tree+40)!=1704 || word(file+4) ||
                                strcmp((char*)response+file+32,"OWN00002") || strcmp((char*)response+file+64,"Own Save") ||
@@ -1868,7 +1910,7 @@ int main(int argc, char** argv) {
                         if(size!=144 || memcmp(response,"SAVE",4) || word(12)!=44 || strings!=112 || word(28)!=(loaded?25u:26u) || file!=144 || word(52) ||
                            strcmp((char*)response+strings,loaded?"resLoadModules":"resGetOwnerShip") || strcmp((char*)response+strings+(loaded?15:16),"elmResult") ||
                            word(tree+4)!=1 || word(tree+28)!=(loaded?15u:16u) || word(tree+32)!=1 || word(tree+36)!=(!loaded && np_step?0x8002923Bu:0) || word(tree+40)) return 79;
-                        if(!np_step || (save_stat && np_step==1)) {
+                        if(!np_step || ((save_stat || save_list) && np_step==1)) {
                             ++np_step;
                             if(save_load && np_step==1) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,76);
@@ -1876,10 +1918,10 @@ int main(int argc, char** argv) {
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                                 put(92,12);put(96,1);put(108,24);put(112,1);put(116,save_option);
                                 if(!strcmp(argv[2],"save_owner_load_type1_v2_mismatch")) put(116,0x102);
-                                put(100,save_type1?1:0);
+                                put(100,save_owner_type);
                                 put(124,38);put(128,6);put(136,4);put(208,UINT32_MAX);
                                 memcpy(packet+144,"loadModules\0elmUtilType\0elmUtilOption\0elmContainer",51);packet_size=224;
-                                if(!strcmp(argv[2],"save_owner_load_bad")) put(132,16);
+                                if(!strcmp(argv[2],"save_owner_load_bad") || !strcmp(argv[2],"save_owner_load_type3_bad")) put(132,16);
                             }
                             if(save_stat && np_step==2) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,108);
@@ -1894,6 +1936,19 @@ int main(int argc, char** argv) {
                                 memcpy(packet+176,"getSaveDataStat\0elmUtilOption\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmFileListNumMax",90);
                                 if(!strcmp(argv[2],"save_owner_stat_existing")) memcpy(packet+239,"OWN00001",8);
                                 packet_size=272;
+                            }
+                            if(save_list && np_step==2) {
+                                memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,124);
+                                put(16,192);put(24,192);put(28,99);put(32,304);put(40,304);put(48,304);put(68,6);
+                                for(unsigned offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
+                                const unsigned names[]={11,21,35,47,60,82};
+                                for(unsigned i=0;i<6;++i) { put(92+16*i,names[i]);put(96+16*i,i==4?3:1); }
+                                put(132,1);put(164,77);put(168,4);put(180,std::strstr(argv[2],"_zero")?0:4);
+                                memcpy(packet+192,"getDirList\0elmUserId\0elmSearchType\0elmSortType\0elmSortOrder\0elmDirNamePlefix\0LIST\0elmDirListNumMax",99);
+                                if(std::strstr(argv[2],"_duplicate")) put(108,11);
+                                if(std::strstr(argv[2],"_range")) put(164,104);
+                                if(std::strstr(argv[2],"_user")) put(100,2);
+                                packet_size=304;
                             }
                             if(save_type1 && !save_load) put(100,0); // Same class-4 lease rejects the other type too.
                             const auto cursor=save_stat && np_step==2?0x7C00-64:vm_read32(mapped+8);

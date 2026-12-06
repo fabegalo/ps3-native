@@ -83,8 +83,11 @@ int main() try {
     auto transaction=native_savedata::begin(1,"REVISION",metadata.data());
     store(*transaction,"OLD.BIN",1,old_data,key);store(*transaction,"SECRET.BIN",0,secret,key);
     CHECK(!native_savedata::inspect(1,"REVISION").exists);
+    CHECK(native_savedata::names(1,"REV").empty());
     native_savedata::commit(*transaction);
     auto snapshot=native_savedata::inspect(1,"REVISION");CHECK(snapshot.exists && snapshot.files.size()==2 && snapshot.metadata==metadata);
+    CHECK(native_savedata::names(1,"REV")==std::vector<std::string>{"REVISION"});
+    CHECK(native_savedata::names(2,"REV").empty() && native_savedata::names(1,"OTHER").empty());
     auto result=native_savedata::read(1,"REVISION","OLD.BIN",1,1,3,key);
     CHECK(!result.status && result.bytes==std::vector<uint8_t>({1,4,1}));
     result=native_savedata::read(1,"REVISION","SECRET.BIN",0,2,100,key);

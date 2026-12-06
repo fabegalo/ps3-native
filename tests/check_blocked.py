@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
     root=Path(tmp);user=root/'home/00000001';user.mkdir(parents=True)
     saved=user/'savedata/OWN00001';saved.mkdir(parents=True);original=b'own preserved save';(saved/'DATA').write_bytes(original)
     env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
-    for mode,expected in (('save_owner_load',0),('save_owner_load_type1',0),('save_owner_load_v2',0),('save_owner_load_type1_v2',0),('save_owner_load_type1_v2_mismatch',86),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_type1',0),('save_owner_stat_existing',86),
+    for mode,expected in (('save_owner_load',0),('save_owner_load_type1',0),('save_owner_load_v2',0),('save_owner_load_type1_v2',0),('save_owner_load_type2',0),('save_owner_load_type3_v2',0),('save_owner_load_type3_bad',86),('save_owner_load_type4',86),('save_owner_load_type1_v2_mismatch',86),('save_owner_load_bad',86),('save_owner_stat',0),('save_owner_stat_type1',0),('save_owner_stat_existing',86),
                           ('save_owner_stat_abort',0),('save_owner_stat_abort_type1',0),('save_owner_stat_abort_type1_nodata',0),('save_owner_stat_abort_type1_nodata_bad',86),('save_owner_stat_abort_type1_nodata_result_bad',86),('save_owner_stat_done',0),('save_owner_stat_done_type1',0),('save_owner_stat_abort_bad',86),
                           ('save_owner_stat_type1_mismatch',86),('save_owner_stat_abort_type1_mismatch',86),('save_owner_stat_done_type1_mismatch',86),
                           ('save_owner_stat_v2',0),('save_owner_stat_type1_v2',0),('save_owner_stat_type1_v2_mismatch',86),
@@ -65,6 +65,16 @@ with tempfile.TemporaryDirectory(prefix='ps3-save-') as tmp:
         result=subprocess.run([sys.argv[1],'sysutil_service',mode],capture_output=True,timeout=5,env=env)
         if result.returncode!=expected:raise AssertionError(('SAVE backend initialization',mode,result.returncode,result.stderr[-2000:]))
         if (saved/'DATA').read_bytes()!=original:raise AssertionError('SAVE preparation changed existing data')
+for suffix,expected in (('',0),('_done',0),('_done_mismatch',86),('_duplicate',86),('_range',86),('_user',86),('_legacy',86),
+                        ('_native',0),('_native_zero',0),('_native_multiple',86)):
+    if suffix.startswith('_native') and os.name!='nt':continue
+    with tempfile.TemporaryDirectory(prefix='ps3-save-list-') as tmp:
+        root=Path(tmp);saved=root/'home/00000001/savedata'/('LIST00001' if suffix=='_legacy' else 'OTHER00001')
+        saved.mkdir(parents=True);(saved/'DATA').write_bytes(b'preserve list candidate')
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_load_type3_list'+suffix],capture_output=True,timeout=5,env=env)
+        if result.returncode!=expected:raise AssertionError(('SAVE directory listing',suffix,result.returncode,result.stderr[-2000:]))
+        if (saved/'DATA').read_bytes()!=b'preserve list candidate':raise AssertionError('SAVE listing changed existing data')
 if os.name=='nt':
     import hashlib
     with tempfile.TemporaryDirectory(prefix='ps3-save-native-') as tmp:
