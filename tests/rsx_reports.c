@@ -1039,6 +1039,36 @@ int main(int argc, char** argv)
         const int result=msaa_clear_probe(!strcmp(argv[1],"msaa_clear_export")?2:wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();return wrong?(result==64?1:2):result;
     }
+    if(argc==2 && !strncmp(argv[1],"clear_bound_textures",20)) {
+        extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
+        if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+           !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 159;
+        zcull_probe_scene(method,local_word,0);
+        if(cellGcm_syscall_tile(2,0,0x120000,0x10000,512,7,16,0,1)) return 160;
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
+        method(NV4097_SET_TEXTURE_OFFSET,0x120000);method(NV4097_SET_TEXTURE_FORMAT,0x0001A529);
+        method(NV4097_SET_TEXTURE_IMAGE_RECT,64u<<16|64u);method(NV4097_SET_TEXTURE_CONTROL3,512);
+        method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
+        method(NV4097_SET_VERTEX_TEXTURE_OFFSET,0x120000);method(NV4097_SET_VERTEX_TEXTURE_FORMAT,0x0001A529);
+        method(NV4097_SET_VERTEX_TEXTURE_IMAGE_RECT,64u<<16|64u);method(NV4097_SET_VERTEX_TEXTURE_CONTROL3,512);
+        method(NV4097_SET_VERTEX_TEXTURE_CONTROL0,0x80000000u);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0x7FDCBA98);method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF5A);
+        method(NV4097_CLEAR_SURFACE,0xF0);method(NV4097_CLEAR_SURFACE,3);
+        if(!d3d12_submit(NULL) || off_rt_find(0x120000)>=0) return 161;
+        u8 pixel[4],expected[]={0xDC,0xBA,0x98,0x7F};
+        if(!strcmp(argv[1],"clear_bound_textures_wrong_oracle")) expected[0]^=1;
+        if(!texture_pixel(0x180000,pixel) || memcmp(pixel,expected,4)) return 1;
+        method(NV4097_SET_VERTEX_TEXTURE_CONTROL0,0);
+        if(!strcmp(argv[1],"clear_bound_textures_fetch")) {
+            rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);draw();return 162;
+        }
+        method(NV4097_SET_TEXTURE_CONTROL0,0);
+        if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 163;
+        draw();u64 stamp=0;u32 samples=0;
+        if(!report(&stamp,&samples) || !stamp || samples!=4096) return 164;
+        puts("Real GPU colour/depth clears ignore bound opaque textures; exact RGBA and ZPASS 4096; texture remained uninitialized");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "io_unmap")) {
         if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
             !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 119;

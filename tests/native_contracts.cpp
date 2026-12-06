@@ -5935,6 +5935,32 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strncmp(argv[1], "rsx_context_m2mf", 16)) {
+                rsx_state observed{}; rsx_backend backend{}; backend.userdata=&observed;
+                backend.set_render_target=[](void* user,const rsx_state* state) {*(rsx_state*)user=*state;};
+                backend.clear=[](void*,u32,u32,float,u8) {};
+                backend.submit=[](void*) {return 1;}; // CPU-only routing fixture has no recorded GPU work.
+                rsx_set_backend(&backend);u32 offset=0x1000;
+                auto emit=[&](u32 method,u32 value) {vm_write32(mapped+offset,0x40000|method);vm_write32(mapped+offset+4,value);offset+=8;};
+                emit(NV4097_SET_DEPTH_MASK,1);emit(NV4097_SET_BLEND_FUNC_SFACTOR,0x302);
+                emit(NV4097_SET_BLEND_FUNC_DFACTOR,0x303);emit(NV4097_SET_BLEND_EQUATION,0x8006);
+                emit(NV4097_SET_COLOR_MASK,0x01010101);
+                if(strcmp(argv[1],"rsx_context_m2mf_unbound")) emit(0x2000,0x31337303);
+                emit(0x2180,0x66604200);emit(0x2184,0xFEED0001);emit(0x2188,0xFEED0000);
+                emit(0x230C,0);emit(0x2310,0);emit(0x2314,0);emit(0x2318,0);
+                emit(0x231C,0);emit(0x2320,0);emit(0x2324,0x101);
+                if(!strcmp(argv[1],"rsx_context_m2mf_launch")) emit(0x2328,0);
+                if(!strcmp(argv[1],"rsx_context_m2mf_rebind")) emit(0x2000,0xDEADBEEF);
+                emit(NV4097_CLEAR_SURFACE,0);
+                cellGcm_syscall_set_fifo(offset,0x1000);cellGcm_rsx_process_fifo();
+                const bool unbound=!strcmp(argv[1],"rsx_context_m2mf_unbound");
+                if(observed.depth_mask!=1 || observed.blend_sfactor!=(unbound?0:0x302) ||
+                   observed.blend_dfactor!=(unbound?0:0x303) || observed.blend_equation!=(unbound?0:0x8006) ||
+                   observed.color_mask!=(unbound?0x101u:0x01010101u)) return 120;
+                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=offset) return 121;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("NV0039 binding selects independent copy state; NV4097 colour/blend routing and FIFO order verified");return 0;
+            }
             if (!strcmp(argv[1], "rsx_context_iomap_overlap")) { iomap(id, 0, mapped, 0x100000, attributes); return 2; }
             if (!strncmp(argv[1], "rsx_context_iounmap", 19)) {
                 auto unmap = [&](u64 object, u64 io, u64 size) {

@@ -3,6 +3,7 @@ import sys
 import os
 
 for mode, reason in (('inline_constants_object', b'unaudited RSX image object'),
+                     ('clear_bound_textures_fetch', b'compressed texture alias needs verified conversion'),
                      ('view_guest_offset', b'guest local colour address exceeds RSX memory space'),
                      ('mrt_unknown', b'MRT draw requires original per-target masks and blend enables'),
                      ('mrt_main_unmapped', b'main colour draw format, mapping or pitch unsupported'),
