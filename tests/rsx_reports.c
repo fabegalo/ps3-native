@@ -1325,6 +1325,64 @@ int main(int argc, char** argv)
         puts("ZCULL MSAA registration preserves physical bytes, unused aliases, region identity and GPU completion; depth sample contents remain uninitialized and unsupported consumers remain blocked");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
+    if (argc == 2 && !strncmp(argv[1], "color_download_", 15)) {
+        extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
+        if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+           !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 165;
+        const u32 io=0x80000,ea=cellGcmResolveIO(io),pitch=320;
+        memset(vm_base+ea-16,0xA5,pitch*64+32);
+        const u32 source=!strcmp(argv[1],"color_download_zero")?0:0x100000;
+        if(cellGcm_syscall_tile(2,0,source,0x10000,512,7,16,0,1)) return 166;
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,source);
+        method(NV4097_SET_SURFACE_FORMAT,0x108);
+        method(NV4097_SET_SURFACE_PITCH_A,512);
+        if(!strcmp(argv[1],"color_download_uninitialized")) method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0x7FDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
+        method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16|16u);method(NV4097_SET_SCISSOR_VERTICAL,16u<<16|16u);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF123456);method(NV4097_CLEAR_SURFACE,0xF0);
+        UINT before=0,after=0;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 167;
+        const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        if(!strcmp(argv[1],"color_download_no_backend")) s_d3d12_backend.copy_color_to_main=NULL;
+        const int clipped=!strcmp(argv[1],"color_download_clip");
+        for(u32 part=0;part<(clipped?1u:2u);++part) {
+            const u32 width=clipped?64:32;
+            fifo_emit((3u<<13)|0x184,0xFEED0001);fifo_emit((3u<<13)|0x300,0xA);
+            fifo_emit((3u<<13)|0x304,pitch<<16);fifo_emit((3u<<13)|0x30C,!strcmp(argv[1],"color_download_unmapped")?0x200000:io+part*128+(clipped?4:0));
+            fifo_emit((6u<<13)|0x184,0xFEED0000);fifo_emit((6u<<13)|0x198,0x313371C3);
+            fifo_emit((6u<<13)|0x300,3);fifo_emit((6u<<13)|0x304,3);
+            fifo_emit((6u<<13)|0x308,clipped?(12u<<16|20u):0);
+            fifo_emit((6u<<13)|0x30C,clipped?(8u<<16|20u):(64u<<16|64u));
+            fifo_emit((6u<<13)|0x310,0);fifo_emit((6u<<13)|0x314,64u<<16|width);
+            fifo_emit((6u<<13)|0x318,!strcmp(argv[1],"color_download_scaled")?0x80000:0x100000);
+            fifo_emit((6u<<13)|0x31C,0x100000);fifo_emit((6u<<13)|0x400,64u<<16|width);
+            fifo_emit((6u<<13)|0x404,0x20000|512);fifo_emit((6u<<13)|0x408,source+part*128);
+            fifo_emit((6u<<13)|0x40C,0);
+        }
+        cellGcm_syscall_set_fifo(fifo_size,0);cellGcm_rsx_process_fifo();
+        for(u32 y=0;y<64;++y) for(u32 x=0;x<pitch/4;++x) {
+            const int copied=clipped?(x>=21 && x<41 && y>=12 && y<20):x<64;
+            const u32 sx=clipped?x-1:x;
+            u32 expected=copied?((sx>=16 && sx<32 && y>=16 && y<32)?0xFF123456:0x7FDCBA98):0xA5A5A5A5;
+            if(!strcmp(argv[1],"color_download_wrong_oracle") && !x && !y) expected^=1;
+            if(guest_word(ea+y*pitch+x*4)!=expected) return !strcmp(argv[1],"color_download_wrong_oracle")?1:168;
+        }
+        for(u32 n=0;n<16;++n) if(vm_base[ea-16+n]!=0xA5 || vm_base[ea+pitch*64+n]!=0xA5) return 169;
+        if(!strcmp(argv[1],"color_download_reports")) {
+            method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
+            method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+            probe_emit(0x17C8,1);probe_emit(0x17CC,1);draw();
+            u64 first=0,last=0;u32 samples=0;
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,io,pitch,64,64) ||
+               !report(&first,&samples) || !first || samples!=4096 ||
+               !s_d3d12_backend.copy_color_to_main(NULL,source,512,io,pitch,64,64) ||
+               !report(&last,&samples) || last<first || samples!=4096) return 171;
+        }
+        if(s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<=fence ||
+           FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 170;
+        puts("GPU colour download: pending clears, two source windows or clipped unaligned destination, BE ARGB, real fences, preserved padding and no presentation");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc == 2 && !strncmp(argv[1], "color_tile_", 11)) {
         extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
         const int single = strstr(argv[1], "single") != NULL;

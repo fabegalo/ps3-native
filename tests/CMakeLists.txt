@@ -192,6 +192,13 @@ if(WIN32)
     add_test(NAME rsx.d3d12.compressed_surface COMMAND ps3-native-rsx-reports compressed_surface)
     add_test(NAME rsx.d3d12.color_tile_clear COMMAND ps3-native-rsx-reports color_tile_clear)
     add_test(NAME rsx.d3d12.color_tile_single COMMAND ps3-native-rsx-reports color_tile_single)
+    foreach(mode full clip zero reports)
+        add_test(NAME rsx.d3d12.color_download.${mode} COMMAND ps3-native-rsx-reports color_download_${mode})
+        set_tests_properties(rsx.d3d12.color_download.${mode} PROPERTIES TIMEOUT 30)
+    endforeach()
+    add_test(NAME rsx.d3d12.color_download.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> color_download_wrong_oracle)
+    set_tests_properties(rsx.d3d12.color_download.negative PROPERTIES TIMEOUT 35)
     set_tests_properties(rsx.d3d12.color_tile_single PROPERTIES TIMEOUT 35)
     add_test(NAME rsx.d3d12.color_tile_clear.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> color_tile_wrong_oracle)

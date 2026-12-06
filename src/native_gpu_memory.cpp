@@ -11,6 +11,26 @@ namespace {
 std::atomic<uint64_t> protected_ranges[15]{};
 std::atomic<uint32_t> protected_mask{};
 std::once_flag install;
+void fault_stack(EXCEPTION_POINTERS* ep) {
+    void* frames[20]{};
+    const auto count=CaptureStackBackTrace(0,20,frames,nullptr);
+#if defined(_M_X64) || defined(__x86_64__)
+    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Rip),GetCurrentThreadId());
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Pc),GetCurrentThreadId());
+#endif
+    for(unsigned n=0;n<count;++n) {
+        HMODULE module=nullptr;char name[32768]{};
+        if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<const char*>(frames[n]),&module)) {
+            const auto length=GetModuleFileNameA(module,name,sizeof name);
+            if(!length || length>=sizeof name) continue;
+            const char* leaf=name;for(const char* p=name;*p;++p) if(*p=='\\' || *p=='/') leaf=p+1;
+            std::fprintf(stderr,"[gpu-memory-stack] %u %s+0x%llX\n",n,leaf,
+                (unsigned long long)(reinterpret_cast<uintptr_t>(frames[n])-reinterpret_cast<uintptr_t>(module)));
+        }
+    }
+}
 LONG WINAPI compressed_fault(EXCEPTION_POINTERS* ep) {
     const auto* er = ep->ExceptionRecord;
     if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || !vm_base)
@@ -23,6 +43,7 @@ LONG WINAPI compressed_fault(EXCEPTION_POINTERS* ep) {
         if (range && address >= uint32_t(range >> 32) && address < uint32_t(range)) {
             std::fprintf(stderr, "[native-blocked] compressed RSX memory access needs verified conversion tile=%u address=0x%08X access=%llu\n",
                 i, address, (unsigned long long)er->ExceptionInformation[0]);
+            fault_stack(ep);
             std::fflush(stderr); ps3_native_stop();
         }
     }
