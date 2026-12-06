@@ -4,11 +4,46 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
-from find_spu_functions import detect_functions, collect_function_pointer_tables
+from find_spu_functions import detect_functions, collect_function_pointer_tables, collect_computed_branch_targets
 from spu_disasm import disassemble_spu
+from wrap_spu_elf import wrap
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def test_local_pc_probe_seeds_conditional_indirect_resume(self):
+        for branch in (0x25480110,0x25000110,0x25200110,0x25600110):
+            instructions=disassemble_spu(struct.pack('>3I',0x33000082,0x1C020102,branch),0x100)
+            self.assertIn(0x10C,collect_computed_branch_targets(instructions))
+
+    def test_pc_probe_rejects_other_calls_registers_and_unaligned_targets(self):
+        for words in ((0x33000102,0x1C020102,0x25480110),(0x33000082,0x1C020182,0x25480110),
+                      (0x33000082,0x1C024102,0x25480110),(0x33000082,0x00200000,0x1C020102,0x25480110)):
+            self.assertNotIn(0x10C,collect_computed_branch_targets(disassemble_spu(struct.pack('>'+str(len(words))+'I',*words),0x100)))
+
+    def relative_constructors(self, table=(0xFFFFFFFF, 0xC0, 0xD0, 0), changes=None):
+        code=bytearray(0x200)
+        words={0x40:0x42002402,0x44:0x330000FE,0x48:0x081F817E,
+               0x80:0x4200DC50,0x84:0x181FA850,0x88:0x34002807,0x8C:0x3B940383,
+               0x90:0x7CFFC182,0x94:0x20000D82,0xC0:0x40801503,0xC4:0x35000000,
+               0xD0:0x40801603,0xD4:0x35000000,0x100:0x1CFF2850,0x104:0x181F8183,
+               0x108:0x35200180,0x10C:0x34002807,0x110:0x3B940383,0x114:0x7CFFC182,0x118:0x207FFD02}
+        words.update(changes or {})
+        for offset,value in words.items():struct.pack_into('>I',code,offset,value)
+        for i,value in enumerate(table):struct.pack_into('>I',code,0x1B0+4*i,value)
+        functions,_=detect_functions(wrap(code,base=0x4000,entry=0x4040),verbose=False)
+        return {a for a,b in functions}
+
+    def test_relative_constructor_list_uses_the_proved_load_base(self):
+        self.assertTrue({0x40C0,0x40D0}.issubset(self.relative_constructors()))
+
+    def test_relative_constructor_near_matches_do_not_seed(self):
+        for changes in ({0x40:0x42002602},{0x50:0x4080007E},{0x104:0x181F8103},
+                        {0x108:0x35000180},{0x118:0x207FFC82}):
+            self.assertFalse({0x40C0,0x40D0}&self.relative_constructors(changes=changes))
+        for table in ((0,0xC0,0xD0,0),(0xFFFFFFFF,0xC1,0xD0,0),
+                      (0xFFFFFFFF,0xC0,0x40000,0),(0xFFFFFFFF,0xC0,0xD0,1)):
+            self.assertFalse({0x40C0,0x40D0}&self.relative_constructors(table=table))
+
     def scheduled_pair(self, branch=0x32000780):
         code = bytearray(0x100)
         for offset in range(0x20, 0x3C, 4):
