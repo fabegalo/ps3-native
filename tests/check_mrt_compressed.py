@@ -1,0 +1,17 @@
+import subprocess
+import sys
+
+for mode, reason in (
+    ('uninitialized', b'compressed colour needs full guest initialization'),
+    ('partial_clear', b'compressed colour needs full guest initialization'),
+    ('overlap', b'overlapping compressed colour outputs need verified ordering'),
+    ('cpu_read', b'compressed RSX memory access'),
+    ('depth_overlap', b'compressed colour overlaps active depth/stencil'),
+    ('zero_alias', b'compressed colour needs full guest initialization'),
+    ('zero_feedback', b'compressed texture alias needs verified conversion'),
+):
+    result = subprocess.run([sys.argv[1], 'mrt_compressed_' + mode],
+                            capture_output=True, timeout=15)
+    assert result.returncode == 86 and reason in result.stderr, (
+        mode, result.returncode, result.stdout[-500:], result.stderr[-1500:])
+print('Compressed MRT rejects uninitialized targets, incomplete clears, overlapping outputs and physical CPU reads')

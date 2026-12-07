@@ -670,6 +670,102 @@ static int mrt_probe(const char* mode)
     for(u32 i=0;i<4;++i) { local_word(0x20010+i*32,0x3F800000);local_word(0x20014+i*32,0);local_word(0x20018+i*32,0); }
     if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 3;
     if(!strncmp(mode,"mrt_tiled",9)) return tiled_main_probe(mode);
+    if(!strncmp(mode,"mrt_compressed",14)) {
+        extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
+        if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+           !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 40;
+        if(strstr(mode,"uninitialized") || (strstr(mode,"partial_clear") && !strstr(mode,"_zero"))) local_word(0x1BFFFC,1);
+        if(cellGcm_syscall_tile(2,0,0x180000,strstr(mode,"four_clear")?0x80000:0x40000,512,7,16,0,1)) return 40;
+        method(NV4097_SET_SURFACE_FORMAT,0x108);
+        method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_B,512);
+        const int uninitialized=strstr(mode,"uninitialized")!=NULL,masked=strstr(mode,"masked")!=NULL;
+        const int four=strstr(mode,"four_clear")!=NULL,b_only=strstr(mode,"b_clear")!=NULL;
+        if(four) {
+            method(NV4097_SET_SURFACE_COLOR_COFFSET,0x1C0000);method(NV4097_SET_SURFACE_COLOR_DOFFSET,0x1E0000);
+            method(NV4097_SET_SURFACE_PITCH_C,512);method(NV4097_SET_SURFACE_PITCH_D,512);
+        }
+        if(strstr(mode,"_zero")) {
+            UINT before=0,after=0;if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 52;
+            const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+            if(strstr(mode,"alias")) {
+                method(NV4097_SET_SURFACE_COLOR_TARGET,1);method(NV4097_SET_COLOR_CLEAR_VALUE,0xFFFF0000);
+                method(NV4097_CLEAR_SURFACE,0xF0);if(!d3d12_submit(NULL)) return 53;
+                method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180200);draw();u64 t;u32 n;report(&t,&n);return 54;
+            }
+            method(NV4097_SET_SURFACE_COLOR_TARGET,strstr(mode,"feedback")?1:0x13);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);method(NV4097_SET_SCISSOR_VERTICAL,32u<<16);
+            const int partial_clear=strstr(mode,"partial_clear")!=NULL;
+            if(partial_clear) {
+                method(NV4097_SET_COLOR_CLEAR_VALUE,0x0000FF00);method(NV4097_CLEAR_SURFACE,0xF0);
+                if(!d3d12_submit(NULL)) return 55;
+            } else {
+                method(NV4097_SET_COLOR_MASK,0x00010101);method(NV4097_SET_COLOR_MASK_MRT,0xE0);
+                method(NV4097_SET_BLEND_FUNC_SFACTOR,0x00010001);method(NV4097_SET_BLEND_FUNC_DFACTOR,0x00010001);
+                method(NV4097_SET_BLEND_EQUATION,0x80068006);method(NV4097_SET_BLEND_ENABLE,1);method(NV4097_SET_BLEND_ENABLE_MRT,2);
+                if(strstr(mode,"feedback")) {
+                    rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+                    method(NV4097_SET_TEXTURE_OFFSET,0x180000);method(NV4097_SET_TEXTURE_FORMAT,1u|(2u<<4)|(0xA5u<<8)|(1u<<16));
+                    method(NV4097_SET_TEXTURE_IMAGE_RECT,64u<<16|64u);method(NV4097_SET_TEXTURE_CONTROL3,512);
+                    method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
+                    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
+                }
+                draw();u64 stamp;u32 count;if(!report(&stamp,&count) || count!=1024) return 56;
+                if(strstr(mode,"feedback")) return 57;
+            }
+            wait_for_gpu();const u32 offsets[]={0x180000,0x1A0000};
+            for(u32 i=0;i<2;++i) {
+                const u8 zero[]={0,0,0,0};u8 inside[4],outside[4],expected[]={i?0:255,partial_clear?255:0,i&&!partial_clear?255:0,0};
+                if(partial_clear) expected[0]=0;
+                if(strstr(mode,"wrong_oracle")) expected[0]^=1;
+                if(!texture_pixel_at(offsets[i],16,16,inside) || !texture_pixel_at(offsets[i],48,48,outside) ||
+                   memcmp(inside,expected,4) || memcmp(outside,zero,4)) return strstr(mode,"wrong_oracle")?1:58;
+            }
+            if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after ||
+               s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<=fence) return 59;
+            puts("GPU proved-zero import: partial RGB masks/blending or spatial clear, both MRTs, untouched pixels, completed fences and no present");return 0;
+        }
+        if(!strcmp(mode,"mrt_compressed_overlap")) method(NV4097_SET_SURFACE_COLOR_BOFFSET,0x180040);
+        UINT initial_present=0,cleared_present=0;
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&initial_present))) return 47;
+        const u64 initial_fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0x0000FF00);
+        method(NV4097_SET_SURFACE_COLOR_TARGET,uninitialized||masked?1:b_only?2:four?0x1F:0x13);
+        if(strstr(mode,"partial_clear")) method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);
+        method(NV4097_CLEAR_SURFACE,0xF0);
+        if(!d3d12_submit(NULL)) return 41;
+        wait_for_gpu();
+        if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&cleared_present)) ||
+           initial_present!=cleared_present || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<=initial_fence) return 48;
+        if(strstr(mode,"cpu_read")) return *(volatile u32*)(vm_base+0xC01A0000);
+        if(!strcmp(mode,"mrt_compressed_overlap") || strstr(mode,"partial_clear")) return 42;
+        if(strstr(mode,"depth_overlap")) {
+            method(NV4097_SET_SURFACE_FORMAT,0x148);method(NV4097_SET_SURFACE_ZETA_OFFSET,0x180000);
+            method(NV4097_SET_SURFACE_PITCH_Z,512);method(NV4097_SET_DEPTH_TEST_ENABLE,1);
+            method(NV4097_SET_COLOR_MASK_MRT,0xF0);draw();u64 stamp;u32 count;report(&stamp,&count);return 49;
+        }
+        if(four || b_only) {
+            const u8 green[]={0,255,0,0};u8 rgba[4];
+            const u32 offsets[]={0x180000,0x1A0000,0x1C0000,0x1E0000};
+            for(u32 i=b_only?1:0;i<(four?4:2);++i) {
+                const int slot=off_rt_find(offsets[i]);
+                if(slot<0 || !s_d3d.off_rt[slot].initialized || !texture_pixel(offsets[i],rgba) || memcmp(rgba,green,4)) return 50;
+            }
+            if(b_only && off_rt_find(offsets[0])>=0) return 51;
+            puts("GPU compressed colour clear: selected B or all four independent attachments, real pixels, fences and no present");return 0;
+        }
+        if(uninitialized || masked) {
+            method(NV4097_SET_SURFACE_COLOR_TARGET,0x13);method(NV4097_SET_COLOR_MASK_MRT,masked?0:0xF0);
+            draw();u64 stamp;u32 count;if(!report(&stamp,&count) || count!=4096) return 43;
+            if(uninitialized) return 44;
+            u8 rgba[4];const u8 red[]={255,0,0,255};
+            if(off_rt_find(0x1A0000)>=0 || !texture_pixel(0x180000,rgba) || memcmp(rgba,red,4)) return 45;
+            puts("Compressed MRT: disabled trailing attachment consumes no resource; real primary colour and ZPASS");return 0;
+        }
+        const u8 green[]={0,255,0,0};u8 a[4],b[4];
+        const int ai=off_rt_find(0x180000),bi=off_rt_find(0x1A0000);
+        if(ai<0 || bi<0 || !s_d3d.off_rt[ai].initialized || !s_d3d.off_rt[bi].initialized ||
+           !texture_pixel(0x180000,a) || !texture_pixel(0x1A0000,b) || memcmp(a,green,4) || memcmp(b,green,4)) return 46;
+    }
     const int main_target=!strncmp(mode,"mrt_main",8);
     if(main_target) {
         if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
@@ -769,10 +865,10 @@ static int mrt_probe(const char* mode)
         draw();u64 stamp=0;u32 count=0;if(!report(&stamp,&count) || count!=4096) return 9;
         u8 a[4],b[4];const u8 expected_a[]={255,stage==5?255:0,0,255};
         if(!texture_pixel(0x180000,a) || !texture_pixel(0x1A0000,b)) return 10;
-        u8 expected[4];memcpy(expected,expected_b[stage],4);if(!strcmp(mode,"mrt_wrong_oracle")) expected[0]^=1;
+        u8 expected[4];memcpy(expected,expected_b[stage],4);if(strstr(mode,"wrong_oracle")) expected[0]^=1;
         if(memcmp(a,expected_a,4) || memcmp(b,expected,4)) {
             fprintf(stderr,"MRT stage=%u A=%02X%02X%02X%02X B=%02X%02X%02X%02X\n",stage,a[0],a[1],a[2],a[3],b[0],b[1],b[2],b[3]);
-            return !strcmp(mode,"mrt_wrong_oracle")?1:11;
+            return strstr(mode,"wrong_oracle")?1:11;
         }
     }
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 12;
@@ -1365,7 +1461,8 @@ int main(int argc, char** argv)
         const int alias=!strcmp(argv[1],"color_download_initial_alias");
         const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;
         const u32 source=!strcmp(argv[1],"color_download_zero")?0:0x100000;
-        if(!strcmp(argv[1],"color_download_initial_nonzero")) local_word(source+0xFFFC,1);
+        if(!strcmp(argv[1],"color_download_initial_nonzero") ||
+           !strcmp(argv[1],"color_download_uninitialized")) local_word(source+0xFFFC,1);
         if(cellGcm_syscall_tile(2,0,source,0x10000,512,7,16,0,1)) return 166;
         if(!strcmp(argv[1],"color_download_initial_rebind")) {
             if(cellGcm_syscall_tile(2,0,0,0,0,0,0,0,0)) return 172;

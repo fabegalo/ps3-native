@@ -216,6 +216,23 @@ if(WIN32)
     add_test(NAME rsx.d3d12.zcull_plane_switch.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> zcull_alias_reset_depth_wrong_oracle)
     set_tests_properties(rsx.d3d12.zcull_plane_switch rsx.d3d12.zcull_plane_switch.negative PROPERTIES TIMEOUT 25)
+    add_test(NAME rsx.d3d12.mrt_compressed COMMAND ps3-native-rsx-reports mrt_compressed)
+    add_test(NAME rsx.d3d12.mrt_compressed.zero_init COMMAND ps3-native-rsx-reports mrt_compressed_zero_init)
+    add_test(NAME rsx.d3d12.mrt_compressed.zero_partial_clear COMMAND ps3-native-rsx-reports mrt_compressed_zero_partial_clear)
+    add_test(NAME rsx.d3d12.mrt_compressed.zero_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_zero_wrong_oracle)
+    set_tests_properties(rsx.d3d12.mrt_compressed.zero_init rsx.d3d12.mrt_compressed.zero_partial_clear
+        rsx.d3d12.mrt_compressed.zero_negative PROPERTIES TIMEOUT 30)
+    add_test(NAME rsx.d3d12.mrt_compressed.four_clear COMMAND ps3-native-rsx-reports mrt_compressed_four_clear)
+    add_test(NAME rsx.d3d12.mrt_compressed.b_clear COMMAND ps3-native-rsx-reports mrt_compressed_b_clear)
+    set_tests_properties(rsx.d3d12.mrt_compressed.four_clear rsx.d3d12.mrt_compressed.b_clear PROPERTIES TIMEOUT 30)
+    add_test(NAME rsx.d3d12.mrt_compressed.masked COMMAND ps3-native-rsx-reports mrt_compressed_masked)
+    add_test(NAME rsx.d3d12.mrt_compressed.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_wrong_oracle)
+    add_test(NAME rsx.d3d12.mrt_compressed.guards COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_mrt_compressed.py"
+        $<TARGET_FILE:ps3-native-rsx-reports>)
+    set_tests_properties(rsx.d3d12.mrt_compressed rsx.d3d12.mrt_compressed.masked rsx.d3d12.mrt_compressed.negative
+        rsx.d3d12.mrt_compressed.guards PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.mrt_masks COMMAND ps3-native-rsx-reports mrt_masks)
     add_test(NAME rsx.d3d12.mrt_masked_main COMMAND ps3-native-rsx-reports mrt_main_masked)
     add_test(NAME rsx.d3d12.mrt_main_draw COMMAND ps3-native-rsx-reports mrt_main_enabled)
