@@ -32,6 +32,7 @@ extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" void ps3_native_config_input_publish(uint32_t, int);
 extern "C" int ppu_process_control_at_least(uint64_t);
+extern "C" uint64_t sys_event_queue_owned_generation(uint32_t);
 namespace {
 [[noreturn]] void input_blocked(const char* reason) {
     std::fprintf(stderr, "[native-blocked] HID: %s\n", reason);
@@ -61,6 +62,14 @@ std::mutex pad_mutex;
 std::array<PadDevice, 4> pads;
 std::array<PadHandle, 64> pad_handles;
 std::atomic<bool> pad_enabled{false};
+struct BluetoothBinding {
+    guest_process_id owner=0;
+    uint32_t queue=0, id=0;
+    uint64_t generation=0;
+};
+std::mutex bluetooth_mutex;
+std::array<BluetoothBinding,2> bluetooth_bindings;
+uint32_t bluetooth_serial=0;
 using InputClock=std::chrono::steady_clock;
 struct AutomatedInput {
     bool configured=false;
@@ -449,6 +458,48 @@ extern "C" int32_t ps3_native_hid_control(uint32_t id,uint32_t command,uint64_t 
     input_blocked("control command requires original driver audit");
 }
 
+extern "C" int32_t ps3_native_bluetooth_settings(uint64_t command,uint64_t message) {
+    // 4.93 EEB80 checks the root attribute before EF0EC dispatches the low 32 bits.
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000)))return int32_t(CELL_ENOSYS);
+    const auto cmd=uint32_t(command);
+    if(cmd>28)return int32_t(CELL_ENOSYS);
+    const char* devices=std::getenv("PS3_BLUETOOTH_DEVICES");
+    if(!devices || std::strcmp(devices,"none"))input_blocked("Bluetooth device routing must be explicitly none");
+    if(cmd>1)input_blocked("Bluetooth settings command requires audit");
+    const auto process=guest_process_current();
+    uint8_t parameters[16]{};
+    if(!cmd) {
+        // EF64C copies the 16-byte request before looking up a process binding.
+        if(!message)return int32_t(0x80010037u);
+        if(!input_range(message,sizeof parameters))return int32_t(CELL_EFAULT);
+        std::memcpy(parameters,input_memory()+uint32_t(message),sizeof parameters);
+    }
+    std::lock_guard lock(bluetooth_mutex);
+    auto current=std::find_if(bluetooth_bindings.begin(),bluetooth_bindings.end(),
+        [&](const auto& binding){return binding.id && binding.owner==process;});
+    if(cmd==1) {
+        if(current==bluetooth_bindings.end())return int32_t(CELL_ESRCH);
+        *current=BluetoothBinding{};guest_process_release(process);return CELL_OK;
+    }
+    // F5568/F5580: one registration per process and two total slots.
+    if(current!=bluetooth_bindings.end())return int32_t(CELL_EBUSY);
+    auto slot=std::find_if(bluetooth_bindings.begin(),bluetooth_bindings.end(),[](const auto& b){return !b.id;});
+    if(slot==bluetooth_bindings.end() || bluetooth_serial==UINT32_MAX)return int32_t(CELL_ENOSPC);
+    uint32_t queue=0;uint64_t output=0;
+    for(unsigned i=0;i<4;++i)queue=(queue<<8)|parameters[i];
+    for(unsigned i=8;i<16;++i)output=(output<<8)|parameters[i];
+    const auto generation=sys_event_queue_owned_generation(queue);
+    if(!generation)return int32_t(CELL_ESRCH);
+    if(!guest_process_retain(process))return int32_t(CELL_EAGAIN);
+    *slot=BluetoothBinding{process,queue,++bluetooth_serial,generation};
+    // The explicit none route has no endpoints producing Bluetooth events.
+    // EF6A0..EF6B8 copies the allocated ID in the upper 32 bits, after registration.
+    if(!output || !input_range(output,8))return int32_t(CELL_EFAULT);
+    uint8_t data[8]{};put32(data,slot->id);ppu_write_coherent(uint32_t(output),data,sizeof data);
+    if(slot->id<=32)std::fprintf(stderr,"[bluetooth] registered process=%llu queue=%u generation=%llu id=%u; no routed endpoints\n",
+        (unsigned long long)process,queue,(unsigned long long)generation,slot->id);
+    return CELL_OK;
+}
 extern "C" int32_t ps3_native_bluetooth_audio_query(uint32_t channel,
     uint64_t a,uint64_t b,uint64_t c,uint64_t d) {
     // Retail 4.93 0x25D19C..0x25D260 checks null outputs before the channel;

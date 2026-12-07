@@ -496,8 +496,10 @@ int native_resource_contracts(const char*);
 int native_mapper_container_contracts();
 int test_event_flag_wait(bool);
 int native_isolated_dma_contract(const char*);
+int native_bluetooth_settings_contract(const char*);
 int main(int argc, char** argv) {
     if(argc==3 && !strcmp(argv[1],"isolated_dma")) return native_isolated_dma_contract(argv[2]);
+    if(argc==3 && !strcmp(argv[1],"bluetooth_settings")) return native_bluetooth_settings_contract(argv[2]);
     if(argc==2 && !strcmp(argv[1],"event_flag_wait")) return test_event_flag_wait(false);
     if(argc==2 && !strcmp(argv[1],"event_flag_wait_processes")) return test_event_flag_wait(true);
     if(argc==2 && !strcmp(argv[1],"mapper_container")) return native_mapper_container_contracts();
@@ -2537,6 +2539,7 @@ int main(int argc, char** argv) {
         for(u32 i=0;i<7000;++i) vm_base[0x32000+i]=uint8_t(i*7);
         if(invoke(803,writer,0x32000,7000,0x31108) || vm_read64(0x31108)!=7000) return 14;
         if(invoke(809,writer,0x31301) || vm_read64(0x31301+36)!=7000 || vm_read32(0x31301)!=0100600) return 15;
+        if(invoke(801,0x31200,0x42,0x31100,0600) || invoke(804,vm_read32(0x31100))) return 23;
         if(invoke(801,0x31200,0,0x31100)) return 16;
         const u32 reader=vm_read32(0x31100);if(reader==writer) return 17;
         memset(vm_base+0x34000,0xA5,7100);
@@ -2562,14 +2565,14 @@ int main(int argc, char** argv) {
         try { volume.stat(filename); } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOENT) return 12;exists=false; }
         std::vector<uint8_t> payload(7000);for(size_t i=0;i<payload.size();++i) payload[i]=uint8_t(i*13);
         if(!exists) {
-            const auto entry=volume.open(filename,0x242,0600);
+            const auto entry=volume.open(filename,0x42,0600);
             if(volume.write(entry,4093,payload.data(),7000)!=7000 || volume.size(entry)!=11093) return 13;
             try { volume.write(entry,UINT32_MAX,payload.data(),1);return 14; } catch(const native_fat::Error& e) { if(e.code!=(int32_t)CELL_ENOSPC) return 15; }
             const auto cleared=volume.open(filename,0x242,0600);if(volume.size(cleared)) return 16;
             if(volume.write(cleared,4093,payload.data(),7000)!=7000) return 17;
             volume.sync();
         }
-        const auto entry=volume.open(filename,0,0);std::vector<uint8_t> actual(12000,0xA5);
+        const auto entry=volume.open(filename,0x42,0600);std::vector<uint8_t> actual(12000,0xA5);
         if(volume.read(entry,0,actual.data(),12000)!=11093 || actual[11093]!=0xA5 || memcmp(actual.data()+4093,payload.data(),7000)) return 18;
         for(size_t i=0;i<4093;++i) if(actual[i]) return 19;
         if(volume.fstat(entry).mode!=0100600 || volume.read(entry,11093,actual.data(),1)) return 20;
@@ -3997,6 +4000,7 @@ int main(int argc, char** argv) {
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();uint8_t control[32]{};control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
+        memset(guest_process_base()+0x31000,0xA5,32);
         const bool secondary=strstr(argv[2],"secondary")!=nullptr;
         if (secondary) {
             const auto process=guest_process_create();
@@ -4006,6 +4010,41 @@ int main(int argc, char** argv) {
         auto query=[&](u64 package,u64 output) {
             ctx.gpr[11]=867;ctx.gpr[3]=package;ctx.gpr[4]=output;lv2_syscall(&ctx);return ctx.gpr[3];
         };
+        if(!strncmp(argv[2],"virtual",7)) {
+            if(!ps3_native_sm_begin() || !ppu_process_set_control(control,sizeof control))return 20;
+            if(!strcmp(argv[2],"virtual_identity")) {query(0x19003,0x31008);return 21;}
+            if(!strcmp(argv[2],"virtual_openpsid")) {query(0x19005,0x31008);return 22;}
+            control[0]=0x3F;memset(control+1,0xFF,7);
+            if(!ppu_process_set_control(control,sizeof control) ||
+               query(0x19004,0x31008)!=u64(int64_t(int32_t(CELL_ENOSYS))))return 23;
+            memset(control,0,sizeof control);control[0]=0x40;
+            if(!ppu_process_set_control(control,sizeof control))return 24;
+            if(query(0x100019004,0x31008)!=u64(int64_t(int32_t(0x8001051D))))return 25;
+            for(u64 address:{u64(0),u64(0x100031008),u64(0x3FFFC),UINT64_MAX})
+                if(query(0x19004,address)!=u64(int64_t(int32_t(0x80010509))))return 26;
+            for(unsigned i=0;i<32;++i)if(vm_read8(0x31000+i)!=0xA5)return 27;
+            if(query(0x19004,0x31008) || vm_read64(0x31008)!=0x0001008F00130006ull)return 28;
+            for(unsigned i=0;i<32;++i)if((i<8 || i>=16) && vm_read8(0x31000+i)!=0xA5)return 29;
+            if(secondary) {
+                const auto child=guest_process_current();
+                if(!guest_process_bind(0))return 30;
+                for(unsigned i=0;i<32;++i)if(vm_read8(0x31000+i)!=0xA5)return 31;
+                if(query(0x19004,0x31008) || vm_read64(0x31008)!=0x0001008F00130006ull ||
+                   !guest_process_destroy(child))return 32;
+            }
+#ifdef _WIN32
+            _putenv_s("PS3_APPLIANCE_PROFILE","");
+#else
+            unsetenv("PS3_APPLIANCE_PROFILE");
+#endif
+            uint8_t value[8]{};
+            if(!ps3_native_sm_pscode(value) || query(0x19004,0x31008) || !ps3_native_sm_begin())return 33;
+            memset(value,0xA5,sizeof value);
+            if(ps3_native_sm_pscode(value))return 34;
+            for(auto byte:value)if(byte!=0xA5)return 35;
+            if(!strcmp(argv[2],"virtual_reset")) {query(0x19004,0x31008);return 36;}
+            puts("Virtual appliance: shared immutable session class, permission ordering, complete copyout, bounds, isolated memory and reset");return 0;
+        }
         if (strstr(argv[2],"unbound")) {
             ppu_process_set_control(nullptr,0);query(0,UINT64_MAX);return 4;
         }

@@ -230,7 +230,7 @@ class SessionTests(unittest.TestCase):
                 launch.return_value.poll.return_value = 0
                 launch.return_value.wait.return_value = 0
                 # Replacing the mapping leaves empty Windows process variables intact.
-                with patch('os.environ', {**os.environ, 'PS3_MSAA_EXPORT_DIAGNOSTIC':'rpcs3-index-order', 'PS3_MSAA_DIAGNOSTIC':'d3d12-standard-2x', 'PS3_PRODUCT_MODE':'factory-inactive', 'PS3_STORAGE_PROFILE':'virtual-fat16-v1', 'PS3_FLASH2_VOLUME':'untrusted-image', 'PS3_FLASH3_VOLUME':'untrusted-image', 'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
+                with patch('os.environ', {**os.environ, 'PS3_MSAA_EXPORT_DIAGNOSTIC':'rpcs3-index-order', 'PS3_MSAA_DIAGNOSTIC':'d3d12-standard-2x', 'PS3_PRODUCT_MODE':'factory-inactive', 'PS3_APPLIANCE_PROFILE':'untrusted-class', 'PS3_STORAGE_PROFILE':'virtual-fat16-v1', 'PS3_FLASH2_VOLUME':'untrusted-image', 'PS3_FLASH3_VOLUME':'untrusted-image', 'PS3_THREAD_PAUSE_DIAGNOSTIC':'unimplemented-calls', 'PS3_PRODUCT_MODE_DIAGNOSTIC':'reference-ff', 'PS3_MEMORY_BOOT_DIAGNOSTIC': 'reference', 'PS3_SM_BOOT_DIAGNOSTIC': 'reference', 'PS3_ENTER_BUTTON': 'invalid', 'SPU_FALLBACK': '1', 'PAD_SCRIPT': 'own-untrusted-input', 'D3D12_VSYNC': '0', 'PS3_BOOT_PATH': '/untrusted', 'PS3_BOOT_CONTROL': 'ff' * 32}):
                     for button in (None, 'cross', 'circle'):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
@@ -249,6 +249,7 @@ class SessionTests(unittest.TestCase):
                         self.assertNotIn('PS3_MEMORY_BOOT_DIAGNOSTIC', env)
                         self.assertNotIn('PS3_PRODUCT_MODE_DIAGNOSTIC',env)
                         self.assertNotIn('PS3_PRODUCT_MODE',env)
+                        self.assertNotIn('PS3_APPLIANCE_PROFILE',env)
                         self.assertNotIn('PS3_THREAD_PAUSE_DIAGNOSTIC',env)
                         self.assertNotIn('PS3_STORAGE_PROFILE',env)
                         self.assertNotIn('PS3_FLASH2_VOLUME',env)
@@ -262,6 +263,13 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(result['virtual_product_mode'],'factory-inactive')
                 self.assertFalse(result['experimental_product_mode'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_PRODUCT_MODE'],'factory-inactive')
+                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state')
+                for invalid in ('retail', '', True, 255):
+                    with self.assertRaisesRegex(ValueError,'Virtual appliance profile'):
+                        run(root,original,build,appliance_profile=invalid)
+                result=run(root,original,build,appliance_profile='cex-br-13-6')
+                self.assertEqual(result['virtual_appliance_profile'],'cex-br-13-6')
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_APPLIANCE_PROFILE'],'cex-br-13-6')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state')
                 state=root/'.local/state'
                 saved=state/'dev_hdd0/own-save';saved.write_bytes(b'keep')

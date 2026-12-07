@@ -33,7 +33,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Tela inicial/menu, Classic 1-1 concluída com **29.850 pontos**, gravação de saves, progresso offline de troféus e carregamento da Classic 1-2 | Campanha completa, compatibilidade ampla e validação da fidelidade do áudio |
 | **God of War** | God of War I: menus originais, seleção de dificuldade e carregamento de nova partida num ensaio isolado de MSAA nativo | Preparação SPU AOT do MPEG-2, gameplay e calibração das amostras RSX. Seletor: estatísticas ZCULL desconhecidas |
-| **God of War: Ascension** | Configuração original de brilho/tela com controle virtual e coordenação RSX/SPURS experimental | Sincronização no perfil normal; indicador original de save (PAF/AIM e dados do aparelho); gameplay |
+| **God of War: Ascension** | Configuração original de brilho/tela e início do PAF com controle/classe de aparelho virtuais; coordenação RSX/SPURS experimental | Sincronização no perfil normal; vínculo PAF/áudio e indicador original de save; gameplay |
 | **El Chavo** | Intro original, seis workers SPU, jobs AOT por DMA e criação do registro original na flash virtual | Inicialização do PAF chega à consulta PS Code do AIM; indicador original de save, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
 | **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release | Evidência de execução em Linux, macOS, ARM64 e Steam Deck |
@@ -83,6 +83,8 @@ python src/ps3native/cli.py run --help
 `inspect` inventaria o conteúdo; `import` o registra no catálogo local. `prepare` gera artefatos AOT, e `run` exige um módulo nativo compilado vinculado aos hashes exatos da entrada. Os jogos também precisam das dependências originais de firmware preparadas localmente. Importar um jogo ou gerar código não basta para executá-lo; operações sem suporte param explicitamente. O comando `system` ainda não inicia uma XMB completa.
 
 Ao vincular um módulo nativo, `prepare --bind-native --dev-flash <pasta-do-firmware-extraído>` também vincula os arquivos do firmware por hash e os monta somente para leitura em `/dev_flash`.
+
+`run --appliance-profile cex-br-13-6` fornece explicitamente uma classe PS Code virtual offline aos clientes originais do sistema. É uma configuração declarada do dispositivo, não uma identidade de console físico; IDPS, OpenPSID e autenticação continuam sem suporte.
 
 ## Contribuição e licença
 

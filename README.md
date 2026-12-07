@@ -33,7 +33,7 @@ It follows the seven shared boundaries of [x360-native](https://github.com/fabeg
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Title/menu, Classic 1-1 completed with **29,850 points**, save writes, offline trophy progress and Classic 1-2 loaded | Full campaign, broad compatibility and audio fidelity validation |
 | **God of War** | God of War I: original menus, difficulty selection and new-game loading in an isolated native-MSAA experiment | MPEG-2 SPU AOT preparation, gameplay and RSX sample calibration. Selector: unknown ZCULL statistics |
-| **God of War: Ascension** | Original brightness/display setup with virtual input and experimental RSX/SPURS coordination | Normal-profile synchronization; original save indicator (PAF/AIM and device data); gameplay |
+| **God of War: Ascension** | Original brightness/display setup and PAF startup with virtual input/appliance class; experimental RSX/SPURS coordination | Normal-profile synchronization; PAF/audio binding and original save indicator; gameplay |
 | **El Chavo** | Original intro, six SPU workers, streamed AOT jobs and original registry creation in virtual flash | PAF initialization reaches the AIM PS Code query; original save indicator, menu and gameplay |
 | **Original VSH/XMB** | Partial original firmware execution through AOT | Complete boot, navigation and system/game return |
 | **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions | Runtime evidence on Linux, macOS, ARM64 and Steam Deck |
@@ -83,6 +83,8 @@ python src/ps3native/cli.py run --help
 `inspect` inventories content; `import` records it in the local catalog. `prepare` generates AOT artifacts, and `run` requires a compiled native module bound to the exact input hashes. Games also need their original firmware dependencies prepared locally. Importing a game or generating code alone does not make it runnable; unsupported operations stop explicitly. The `system` command does not yet launch a complete XMB.
 
 When binding a native module, `prepare --bind-native --dev-flash <extracted-firmware-directory>` also binds the firmware files by hash and mounts them read-only at `/dev_flash`.
+
+`run --appliance-profile cex-br-13-6` explicitly supplies an offline virtual PS Code class for original system clients. It is a declared device configuration, not a physical-console identity; IDPS, OpenPSID and authentication remain unsupported.
 
 ## Contributing and license
 

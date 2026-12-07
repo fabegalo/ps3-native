@@ -199,7 +199,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, virtual_flash=False, experimental_msaa=False, experimental_msaa_export=False):
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False, experimental_msaa=False, experimental_msaa_export=False):
     if type(experimental_msaa_export) is not bool or (experimental_msaa_export and not experimental_msaa):
         raise ValueError('Experimental sample export requires explicit MSAA diagnostics')
     msaa_limit=120 if experimental_msaa_export else 20
@@ -211,6 +211,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         raise ValueError('Virtual flash must be explicit and cannot be combined with separate virtual storage')
     if product_mode is not None and product_mode != 'factory-inactive':
         raise ValueError('Virtual product mode must be explicitly factory-inactive')
+    if appliance_profile is not None and appliance_profile != 'cex-br-13-6':
+        raise ValueError('Virtual appliance profile must be explicitly cex-br-13-6')
     if product_mode is not None and experimental_product_mode:
         raise ValueError('Virtual and experimental product modes cannot be combined')
     if type(virtual_storage) is not bool:
@@ -282,6 +284,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     env['PS3_USB_DEVICES'] = usb_devices
     env['PS3_BLUETOOTH_DEVICES'] = bluetooth_devices
     if product_mode is not None: env['PS3_PRODUCT_MODE'] = product_mode
+    if appliance_profile is not None: env['PS3_APPLIANCE_PROFILE'] = appliance_profile
     if experimental_sm_boot: env['PS3_SM_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_product_mode: env['PS3_PRODUCT_MODE_DIAGNOSTIC'] = 'reference-ff'
@@ -360,6 +363,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
             'virtual_product_mode': product_mode,
+            'virtual_appliance_profile': appliance_profile,
             'experimental_pause_threads': experimental_pause_threads,
             'storage_profile': 'virtual-fat16-v1' if virtual_storage or virtual_flash else 'host-directories',
             'virtual_flash': virtual_flash,

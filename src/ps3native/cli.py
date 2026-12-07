@@ -40,6 +40,7 @@ def main(argv=None):
         if command == 'run':
             p.add_argument('--enter-button', choices=['cross', 'circle'], help='Explicit confirmation-button preference')
             p.add_argument('--product-mode', choices=['factory-inactive'], help='Declare factory service mode inactive in the virtual session; not a physical PS3 measurement')
+            p.add_argument('--appliance-profile', choices=['cex-br-13-6'], help='Declare an offline virtual PS Code class; does not provide unique identity or authentication')
             p.add_argument('--experimental-sm-boot', action='store_true', help='VSH-only diagnostic with unverified System Manager reference values and separate local state')
             p.add_argument('--experimental-memory-boot', action='store_true', help='Explicit VSH-only 240 MiB reference quota; requires experimental SM boot')
             p.add_argument('--experimental-product-mode', action='store_true', help='VSH-only diagnostic with unverified product-mode byte 0xFF, separate state and a 20-second limit; requires experimental SM boot')
@@ -69,6 +70,8 @@ def main(argv=None):
                 raise ValueError('Virtual flash requires a bound original session')
             if getattr(args, 'product_mode', None) is not None:
                 raise ValueError('Virtual product mode requires a bound original session')
+            if getattr(args, 'appliance_profile', None) is not None:
+                raise ValueError('Virtual appliance profile requires a bound original session')
             if any(getattr(args, name, False) for name in ('experimental_sm_boot', 'experimental_memory_boot', 'experimental_product_mode', 'experimental_pause_threads', 'virtual_storage')):
                 raise ValueError('Experimental System Manager boot requires a bound original VSH')
             if args.source:
@@ -119,6 +122,7 @@ def main(argv=None):
                              experimental_sm_boot=args.experimental_sm_boot,
                              experimental_memory_boot=args.experimental_memory_boot,
                              experimental_product_mode=args.experimental_product_mode, product_mode=args.product_mode,
+                             appliance_profile=args.appliance_profile,
                              experimental_pause_threads=args.experimental_pause_threads, virtual_storage=args.virtual_storage,
                              virtual_flash=args.virtual_flash)
                 print(json.dumps(result, ensure_ascii=True, indent=2))

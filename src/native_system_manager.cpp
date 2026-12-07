@@ -16,6 +16,7 @@ uint64_t epoch = 0;
 bool available = false;
 bool event_queue_ready = false;
 bool factory_inactive = false;
+bool appliance_class = false;
 std::array<uint8_t, 16> boot{};
 uint64_t big_endian(const uint8_t* data, unsigned size) {
     uint64_t value = 0;
@@ -29,6 +30,15 @@ extern "C" uint64_t ps3_native_sm_begin(void) {
     if (epoch == UINT64_MAX) return 0;
     ++epoch; available = false; event_queue_ready = false; boot.fill(0);
     factory_inactive = false;
+    appliance_class = false;
+    if (const char* profile = std::getenv("PS3_APPLIANCE_PROFILE")) {
+        if (std::strcmp(profile, "cex-br-13-6")) {
+            std::fputs("[native-blocked] appliance profile requires explicit cex-br-13-6 virtual class\n", stderr);
+            std::fflush(stderr); ps3_native_stop();
+        }
+        appliance_class = true;
+        std::fputs("[native-virtual] appliance class cex-br-13-6 PSCode=0001008F00130006; configured offline device, not physical identity\n", stderr);
+    }
     if (const char* mode = std::getenv("PS3_PRODUCT_MODE")) {
         if (std::strcmp(mode, "factory-inactive") || std::getenv("PS3_PRODUCT_MODE_DIAGNOSTIC")) {
             std::fputs("[native-blocked] product mode requires a single explicit factory-inactive virtual policy\n", stderr);
@@ -56,6 +66,14 @@ extern "C" int ps3_native_sm_product_mode(uint8_t* value) {
     std::lock_guard lock(mutex);
     if (!epoch || !factory_inactive || !value) return 0;
     *value = 0xFF;
+    return 1;
+}
+extern "C" int ps3_native_sm_pscode(uint8_t value[8]) {
+    std::lock_guard lock(mutex);
+    if (!epoch || !appliance_class || !value) return 0;
+    // Four big-endian public class fields; verified against the original AIM formatter.
+    constexpr uint8_t data[] = {0,1,0,0x8F,0,0x13,0,6};
+    std::memcpy(value, data, sizeof data);
     return 1;
 }
 extern "C" int32_t ps3_native_sm_enable_events(void) {

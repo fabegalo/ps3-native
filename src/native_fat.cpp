@@ -398,7 +398,7 @@ bool Volume::readdir(const std::string& path,uint32_t& cursor,uint8_t* output) {
 }
 uint32_t Volume::open(const std::string& path,uint32_t flags,uint32_t mode) {
     std::lock_guard lock(mutex);
-    if(!((flags<=2 && mode==0) || (flags==0x242 && mode==0600))) invalid("FAT open flags/mode require audit");
+    if(!((flags<=2 && mode==0) || ((flags==0x42 || flags==0x242) && mode==0600))) invalid("FAT open flags/mode require audit");
     uint32_t entry;bool created=false;
     try { entry=lookup(path); }
     catch(const Error& e) {
