@@ -466,6 +466,16 @@ add_test(NAME runtime.process_authority COMMAND ps3-native-contracts process_aut
 set_tests_properties(runtime.process_authority PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.process_debug COMMAND ps3-native-contracts process_debug)
 add_test(NAME runtime.system_manager COMMAND ps3-native-contracts sm_params)
+foreach(mode errors errors_secondary)
+    add_test(NAME runtime.appliance.${mode} COMMAND ps3-native-contracts appliance ${mode})
+    set_tests_properties(runtime.appliance.${mode} PROPERTIES TIMEOUT 10)
+endforeach()
+foreach(mode query query_secondary query_null unbound unbound_secondary)
+    add_test(NAME runtime.appliance.${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run([sys.argv[1],'appliance',sys.argv[2]],capture_output=True,timeout=8); why=b'original SELF control attributes' if sys.argv[2].startswith('unbound') else b'AIM appliance request package=0x19004: original secure producer and appliance EID backing are not integrated; output untouched'; assert r.returncode==86 and why in r.stderr,(r.returncode,r.stdout,r.stderr)"
+        $<TARGET_FILE:ps3-native-contracts> ${mode})
+    set_tests_properties(runtime.appliance.${mode} PROPERTIES TIMEOUT 12)
+endforeach()
 add_test(NAME runtime.product_mode.arguments COMMAND ps3-native-contracts product_mode_null)
 add_test(NAME runtime.product_mode.process_arguments COMMAND ps3-native-contracts product_mode_secondary_null)
 add_test(NAME runtime.product_mode.virtual COMMAND ps3-native-contracts product_mode_virtual)

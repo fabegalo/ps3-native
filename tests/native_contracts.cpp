@@ -3990,6 +3990,42 @@ int main(int argc, char** argv) {
         }
         ctx.gpr[11] = 512; lv2_syscall(&ctx); return 1;
     }
+    if (argc == 3 && !strcmp(argv[1], "appliance")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();uint8_t control[32]{};control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        const bool secondary=strstr(argv[2],"secondary")!=nullptr;
+        if (secondary) {
+            const auto process=guest_process_create();
+            if (!process || !guest_process_bind(process) || !guest_process_map_private(0x30000,0x10000)) return 3;
+        }
+        memset(guest_process_base()+0x31000,0xA5,32);ppu_context ctx{};
+        auto query=[&](u64 package,u64 output) {
+            ctx.gpr[11]=867;ctx.gpr[3]=package;ctx.gpr[4]=output;lv2_syscall(&ctx);return ctx.gpr[3];
+        };
+        if (strstr(argv[2],"unbound")) {
+            ppu_process_set_control(nullptr,0);query(0,UINT64_MAX);return 4;
+        }
+        if (!strncmp(argv[2],"query",5)) {
+            if (!ppu_process_set_control(control,sizeof control)) return 5;
+            query(0x19004,strstr(argv[2],"null") ? 0 : 0x31008);return 6;
+        }
+        if (strncmp(argv[2],"errors",6)) return 7;
+        control[0]=0x3F;memset(control+1,0xFF,7);
+        if (!ppu_process_set_control(control,sizeof control)) return 8;
+        for (u64 package:{u64(0),u64(0x19004),UINT64_MAX})
+            for (u64 output:{u64(0),u64(0x31008),UINT64_MAX})
+                if (query(package,output)!=u64(int64_t(int32_t(CELL_ENOSYS)))) return 9;
+        memset(control,0,sizeof control);control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 10;
+        for (u64 package:{u64(0),u64(0x19001),u64(0x19007),u64(0x100019004),UINT64_MAX})
+            for (u64 output:{u64(0),u64(0x31008),UINT64_MAX})
+                if (query(package,output)!=u64(int64_t(int32_t(0x8001051Du)))) return 11;
+        for (unsigned i=0;i<32;++i) if (vm_read8(0x31000+i)!=0xA5) return 12;
+        if (secondary && (!guest_process_bind(0) || query(0,0)!=u64(int64_t(int32_t(0x8001051Du))))) return 13;
+        puts("AIM argument errors: control threshold, ordering, full-width package, untouched output and process isolation");return 0;
+    }
     if (argc == 2 && !strncmp(argv[1], "access_", 7)) {
         lv2_init_syscalls(); ppu_context ctx{};
         uint8_t control[32]{};
