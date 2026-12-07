@@ -777,6 +777,36 @@ static int mrt_probe(const char* mode)
             if(off_rt_find(0x1A0000)>=0 || !texture_pixel(0x180000,rgba) || memcmp(rgba,red,4)) return 45;
             puts("Compressed MRT: disabled trailing attachment consumes no resource; real primary colour and ZPASS");return 0;
         }
+        if(strstr(mode,"_texture")) {
+            method(NV4097_SET_SURFACE_COLOR_TARGET,2);method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF0000FF);
+            method(NV4097_CLEAR_SURFACE,0xF0);if(!d3d12_submit(NULL)) return 60;
+            method(NV4097_SET_SURFACE_COLOR_TARGET,1);
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET,strstr(mode,"feedback")?0x180000:strstr(mode,"alias")?0x180200:0x1E0000);
+            method(NV4097_SET_SURFACE_PITCH_A,strstr(mode,"feedback")||strstr(mode,"alias")?512:256);
+            method(NV4097_SET_DEPTH_TEST_ENABLE,0);method(NV4097_SET_STENCIL_TEST_ENABLE,0);
+            u8 vp[32];rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
+            rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
+            method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
+            for(u32 i=0;i<32;i+=4) method(NV4097_SET_TRANSFORM_PROGRAM+i,(u32)vp[i]|(u32)vp[i+1]<<8|(u32)vp[i+2]<<16|(u32)vp[i+3]<<24);
+            rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+            for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,0x3F000000);local_word(0x20014+i*32,0x3F000000);}
+            method(NV4097_SET_TEXTURE_FORMAT,strstr(mode,"border")?0x0001A521:strstr(mode,"format")?0x00018529:strstr(mode,"mips")?0x0002A529:0x0001A529);
+            method(NV4097_SET_TEXTURE_IMAGE_RECT,(strstr(mode,"extent")?32u:64u)<<16|64u);
+            method(NV4097_SET_TEXTURE_CONTROL3,(1u<<20)|(strstr(mode,"pitch")?256:512));
+            method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);
+            method(NV4097_SET_TEXTURE_CONTROL1,strstr(mode,"remap")?0xAAF4:0xAAE4);
+            method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
+            for(u32 source=0;source<2;++source) {
+                method(NV4097_SET_TEXTURE_OFFSET,source?0x1A0000:0x180000);
+                if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 61;
+                draw();u64 stamp;u32 samples;u8 rgba[4];u8 expected[4]={0,source?0:255,source?255:0,source?255:0};
+                if(strstr(mode,"wrong_oracle")) expected[0]=1;
+                if(!report(&stamp,&samples) || samples!=4096 || !texture_pixel(0x1E0000,rgba) || memcmp(rgba,expected,4))
+                    return strstr(mode,"wrong_oracle")?1:62;
+            }
+            UINT after=0;if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || after!=initial_present) return 63;
+            puts("GPU canonical compressed colour views: exact A/B identity, real green/blue pixels and ZPASS4096, no physical read and no present");return 0;
+        }
         const u8 green[]={0,255,0,0};u8 a[4],b[4];
         const int ai=off_rt_find(0x180000),bi=off_rt_find(0x1A0000);
         if(ai<0 || bi<0 || !s_d3d.off_rt[ai].initialized || !s_d3d.off_rt[bi].initialized ||
