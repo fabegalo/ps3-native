@@ -5,6 +5,7 @@
 #include "vm.h"
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <array>
 #include <exception>
@@ -126,10 +127,21 @@ enum { CSTS_RUNNING=0, CSTS_READY=0x10, CSTS_PENDING_READY=0x20,
     CSTS_ENABLED=0x30, CSTS_SIGNALLED=0x40, CSTS_WAITING=0x50,
     CSTS_SPURS=0x60, CSTS_STRUCT_END=0x1900 };
 extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
+    static const uint32_t selected=[] {
+        const char* text=std::getenv("GCM_ROUND_TASKSET");
+        if(!text || !*text) return uint32_t(0);
+        char* end=nullptr;const auto value=std::strtoull(text,&end,16);
+        if(*end || !value || value>UINT32_MAX || (value&127)) {
+            std::fputs("[native-blocked] invalid original SPURS taskset selection\n",stderr);ps3_native_stop();
+        }
+        return uint32_t(value);
+    }();
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
-    int busy=0;
+    int busy=0;bool found=false;
     for(const auto& object:state.spurs_tasksets) {
         const auto address=object.address,spurs=object.spurs;
+        if(selected && address!=selected) continue;
+        found=true;
         if(object.destroying) {
             if(!busy) { if(taskset)*taskset=address;if(task)*task=UINT32_MAX; }
             ++busy;continue;
@@ -153,6 +165,9 @@ extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
                 ++busy;
             }
         }
+    }
+    if(selected && !found) {
+        std::fputs("[native-blocked] selected original SPURS taskset is not registered in this process\n",stderr);ps3_native_stop();
     }
     return busy;
 }

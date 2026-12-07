@@ -504,6 +504,11 @@ int main(int argc, char** argv) {
         vm_write64(address+0x60,spurs);
         ps3_native_spurs_observe_taskset(address,spurs,1);
         ps3_native_spurs_observe_taskset(address,spurs,1);
+        const bool scoped=!strcmp(argv[1],"spurs_original_round_scope");
+        if(scoped) {
+            vm_write64(0x34060,spurs);vm_write32(0x34030,0x80000000);
+            ps3_native_spurs_observe_taskset(0x34000,spurs,1);
+        }
         if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 2;
         ps3_native_spurs_observe_taskset(address,0,2);
         if(ps3_native_spurs_round_busy(nullptr,nullptr)!=1) return 10;
@@ -521,6 +526,11 @@ int main(int argc, char** argv) {
             vm_write32(address+0x50+lane*4,0);
             if(ps3_native_spurs_round_busy(nullptr,nullptr)!=1) return 5;
             vm_write32(address+0x30+lane*4,0);
+        }
+        if(scoped) {
+            ps3_native_spurs_observe_taskset(0x34000,0,0);
+            if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 12;
+            puts("Selected original taskset keeps all active/waiting checks; unrelated busy tasks do not hold its reports");return 0;
         }
         const auto child=guest_process_create();
         if(!child || !guest_process_bind(child) || !guest_process_map_private(0x30000,0x10000)) return 6;
@@ -6092,6 +6102,10 @@ int main(int argc, char** argv) {
 #endif
                 vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0x80000000);
                 ps3_native_spurs_observe_taskset(taskset,spurs,1);
+                if(strstr(argv[1],"scope")) {
+                    vm_write64(0x34060,spurs);vm_write32(0x34030,0x80000000);
+                    ps3_native_spurs_observe_taskset(0x34000,spurs,1);
+                }
                 memset(vm_base+target,0xA5,64);synthetic_report_target=0;
                 rsx_backend backend{};backend.report=synthetic_report;rsx_set_backend(&backend);
                 // First ordinary report must complete; the second waits in the same NI packet.
