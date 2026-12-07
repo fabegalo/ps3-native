@@ -264,6 +264,12 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if(argc>1 && !strcmp(argv[1],"target_diagnostic")) {
+        spu_context_init(&ctx,112);ctx.pc=SPU_LS_SIZE-16;
+        for(unsigned word=0;word<16;++word)
+            spu_ls_write32(&ctx,(ctx.pc+word*4)&SPU_LS_MASK,0xD0000000u+word);
+        spu_indirect_branch(&ctx);return 118;
+    }
     if(argc>1 && !strcmp(argv[1],"reservation_poll")) {
         vm_base=(uint8_t*)calloc(0x20000,1);
         if(!vm_base) return 108;

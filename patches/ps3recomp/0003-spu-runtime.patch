@@ -1080,7 +1080,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3316,46 @@
+@@ -2694,6 +3316,52 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1102,6 +1102,12 @@
 +            spu_ls_read32(ctx, ctx->pc), spu_ls_read32(ctx, (ctx->pc+4)&SPU_LS_MASK),
 +            spu_ls_read32(ctx, (ctx->pc+8)&SPU_LS_MASK), spu_ls_read32(ctx, (ctx->pc+12)&SPU_LS_MASK),
 +            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
++        if (ctx->ls) {
++            fputs("[spu-target-code]", stderr);
++            for (unsigned word = 0; word < 16; ++word)
++                fprintf(stderr, " %08X", spu_ls_read32(ctx, (ctx->pc + word * 4) & SPU_LS_MASK));
++            fputc('\n', stderr);
++        }
 +        spu_report_prepared_candidates(ctx, ctx->pc);
 +        /* Keep the original caller's descriptors available for offline AOT preparation. */
 +        if (ctx->ls) for (unsigned reg = 3; reg <= 4; ++reg) {
@@ -1127,7 +1133,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3392,10 @@
+@@ -2730,6 +3398,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1138,7 +1144,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3532,19 @@
+@@ -2866,6 +3538,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1150,6 +1156,12 @@
 +            spu_ls_read32(ctx, ctx->pc), spu_ls_read32(ctx, (ctx->pc+4)&SPU_LS_MASK),
 +            spu_ls_read32(ctx, (ctx->pc+8)&SPU_LS_MASK), spu_ls_read32(ctx, (ctx->pc+12)&SPU_LS_MASK),
 +            ctx->gpr[0]._u32[0], ctx->srr0, ctx->int_enable);
++        if (ctx->ls) {
++            fputs("[spu-target-code]", stderr);
++            for (unsigned word = 0; word < 16; ++word)
++                fprintf(stderr, " %08X", spu_ls_read32(ctx, (ctx->pc + word * 4) & SPU_LS_MASK));
++            fputc('\n', stderr);
++        }
 +        spu_report_prepared_candidates(ctx, ctx->pc);
 +        fflush(stderr);
 +        ps3_native_stop();
@@ -1158,7 +1170,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4093,4 @@
+@@ -3414,4 +4105,4 @@
  
  #ifdef __cplusplus
  }
