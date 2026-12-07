@@ -220,16 +220,28 @@
          ctx->resv_valid = 0;                           /* reservation consumed */
          spu_coh_live_end(ctx);
          spu_lockline_unlock();
-@@ -989,6 +1060,8 @@
+@@ -989,6 +1060,11 @@
   * ===========================================================================*/
  void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
  {
-+    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS &&
++       (ctx->execution_domain!=SPU_EXECUTION_ISOLATED || !ctx->isolated_memory || !ctx->isolated_owner ||
++        (channel!=MFC_LSA && channel!=MFC_EAH && channel!=MFC_EAL && channel!=MFC_Size &&
++         channel!=MFC_TagID && channel!=MFC_Cmd && channel!=MFC_WrTagMask && channel!=MFC_WrTagUpdate)))
 +        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
      /* SPU_CHHIST=1: which channels a job actually touches, and how often. A
       * worker that never issues an MFC command is either not being handed its
       * work descriptor or is waiting on a channel we never satisfy; the channel
-@@ -1128,14 +1201,23 @@
+@@ -1018,7 +1094,7 @@
+     if (channel_is_mfc(channel)) {
+         /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
+          * not the plain GET/PUT the DMA engine would do. */
+-        if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v))
++        if (ctx->execution_domain==SPU_EXECUTION_GAMEOS && channel == MFC_Cmd && spu_mfc_atomic(ctx, v))
+             return;
+         mfc_channel_write(mfc_for(ctx), ctx, channel, v);
+         /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
+@@ -1128,14 +1204,23 @@
  
  static int yz_ch_block(void)
  {
@@ -258,7 +270,7 @@
  /* MFC_LLR_LOST_EVENT (0x400) -- the only producer for it.
   *
   * The SPU "wait until another processor touches this variable" idiom is: GETLLAR
-@@ -1166,10 +1248,10 @@
+@@ -1166,10 +1251,10 @@
  {
      if (channel == SPU_RdEventStat) spu_resv_lost_poll(ctx);
      switch (channel) {
@@ -273,16 +285,17 @@
      default:                return 1;   /* non-blocking channels: always ready */
      }
  }
-@@ -1260,6 +1342,8 @@
+@@ -1260,6 +1345,9 @@
   * ===========================================================================*/
  u128 spu_rdch(spu_context* ctx, uint32_t channel)
  {
-+    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS &&
++       (ctx->execution_domain!=SPU_EXECUTION_ISOLATED || !ctx->isolated_memory || !ctx->isolated_owner || channel!=MFC_RdTagStat))
 +        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
      spu_honour_stop_request(ctx);
      { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
        if (s_c) { static unsigned long long r[128]; static unsigned long long n;
-@@ -1274,7 +1358,13 @@
+@@ -1274,7 +1362,13 @@
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
@@ -297,7 +310,7 @@
          spu_ch_wait(ctx, channel, "rdch");
  
      uint32_t v = 0;
-@@ -1340,7 +1430,7 @@
+@@ -1340,7 +1434,7 @@
       * not unmasked (an Lr left by a lost reservation, an Sn) must not show up
       * in a read that is waiting on a different set; this is the condition
       * spu_ch_ready and rchcnt already use. */
@@ -306,16 +319,17 @@
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1357,6 +1447,8 @@
+@@ -1357,6 +1451,9 @@
   * ===========================================================================*/
  uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
  {
-+    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS)
++    if(ctx->execution_domain!=SPU_EXECUTION_GAMEOS &&
++       (ctx->execution_domain!=SPU_EXECUTION_ISOLATED || !ctx->isolated_memory || !ctx->isolated_owner || channel!=MFC_WrTagUpdate))
 +        spu_domain_fault("isolated SPU channel requires its verified firmware producer");
      spu_honour_stop_request(ctx);
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
-@@ -1507,7 +1599,7 @@
+@@ -1507,7 +1604,7 @@
              extern void spu_halt(spu_context*);
              spu_halt(ctx);
          }
@@ -324,7 +338,7 @@
      /* Free slots, CLAMPED. The queue behind each channel is SPU_CHANNEL_CAP
       * deep -- deeper than the hardware depth reported here -- so `count` can
       * exceed the depth and a bare subtraction underflows, telling the SPU it
-@@ -1515,13 +1607,13 @@
+@@ -1515,13 +1612,13 @@
       * into an unbounded one for any title that polls before writing, which is
       * every SPU-heavy one. */
      case SPU_WrOutMbox:
@@ -344,7 +358,7 @@
      case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
      /* An enabled event pending, or 0 -- NOT the `default: 1` this used to fall
       * through to. The SPU idiom is `rchcnt SPU_RdEventStat; brnz -> rdch`: it
-@@ -1537,7 +1629,7 @@
+@@ -1537,7 +1634,7 @@
       * lost-reservation poll, so the two now agree by construction. */
      case SPU_RdEventStat:
          spu_resv_lost_poll(ctx);
@@ -353,7 +367,7 @@
      case MFC_RdTagStat:      return 1;  /* synchronous: status always ready */
      /* Stall-and-notify status is a single-value channel: count is 1 while a
       * newly-stalled tag is pending to be read, else 0. The wwsjob interrupt
-@@ -1558,6 +1650,7 @@
+@@ -1558,6 +1655,7 @@
      uint32_t addr;
      spu_fn   fn;
      int      image_id;   /* which recompiled image this function belongs to */
@@ -361,7 +375,7 @@
  } spu_reg_entry;
  
  /* One entry per lifted SPU function across EVERY registered image, and a game
-@@ -1612,7 +1705,26 @@
+@@ -1612,7 +1710,26 @@
   * LS, so each registers under a distinct id via spu_begin_image() before calling
   * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
  static int s_reg_image = 0;
@@ -389,7 +403,7 @@
  
  void spu_register_function(uint32_t addr, spu_fn fn)
  {
-@@ -1638,6 +1750,7 @@
+@@ -1638,6 +1755,7 @@
      s_registry[i].addr = addr;
      s_registry[i].fn = fn;
      s_registry[i].image_id = s_reg_image;
@@ -397,7 +411,7 @@
      uint32_t h = spu_fn_hash(addr);
      s_hash_next[i] = 0;
      if (s_hash_head[h] == 0)
-@@ -1695,8 +1808,12 @@
+@@ -1695,8 +1813,12 @@
       * any, for back-compat with single-image contexts. */
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -412,7 +426,7 @@
              /* One compare on the return path; the report itself is rare. */
              if (e->image_id != image_id)
                  spu_report_cross_image(addr, image_id, e->image_id);
-@@ -1740,7 +1857,7 @@
+@@ -1740,7 +1862,7 @@
  {
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -421,7 +435,7 @@
      }
      return -1;
  }
-@@ -1757,6 +1874,10 @@
+@@ -1757,6 +1879,10 @@
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -432,7 +446,7 @@
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1764,14 +1885,23 @@
+@@ -1764,14 +1890,23 @@
       * resolution and the first two usually miss, which is exactly the case a
       * generation-keyed memo answers without walking the hash chain again. */
      if (!ctx) return (spu_lifted_fn)spu_lookup_memoized(lsa, 0);
@@ -458,7 +472,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1785,10 +1915,13 @@
+@@ -1785,10 +1920,13 @@
              }
              return (spu_lifted_fn)f;
          }
@@ -474,7 +488,7 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1835,7 +1968,9 @@
+@@ -1835,7 +1973,9 @@
      }
      return m;
  }
@@ -485,7 +499,7 @@
  static void spu_dcache_shadow_stats(void)
  {
      const unsigned long long n = __atomic_load_n(&s_dcache_hits, __ATOMIC_RELAXED) +
-@@ -1848,6 +1983,18 @@
+@@ -1848,6 +1988,18 @@
  }
  spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
  {
@@ -504,7 +518,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1903,12 +2050,19 @@
+@@ -1903,12 +2055,19 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -525,7 +539,7 @@
  /* Monotonic: published before any signature entry becomes visible through
   * s_ovl_src_count. A reader that acquired that count cannot miss the flag.
   * This lets EA-only registries reject unrelated GETs of every size. */
-@@ -1994,8 +2148,8 @@
+@@ -1994,8 +2153,8 @@
   * once per load, at the first dispatch into the span, instead of at every
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
@@ -536,7 +550,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,17 +2178,442 @@
+@@ -2024,17 +2183,442 @@
      return 1;
  }
  
@@ -981,7 +995,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2216,11 +2795,26 @@
+@@ -2216,11 +2800,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -1009,7 +1023,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2825,34 @@
+@@ -2231,6 +2830,34 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -1044,7 +1058,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2861,19 @@
+@@ -2239,19 +2866,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -1071,7 +1085,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2881,7 @@
+@@ -2259,7 +2886,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -1080,7 +1094,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3316,52 @@
+@@ -2694,6 +3321,52 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1133,7 +1147,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3398,10 @@
+@@ -2730,6 +3403,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1144,7 +1158,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3538,25 @@
+@@ -2866,6 +3543,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1170,7 +1184,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4105,4 @@
+@@ -3414,4 +4110,4 @@
  
  #ifdef __cplusplus
  }
@@ -1836,7 +1850,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +445,79 @@
+@@ -439,7 +445,81 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1845,6 +1859,8 @@
 +    uint32_t execution_domain;
 +    int (*isolated_stop)(struct spu_context*,uint32_t,void*);
 +    void* isolated_owner;
++    /* Resolve a complete private firmware range; PUT requires write permission. */
++    uint8_t* (*isolated_memory)(struct spu_context*,uint64_t,uint32_t,int,void*);
  } spu_context;
 +
 +/* These SPU objects have constant initializers and no destructors. Clang's
@@ -1916,7 +1932,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +597,25 @@
+@@ -519,14 +599,25 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -1948,7 +1964,7 @@
  }
  
  /* Local-store quadword access.
-@@ -655,13 +744,9 @@
+@@ -655,13 +746,9 @@
      g_spu_ls_rdiag = g_spu_ls_probe || spu_ls_wws_probe_on() || g_spu_ls_watch_n != 0;
  }
  
@@ -1963,7 +1979,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));     /* ldr q; rev32 */
  #elif SPU_LS_VEC
-@@ -682,14 +767,19 @@
+@@ -682,14 +769,19 @@
  #endif
      return v;
  }
@@ -1986,7 +2002,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +827,7 @@
+@@ -737,7 +829,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -1995,7 +2011,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +839,7 @@
+@@ -749,7 +841,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -2004,7 +2020,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +847,8 @@
+@@ -757,10 +849,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -2017,7 +2033,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +867,138 @@
+@@ -779,8 +869,138 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -2157,7 +2173,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1098,11 @@
+@@ -880,7 +1100,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -2170,7 +2186,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1117,6 @@
+@@ -895,11 +1119,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -2182,7 +2198,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1146,13 @@
+@@ -929,6 +1148,13 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -2196,7 +2212,7 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -1052,7 +1276,9 @@
+@@ -1052,7 +1278,9 @@
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -2207,7 +2223,7 @@
   * clang's musttail; other compilers always take the trampoline.
   * PS3_SPU_DIRECT=0 = always the trampoline; the diagnostics that watch each
   * drain step (SPU_LOCKSTEP, SPU_STEPTRACE, SPURS_PM_FLOW, ...) turn it off
-@@ -1071,6 +1297,8 @@
+@@ -1071,6 +1299,8 @@
          (ctx)->pc = _dpc;                                                     \
          if (__builtin_expect(g_spu_direct > 0, 1) && (_dpc & SPU_LS_MASK) &&  \
              (ctx)->steps && !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&    \
@@ -2248,10 +2264,47 @@
          /* SPU_STACKEA_WATCH (b): scan the just-loaded payload for a 0xD00Cxxxx
           * dword = the completion-word EA arriving in a job buffer. */
          { static int s_se = -1; if (s_se < 0) s_se = getenv("SPU_STACKEA_WATCH") ? 1 : 0;
-@@ -1072,6 +1079,15 @@
+@@ -1070,8 +1077,52 @@
+     }
+ }
  
++static inline void mfc_isolated_fault(const char* reason)
++{
++    fprintf(stderr,"[native-blocked] isolated SPU DMA: %s\n",reason);fflush(stderr);
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);ps3_native_stop();
++#else
++    abort();
++#endif
++}
++static inline int mfc_submit_isolated(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
++{
++    /* AIM uses ordinary aligned GET/PUT. Other isolated transfer forms remain gated. */
++    const uint32_t lsa=spu->mfc_lsa,size=spu->mfc_size,tag=spu->mfc_tag&31u;
++    const uint64_t ea=((uint64_t)spu->mfc_eah<<32)|spu->mfc_eal;
++    if (!spu->isolated_memory || !spu->isolated_owner || (cmd!=MFC_GET_CMD && cmd!=MFC_PUT_CMD) ||
++        !size || size>MFC_MAX_DMA_SIZE || ((lsa|ea|size)&15u) ||
++        lsa>=SPU_LS_SIZE || size>SPU_LS_SIZE-lsa || ea>UINT64_MAX-size)
++        mfc_isolated_fault("unsupported command, range or firmware address space");
++    mfc->tag_completed&=~(1u<<tag);
++    const int write=cmd==MFC_PUT_CMD;
++    uint8_t* memory=spu->isolated_memory(spu,ea,size,write,spu->isolated_owner);
++    if (!memory || spu->execution_domain!=SPU_EXECUTION_ISOLATED)
++        mfc_isolated_fault("private range or permissions rejected");
++    if (write) memmove(memory,spu->ls+lsa,size);
++    else {
++        memmove(spu->ls+lsa,memory,size);
++#ifdef PS3_NATIVE_STRICT
++        spu_code_write_check(spu,lsa,size);
++#endif
++    }
++    mfc->tag_completed|=1u<<tag;
++    return 0;
++}
++
  static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
  {
++    if(spu->execution_domain==SPU_EXECUTION_ISOLATED) return mfc_submit_isolated(mfc,spu,cmd);
 +    if(spu->execution_domain!=SPU_EXECUTION_GAMEOS) {
 +        fprintf(stderr,"[native-blocked] isolated SPU DMA requires its verified firmware address space\n");fflush(stderr);
 +#ifdef PS3_NATIVE_STRICT
