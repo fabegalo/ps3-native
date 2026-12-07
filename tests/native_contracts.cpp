@@ -494,7 +494,10 @@ extern "C" int ps3_native_spurs_round_busy(uint32_t*,uint32_t*);
 extern "C" void ps3_native_spurs_observe_taskset(uint32_t,uint32_t,int);
 int native_resource_contracts(const char*);
 int native_mapper_container_contracts();
+int test_event_flag_wait(bool);
 int main(int argc, char** argv) {
+    if(argc==2 && !strcmp(argv[1],"event_flag_wait")) return test_event_flag_wait(false);
+    if(argc==2 && !strcmp(argv[1],"event_flag_wait_processes")) return test_event_flag_wait(true);
     if(argc==2 && !strcmp(argv[1],"mapper_container")) return native_mapper_container_contracts();
     if(argc==3 && !strcmp(argv[1],"sysutil_resources")) return native_resource_contracts(argv[2]);
     if(argc==2 && !strncmp(argv[1],"spurs_original_round",20)) {

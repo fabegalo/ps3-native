@@ -3563,7 +3563,7 @@
  #else
      pthread_mutex_unlock(&s_evt_table_lock);
  #endif
-@@ -73,6 +79,57 @@
+@@ -73,6 +79,73 @@
   * lock. */
  static uint32_t s_evt_queue_pins[SYS_EVENT_QUEUE_MAX];
  static int      s_evt_queue_retiring[SYS_EVENT_QUEUE_MAX];
@@ -3574,6 +3574,22 @@
 +static struct flag_import { uint32_t handle, object; uint64_t process; } s_flag_imports[SYS_EVENT_FLAG_MAX];
 +static uint32_t s_flag_import_refs[SYS_EVENT_FLAG_MAX], s_flag_import_serial;
 +static unsigned char s_flag_root_closed[SYS_EVENT_FLAG_MAX];
++struct flag_waiter {
++    struct flag_waiter* next;
++    uint64_t thread, bits, result;
++    uint32_t mode;
++    int delivered;
++};
++static struct flag_waiter* s_flag_waiters[SYS_EVENT_FLAG_MAX];
++/* All strict flag operations share the existing object-table lock. A process
++ * can close/reuse a completed object's slot before its woken caller returns;
++ * this session condition variable and the caller's granted result stay alive. */
++#ifdef _WIN32
++static CONDITION_VARIABLE s_flag_changed=CONDITION_VARIABLE_INIT;
++#else
++static pthread_cond_t s_flag_changed=PTHREAD_COND_INITIALIZER;
++#endif
++
 +#endif
 +static uint32_t event_find_key_locked(uint64_t key);
 +static uint64_t event_process(void) {
@@ -3621,7 +3637,7 @@
  
  /* Table lock held. */
  static int event_queue_pin_locked(uint32_t queue_id)
-@@ -85,10 +142,11 @@
+@@ -85,10 +158,11 @@
      return 1;
  }
  
@@ -3635,7 +3651,7 @@
      evt_table_unlock();
      if (!pinned)
          return 0;
-@@ -118,6 +176,43 @@
+@@ -118,6 +192,43 @@
      return !g_sys_event_queues[slot].active && !s_evt_queue_retiring[slot];
  }
  
@@ -3679,7 +3695,7 @@
  static void event_queue_native_init(sys_event_queue_info* q, int slot)
  {
  #ifdef _WIN32
-@@ -143,17 +238,35 @@
+@@ -143,17 +254,35 @@
  
  static void write_be32(uint32_t addr, uint32_t val)
  {
@@ -3717,7 +3733,7 @@
  
  static uint64_t bswap64(uint64_t v)
  {
-@@ -217,8 +330,12 @@
+@@ -217,8 +346,12 @@
      }
      if (slot < 0) { evt_table_unlock(); return 0; }
  
@@ -3730,7 +3746,7 @@
      q->key      = key;
      q->capacity = size;
      q->type     = SYS_PPU_QUEUE;
-@@ -234,7 +351,7 @@
+@@ -234,7 +367,7 @@
  
      evt_table_unlock();
  
@@ -3739,7 +3755,7 @@
              slot + 1, (unsigned long long)key, size);
      return (uint32_t)(slot + 1);
  }
-@@ -246,10 +363,28 @@
+@@ -246,10 +379,28 @@
      uint64_t key         = LV2_ARG_U64(ctx, 2);
      int32_t  size        = LV2_ARG_S32(ctx, 3);
  
@@ -3769,7 +3785,7 @@
  
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -260,36 +395,25 @@
+@@ -260,36 +411,25 @@
          return (int64_t)(int32_t)CELL_EAGAIN;
      }
  
@@ -3814,7 +3830,7 @@
      }
  
      event_queue_native_init(q, slot);
-@@ -319,6 +443,9 @@
+@@ -319,6 +459,9 @@
      evt_table_lock();
  
      sys_event_queue_info* q = &g_sys_event_queues[queue_id - 1];
@@ -3824,7 +3840,7 @@
      if (!q->active) {
          evt_table_unlock();
          return getenv("YDKJ_EVT_LENIENT") ? CELL_OK : (int64_t)(int32_t)CELL_ESRCH;  /* idempotent teardown */
-@@ -340,6 +467,9 @@
+@@ -340,6 +483,9 @@
      }
      q->active = 0;
      s_evt_queue_retiring[queue_id - 1] = 1;
@@ -3834,7 +3850,7 @@
      WakeAllConditionVariable(&q->not_empty);
      LeaveCriticalSection(&q->lock);
  #else
-@@ -351,6 +481,9 @@
+@@ -351,6 +497,9 @@
      }
      q->active = 0;
      s_evt_queue_retiring[queue_id - 1] = 1;
@@ -3844,7 +3860,7 @@
      pthread_cond_broadcast(&q->not_empty);
      pthread_mutex_unlock(&q->lock);
  #endif
-@@ -372,8 +505,11 @@
+@@ -372,8 +521,11 @@
          evt_table_lock();
          if (s_evt_queue_pins[queue_id - 1] == 0) {
              event_queue_native_destroy(q, (int)queue_id - 1);
@@ -3856,7 +3872,7 @@
              return CELL_OK;
          }
          evt_table_unlock();
-@@ -399,7 +535,7 @@
+@@ -399,7 +551,7 @@
  void sys_event_queue_uncancel_by_id(uint32_t queue_id)
  {
      sys_event_queue_info* q;
@@ -3865,7 +3881,7 @@
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
      const int changed = q->active && q->cancelled;
-@@ -419,13 +555,16 @@
+@@ -419,13 +571,16 @@
  void sys_event_queue_cancel_by_id(uint32_t queue_id)
  {
      sys_event_queue_info* q;
@@ -3883,7 +3899,7 @@
          WakeAllConditionVariable(&q->not_empty);   /* every waiter, not one */
      }
      LeaveCriticalSection(&q->lock);
-@@ -434,6 +573,9 @@
+@@ -434,6 +589,9 @@
      const int changed = q->active;
      if (changed) {
          q->cancelled = 1;
@@ -3893,7 +3909,7 @@
          pthread_cond_broadcast(&q->not_empty);
      }
      pthread_mutex_unlock(&q->lock);
-@@ -461,10 +603,13 @@
+@@ -461,10 +619,13 @@
       * (PS3 priority semantics). Their job objects are fully initialized by now. */
      { extern void ydkj_release_pending_threads(void); ydkj_release_pending_threads(); }
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
@@ -3908,7 +3924,7 @@
  
      /* PS3_WAITBT: one-shot guest-stack dump per (tid,queue) so we can name the
       * exact game function the main thread is stuck polling in the flip loop. */
-@@ -517,7 +662,7 @@
+@@ -517,7 +678,7 @@
      }
  
      sys_event_queue_info* q;
@@ -3917,7 +3933,7 @@
  #ifdef _WIN32
          SwitchToThread();
  #else
-@@ -530,10 +675,78 @@
+@@ -530,10 +691,78 @@
      return rc;
  }
  
@@ -3996,7 +4012,7 @@
      /* SPURS bring-up: when a PPU thread is about to block forever for SPU
       * completion (libsre created the taskset correctly but never started its SPU
       * kernel), drive the title's REAL lifted SPU task runtime (image 22 @guest
-@@ -643,6 +856,8 @@
+@@ -643,6 +872,8 @@
          spu_dispatch_frame_by_queue(queue_id, 0);
      }
  
@@ -4005,7 +4021,7 @@
      EVT_TEST_HOOK("event.receive.before_lock", queue_id);
  #ifdef _WIN32
      EnterCriticalSection(&q->lock);
-@@ -653,7 +868,14 @@
+@@ -653,7 +884,14 @@
      /* Counted while inside (every return below gives it back): destroy needs it
       * for its EBUSY / FORCE decision and to know when we are out. */
      q->waiters++;
@@ -4021,7 +4037,7 @@
      /* EVT_RECV_KICK=<qid>:<ms>: an infinite wait on that queue that sees
       * nothing for <ms> gets the last event pushed to the queue re-delivered.
       * For a completion queue whose producer intermittently loses a wakeup:
-@@ -664,9 +886,10 @@
+@@ -664,9 +902,10 @@
          if (e) { s_kq = atoi(e); const char* c = strchr(e, ':'); s_kms = c ? (DWORD)atoi(c + 1) : 500; } }
      if (timeout_us == 0 && s_kq == (int)queue_id && s_have_last_evt[queue_id - 1]) {
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -4033,7 +4049,7 @@
                  LeaveCriticalSection(&q->lock);
                  { static int n = 0; if (n++ < 16)
                      fprintf(stderr, "[evt] EVT_RECV_KICK: q=%u idle %lu ms -> re-delivered last event\n",
-@@ -682,27 +905,16 @@
+@@ -682,27 +921,16 @@
              }
          }
      }
@@ -4064,7 +4080,7 @@
          }
      } else {
          /* Wait to an absolute deadline. A fixed `timeout_us / 1000` per wait
-@@ -717,10 +929,11 @@
+@@ -717,10 +945,11 @@
          while (q->count == 0 && q->active && !q->cancelled) {
              const DWORD ms = evt_ms_until(deadline);
              if (ms == 0) {
@@ -4077,7 +4093,7 @@
              SleepConditionVariableCS(&q->not_empty, &q->lock, ms);
          }
      }
-@@ -728,26 +941,26 @@
+@@ -728,26 +957,26 @@
      if (!q->active) {
          /* Destroyed with SYS_EVENT_QUEUE_DESTROY_FORCE while we waited: lv2
           * hands every waiter CELL_ECANCELED. */
@@ -4109,7 +4125,7 @@
      LeaveCriticalSection(&q->lock);
  #else
      pthread_mutex_lock(&q->lock);
-@@ -755,10 +968,17 @@
+@@ -755,10 +984,17 @@
          pthread_mutex_unlock(&q->lock);
          return (int64_t)(int32_t)CELL_ESRCH;
      }
@@ -4128,7 +4144,7 @@
              pthread_cond_wait(&q->not_empty, &q->lock);
          }
      } else {
-@@ -771,9 +991,10 @@
+@@ -771,9 +1007,10 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (q->count == 0 && q->active && !q->cancelled) {
@@ -4140,7 +4156,7 @@
                  pthread_mutex_unlock(&q->lock);
                  return (int64_t)(int32_t)CELL_ETIMEDOUT;
              }
-@@ -781,29 +1002,30 @@
+@@ -781,29 +1018,30 @@
      }
  
      if (!q->active) {                   /* FORCE-destroyed while waiting */
@@ -4176,7 +4192,7 @@
      /* lv2 sys_event_queue_receive returns the event in REGISTERS r4..r7
       * (r3=rc, r4=source, r5=data1, r6=data2, r7=data3) -- this is the ABI the
       * caller reads (e.g. the SPURS service func_00C5DAB0 checks r4==source key,
-@@ -820,6 +1042,7 @@
+@@ -820,6 +1058,7 @@
          (unsigned long long)evt.source, (unsigned long long)evt.data1,
          (unsigned long long)evt.data2); }
  
@@ -4184,7 +4200,7 @@
      /* Also write the (legacy) guest memory buffer in big-endian, for callers that
       * pass a real sys_event_t* and read from it. */
      if (event_addr != 0) {
-@@ -829,6 +1052,7 @@
+@@ -829,6 +1068,7 @@
          out[2] = bswap64(evt.data2);
          out[3] = bswap64(evt.data3);
      }
@@ -4192,7 +4208,7 @@
      /* Diagnostic: prove the blocked receiver was WOKEN and is returning an event
       * (vs. staying blocked forever). Distinguishes a wake bug from game logic. */
      /* Was hardcoded to queue 1, which makes every other queue look silent: the
-@@ -855,6 +1079,52 @@
+@@ -855,6 +1095,52 @@
  
  int64_t sys_event_queue_tryreceive(ppu_context* ctx)
  {
@@ -4245,7 +4261,7 @@
      uint32_t queue_id   = LV2_ARG_U32(ctx, 0);
      uint32_t event_addr = LV2_ARG_PTR(ctx, 1);
      int32_t  max_count  = LV2_ARG_S32(ctx, 2);
-@@ -864,7 +1134,7 @@
+@@ -864,7 +1150,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_event_queue_info* q;
@@ -4254,7 +4270,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      if (max_count <= 0) max_count = 1;
-@@ -914,6 +1184,7 @@
+@@ -914,6 +1200,7 @@
  
      event_queue_end(queue_id);
      return CELL_OK;
@@ -4262,7 +4278,7 @@
  }
  
  int64_t sys_event_queue_drain(ppu_context* ctx)
-@@ -924,7 +1195,7 @@
+@@ -924,7 +1211,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
      sys_event_queue_info* q;
@@ -4271,7 +4287,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
  
  #ifdef _WIN32
-@@ -962,8 +1233,10 @@
+@@ -962,8 +1249,10 @@
  /* Helper to enqueue an event into a queue */
  static int event_queue_push(sys_event_queue_info* q, const sys_event_t* evt)
  {
@@ -4282,7 +4298,7 @@
      /* EVT_PUSHLOG=<qid>: log every push to that queue with the host caller, to
       * find which producer feeds a queue when nothing logs a port_send. */
      { static int s_q = -1; if (s_q < 0) { const char* e = getenv("EVT_PUSHLOG"); s_q = e ? atoi(e) : 0; }
-@@ -1009,6 +1282,16 @@
+@@ -1009,6 +1298,16 @@
          return -1;
      }
  
@@ -4299,7 +4315,7 @@
      if (q->count >= q->capacity) {
  #ifdef _WIN32
          LeaveCriticalSection(&q->lock);
-@@ -1023,9 +1306,15 @@
+@@ -1023,9 +1322,15 @@
      q->count++;
  
  #ifdef _WIN32
@@ -4315,7 +4331,7 @@
      pthread_cond_signal(&q->not_empty);
      pthread_mutex_unlock(&q->lock);
  #endif
-@@ -1039,18 +1328,16 @@
+@@ -1039,18 +1344,16 @@
                             uint64_t d1, uint64_t d2, uint64_t d3)
  {
      sys_event_queue_info* q;
@@ -4338,7 +4354,7 @@
  
      evt_table_lock();
  
-@@ -1060,9 +1347,12 @@
+@@ -1060,9 +1363,12 @@
      }
      if (slot < 0) {
          evt_table_unlock();
@@ -4354,7 +4370,7 @@
      sys_event_port_info* p = &g_sys_event_ports[slot];
      memset(p, 0, sizeof(*p));
      p->active = 1;
-@@ -1071,13 +1361,25 @@
+@@ -1071,13 +1377,25 @@
      p->connected_queue = 0;
  
      uint32_t port_id = (uint32_t)(slot + 1);
@@ -4385,7 +4401,7 @@
      return CELL_OK;
  }
  
-@@ -1091,13 +1393,24 @@
+@@ -1091,13 +1409,24 @@
      evt_table_lock();
  
      sys_event_port_info* p = &g_sys_event_ports[port_id - 1];
@@ -4410,7 +4426,7 @@
      return CELL_OK;
  }
  
-@@ -1110,19 +1423,24 @@
+@@ -1110,19 +1439,24 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
          return (int64_t)(int32_t)CELL_ESRCH;
@@ -4438,7 +4454,7 @@
      }
  
      if (p->connected_queue != 0) {
-@@ -1137,8 +1455,25 @@
+@@ -1137,8 +1471,25 @@
       * takes 1,901 receives and delivers zero events; knowing whether any port
       * points at it is the difference between "no sender ran" and "no sender
       * exists". */
@@ -4465,7 +4481,7 @@
  }
  
  int64_t sys_event_port_disconnect(ppu_context* ctx)
-@@ -1151,6 +1486,9 @@
+@@ -1151,6 +1502,9 @@
      evt_table_lock();
  
      sys_event_port_info* p = &g_sys_event_ports[port_id - 1];
@@ -4475,7 +4491,7 @@
      if (!p->active) {
          evt_table_unlock();
          /* YDKJ: libsre (cellSpursInitialize) disconnects a port it already
-@@ -1178,7 +1516,7 @@
+@@ -1178,7 +1532,7 @@
                                 uint64_t data2,  uint64_t data3)
  {
      sys_event_queue_info* q;
@@ -4484,7 +4500,7 @@
      sys_event_t evt;
      evt.source = source;
      evt.data1  = data1;
-@@ -1198,7 +1536,7 @@
+@@ -1198,7 +1552,7 @@
                                          uint64_t* next_expire, uint64_t period_usec)
  {
      sys_event_queue_info* q;
@@ -4493,7 +4509,7 @@
      sys_event_t evt;
      evt.source = source;
      evt.data1  = data1;
-@@ -1213,7 +1551,7 @@
+@@ -1213,7 +1567,7 @@
  /* Public helper: resolve an event queue by its ipc_key (as registered at
   * sys_event_queue_create). Returns the queue_id (1-based) or 0 if none. Used by
   * cellAudio to route the audio-period notify event to the game's queue. */
@@ -4502,7 +4518,7 @@
  {
      if (key == 0) return 0;
      for (int i = 0; i < SYS_EVENT_QUEUE_MAX; i++) {
-@@ -1222,9 +1560,97 @@
+@@ -1222,9 +1576,97 @@
      }
      return 0;
  }
@@ -4600,7 +4616,7 @@
      uint32_t port_id = LV2_ARG_U32(ctx, 0);
      uint64_t data1   = LV2_ARG_U64(ctx, 1);
      uint64_t data2   = LV2_ARG_U64(ctx, 2);
-@@ -1327,13 +1753,14 @@
+@@ -1327,13 +1769,14 @@
  
      event_queue_end((uint32_t)qidx);
      return CELL_OK;
@@ -4616,7 +4632,7 @@
  
  /* An event flag the runtime makes for a guest object (no attribute block),
   * its id stored big-endian at the guest address id_out. */
-@@ -1344,17 +1771,61 @@
+@@ -1344,17 +1787,61 @@
      c.gpr[3] = id_out;
      c.gpr[4] = 0;
      c.gpr[5] = init_pattern;
@@ -4682,7 +4698,7 @@
      int slot = -1;
      for (int i = 0; i < SYS_EVENT_FLAG_MAX; i++) {
          if (!g_sys_event_flags[i].active) { slot = i; break; }
-@@ -1365,10 +1836,21 @@
+@@ -1365,10 +1852,21 @@
      }
  
      sys_event_flag_info* f = &g_sys_event_flags[slot];
@@ -4705,7 +4721,7 @@
      if (attr_addr != 0) {
          uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
          uint32_t proto_be, type_be;
-@@ -1384,6 +1866,7 @@
+@@ -1384,6 +1882,7 @@
          f->type     = type_be;
          memcpy(f->name, attr_raw + 8, 8);
      }
@@ -4713,7 +4729,7 @@
  
  #ifdef _WIN32
      InitializeCriticalSection(&f->lock);
-@@ -1406,20 +1889,32 @@
+@@ -1406,20 +1905,33 @@
      return CELL_OK;
  }
  
@@ -4741,6 +4757,7 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      }
 +#ifdef PS3_NATIVE_STRICT
++    if(s_flag_waiters[flag_id-1]) { evt_table_unlock();return (int32_t)CELL_EBUSY; }
 +    if (s_flag_import_refs[flag_id-1]+!s_flag_root_closed[flag_id-1]>1) {
 +        flag_close_locked(handle,flag_id);evt_table_unlock();return CELL_OK;
 +    }
@@ -4748,7 +4765,7 @@
  
  #ifdef _WIN32
      DeleteCriticalSection(&f->lock);
-@@ -1429,6 +1924,12 @@
+@@ -1429,6 +1941,12 @@
  #endif
  
      f->active = 0;
@@ -4761,7 +4778,152 @@
      evt_table_unlock();
      return CELL_OK;
  }
-@@ -1548,6 +2049,7 @@
+@@ -1443,6 +1961,134 @@
+         return (pattern & bitpat) != 0;
+     }
+ }
++
++
++#ifdef PS3_NATIVE_STRICT
++static void flag_consume(sys_event_flag_info* flag,uint64_t bits,uint32_t mode)
++{
++    if(mode&0x10) flag->pattern&=~bits;
++    else if(mode&0x20) flag->pattern=0;
++}
++/* Original 4.93 syscall85 wrapper 0x347CC and core 0x333B0: the complete
++ * pre-clear pattern is returned; invalid modes/IDs publish zero. Copy-out
++ * faults override an admitted operation, after its real state change. */
++static int64_t flag_publish(ppu_context* ctx,uint64_t pattern,int32_t result,int found)
++{
++    if(ctx->gpr[6]) {
++        if(ctx->gpr[6]>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)ctx->gpr[6],8))
++            return found?(int32_t)CELL_EFAULT:result;
++        const uint64_t value=bswap64(pattern);
++        ppu_write_coherent((uint32_t)ctx->gpr[6],&value,8);
++    }
++    return result;
++}
++static void flag_deliver(uint32_t index)
++{
++    sys_event_flag_info* flag=&g_sys_event_flags[index];
++    for(;;) {
++        struct flag_waiter** selected=NULL;
++        int32_t best=INT32_MAX;
++        for(struct flag_waiter** link=&s_flag_waiters[index];*link;link=&(*link)->next) {
++            if(!flag_check(flag->pattern,(*link)->bits,(*link)->mode)) continue;
++            int32_t priority=0;
++            if(flag->protocol==2 && !ppu_thread_priority((*link)->thread,&priority)) {
++                fputs("[native-blocked] event flag waiter lost its PPU identity\n",stderr);
++                fflush(stderr);ps3_native_stop();
++            }
++            if(!selected || priority<best) { selected=link;best=priority; }
++            if(flag->protocol==1) break;
++        }
++        if(!selected) break;
++        struct flag_waiter* waiter=*selected;
++        *selected=waiter->next;
++        waiter->result=flag->pattern;
++        flag_consume(flag,waiter->bits,waiter->mode);
++        waiter->delivered=1;
++        ppu_scheduler_wake(waiter->thread);
++    }
++#ifdef _WIN32
++    WakeAllConditionVariable(&s_flag_changed);
++#else
++    pthread_cond_broadcast(&s_flag_changed);
++#endif
++}
++uint32_t sys_event_flag_waiter_count_host(uint32_t handle)
++{
++    evt_table_lock();
++    const uint32_t id=flag_object_locked(handle);
++    uint32_t count=0;
++    if(id && g_sys_event_flags[id-1].active)
++        for(struct flag_waiter* w=s_flag_waiters[id-1];w;w=w->next) ++count;
++    evt_table_unlock();return count;
++}
++static int64_t flag_wait_strict(ppu_context* ctx,int poll)
++{
++    const uint64_t bits=ctx->gpr[4];
++    const uint32_t mode=(uint32_t)ctx->gpr[5];
++    evt_table_lock();
++    const uint32_t id=flag_object_locked((uint32_t)ctx->gpr[3]);
++    if(!id || !g_sys_event_flags[id-1].active) {
++        evt_table_unlock();return flag_publish(ctx,0,(int32_t)CELL_ESRCH,0);
++    }
++    const uint64_t process=event_process();
++    if(!event_retain(process)) { evt_table_unlock();return (int32_t)CELL_ESRCH; }
++    sys_event_flag_info* flag=&g_sys_event_flags[id-1];
++    int32_t status=CELL_OK;
++    uint64_t result=0;
++    // 0x333C0..0x33494: exactly AND/OR with at most one clear policy.
++    if((mode&~0x33u) || (mode&3u)<1 || (mode&3u)>2 || (mode&0x30u)==0x30u)
++        status=(int32_t)CELL_EINVAL;
++    else if(flag_check(flag->pattern,bits,mode)) {
++        result=flag->pattern;flag_consume(flag,bits,mode);
++    } else if(poll) status=(int32_t)CELL_EBUSY;
++    else if(flag->type==0x10000 && s_flag_waiters[id-1]) status=(int32_t)CELL_EPERM;
++    else {
++        struct flag_waiter waiter={0};waiter.thread=ctx->thread_id;waiter.bits=bits;waiter.mode=mode;
++        struct flag_waiter** tail=&s_flag_waiters[id-1];
++        while(*tail) tail=&(*tail)->next;
++        *tail=&waiter;
++        const uint64_t timeout=ctx->gpr[7]>0xFFFFFFFFFFFFull?0xFFFFFFFFFFFFull:ctx->gpr[7];
++#ifdef _WIN32
++        LARGE_INTEGER frequency,now;
++        QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&now);
++        const uint64_t whole=timeout/1000000,part=(timeout%1000000)*(uint64_t)frequency.QuadPart/1000000;
++        const uint64_t room=(uint64_t)(INT64_MAX-now.QuadPart);
++        const int64_t deadline=whole>room/(uint64_t)frequency.QuadPart ||
++            part>room-whole*(uint64_t)frequency.QuadPart?INT64_MAX:
++            now.QuadPart+(int64_t)(whole*(uint64_t)frequency.QuadPart+part);
++#else
++        struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);
++        deadline.tv_sec+=(time_t)(timeout/1000000);
++        deadline.tv_nsec+=(long)((timeout%1000000)*1000);
++        if(deadline.tv_nsec>=1000000000L) { ++deadline.tv_sec;deadline.tv_nsec-=1000000000L; }
++#endif
++        while(!waiter.delivered) {
++#ifdef _WIN32
++            const DWORD ms=timeout?evt_ms_until(deadline):INFINITE;
++            if(!ms) break;
++            ppu_scheduler_block_current();
++            SleepConditionVariableSRW(&s_flag_changed,&s_evt_table_lock,ms,0);
++#else
++            ppu_scheduler_block_current();
++            const int rc=timeout?pthread_cond_timedwait(&s_flag_changed,&s_evt_table_lock,&deadline):
++                pthread_cond_wait(&s_flag_changed,&s_evt_table_lock);
++            if(rc==ETIMEDOUT && !waiter.delivered) break;
++#endif
++        }
++        if(waiter.delivered) result=waiter.result;
++        else {
++            struct flag_waiter** link=&s_flag_waiters[id-1];
++            while(*link && *link!=&waiter) link=&(*link)->next;
++            if(*link) *link=waiter.next;
++            result=flag->pattern;status=(int32_t)CELL_ETIMEDOUT;
++            ppu_scheduler_wake(waiter.thread);
++        }
++    }
++    evt_table_unlock();
++    const int64_t published=flag_publish(ctx,result,status,1);
++    event_release(process);return published;
++}
++#endif
+ 
+ /* ---------------------------------------------------------------------------
+  * sys_event_flag_wait
+@@ -1455,6 +2101,9 @@
+  * -----------------------------------------------------------------------*/
+ int64_t sys_event_flag_wait(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return flag_wait_strict(ctx,0);
++#else
+     ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
+     uint32_t flag_id    = LV2_ARG_U32(ctx, 0);
+     uint64_t bitpat     = LV2_ARG_U64(ctx, 1);
+@@ -1548,6 +2197,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -4769,7 +4931,7 @@
              SleepConditionVariableCS(&f->cv, &f->lock, INFINITE);
          }
      } else if (timeout_us < 1000) {
-@@ -1574,6 +2076,7 @@
+@@ -1574,6 +2224,7 @@
      } else {
          DWORD ms = (DWORD)(timeout_us / 1000);
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -4777,7 +4939,7 @@
              if (!SleepConditionVariableCS(&f->cv, &f->lock, ms)) {
                  if (GetLastError() == ERROR_TIMEOUT) {
                      /* Write current pattern even on timeout */
-@@ -1608,6 +2111,7 @@
+@@ -1608,6 +2259,7 @@
  
      if (timeout_us == 0) {
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -4785,7 +4947,7 @@
              pthread_cond_wait(&f->cv, &f->lock);
          }
      } else {
-@@ -1620,6 +2124,7 @@
+@@ -1620,6 +2272,7 @@
              ts.tv_nsec -= 1000000000L;
          }
          while (!flag_check(f->pattern, bitpat, mode) && f->active) {
@@ -4793,7 +4955,30 @@
              int rc = pthread_cond_timedwait(&f->cv, &f->lock, &ts);
              if (rc == ETIMEDOUT) {
                  if (result_addr != 0) {
-@@ -1714,12 +2219,22 @@
+@@ -1649,10 +2302,14 @@
+ #endif
+ 
+     return CELL_OK;
++#endif
+ }
+ 
+ int64_t sys_event_flag_trywait(ppu_context* ctx)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return flag_wait_strict(ctx,1);
++#else
+     uint32_t flag_id     = LV2_ARG_U32(ctx, 0);
+     uint64_t bitpat      = LV2_ARG_U64(ctx, 1);
+     uint32_t mode        = LV2_ARG_U32(ctx, 2);
+@@ -1704,6 +2361,7 @@
+ #endif
+ 
+     return CELL_OK;
++#endif
+ }
+ 
+ int64_t sys_event_flag_set(ppu_context* ctx)
+@@ -1714,14 +2372,27 @@
      { static int _n=0; if(PS3_LOG_FIRST(_n, 200)) fprintf(stderr,"[evt] flag_set(flag=%u bits=0x%llX)\n",
          flag_id,(unsigned long long)bitpat); }
  
@@ -4812,14 +4997,21 @@
      sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
 -    if (!f->active)
 -        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-#ifdef _WIN32
 +    if (!f->active) {
 +        evt_table_unlock();
 +        return (int64_t)(int32_t)CELL_ESRCH;
 +    }
- 
- #ifdef _WIN32
++
++#ifdef PS3_NATIVE_STRICT
++    f->pattern |= bitpat;
++    flag_deliver(flag_id-1);
++#elif defined(_WIN32)
      EnterCriticalSection(&f->lock);
-@@ -1733,6 +2248,7 @@
+     f->pattern |= bitpat;
+     WakeAllConditionVariable(&f->cv);
+@@ -1733,6 +2404,7 @@
      pthread_mutex_unlock(&f->lock);
  #endif
  
@@ -4827,7 +5019,7 @@
      return CELL_OK;
  }
  
-@@ -1765,12 +2281,15 @@
+@@ -1765,14 +2437,19 @@
      uint32_t flag_id = LV2_ARG_U32(ctx, 0);
      uint64_t bitpat  = LV2_ARG_U64(ctx, 1);
  
@@ -4844,11 +5036,17 @@
      sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
 -    if (!f->active)
 -        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-#ifdef _WIN32
 +    if (!f->active) { evt_table_unlock();return (int64_t)(int32_t)CELL_ESRCH; }
- 
- #ifdef _WIN32
++
++#ifdef PS3_NATIVE_STRICT
++    f->pattern &= bitpat;
++#elif defined(_WIN32)
      EnterCriticalSection(&f->lock);
-@@ -1782,7 +2301,7 @@
+     f->pattern &= bitpat;  /* PS3 clear: AND with bitpat (clear bits that are 0 in bitpat) */
+     LeaveCriticalSection(&f->lock);
+@@ -1782,7 +2459,7 @@
      pthread_mutex_unlock(&f->lock);
  #endif
  
@@ -4857,7 +5055,7 @@
  }
  
  int64_t sys_event_flag_get(ppu_context* ctx)
-@@ -1821,13 +2340,25 @@
+@@ -1821,13 +2498,25 @@
   * -----------------------------------------------------------------------*/
  void sys_event_init(lv2_syscall_table* tbl)
  {
@@ -4867,7 +5065,7 @@
 +    for (unsigned i=0;i<SYS_EVENT_PORT_MAX;++i) private_live |= s_port_process[i]!=0;
 +    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) private_live |= s_flag_process[i]!=0;
 +#ifdef PS3_NATIVE_STRICT
-+    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) private_live |= s_flag_imports[i].handle!=0;
++    for (unsigned i=0;i<SYS_EVENT_FLAG_MAX;++i) private_live |= s_flag_imports[i].handle!=0 || s_flag_waiters[i]!=NULL;
 +#endif
 +    evt_table_unlock();
 +    if (private_live) {
@@ -4886,7 +5084,7 @@
  
      /* Event queues */
      lv2_syscall_register(tbl, SYS_EVENT_QUEUE_CREATE,      sys_event_queue_create);
-@@ -1840,6 +2371,7 @@
+@@ -1840,6 +2529,7 @@
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CREATE,        sys_event_port_create);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_DESTROY,       sys_event_port_destroy);
      lv2_syscall_register(tbl, SYS_EVENT_PORT_CONNECT_LOCAL, sys_event_port_connect_local);
