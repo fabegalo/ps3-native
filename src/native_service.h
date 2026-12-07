@@ -14,6 +14,7 @@ struct NativeAudioServiceDefinition {
     uint8_t control[32];
     uint64_t authority;
     NativeAudioDmaContract dma;
+    uint32_t resource_table=0,resource_scratch=0;
 };
 extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void);
 extern "C" void ps3_native_start_system_services(ppu_context*);

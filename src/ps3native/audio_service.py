@@ -131,12 +131,16 @@ def program(paths):
     image = bytearray(0x2300)
     image[:64] = struct.pack('>16sHHIQQQIHHHHHH', b'\x7fELF\x02\x02\x01' + bytes(9),
                              2, 21, 1, 0x20000, 64, 0, 0, 64, 56, 4, 0, 0, 0)
-    headers = [(1, 5, 0x1000, 0x10000, 0x200, 16), (1, 6, 0x2000, 0x20000, 0x300, 16),
+    headers = [(1, 5, 0x1000, 0x10000, 0x220, 16), (1, 6, 0x2000, 0x20000, 0x300, 16),
                (0x60000001, 0, 0x2040, 0, 32, 4), (0x60000002, 0, 0x2080, 0, 32, 4)]
     for index, (kind, flags, offset, address, size, alignment) in enumerate(headers):
         struct.pack_into('>IIQQQQQQ', image, 64 + index * 56, kind, flags, offset, address, address, size, size, alignment)
     for base, words in ((0x10000, main), (0x10100, helper)):
         struct.pack_into('>' + 'I' * len(words), image, 0x1000 + base - 0x10000, *words)
+    # Declared native HLE callbacks, distinct from every original PRX export.
+    for index in range(7):
+        struct.pack_into('>I', image, 0x1200 + index * 4, 0x4E800020)
+        struct.pack_into('>II', image, 0x2200 + index * 8, 0x10200 + index * 4, 0x20000)
     struct.pack_into('>II', image, 0x2000, 0x10000, 0x20000)
     # This is our LV2-only program, without an SDK; these are its declared parameters.
     struct.pack_into('>8I', image, 0x2040, 32, 0x13BCC5F6, 1, 0, 1001, 0x100000, 0x100000, 0)
@@ -186,7 +190,7 @@ def generate(root, audio, io, output):
     source += ['};', 'extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void) {',
                'static const NativeAudioServiceDefinition definition{elf,sizeof elf,register_boot,ps3_native_audio_firmware_definition(),{' +
                ','.join(str(byte) for byte in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] +
-               'ULL,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '}};',
+               'ULL,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '},0x20200u,0x202F0u};',
                'return &definition;', '}']
     sources['audio_definition.cpp'] = '\n'.join(source) + '\n'
     for name, text in sources.items():

@@ -37,6 +37,9 @@ if result.returncode or b'PRX batch:' not in result.stdout:
 result = subprocess.run([exe, elf, 'prx_container'], capture_output=True, timeout=15)
 if result.returncode or b'PRX container:' not in result.stdout:
     raise AssertionError(('PRX container', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
+result = subprocess.run([exe, elf, 'prx_container_process'], capture_output=True, timeout=15)
+if result.returncode or b'PRX container:' not in result.stdout:
+    raise AssertionError(('Isolated PRX container lifecycle', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))
 result = subprocess.run([exe, elf, 'prx_container_path'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'not prepared' not in result.stderr:
     raise AssertionError(('PRX container location', result.returncode, result.stdout[-2000:], result.stderr[-2000:]))

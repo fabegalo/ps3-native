@@ -766,13 +766,13 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +747,105 @@
+@@ -479,25 +747,107 @@
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
 -int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
 -{
-+static int64_t mapper_allocate_shared(ppu_context* ctx, const sys_mmapper_access* access, uint32_t count)
++static int64_t mapper_allocate_shared(ppu_context* ctx, const sys_mmapper_access* access, uint32_t count, uint32_t container)
 +{
 +    uint64_t creator_authority = 0;
 +#ifdef PS3_NATIVE_STRICT
@@ -804,6 +804,8 @@
 +    if (service && (service->key!=key || service->size!=size || service->alignment!=page || !service->mapped))
 +        return (int64_t)(int32_t)CELL_EPERM;
 +    bump_lock();
++    sys_mem_container_info* budget = container ? container_find_locked(container) : default_budget_locked();
++    if (!budget) { bump_unlock(); return (int32_t)CELL_ESRCH; }
 +    if (key != 0xFFFF000000000000ull) {
 +        for (int i = 0; i < SYS_MMAPPER_SHARED_MAX; ++i) {
 +            const sys_mmapper_shared_info* old = &g_sys_mmapper_shared[i];
@@ -840,8 +842,8 @@
 +         * A missing system-service object is never replaced with a zero page. */
 +        if (!(flags & 0x8000u) && !service) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
 +    }
-+    if (size > default_available_locked()) {
-+        require_known_quota_locked(default_budget_locked()); bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++    if (size > budget->total_size - budget->used_size) {
++        require_known_quota_locked(budget); bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
 +    }
      int slot = -1;
      for (int i = 0; i < SYS_MMAPPER_SHARED_MAX; i++) {
@@ -873,22 +875,46 @@
 +    s->alignment = page;
      s->key    = key;
      s->addr   = 0;
-+    s->process = memory_process(); s->container_id = default_budget_locked()->id;
++    s->process = memory_process(); s->container_id = budget->id;
 +    s->access_count = count;
 +    s->creator_authority = creator_authority;
 +    if (count) memcpy(s->access, access, count * sizeof(*access));
-+    default_budget_locked()->used_size += size;
++    budget->used_size += size;
 +    bump_unlock();
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +853,119 @@
+@@ -505,6 +855,143 @@
      }
  
      return CELL_OK;
 +}
 +
-+int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx) { return mapper_allocate_shared(ctx, NULL, 0); }
++int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx) { return mapper_allocate_shared(ctx, NULL, 0, 0); }
++
++/* Retail 4.93 0x7C3A8: key, size, container ID, page flags, output ID.
++ * 0x270770 resolves the global container ID; the named path adds creation
++ * flags 0xC000 and charges that container, not the caller's default budget. */
++static int64_t sys_mmapper_allocate_shared_from_container(ppu_context* ctx)
++{
++    const uint64_t size = ctx->gpr[4], flags = ctx->gpr[6];
++    const uint32_t page_flags = (uint32_t)flags & 0xF00u;
++    if (!size) return (int32_t)CELL_EALIGN;
++    if (page_flags != 0x200 && page_flags != 0x400 && flags != 0) return (int32_t)CELL_EINVAL;
++    const uint32_t page = page_flags == 0x200 ? 0x10000u : 0x100000u;
++    if (size % page) return (int32_t)CELL_EALIGN;
++    if (flags & 0xC000u) return (int32_t)CELL_EINVAL;
++    if (flags != 0 && flags != 0x200 && flags != 0x400) {
++        fprintf(stderr, "[native-blocked] container-backed shared-memory flags require audit\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    const uint32_t container = (uint32_t)ctx->gpr[5];
++    if (!container) return (int32_t)CELL_ESRCH;
++    ppu_context request = *ctx;
++    request.gpr[5] = flags | 0xC000u;
++    request.gpr[6] = ctx->gpr[7];
++    return mapper_allocate_shared(&request, NULL, 0, container);
++}
 +
 +int64_t sys_mmapper_allocate_shared_memory_ext(ppu_context* ctx)
 +{
@@ -918,7 +944,7 @@
 +    ppu_context request = *ctx;
 +    request.gpr[5] = flags | 0xC000u;
 +    request.gpr[6] = output;
-+    return mapper_allocate_shared(&request, access, (uint32_t)count);
++    return mapper_allocate_shared(&request, access, (uint32_t)count, 0);
 +}
 +
 +uint32_t sys_mmapper_shared_size(uint32_t id)
@@ -1002,7 +1028,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,28 +1033,240 @@
+@@ -572,28 +1059,240 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1255,7 +1281,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -601,12 +1274,59 @@
+@@ -601,12 +1300,59 @@
   * -----------------------------------------------------------------------*/
  void sys_memory_init(lv2_syscall_table* tbl)
  {
@@ -1317,7 +1343,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1343,10 @@
+@@ -623,6 +1369,11 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
@@ -1325,6 +1351,7 @@
 +    lv2_syscall_register(tbl, 329, sys_mmapper_free_memory);
 +    lv2_syscall_register(tbl, SYS_MMAPPER_SEARCH_AND_MAP, sys_mmapper_search_and_map);
 +    lv2_syscall_register(tbl, 339, sys_mmapper_allocate_shared_memory_ext);
++    lv2_syscall_register(tbl, 362, sys_mmapper_allocate_shared_from_container);
      lv2_syscall_register(tbl, 341, sys_mmapper_allocate_memory);
      lv2_syscall_register(tbl, 342, sys_mmapper_allocate_memory_from_container);
  }

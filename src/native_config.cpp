@@ -21,7 +21,7 @@ extern "C" void ps3_native_input_start(void);
 namespace {
 struct Session { uint32_t queue; uint64_t generation,process; };
 struct Listener { uint32_t config; uint64_t service, verbosity; uint32_t mode; std::set<uint32_t> delivered; };
-struct Service { uint32_t config; uint64_t key, user, verbosity; std::vector<uint8_t> data; };
+struct Service { uint32_t config; uint64_t key, user, verbosity; std::vector<uint8_t> data; uint64_t pointer_process=UINT64_MAX; };
 struct Event { uint32_t config; std::vector<uint8_t> bytes; };
 std::mutex mutex;
 std::map<uint32_t, Session> sessions;
@@ -38,10 +38,12 @@ void (*storage_observer)(uint64_t,bool)=nullptr;
     std::fprintf(stderr,"[native-blocked] Config: %s\n",reason);
     std::fflush(stderr);ps3_native_stop();
 }
-bool matches(uint64_t key,uint64_t verbosity,const Listener& listener) {
+bool matches(const Service& service,const Listener& listener) {
     // 4.93 0x9DDC0: user-service identity and minimum verbosity; opaque
     // negative service IDs bypass the device-specific filter comparison.
-    return key==listener.service && verbosity>=listener.verbosity;
+    const auto owner=sessions.find(listener.config);
+    return service.key==listener.service && service.verbosity>=listener.verbosity &&
+        (service.pointer_process==UINT64_MAX || (owner!=sessions.end() && owner->second.process==service.pointer_process));
 }
 uint32_t identity() {
     if (next_id==UINT32_MAX) blocked("handle namespace exhausted");
@@ -77,7 +79,7 @@ void notify(uint32_t listener_id,Listener& listener,uint32_t service_id,const Se
 }
 void notify_all(uint32_t id,const Service& service,bool registered) {
     for (auto& [listener_id,listener]:listeners)
-        if (matches(service.key,service.verbosity,listener) &&
+        if (matches(service,listener) &&
             (registered || listener.delivered.count(id))) notify(listener_id,listener,id,service,registered);
 }
 }
@@ -98,6 +100,30 @@ extern "C" void ps3_native_config_input_publish(uint32_t port,int registered) {
             notify_all(found->first,found->second,false);services.erase(found);
         }
     } catch (const std::bad_alloc&) { blocked("input device notification allocation failed"); }
+}
+
+extern "C" uint32_t ps3_native_config_resources_publish(uint32_t table) {
+    const auto process=guest_process_current();
+    if(!process || !ps3_native_guest_range_backed(table,56)) blocked("invalid native resource callback table");
+    std::lock_guard lock(mutex);
+    constexpr uint64_t key=UINT64_C(0x8000000000001030);
+    for(const auto& [id,service]:services) if(service.key==key) blocked("competing Sysutil resource provider");
+    try {
+        // Original VSH 4.93 0xCB4C8..0xCB568 publishes 0x34 bytes:
+        // seven OPD pointers followed by reserved zero words. Pointers may
+        // only reach listeners in the native provider's own address space.
+        Service service{0,key,0,1,std::vector<uint8_t>(0x34),process};
+        for(unsigned i=0;i<7;++i) encode(service.data,i*4,table+i*8,4);
+        const auto id=identity();services.emplace(id,std::move(service));
+        notify_all(id,services.at(id),true);return id;
+    } catch(const std::bad_alloc&) { blocked("resource service publication allocation failed"); }
+}
+extern "C" void ps3_native_config_resources_remove(uint32_t id) {
+    std::lock_guard lock(mutex);
+    const auto found=services.find(id);
+    if(found==services.end() || found->second.config || found->second.pointer_process!=guest_process_current())
+        blocked("resource service retirement owner mismatch");
+    notify_all(id,found->second,false);services.erase(found);
 }
 
 extern "C" void ps3_native_config_ldd_publish(uint32_t handle,uint32_t kind,int registered) {
@@ -223,7 +249,7 @@ extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, u
     try {
         auto& listener=listeners.at(id);
         for (const auto& [service_id,entry]:services)
-            if (matches(entry.key,entry.verbosity,listener)) notify(id,listener,service_id,entry,true);
+            if (matches(entry,listener)) notify(id,listener,service_id,entry,true);
     } catch (const std::bad_alloc&) { blocked("notification allocation failed after listener publication"); }
     return CELL_OK;
 }
@@ -241,6 +267,9 @@ extern "C" int32_t ps3_native_config_register(uint32_t config,uint64_t key,uint6
     if (!(key>>63)) return int32_t(CELL_EINVAL);
     std::lock_guard lock(mutex);
     if (!owns(config)) return int32_t(CELL_ESRCH);
+    for(const auto& [id,service]:services)
+        if(service.key==key && service.pointer_process!=UINT64_MAX)
+            blocked("original resource provider requires retiring the native provider first");
     if (size>UINT32_MAX) blocked("oversized service data allocation requires audit");
     const bool copy=data && size;
     if (copy && (data>UINT32_MAX || size>UINT64_C(0x100000000)-data ||

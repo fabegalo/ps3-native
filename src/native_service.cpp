@@ -2,6 +2,7 @@
 #include "ppu_recomp.h"
 #include "native_service.h"
 #include "native_rsxaudio.h"
+#include "native_resources.h"
 #include "native_scheduler.h"
 #include "guest_process.h"
 #define PPU_CONTEXT_H
@@ -71,7 +72,12 @@ extern "C" void ps3_native_start_system_services(ppu_context* parent) {
            !ppu_process_set_control(definition->control,sizeof definition->control)) stop("invalid native bootstrap");
         ppu_process_set_authority(definition->authority);
         prepare(crt);prepare(modules);prepare(io);prepare(definition->module);
+        // The original audio provider loads this internal image into its resource container.
+        for(size_t i=0;const auto* module=ps3_native_firmware_extra(i);++i)
+            if(!std::strcmp(module->library,"sysvoice_modules")) prepare(module);
         definition->register_aot();
+        if(!definition->resource_table || !definition->resource_scratch) stop("native resource callbacks are not prepared");
+        ps3_native_sysutil_resources_install(definition->resource_table,definition->resource_scratch);
         const auto stack=ppu_thread_allocate_main_stack(ppu_primary_stack_size());
         if(!stack || ppu_run(entry,stack)) stop("bootstrap failed");
         const auto main=ppu_thread_register_main();

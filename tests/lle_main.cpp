@@ -8,6 +8,7 @@
 #include "ps3emu/nid.h"
 extern "C" int32_t sys_memory_charge_image(uint32_t,uint32_t,uint32_t*);
 extern "C" void sys_memory_release_image(uint32_t);
+extern "C" int sys_memory_bind_process(uint64_t,uint32_t);
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -262,6 +263,11 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && !strncmp(argv[2], "prx_", 4)) {
         prx_mode = argv[2];
+        const bool isolated_container=!strcmp(prx_mode,"prx_container_process");
+        if(isolated_container) lv2_init_syscalls();
+        if(isolated_container && (!guest_process_bind(guest_process_create()) ||
+           !sys_memory_bind_process(0,UINT32_MAX))) return 107;
+        auto* guest_bytes=isolated_container ? guest_process_base() : vm_base;
         uint8_t image[4096]{};
         auto put = [&](u32 off, u32 value) { for (u32 i = 0; i < 4; ++i) image[off+i] = (u8)(value >> (24-i*8)); };
         put(0, 0x09000040); put(4, 0x09000800); put(8, 0x09000060); put(12, 0x09000800);
@@ -281,20 +287,20 @@ int main(int argc, char** argv) {
         overlap.exports=overlap_exports;
         auto overlap_identity=identity; overlap_identity.module=&overlap; overlap_identity.filename="overlap.sprx"; overlap_identity.guest_path=nullptr;
         if (ps3_native_prx_prepare(&overlap_identity)) return 102;
-        if (vm_commit(0x30000, 0x10000)) return 61;
+        if (isolated_container ? !guest_process_map_private(0x30000,0x10000) : vm_commit(0x30000,0x10000)) return 61;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
-        memcpy(vm_base + 0x30100, image + 0x100, sizeof("/dev_flash/sys/external/own.sprx"));
-        lv2_init_syscalls(); ppu_context c{}; c.thread_id = 42; c.gpr[1] = 0x3FF00;
+        memcpy(guest_bytes + 0x30100, image + 0x100, sizeof("/dev_flash/sys/external/own.sprx"));
+        if(!isolated_container) lv2_init_syscalls(); ppu_context c{}; c.thread_id = 42; c.gpr[1] = 0x3FF00;
         auto call = [&](u32 sc, u64 a, u64 b=0, u64 d=0) { c.gpr[11]=sc; c.gpr[3]=a; c.gpr[4]=b; c.gpr[5]=d; lv2_syscall(&c); return (u32)c.gpr[3]; };
-        memcpy(vm_base+0x30700,"ownPrx",7);memcpy(vm_base+0x30720,"ownLib",7);
+        memcpy(guest_bytes+0x30700,"ownPrx",7);memcpy(guest_bytes+0x30720,"ownLib",7);
         if(call(496,0)!=(u32)CELL_EINVAL || call(496,UINT64_MAX)!=(u32)CELL_EPERM ||
            call(496,0x30700)!=0x8001112Eu) return 103;
-        memcpy(vm_base+0x30600,"ownProcess",11);
+        memcpy(guest_bytes+0x30600,"ownProcess",11);
         vm_write64(0x30650,0x30); vm_write64(0x30658,1);
         if (call(484,0x30600,0x30650)) return 84;
         if (container_mode) {
-            memcpy(vm_base+0x30100,identity.guest_path,strlen(identity.guest_path)+1);
-            if (!strcmp(prx_mode,"prx_container_path")) memcpy(vm_base+0x30100,"/dev_flash/sys/external/own.sprx",sizeof("/dev_flash/sys/external/own.sprx"));
+            memcpy(guest_bytes+0x30100,identity.guest_path,strlen(identity.guest_path)+1);
+            if (!strcmp(prx_mode,"prx_container_path")) memcpy(guest_bytes+0x30100,"/dev_flash/sys/external/own.sprx",sizeof("/dev_flash/sys/external/own.sprx"));
             if (call(324,0x30200,0x100000)) return 86;
             const u32 cid=vm_read32(0x30200);
             c.gpr[6]=0;

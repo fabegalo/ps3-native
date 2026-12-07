@@ -413,7 +413,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==1 || n==41 || n==43 || n==44 || n==45 || n==47 || n==48 || n==52 || n==53) return;
         if(n==128 || n==129 || n==130 || n==131 || n==133 ||
            n==134 || n==135 || n==136 || n==137 || n==138 || n==140) return;
-        if(n==480 || n==481 || n==484 || n==486 || n==30 || n==25) return;
+        if(n==480 || n==481 || n==482 || n==483 || n==484 || n==486 || n==496 || n==497 || n==30 || n==25) return;
         if((n>=95 && n<=104) || n==117) return;
         if((n>=90 && n<=94) || n==114) return;
         if((n>=120 && n<=125) || n==127 || n==148) return;
@@ -423,7 +423,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==674 && (ctx->gpr[4]==1 || ctx->gpr[4]==0x101 || ctx->gpr[4]==0x104 ||
                       ctx->gpr[4]==0x108 || ctx->gpr[4]==0x10A)) return;
         if(n==348 || n==349 || n==351 || n==352) return;
-        if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339) return;
+        if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339 || n==362) return;
         if(n==330) {
             const auto flags=ctx->gpr[4],page=flags&~0xFull;
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
@@ -467,7 +467,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 380 || number == 382) return;
     if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
-    if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339) return;
+    if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339 || number == 362) return;
     if (number == 817 || number == 822 || number == 840) return;
     if (number == 837) return;
     if (number == 675 || number == 668 || number == 669 || number == 670 || number == 672 || number == 673 || number == 674 || number == 677) return;
