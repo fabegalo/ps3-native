@@ -6,6 +6,18 @@ static unsigned reports,binds,unbounds,draws,formats;
 static int bad,reject_bind,reject_report;
 static unsigned colours;
 static int reject_colour;
+static unsigned partial_reports,partial_binds;
+static int reject_partial;
+static int partial_bind(uint32_t index,uint32_t offset,uint32_t start) {
+    if(index!=partial_binds || offset!=0x1100000u+index*0x10000u || start) bad=1;
+    ++partial_binds;return 1;
+}
+static int partial_read(const char* name,uint32_t type,uint32_t expected) {
+    static const uint32_t counts[]={4096,0,1024,0,256,0,1024,0};
+    if(!name || strncmp(name,"partial_alias_",14) || partial_reports>=40 ||
+       type!=partial_reports%5+1 || expected!=counts[partial_reports/5]) bad=1;
+    ++partial_reports;return !(reject_partial && partial_reports==3);
+}
 static int observe_colour(unsigned seed,unsigned compression,unsigned cleared) {
     if (seed != colours / 4 || compression != ((colours / 2) % 2 ? 7u : 0u) || cleared != colours % 2) bad = 1;
     ++colours; return !(reject_colour && colours == 3);
@@ -40,5 +52,12 @@ int main(void) {
     reset();reject_report=1;
     if(zcull_priority_cases(emit,read_report,bind,unbind,0x1000000) || bad || reports!=3 || draws!=1) return 3;
     puts("ZCULL identity probe protocol: isolated baselines, reversed binds, AA0/AA4 views, 80 observations without result oracles, bind/report failures stop");
+    reset();
+    if(!zcull_partial_cases(emit,partial_read,partial_bind,0x1000000) || bad ||
+       partial_reports!=40 || partial_binds!=2 || draws!=8) return 6;
+    partial_reports=partial_binds=0;reject_partial=1;reset();
+    if(zcull_partial_cases(emit,partial_read,partial_bind,0x1000000) || bad ||
+       partial_reports!=3 || partial_binds!=2 || draws!=1) return 7;
+    puts("ZCULL partial alias protocol: four region switches, 64/32/16/32 scissors, forty observations, transport failure stops");
     return 0;
 }

@@ -75,4 +75,22 @@ static int zcull_probe_cases(probe_word_fn emit, probe_read_fn read, probe_bind_
     emit(0x17C8, 1); emit(0x17C8, 2);
     return probe_snapshot(read, "final_reset", 0);
 }
+/* Logical depth results are checked; NV47 tag/counter payloads remain observations. */
+static int zcull_partial_cases(probe_word_fn emit, probe_read_fn read, probe_bind_fn bind, uint32_t base) {
+    static const uint32_t edges[]={64,32,16,32};
+    if(!bind(0,base+0x100000,0) || !bind(1,base+0x110000,0)) return 0;
+    emit(0x210,base+0x180000);emit(0x1D84,3);emit(0x1804,1);emit(0x17CC,1);
+    for(unsigned stage=0;stage<4;++stage) {
+        const uint32_t edge=edges[stage];char name[64];
+        emit(0x214,base+(stage&1?0x110000:0x100000));
+        emit(0x8C0,edge<<16);emit(0x8C4,edge<<16);
+        emit(0x1D8C,0xFFFFFF00|(stage&1?0x6B:0x5A));emit(0x1D94,3);
+        for(unsigned draw=0;draw<2;++draw) {
+            emit(0x17C8,1);probe_draw(emit);
+            snprintf(name,sizeof name,"partial_alias_%u_%s",stage,draw?"hidden":"visible");
+            if(!probe_snapshot(read,name,draw?0:edge*edge)) return 0;
+        }
+    }
+    return 1;
+}
 #endif

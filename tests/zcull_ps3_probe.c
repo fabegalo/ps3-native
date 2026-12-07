@@ -5,6 +5,8 @@
  * --colour-initial records NV3089 local-to-main pixels for CPU zero/pattern
  * seeds with compression 0/7; only the subsequent GPU-clear control has an oracle.
  * The host protocol test validates the sequence, not NV47 behavior. */
+/* --zcull-partial uses the shared 64/32/16/32 scissor sequence. Compare its
+ * JSONL with compare_zcull_probe.py --partial-alias; missing hardware is not a pass. */
 #include <rsx/rsx.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -233,8 +235,14 @@ static int overlap_probe(void) {
     puts("{\"probe_complete\":true,\"stale_cull_history_restore_verified\":false}");
     return 1;
 }
+static int partial_probe(void) {
+    zcull_probe_scene(emit,store,base_offset);emit(0x1A8,0x66626660);
+    puts("{\"probe\":\"ps3-native-zcull-partial-v1\",\"backend\":\"ps3\",\"surface\":[64,64],\"scissors\":[64,32,16,32]}");
+    if(!zcull_partial_cases(emit,read_report,bind_region,base_offset)) return 0;
+    puts("{\"probe_complete\":true,\"counter_semantics_verified\":false}");return 1;
+}
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--colour-initial") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--colour-initial") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority") && strcmp(argv[1], "--zcull-partial"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
@@ -242,6 +250,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--colour-initial")) return colour_initial_probe(io) ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-overlap")) return overlap_probe() ? 0 : 2;
+    if (argc == 2 && !strcmp(argv[1], "--zcull-partial")) return partial_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-priority")) return priority_probe() ? 0 : 2;
     if (argc == 2) return (!strcmp(argv[1], "--tile7") ? tile7_probe() : tile_depth_probe(!strcmp(argv[1],"--tile10")?10:9)) ? 0 : 2;
     printf("{\"probe\":\"ps3-native-zcull-v1\",\"backend\":\"ps3\",\"local_base\":%u,"

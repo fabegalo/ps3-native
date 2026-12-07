@@ -185,7 +185,7 @@ static void context_draw_fifo(void) {
     fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
     fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
 }
-static int context_probe(int wrong_oracle) {
+static int context_probe(int wrong_oracle,int partial) {
     const guest_shared_id device=guest_shared_create(VM_RSX_DEVICE_SIZE);
     if(!device || !guest_process_map_shared(device,VM_RSX_DEVICE_BASE,0,VM_RSX_DEVICE_SIZE)) return 13;
     const guest_process_id child=guest_process_create();
@@ -208,6 +208,12 @@ static int context_probe(int wrong_oracle) {
     for (unsigned pass=0;pass<8;++pass) {
         const unsigned n=pass&1;const guest_process_id owner=n?child:0;
         if (!guest_process_bind(owner)) return 4;
+        if(partial && pass<2) {
+            rsx_context_lock_gpu();
+            const CellGcmZcullInfo region={0x100000,64,64,n*4096,2,0,0,1,4,128,255,1};
+            const int result=rsx_zcull_set(n,&region,0x200000);
+            rsx_context_unlock_gpu();if(result) return 21;
+        }
         fixture_local=n?0xCF900000u:0xC0000000u;
         fifo_size=0;
         if(pass==1) {
@@ -227,7 +233,12 @@ static int context_probe(int wrong_oracle) {
             }
             fifo_emit(NV4097_SET_COLOR_CLEAR_VALUE,n?0xFF00FF00:0xFFFF0000);
             fifo_emit(NV4097_SET_ZSTENCIL_CLEAR_VALUE,n?0xFFFFFF6B:0xFFFFFF5A);
-            fifo_emit(NV4097_CLEAR_SURFACE,0xF3);
+            if(partial) {
+                fifo_emit(NV4097_CLEAR_SURFACE,0xF0);
+                fifo_emit(NV4097_SET_SCISSOR_HORIZONTAL,(n?16u:64u)<<16);
+                fifo_emit(NV4097_SET_SCISSOR_VERTICAL,(n?16u:64u)<<16);
+                fifo_emit(NV4097_CLEAR_SURFACE,3);
+            } else fifo_emit(NV4097_CLEAR_SURFACE,0xF3);
             fifo_emit(0x17CC,n?0:1);
         }
         if (pass==5) fifo_emit(0x17CC,1);
@@ -245,6 +256,11 @@ static int context_probe(int wrong_oracle) {
                 previous_stamp<timestamps[n]) return 12;
         }
         cellGcm_rsx_process_fifo();
+        if(partial) for(u32 plane=0;plane<2;++plane) {
+            const u32 edge=n?16:64;
+            if(s_d3d.zcull_clear_w[plane][n]!=edge || s_d3d.zcull_clear_h[plane][n]!=edge ||
+               s_d3d.zcull_clear_w[plane][n^1] || s_d3d.zcull_clear_h[plane][n^1]) return 22;
+        }
         if(!s_d3d.current_rsx_state || s_d3d.current_rsx_state->surface_color_dma[1] !=
             (n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER)) return 18;
         if(!s_d3d.current_rsx_state->anti_alias_control_known ||
@@ -261,7 +277,7 @@ static int context_probe(int wrong_oracle) {
             if(guest_word(VM_RSX_DEVICE_BASE+0x30) || !guest_process_bind(child)) return 17;
         }
         u64 stamp=0;u32 samples=UINT32_MAX;
-        if (!report(&stamp,&samples) || samples!=((pass==0 || (pass>=4 && pass<6))?4096:0) ||
+        if (!report(&stamp,&samples) || samples!=((pass==0 || (pass>=4 && pass<6))?(partial&&n?256:4096):0) ||
             !stamp || stamp<timestamps[n]) return 5;
         timestamps[n]=stamp;u8 pixel[4];
         if (!texture_pixel(0x180000,pixel)) return 6;
@@ -1005,9 +1021,10 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
-    if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle")))
+    if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle") ||
+        !strcmp(argv[1],"contexts_partial") || !strcmp(argv[1],"contexts_partial_wrong_oracle")))
     {
-        const int wrong=!strcmp(argv[1],"contexts_wrong_oracle");const int result=context_probe(wrong);
+        const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;const int result=context_probe(wrong,strstr(argv[1],"partial")!=NULL);
         return wrong?(result==7?1:2):result;
     }
     if (argc==2 && !strcmp(argv[1],"initial_report")) {
@@ -1252,6 +1269,12 @@ int main(int argc, char** argv)
         puts("GPU ZCULL views: AA0/AA4 metadata share depth address without allocating samples; real AA0 ZPASS 4096/0 survives inactive rebind, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"zcull_partial_probe")) {
+        puts("{\"probe\":\"ps3-native-zcull-partial-v1\",\"backend\":\"d3d12\",\"surface\":[64,64],\"scissors\":[64,32,16,32]}");
+        const int passed=zcull_partial_cases(probe_emit,probe_read,probe_bind,0);
+        printf("{\"probe_complete\":%s,\"counter_semantics_verified\":false}\n",passed?"true":"false");
+        rsx_d3d12_backend_shutdown();vm_shutdown();return passed?0:1;
+    }
     if (argc == 2 && !strncmp(argv[1], "zcull_alias_", 12)) {
         CellGcmZcullInfo first_region = {0x100000,64,64,0,2,0,0,1,5,128,255,1};
         CellGcmZcullInfo second_region = first_region; second_region.offset = 0x110000;
@@ -1275,7 +1298,8 @@ int main(int argc, char** argv)
         if (!strcmp(argv[1], "zcull_alias_pending")) {
             method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
             method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16);
-            method(NV4097_CLEAR_SURFACE, 1); return 103;
+            method(NV4097_CLEAR_SURFACE, 1);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);draw();return 103;
         }
         if(!strncmp(argv[1],"zcull_alias_reset",17)) {
             const int depth_only=strstr(argv[1],"_depth")!=NULL;
@@ -1348,6 +1372,23 @@ int main(int argc, char** argv)
             puts("GPU empty scissored clears: both outside axes and zero width preserve pending work, ZCULL ownership, actual depth, fences and surface lifetime");
             rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
         }
+        if(!strcmp(argv[1],"zcull_alias_partial_texture") || !strcmp(argv[1],"zcull_alias_depth_texture_stencil")) {
+            const int depth_only=strstr(argv[1],"_stencil")!=NULL;
+            method(NV4097_SET_SURFACE_ZETA_OFFSET,second_region.offset);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,(depth_only?64u:32u)<<16);
+            method(NV4097_SET_SCISSOR_VERTICAL,(depth_only?64u:32u)<<16);
+            method(NV4097_CLEAR_SURFACE,depth_only?1:3);
+            if(!d3d12_submit(NULL)) return 184;
+            u8 pixel[4];depth_pixel(second_region.offset,pixel);return 185;
+        }
+        if(!strcmp(argv[1],"zcull_alias_partial_corner")) {
+            method(NV4097_SET_SURFACE_ZETA_OFFSET,second_region.offset);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);method(NV4097_SET_SCISSOR_VERTICAL,16u<<16);
+            method(NV4097_CLEAR_SURFACE,3);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16);method(NV4097_SET_SCISSOR_VERTICAL,32u<<16);
+            method(NV4097_CLEAR_SURFACE,3);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);draw();return 186;
+        }
         if (!strcmp(argv[1], "zcull_alias_no_depth")) {
             if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 108;
             method(NV4097_SET_DEPTH_TEST_ENABLE, 0);method(NV4097_SET_STENCIL_TEST_ENABLE, 0);
@@ -1359,7 +1400,8 @@ int main(int argc, char** argv)
         if (!strcmp(argv[1], "zcull_alias_live")) {
             method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
             method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16);
-            method(NV4097_CLEAR_SURFACE, 3); return 104;
+            method(NV4097_CLEAR_SURFACE, 3);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);draw();return 104;
         }
         if (!strcmp(argv[1], "zcull_alias_dirty")) {
             second_region.bound = 1; rsx_zcull_set(1, &second_region, 0x200000); return 102;
