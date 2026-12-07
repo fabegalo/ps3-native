@@ -1918,7 +1918,8 @@ int main(int argc, char** argv) {
                                 memcpy(packet+224,"openSaveData\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmDataStat\0elmSysFileParam\0elmProgress",95);
                                 put(320,0x12340);put(324,1);memcpy(packet+336,"Own Save",9);memcpy(packet+464,"Own Progress",13);
                                 memcpy(packet+336+1288,"PROFILE",8);
-                                if(std::strstr(argv[2],"_open_bad")) put(324,3);
+                                if(std::strstr(argv[2],"_recreate3")) put(324,3);
+                                if(std::strstr(argv[2],"_open_bad")) put(324,4);
                                 packet_size=1888;
                                 if(std::strstr(argv[2],"_indicator")) {
                                     memmove(packet+352,packet+320,1568);memset(packet+1920,0,32);
@@ -1926,6 +1927,7 @@ int main(int argc, char** argv) {
                                     memcpy(packet+319,"elmIndicator",13);
                                     put(188,95);put(192,6);put(196,1568);put(200,24);
                                     put(360,0x23450);put(1920,1);put(1924,2);packet_size=1952;
+                                    if(std::strstr(argv[2],"_indicator_default")) { put(1920,0);put(1924,0); }
                                     if(std::strstr(argv[2],"_missing_pointer")) put(360,0);
                                     if(std::strstr(argv[2],"_badsize")) put(200,20);
                                     if(std::strstr(argv[2],"_badmode")) put(1924,4);

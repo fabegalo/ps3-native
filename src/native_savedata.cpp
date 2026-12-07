@@ -325,7 +325,7 @@ std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const u
     if(!user || !metadata || name.empty() || name.size()>=32 || name=="." || name==".." ||
        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)
         blocked("invalid transaction identity");
-    if(recreate>2) blocked("unverified native recreation mode");
+    if(recreate>3) blocked("unverified native recreation mode");
     const auto root=storage_root();const auto parent=save_parent(root,user);
     preserve_original(root,user,name);recover(root,parent,user,name);
     const auto previous=inspect_directory(root,parent/name,user,name);
@@ -333,6 +333,9 @@ std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const u
     transaction->pending=parent/(".pending-"+name);transaction->target=parent/name;
     transaction->previous=parent/(".previous-"+name);transaction->recovery=parent/(".recovery-"+name);
     check_path(root,transaction->pending);check_path(root,transaction->target);
+    // RESET_OWNER has no previous owner for an absent save. Existing ownership
+    // must remain intact until the original transfer policy is implemented.
+    if(previous.exists && recreate==3) blocked("existing native save owner reset requires verified ownership");
     if(previous.exists && recreate!=2) blocked("existing native save requires verified load/update handling");
     transaction->replace=previous.exists;
 #ifdef _WIN32

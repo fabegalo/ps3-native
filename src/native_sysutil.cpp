@@ -265,7 +265,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 result.id=4;return true;
             }
             if((seen!=63 && seen!=127) || bool(indicator_pointer)!=result.save_indicator ||
-               !result.set || (result.handle!=1 && result.handle!=2)) return false;
+               !result.set || result.handle<1 || result.handle>3) return false;
             for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u},std::pair{1288u,8u}})
                 if(!std::memchr(result.save_metadata.data()+field.first,0,field.second)) return false;
             // listParam is a separate bounded string, not reserved padding.

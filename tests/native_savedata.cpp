@@ -80,6 +80,16 @@ int main() try {
     std::memcpy(metadata.data()+1288,"PROFILE",8);
     native_save_crypto::Key key{};for(unsigned i=0;i<key.size();++i) key[i]=uint8_t(i+1);
     const std::vector<uint8_t> old_data={3,1,4,1,5,9},new_data={2,7,1,8,2,8,1,8},secret={8,6,7,5,3,0,9};
+    auto fresh_owner=native_savedata::begin(1,"FRESHOWNER",metadata.data(),3);
+    store(*fresh_owner,"DATA.BIN",1,old_data,key);native_savedata::commit(*fresh_owner);
+    CHECK(native_savedata::inspect(1,"FRESHOWNER").exists);
+    const auto owner_state=bytes(fresh_owner->target/"state.bin");
+    const auto owner_index=bytes(fresh_owner->target/"files.bin");
+    stopped([&]{native_savedata::begin(1,"FRESHOWNER",metadata.data(),3);});
+    stopped([&]{native_savedata::begin(2,"FRESHOWNER",metadata.data(),4);});
+    CHECK(bytes(fresh_owner->target/"state.bin")==owner_state && bytes(fresh_owner->target/"files.bin")==owner_index);
+    CHECK(!std::filesystem::exists(fresh_owner->pending));
+    CHECK(native_savedata::read(1,"FRESHOWNER","DATA.BIN",1,0,100,key).bytes==old_data);
     auto transaction=native_savedata::begin(1,"REVISION",metadata.data());
     store(*transaction,"OLD.BIN",1,old_data,key);store(*transaction,"SECRET.BIN",0,secret,key);
     CHECK(!native_savedata::inspect(1,"REVISION").exists);
@@ -152,7 +162,7 @@ int main() try {
     CHECK(native_savedata::inspect(1,"CLEANUP").files.size()==1);
     CHECK(!std::filesystem::exists(replacement->previous) && !std::filesystem::exists(replacement->recovery));
     CHECK(native_savedata::read(1,"CLEANUP","NEW.BIN",1,0,100,key).bytes==new_data);
-    std::puts("Native saves: empty recreate2, replacement, prepublication lock rejection, simulated interrupted restoration/cleanup, authenticated reads and known errors verified");return 0;
+    std::puts("Native saves: new recreate3 preserves ownership, existing owner-reset rejected, empty recreate2, replacement, durable recovery and authenticated reads verified");return 0;
 #else
     return 2;
 #endif
