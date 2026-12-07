@@ -6610,6 +6610,7 @@ int main(int argc, char** argv) {
             const u32 original_flip[] = {0x4E944, 1, 0x40060, 0x56616661, 0x40064, 0x30, 0x4006C, 0,
                 0x40064, 0x30, 0x40068, 1, 2, 0x40064, 0x10, 0x4006C, UINT32_MAX, 0x4E924, 0x8000010F};
             for (u32 i = 0; i < 19; ++i) vm_write32(mapped + flip_base + i * 4, original_flip[i]);
+            if(!strcmp(argv[1],"rsx_context_flip_selector")) vm_write32(mapped+flip_header+4,0x80000102);
             vm_write32(mapped, 0x40060); vm_write32(mapped + 4, 0x66616661);
             vm_write32(mapped + 8, 0x40194); vm_write32(mapped + 12, 0xFEED0000); vm_write32(mapped + 16, 0x20000);
             vm_write32(driver + 0x12C0, 0x52);
@@ -6647,6 +6648,13 @@ int main(int argc, char** argv) {
                 lv2_syscall(&memory); return !memory.gpr[3] && memory.gpr[6] == flags;
             };
             if (!receive(0x40) || cellGcmVideoNext(epoch + period - 1, &edge)) return 41;
+            if(!strcmp(argv[1],"rsx_context_flip_pending")) {
+                // A shared-device write cannot replace this queue's retained VBlank completion.
+                vm_write32(VM_RSX_DEVICE_BASE+0x30,1);cellGcm_rsx_process_fifo();
+                if(synthetic_scanout_calls || cellGcm_original_frames_presented() ||
+                   vm_read32(driver+0x1100)!=0x40000002) return 90;
+                vm_write32(VM_RSX_DEVICE_BASE+0x30,0);
+            }
             cellGcm_rsx_process_fifo();
             if (vm_read32(VM_RSX_DEVICE_BASE + 0x30)) return 42;
             if (!strcmp(argv[1], "rsx_context_queue_metadata")) attribute(id, 0x104, 1, (64ull << 32) | 64, (256ull << 32) | 0x10000);

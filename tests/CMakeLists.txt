@@ -451,6 +451,11 @@ set_tests_properties(rsx.report.publication PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.object_routing COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_gcm_objects.py" $<TARGET_FILE:ps3-native-contracts>)
 add_test(NAME rsx.lv2.context COMMAND ps3-native-contracts rsx_context)
 add_test(NAME rsx.lv2.context.flip_crossline COMMAND ps3-native-contracts rsx_context_flip_crossline)
+add_test(NAME rsx.lv2.context.flip_pending COMMAND ps3-native-contracts rsx_context_flip_pending)
+add_test(NAME rsx.lv2.context.flip_selector COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rsx_context_flip_selector'],capture_output=True,timeout=10); assert r.returncode==86 and b'original FIFO flip does not match its retained display queue' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-contracts>)
+set_tests_properties(rsx.lv2.context.flip_pending rsx.lv2.context.flip_selector PROPERTIES TIMEOUT 15)
 set_tests_properties(rsx.lv2.context.flip_crossline PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.context.strict_order COMMAND ps3-native-contracts rsx_context_iomap_strict)
 add_test(NAME rsx.lv2.context.zcull_views COMMAND ps3-native-contracts rsx_context_zcull_views)
