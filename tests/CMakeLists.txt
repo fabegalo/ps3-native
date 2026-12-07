@@ -399,6 +399,8 @@ add_test(NAME rsx.lv2.context.iounmap_pending COMMAND ps3-native-contracts rsx_c
 add_test(NAME rsx.lv2.context.iounmap_get COMMAND ps3-native-contracts rsx_context_iounmap_get)
 add_test(NAME rsx.lv2.context.iounmap_get_other COMMAND ps3-native-contracts rsx_context_iounmap_get_other)
 add_test(NAME rsx.lv2.fifo_pending COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_gcm_fifo.py" $<TARGET_FILE:ps3-native-contracts>)
+add_test(NAME rsx.lv2.original_spurs_round COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_original_round.py" $<TARGET_FILE:ps3-native-contracts>)
+set_tests_properties(rsx.lv2.original_spurs_round PROPERTIES TIMEOUT 120)
 set_tests_properties(rsx.lv2.fifo_pending PROPERTIES TIMEOUT 90)
 add_test(NAME rsx.lv2.context.fifo_diagnostic COMMAND ps3-native-contracts rsx_context_iounmap_get)
 set_tests_properties(rsx.lv2.context.fifo_diagnostic PROPERTIES ENVIRONMENT "GCM_DRAINDBG=1")

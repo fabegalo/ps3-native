@@ -490,7 +490,43 @@ static void sysutil_retire_transport() {
     // Host-only grace period: an unjoined service would read the retired VM.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
+extern "C" int ps3_native_spurs_round_busy(uint32_t*,uint32_t*);
+extern "C" void ps3_native_spurs_observe_taskset(uint32_t,uint32_t,int);
 int main(int argc, char** argv) {
+    if(argc==2 && !strncmp(argv[1],"spurs_original_round",20)) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        const u32 address=0x33000,spurs=0x32000;
+        vm_write64(address+0x60,spurs);
+        ps3_native_spurs_observe_taskset(address,spurs,1);
+        ps3_native_spurs_observe_taskset(address,spurs,1);
+        if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 2;
+        ps3_native_spurs_observe_taskset(address,0,2);
+        if(ps3_native_spurs_round_busy(nullptr,nullptr)!=1) return 10;
+        ps3_native_spurs_observe_taskset(address,0,3);
+        if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 11;
+        for(unsigned task:{0u,31u,32u,127u}) {
+            const unsigned lane=task/32;const u32 mask=0x80000000u>>(task%32);
+            vm_write32(address+0x30+lane*4,mask);vm_write32(address+0x50+lane*4,mask);
+            if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 3;
+            for(u32 offset:{0u,0x10u,0x20u,0x40u}) {
+                vm_write32(address+offset+lane*4,mask);u32 observed=0,id=999;
+                if(ps3_native_spurs_round_busy(&observed,&id)!=1 || observed!=address || id!=task) return 4;
+                vm_write32(address+offset+lane*4,0);
+            }
+            vm_write32(address+0x50+lane*4,0);
+            if(ps3_native_spurs_round_busy(nullptr,nullptr)!=1) return 5;
+            vm_write32(address+0x30+lane*4,0);
+        }
+        const auto child=guest_process_create();
+        if(!child || !guest_process_bind(child) || !guest_process_map_private(0x30000,0x10000)) return 6;
+        if(ps3_native_spurs_round_busy(nullptr,nullptr) || !guest_process_bind(0) || !guest_process_destroy(child)) return 7;
+        if(strstr(argv[1],"identity")) {vm_write64(address+0x60,spurs+128);ps3_native_spurs_round_busy(nullptr,nullptr);return 8;}
+        ps3_native_spurs_observe_taskset(address,0,0);
+        vm_write64(address+0x60,0);
+        if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 9;
+        puts("Original SPURS observation: running, ready, pending, signals, 128 task bits, waiting, identity, removal and process isolation");return 0;
+    }
     if(argc==2 && !strncmp(argv[1],"memory_page",11)) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
@@ -6040,6 +6076,40 @@ int main(int argc, char** argv) {
                 }
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("Multiple pending acquires resume without replaying prior arguments or refetching their captured bytes");return 0;
+            }
+            if (!strncmp(argv[1],"rsx_context_report_round",24)) {
+                const u32 taskset=0x33000,spurs=0x32000,target=mapped+0x2000;
+                const bool expired=strstr(argv[1],"expired")!=nullptr;
+                char ring[40];snprintf(ring,sizeof ring,"%X,1",target);
+#ifdef _WIN32
+                _putenv_s("GCM_REPORT_SPU_HOLD_MS",expired?"1":"2000");_putenv_s("GCM_ROUND_RING",ring);
+#else
+                setenv("GCM_REPORT_SPU_HOLD_MS",expired?"1":"2000",1);setenv("GCM_ROUND_RING",ring,1);
+#endif
+                vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0x80000000);
+                ps3_native_spurs_observe_taskset(taskset,spurs,1);
+                memset(vm_base+target,0xA5,64);synthetic_report_target=0;
+                rsx_backend backend{};backend.report=synthetic_report;rsx_set_backend(&backend);
+                // First ordinary report must complete; the second waits in the same NI packet.
+                const u32 words[]={0x401A8,0xBAD68000,0x40081800,0x01002010,0x01002000};
+                for(unsigned i=0;i<5;++i) vm_write32(mapped+0x1000+i*4,words[i]);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x44,0x1000);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1014);cellGcm_rsx_process_fifo();
+                if(synthetic_report_calls!=1 || vm_read32(target+12)!=0xA5A5A5A5 ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x1014) return 160;
+                if(expired) {std::this_thread::sleep_for(std::chrono::milliseconds(10));cellGcm_rsx_process_fifo();return 161;}
+                // Neither arguments already executed nor the deferred report may be refetched.
+                vm_write32(mapped+0x100C,0x01002030);vm_write32(mapped+0x1010,0x01002020);
+                vm_write32(taskset+0x50,0x80000000);cellGcm_rsx_process_fifo();
+                if(synthetic_report_calls!=2 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1014 ||
+                    vm_read64(target)!=0x12345678ABCDEF01ull || vm_read32(target+8)!=0x89ABCDEF ||
+                    vm_read32(target+12) || vm_read32(target+32)!=0xA5A5A5A5 || vm_read32(target+48)!=0xA5A5A5A5) return 162;
+                vm_write32(taskset+0x50,0);vm_write32(mapped+0x1014,0x41800);vm_write32(mapped+0x1018,0x01002000);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x101C);cellGcm_rsx_process_fifo();
+                if(synthetic_report_calls!=2) return 163;
+                vm_write32(taskset+0x50,0x80000000);cellGcm_rsx_process_fifo();
+                if(synthetic_report_calls!=3 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x101C) return 163;
+                puts("Original-SPURS report coordination: ordinary reports bypass, selected reports defer before any flip, captured bytes resume once");return 0;
             }
             if (!strcmp(argv[1],"rsx_context_report_publication")) {
                 synthetic_report_target = mapped + 0x2000;

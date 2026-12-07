@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include "spu_coherency.h"
 #include "ps3emu/error_codes.h"
 #include "ps3emu/guest_call.h"
 extern "C" int32_t sys_memory_charge_image(uint32_t,uint32_t,uint32_t*);
@@ -30,6 +32,7 @@ extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" int ps3_native_input_automation_ldd_mode();
 extern "C" uint64_t ps3_native_input_automation_ldd_sample();
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
+extern "C" void cellGcm_set_original_round_observer(int (*)(uint32_t*,uint32_t*));
 
 struct Resident {
     const NativeLleModule* module = nullptr;
@@ -69,6 +72,9 @@ struct LleProcessState {
     int32_t input_handle=-1,input_port=-1;
     uint64_t input_sample=0;
     bool input_inserted=false;
+    std::mutex spurs_mutex;
+    struct Taskset { uint32_t address,spurs;bool destroying=false; };
+    std::vector<Taskset> spurs_tasksets;
 };
 static LleProcessState& lle_state() {
     return *static_cast<LleProcessState*>(guest_process_runtime_state(GUEST_PROCESS_LLE_STATE,
@@ -113,6 +119,59 @@ extern "C" void ps3_hle_call(uint32_t,ppu_context*);
 extern "C" int32_t ppu_prx_register_library(uint64_t);
 static uint32_t be32(const uint8_t* p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+// Observe original objects; the original policy module remains their only scheduler.
+// spurs_taskset.h also includes the C-only PPU memory implementation.
+enum { CSTS_RUNNING=0, CSTS_READY=0x10, CSTS_PENDING_READY=0x20,
+    CSTS_ENABLED=0x30, CSTS_SIGNALLED=0x40, CSTS_WAITING=0x50,
+    CSTS_SPURS=0x60, CSTS_STRUCT_END=0x1900 };
+extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    int busy=0;
+    for(const auto& object:state.spurs_tasksets) {
+        const auto address=object.address,spurs=object.spurs;
+        if(object.destroying) {
+            if(!busy) { if(taskset)*taskset=address;if(task)*task=UINT32_MAX; }
+            ++busy;continue;
+        }
+        if(!ps3_native_guest_range_backed(address,128)) {
+            std::fputs("[native-blocked] original SPURS taskset lost its backing\n",stderr);ps3_native_stop();
+        }
+        uint8_t snapshot[128];spu_lockline_lock();
+        std::memcpy(snapshot,guest_process_base()+address,sizeof snapshot);spu_lockline_unlock();
+        if(be32(snapshot+CSTS_SPURS) || be32(snapshot+CSTS_SPURS+4)!=spurs) {
+            std::fputs("[native-blocked] original SPURS taskset identity changed\n",stderr);ps3_native_stop();
+        }
+        for(unsigned lane=0;lane<4;++lane) {
+            const auto enabled=be32(snapshot+CSTS_ENABLED+lane*4);
+            const auto active=be32(snapshot+CSTS_RUNNING+lane*4)|be32(snapshot+CSTS_READY+lane*4)|
+                be32(snapshot+CSTS_PENDING_READY+lane*4)|be32(snapshot+CSTS_SIGNALLED+lane*4);
+            const auto waiting=be32(snapshot+CSTS_WAITING+lane*4);
+            const auto pending=enabled & (active | ~waiting);
+            for(unsigned bit=0;bit<32;++bit) if(pending & (0x80000000u>>bit)) {
+                if(!busy) { if(taskset)*taskset=address;if(task)*task=lane*32+bit; }
+                ++busy;
+            }
+        }
+    }
+    return busy;
+}
+extern "C" void ps3_native_spurs_observe_taskset(uint32_t address,uint32_t spurs,int created) {
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    auto& objects=state.spurs_tasksets;
+    const auto it=std::find_if(objects.begin(),objects.end(),[&](const auto& x){return x.address==address;});
+    if(!created) { if(it!=objects.end()) objects.erase(it);return; }
+    if(created==2 || created==3) {
+        if(it!=objects.end()) it->destroying=created==2;
+        return;
+    }
+    if((address&127) || !spurs || (spurs&127) || !ps3_native_guest_range_backed(address,CSTS_STRUCT_END)) {
+        std::fputs("[native-blocked] invalid successful original SPURS taskset\n",stderr);ps3_native_stop();
+    }
+    if(it!=objects.end()) {
+        if(it->spurs!=spurs || it->destroying) { std::fputs("[native-blocked] original SPURS taskset owner changed\n",stderr);ps3_native_stop(); }
+    } else objects.push_back({address,spurs});
+    cellGcm_set_original_round_observer(ps3_native_spurs_round_busy);
 }
 static const NativeLleExport* find_export(const NativeLleModule* m, uint32_t nid) {
     if (!m) return nullptr;
@@ -492,6 +551,7 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
     for (unsigned i=0; i<8; ++i) toc_bytes[i] = uint8_t(saved_toc >> (56-i*8));
     ppu_write_coherent((uint32_t)sp + 0x28, toc_bytes, 8);
     const auto input_output=ctx->gpr[4];
+    const auto original_arg0=ctx->gpr[3];
     static const char* trace_library=std::getenv("PS3_NATIVE_PRX_TRACE");
     static std::atomic<unsigned> trace_count{0};
     const bool trace=trace_library && !std::strcmp(trace_library,m->library) && trace_count.fetch_add(1)<64;
@@ -499,7 +559,17 @@ extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
         m->library,nid,(unsigned long long)ctx->thread_id,(uint32_t)ctx->lr,(unsigned long long)ctx->gpr[3],
         (unsigned long long)ctx->gpr[4],(unsigned long long)ctx->gpr[5],(unsigned long long)ctx->gpr[6],(unsigned long long)ctx->gpr[7]);
     input_original_hook(m,nid,ctx,false);
-    ps3_native_call_opd(ctx, e->opd);
+    const bool destroying_taskset=!std::strcmp(m->library,"cellSpurs") && nid==0x1EA5E4CFu && original_arg0<=UINT32_MAX;
+    if(destroying_taskset) ps3_native_spurs_observe_taskset(uint32_t(original_arg0),0,2);
+    try { ps3_native_call_opd(ctx, e->opd); }
+    catch(...) { if(destroying_taskset) ps3_native_spurs_observe_taskset(uint32_t(original_arg0),0,3);throw; }
+    if(destroying_taskset) ps3_native_spurs_observe_taskset(uint32_t(original_arg0),0,uint32_t(ctx->gpr[3])?3:0);
+    if(!std::strcmp(m->library,"cellSpurs") && !uint32_t(ctx->gpr[3])) {
+        if(nid==0x52CC6C82u || nid==0xC10931CBu || nid==0x4A6465E3u) {
+            if(input_output>UINT32_MAX || original_arg0>UINT32_MAX) ps3_native_stop();
+            ps3_native_spurs_observe_taskset(uint32_t(input_output),uint32_t(original_arg0),1);
+        }
+    }
     if(trace) std::fprintf(stderr,"[native-prx-trace] return %s nid=%08X result=%llX\n",m->library,nid,(unsigned long long)ctx->gpr[3]);
     input_original_hook(m,nid,ctx,true);
     input_original_result(m,nid,ctx,input_output);
