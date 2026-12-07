@@ -60,6 +60,25 @@ class SpuFunctionTables(unittest.TestCase):
             self.assertIn(base + 0x80, self.pc_relative_callback(base))
             self.assertIn(base + 0x80, self.pc_relative_callback(base, {0x14:0x32000080}))
 
+    def test_callback_origin_can_precede_the_executable_fragment(self):
+        # A streamed body omits its module header; the original PC probe still
+        # computes that header's origin, rather than the first executable byte.
+        for origin in (0, 0x4000, 0x9000):
+            code=bytearray(struct.pack('>I',0x40200000)*64)
+            words={0x00:0x42005807,0x04:0x42001e0c,0x08:0x330000fe,
+                   0x0c:0x24004080,0x10:0x081f867e,0x14:0x3400808a,
+                   0x18:0x181f8386,0x1c:0x33000100,0x20:0x35000000,
+                   0x80:0x4080270f,0x84:0x35000000}
+            for offset,word in words.items():struct.pack_into('>I',code,offset,word)
+            def starts():
+                functions,_=detect_functions(wrap(code,base=origin+0x30,entry=origin+0x30),verbose=False)
+                return {a for a,b in functions}
+            self.assertIn(origin+0xb0,starts())
+            # Nonzero origins require the PC proof; origin zero also has an absolute literal.
+            struct.pack_into('>I',code,0x08,0x4080007e)
+            if origin:
+                self.assertNotIn(origin+0xb0,starts())
+
     def pc_relative_table(self, base=0x4000, table=(0x40, 0x50, 1)):
         code = bytearray(struct.pack('>I', 0x40200000) * 128)
         words = {0x00: 0x42004007, 0x04: 0x4200060C, 0x08: 0x330000FE,
