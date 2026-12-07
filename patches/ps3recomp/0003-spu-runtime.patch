@@ -2264,7 +2264,7 @@
          /* SPU_STACKEA_WATCH (b): scan the just-loaded payload for a 0xD00Cxxxx
           * dword = the completion-word EA arriving in a job buffer. */
          { static int s_se = -1; if (s_se < 0) s_se = getenv("SPU_STACKEA_WATCH") ? 1 : 0;
-@@ -1070,8 +1077,52 @@
+@@ -1070,8 +1077,54 @@
      }
  }
  
@@ -2279,11 +2279,13 @@
 +}
 +static inline int mfc_submit_isolated(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
 +{
-+    /* AIM uses ordinary aligned GET/PUT. Other isolated transfer forms remain gated. */
++    /* AIM also PUTs its 8-byte PS Code. Ordinary GET/PUT keep the MFC alignment rules. */
 +    const uint32_t lsa=spu->mfc_lsa,size=spu->mfc_size,tag=spu->mfc_tag&31u;
 +    const uint64_t ea=((uint64_t)spu->mfc_eah<<32)|spu->mfc_eal;
++    const uint32_t alignment=size<16?size:16;
 +    if (!spu->isolated_memory || !spu->isolated_owner || (cmd!=MFC_GET_CMD && cmd!=MFC_PUT_CMD) ||
-+        !size || size>MFC_MAX_DMA_SIZE || ((lsa|ea|size)&15u) ||
++        !size || size>MFC_MAX_DMA_SIZE || (size<16 ? (size&(size-1)) : (size&15u)) ||
++        ((lsa|ea)&(alignment-1)) || ((lsa^ea)&15u) ||
 +        lsa>=SPU_LS_SIZE || size>SPU_LS_SIZE-lsa || ea>UINT64_MAX-size)
 +        mfc_isolated_fault("unsupported command, range or firmware address space");
 +    mfc->tag_completed&=~(1u<<tag);

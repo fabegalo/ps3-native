@@ -35,6 +35,26 @@ int native_isolated_dma_contract(const char* mode) {
     auto* c=new spu_context{};spu_context_init(c,0);c->execution_domain=SPU_EXECUTION_ISOLATED;
     Memory m{c,{}};for(unsigned i=0;i<128;++i) m.bytes[i]=uint8_t(i^0x5A);
     c->isolated_owner=&m;c->isolated_memory=resolve;
+    if(!strcmp(mode,"small")) {
+        for(uint32_t bytes=1;bytes<=8;bytes*=2) for(uint32_t offset=0;offset<16;offset+=bytes) {
+            for(unsigned i=0;i<128;++i)m.bytes[i]=uint8_t(i^0x5A);
+            memset(c->ls+0x1000,0xA5,32);m.calls=0;m.pending=false;
+            transfer(c,address+offset,0x1000+offset,bytes,MFC_GET_CMD);
+            if(m.calls!=1 || !m.pending)return 30;
+            for(unsigned i=0;i<32;++i)
+                if(c->ls[0x1000+i]!=(i>=offset && i<offset+bytes?uint8_t(i^0x5A):0xA5))return 31;
+            transfer(c,address+64+offset,0x1000+offset,bytes,MFC_PUT_CMD);
+            if(m.calls!=2 || !m.pending)return 32;
+            for(unsigned i=0;i<128;++i)
+                if(m.bytes[i]!=(i>=64+offset && i<64+offset+bytes?uint8_t((i-64)^0x5A):uint8_t(i^0x5A)))return 33;
+            channel(c,MFC_WrTagUpdate,2);
+            if(spu_rdch(c,MFC_RdTagStat)._u32[0]!=(1u<<7))return 34;
+        }
+        transfer(c,address+8,SPU_LS_SIZE-8,8,MFC_GET_CMD);
+        if(memcmp(c->ls+SPU_LS_SIZE-8,m.bytes+8,8))return 35;
+        spu_mfc_release(c);delete c;
+        puts("Isolated MFC: small GET/PUT preserve adjacent bytes, offsets, LS bounds and completion tags");return 0;
+    }
     uint64_t ea=address;uint32_t lsa=0x1000,size=32,command=MFC_GET_CMD;
     if(!strcmp(mode,"readonly")) command=MFC_PUT_CMD;
     else if(!strcmp(mode,"truncated")) ea=uint32_t(address);
@@ -44,6 +64,9 @@ int native_isolated_dma_contract(const char* mode) {
     else if(!strcmp(mode,"ea_end")) ea=UINT64_MAX-15;
     else if(!strcmp(mode,"size")) size=0x4010;
     else if(!strcmp(mode,"zero")) size=0;
+    else if(!strcmp(mode,"small_alignment")) {size=2;lsa+=1;ea+=1;}
+    else if(!strcmp(mode,"small_offset")) {size=4;lsa+=4;ea+=8;}
+    else if(!strcmp(mode,"small_size")) size=3;
     else if(!strcmp(mode,"list")) command=MFC_GETL_CMD;
     else if(!strcmp(mode,"atomic")) command=0xD0;
     else if(!strcmp(mode,"domain")) m.change_domain=true;
