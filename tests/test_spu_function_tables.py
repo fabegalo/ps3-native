@@ -4,12 +4,29 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
-from find_spu_functions import detect_functions, collect_function_pointer_tables, collect_computed_branch_targets, collect_pc_relative_callback_targets
+from find_spu_functions import detect_functions, collect_function_pointer_tables, collect_computed_branch_targets, collect_pc_relative_callback_targets, collect_jump_table_targets
 from spu_disasm import disassemble_spu
 from wrap_spu_elf import wrap
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def large_jump_table(self, invalid_at=None):
+        base,table=0x4000,0x4080
+        code=bytearray(struct.pack('>I',0x40200000)*256)
+        for i in range(99):
+            target=0x4320 if i==98 else 0x4300+(i%2)*16
+            struct.pack_into('>I',code,table-base+i*4,target-table)
+        struct.pack_into('>I',code,table-base+99*4,1)
+        if invalid_at is not None:
+            struct.pack_into('>I',code,table-base+invalid_at*4,1)
+        return collect_jump_table_targets(disassemble_spu(code,base),code,base,base+len(code),additional_bases=(table,))
+
+    def test_large_jump_table_prepares_entries_beyond_32(self):
+        self.assertTrue({0x4300,0x4310,0x4320}.issubset(self.large_jump_table()))
+
+    def test_large_jump_table_stops_at_invalid_entry(self):
+        self.assertNotIn(0x4320,self.large_jump_table(invalid_at=40))
+
     def callback_diamond(self, base=0x4000, arm=0x40200000, loop=False, call_root=False):
         words = [0] * 40
         code = {0:0x42004007, 4:0x4200060C, 8:0x330000FE,

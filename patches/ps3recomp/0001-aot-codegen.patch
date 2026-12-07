@@ -1659,7 +1659,7 @@
  
  def collect_jump_table_targets(insns, code, code_start, code_end,
 -                               window=48, max_entries=32):
-+                               window=48, max_entries=32, additional_bases=()):
++                               window=48, max_entries=1024, additional_bases=()):
      """Targets reached through an in-code JUMP TABLE:
  
          ila  $r14, 0x1724C          <- TABLE base (an LS address in .text)
