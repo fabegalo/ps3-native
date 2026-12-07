@@ -1325,6 +1325,29 @@ int main(int argc, char** argv)
         u64 stamp; u32 samples;
         if (!d3d12_report(NULL, 0x17CC, 1, NULL, NULL)) return 100;
         draw(); if (!report(&stamp, &samples) || samples != 4096) return 101;
+        if(!strncmp(argv[1],"zcull_alias_empty_clear",23)) {
+            const int first=off_ds_find(first_region.offset);
+            if(first<0 || off_ds_find(second_region.offset)>=0) return 180;
+            const u32 pending=s_d3d.draw_count,owners=s_d3d.zcull_clear_owner;
+            const u64 generation=s_d3d.off_ds[first].gen;
+            const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+            method(NV4097_SET_SURFACE_ZETA_OFFSET,second_region.offset);
+            for(u32 axis=0;axis<3;++axis) {
+                method(NV4097_SET_SCISSOR_HORIZONTAL,axis==0?(16u<<16)|64u:axis==2?0:64u<<16);
+                method(NV4097_SET_SCISSOR_VERTICAL,axis==1?(16u<<16)|64u:64u<<16);
+                method(NV4097_CLEAR_SURFACE,3);
+                if(s_d3d.draw_count!=pending || s_d3d.zcull_clear_owner!=owners ||
+                   s_d3d.off_ds[first].gen!=generation || off_ds_find(second_region.offset)>=0 ||
+                   s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)!=fence) return 181;
+            }
+            method(NV4097_SET_SURFACE_ZETA_OFFSET,first_region.offset);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
+            if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 182;
+            draw();const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;
+            if(!report(&stamp,&samples) || samples!=(wrong?1u:0u)) return wrong?1:183;
+            puts("GPU empty scissored clears: both outside axes and zero width preserve pending work, ZCULL ownership, actual depth, fences and surface lifetime");
+            rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+        }
         if (!strcmp(argv[1], "zcull_alias_no_depth")) {
             if (!d3d12_report(NULL, 0x17C8, 1, NULL, NULL)) return 108;
             method(NV4097_SET_DEPTH_TEST_ENABLE, 0);method(NV4097_SET_STENCIL_TEST_ENABLE, 0);
