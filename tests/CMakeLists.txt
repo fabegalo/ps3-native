@@ -285,6 +285,8 @@ if(WIN32)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_disabled COMMAND ps3-native-rsx-reports mrt_compressed_texture_disabled)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_initial COMMAND ps3-native-rsx-reports mrt_compressed_texture_initial)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_initial_pending COMMAND ps3-native-rsx-reports mrt_compressed_texture_initial_pending)
+    add_test(NAME rsx.d3d12.mrt_compressed.texture_unused COMMAND ps3-native-rsx-reports mrt_compressed_texture_unused)
+    add_test(NAME rsx.d3d12.mrt_compressed.texture_unused_unknown COMMAND ps3-native-rsx-reports mrt_compressed_texture_unused_unknown)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_unnorm_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_texture_unnorm_wrong_oracle)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
@@ -292,7 +294,8 @@ if(WIN32)
     set_tests_properties(rsx.d3d12.mrt_compressed.texture rsx.d3d12.mrt_compressed.texture_negative
         rsx.d3d12.mrt_compressed.texture_unnorm rsx.d3d12.mrt_compressed.texture_unnorm_negative
         rsx.d3d12.mrt_compressed.texture_disabled rsx.d3d12.mrt_compressed.texture_initial
-        rsx.d3d12.mrt_compressed.texture_initial_pending PROPERTIES TIMEOUT 30)
+        rsx.d3d12.mrt_compressed.texture_initial_pending rsx.d3d12.mrt_compressed.texture_unused
+        rsx.d3d12.mrt_compressed.texture_unused_unknown PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_init COMMAND ps3-native-rsx-reports mrt_compressed_zero_init)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_partial_clear COMMAND ps3-native-rsx-reports mrt_compressed_zero_partial_clear)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
@@ -775,6 +778,7 @@ if(WIN32)
     set_tests_properties(rsx.d3d12.msaa_export_unused_depth PROPERTIES TIMEOUT 25)
     set_tests_properties(rsx.d3d12.msaa_export_depth_only PROPERTIES TIMEOUT 25)
     add_test(NAME rsx.fp.texture_components COMMAND ps3-native-rsx-reports fp_texture_components)
+    add_test(NAME rsx.fp.texture_flow COMMAND ps3-native-rsx-reports fp_texture_flow)
     add_test(NAME rsx.fp.texture_components.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> fp_texture_components_wrong_oracle)
     set_tests_properties(rsx.d3d12.msaa_export_diagnostic PROPERTIES TIMEOUT 25)

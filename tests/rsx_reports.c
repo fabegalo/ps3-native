@@ -2,6 +2,7 @@
  * the swap chain's real present count without adding a diagnostic product API. */
 #include "../external/ps3recomp/libs/video/rsx_d3d12_backend.c"
 #include "rsx_test_programs.h"
+#include "rsx_fp_units.h"
 #include "cellGcmSys.h"
 #include "rsx_context.h"
 #include "vm.h"
@@ -786,6 +787,7 @@ static int mrt_probe(const char* mode)
             const int unnorm=strstr(mode,"unnorm")!=NULL;
             const int initial=strstr(mode,"texture_initial")!=NULL;
             const int pending=initial && strstr(mode,"pending");
+            const int unused=strstr(mode,"texture_unused")!=NULL;
             if(strstr(mode,"disabled")) {
                 rsx_texture_state texture={0};
                 texture.offset=0x1B0000;texture.format=0x0001A529;texture.image_rect=64u<<16|64u;
@@ -824,14 +826,25 @@ static int mrt_probe(const char* mode)
                 method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
             }
             method(NV4097_SET_SURFACE_COLOR_TARGET,1);
-            method(NV4097_SET_SURFACE_COLOR_AOFFSET,strstr(mode,"feedback")?0x180000:strstr(mode,"alias")?0x180200:0x1E0000);
-            method(NV4097_SET_SURFACE_PITCH_A,strstr(mode,"feedback")||strstr(mode,"alias")?512:256);
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET,unused||strstr(mode,"feedback")?0x180000:strstr(mode,"alias")?0x180200:0x1E0000);
+            method(NV4097_SET_SURFACE_PITCH_A,unused||strstr(mode,"feedback")||strstr(mode,"alias")?512:256);
             method(NV4097_SET_DEPTH_TEST_ENABLE,0);method(NV4097_SET_STENCIL_TEST_ENABLE,0);
             u8 vp[32];rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
             rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
             method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
             for(u32 i=0;i<32;i+=4) method(NV4097_SET_TRANSFORM_PROGRAM+i,(u32)vp[i]|(u32)vp[i+1]<<8|(u32)vp[i+2]<<16|(u32)vp[i+3]<<24);
             rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+            if(unused) {
+                u8* fp=vm_base+0xC0030000u;memset(fp,0,80);
+                fixture_fp_fetch(fp,strstr(mode,"_read")?4:0);fixture_fp_ife(fp+16,48,64);
+                rsx_test_fp_put_word(fp+64,1);
+                if(strstr(mode,"bad_flow")) rsx_test_fp_put_word(fp+16,0x41000000u);
+                method(NV4097_SET_TEXTURE_OFFSET+4*32,strstr(mode,"unknown")?0x1B0000:0x180000);
+                method(NV4097_SET_TEXTURE_FORMAT+4*32,0x0001A529);method(NV4097_SET_TEXTURE_IMAGE_RECT+4*32,64u<<16|64u);
+                method(NV4097_SET_TEXTURE_CONTROL3+4*4,1u<<20|512u);
+                method(NV4097_SET_TEXTURE_CONTROL1+4*32,0xAAE4);
+                method(NV4097_SET_TEXTURE_CONTROL0+4*32,strstr(mode,"alpha")?0x80000004u:0x80000000u);
+            }
             for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,unnorm?0x41840000:0x3F000000);local_word(0x20014+i*32,unnorm?0x41840000:0x3F000000);}
             method(NV4097_SET_TEXTURE_FORMAT,strstr(mode,"border")?0x0001A521:strstr(mode,"format")?0x00018529:strstr(mode,"mips")?0x0002A529:unnorm?0x0001E529:0x0001A529);
             method(NV4097_SET_TEXTURE_IMAGE_RECT,(initial?128u:strstr(mode,"extent")?32u:64u)<<16|64u);
@@ -839,15 +852,16 @@ static int mrt_probe(const char* mode)
             method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);
             method(NV4097_SET_TEXTURE_CONTROL1,strstr(mode,"remap")?0xAAF4:0xAAE4);
             method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
-            for(u32 source=0;source<(initial?1u:2u);++source) {
-                method(NV4097_SET_TEXTURE_OFFSET,initial?0x1B0000:source?0x1A0000:0x180000);
+            for(u32 source=0;source<(initial||unused?1u:2u);++source) {
+                method(NV4097_SET_TEXTURE_OFFSET,unused?0x1A0000:initial?0x1B0000:source?0x1A0000:0x180000);
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 61;
                 draw();u64 stamp;u32 samples;u8 rgba[4];u8 expected[4]={0,source?0:255,source?255:0,source?255:0};
                 if(strstr(mode,"disabled") && s_d3d.draws[s_d3d.draw_count-1].tex[2].set) return 69;
                 if(unnorm) {expected[0]=source?0x44:0x11;expected[1]=source?0x55:0x22;expected[2]=source?0x66:0x33;expected[3]=0xFF;}
                 if(initial) {expected[0]=pending?0x11:0;expected[1]=pending?0x22:0;expected[2]=pending?0x33:0;expected[3]=pending?0xFF:0;}
+                if(unused) {expected[0]=0;expected[1]=0;expected[2]=255;expected[3]=255;}
                 if(strstr(mode,"wrong_oracle")) expected[0]=1;
-                if(!report(&stamp,&samples) || samples!=4096 || !texture_pixel(0x1E0000,rgba) || memcmp(rgba,expected,4))
+                if(!report(&stamp,&samples) || samples!=4096 || !texture_pixel(unused?0x180000:0x1E0000,rgba) || memcmp(rgba,expected,4))
                     return strstr(mode,"wrong_oracle")?1:62;
                 if(initial && strstr(mode,"cpu")) return *(volatile u32*)(vm_base+0xC01B0000u);
                 if(initial && !pending) {
@@ -1071,8 +1085,8 @@ static int inspect_fragment_program(int argc, char** argv)
     static char hlsl[RSX_FP_HLSL_BUFFER_SIZE];
     const int decoded = rsx_fp_decompile(bytes, (u32)length, ctrl, hlsl, sizeof hlsl);
     if (decoded <= 0) { fprintf(stderr, "FP decompiler rejected the bounded input\n"); return 3; }
-    printf("decoded=%d input_bytes=%zu program_bytes=%u ctrl=0x%08X\n%s", decoded, length,
-           rsx_fp_program_size(bytes, (u32)length), ctrl, hlsl);
+    printf("decoded=%d input_bytes=%zu program_bytes=%u ctrl=0x%08X texture_units=0x%04X\n%s", decoded, length,
+           rsx_fp_program_size(bytes, (u32)length), ctrl, rsx_fp_texture_units(bytes,(u32)length), hlsl);
     return ferror(stdout) ? 4 : 0;
 }
 
@@ -1080,6 +1094,7 @@ static int inspect_fragment_program(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
     if(argc==2 && !strncmp(argv[1],"fp_texture_components",21)) {
         u8 code[32];rsx_test_fp_tex_r0_tc0(code,2);
         const u32 original=rsx_fp_read_word(code),read=original&~(4u<<9);
