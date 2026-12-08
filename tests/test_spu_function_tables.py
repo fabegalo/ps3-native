@@ -166,6 +166,9 @@ class SpuFunctionTables(unittest.TestCase):
                0x90:0x7CFFC182,0x94:0x20000D82,0xC0:0x40801503,0xC4:0x35000000,
                0xD0:0x40801603,0xD4:0x35000000,0x100:0x1CFF2850,0x104:0x181F8183,
                0x108:0x35200180,0x10C:0x34002807,0x110:0x3B940383,0x114:0x7CFFC182,0x118:0x207FFD02}
+        # The base must reach the table load along executable code: zero words
+        # decode as `stop 0`, which ends the proof before the ila at 0x80.
+        words.update({offset:0x40200000 for offset in range(0x4C,0x80,4)})
         words.update(changes or {})
         for offset,value in words.items():struct.pack_into('>I',code,offset,value)
         for i,value in enumerate(table):struct.pack_into('>I',code,0x1B0+4*i,value)
@@ -177,7 +180,7 @@ class SpuFunctionTables(unittest.TestCase):
 
     def test_relative_constructor_near_matches_do_not_seed(self):
         for changes in ({0x40:0x42002602},{0x50:0x4080007E},{0x104:0x181F8103},
-                        {0x108:0x35000180},{0x118:0x207FFC82}):
+                        {0x108:0x35000180},{0x118:0x207FFC82},{0x60:0}):
             self.assertFalse({0x40C0,0x40D0}&self.relative_constructors(changes=changes))
         for table in ((0,0xC0,0xD0,0),(0xFFFFFFFF,0xC1,0xD0,0),
                       (0xFFFFFFFF,0xC0,0x40000,0),(0xFFFFFFFF,0xC0,0xD0,1)):
