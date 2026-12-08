@@ -1493,7 +1493,8 @@ void receive(std::stop_token stop) {
                    (call.set && (((call.id==0x4B07 || call.id==0x4C09) && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
                     if(call.save && call.id==4 && call.save_indicator &&
                        !ps3_native_ui_show_save(call.indicator_position,call.indicator_mode)) {
-                        sys_mutex_service_unlock(token);continue;
+                        sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }
                     const int ready=ppu_host_video_state();
                     if(!call.command && !call.game && !call.np && !call.basic && !call.music && !call.sysparam && !call.user && !call.trophy && !call.save && !call.cache && !call.netctl && !call.lookup && call.id!=0x4C09 && call.id!=0x4C07 && call.id!=0x4C06 && call.id!=0x4C05 && ready<0) {

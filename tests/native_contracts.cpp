@@ -71,6 +71,18 @@ extern "C" int64_t ps3_native_fs_dispatch(uint32_t,ppu_context*);
 #include <ctime>
 #include <filesystem>
 #include <set>
+static bool own_ui_pending=false;
+static std::atomic<unsigned> own_ui_calls{0};
+static std::atomic<bool> own_ui_ready{false};
+extern "C" [[noreturn]] void ps3_native_stop();
+extern "C" int ps3_native_ui_show_save(uint32_t position,uint32_t mode) {
+    if(!own_ui_pending) {
+        std::fputs("[native-blocked] original UI service is not prepared\n",stderr);ps3_native_stop();
+    }
+    if(position!=1 || mode!=2) std::abort();
+    own_ui_calls.fetch_add(1,std::memory_order_relaxed);
+    return own_ui_ready.load(std::memory_order_acquire);
+}
 #ifdef _WIN32
 #include <process.h>
 #include <sys/timeb.h>
@@ -498,6 +510,7 @@ int test_event_flag_wait(bool);
 int native_isolated_dma_contract(const char*);
 int native_bluetooth_settings_contract(const char*);
 int main(int argc, char** argv) {
+    own_ui_pending=argc==3 && !strcmp(argv[1],"sysutil_service") && !strcmp(argv[2],"save_owner_stat_open_indicator_pending");
     if(argc==3 && !strcmp(argv[1],"isolated_dma")) return native_isolated_dma_contract(argv[2]);
     if(argc==3 && !strcmp(argv[1],"bluetooth_settings")) return native_bluetooth_settings_contract(argv[2]);
     if(argc==2 && !strcmp(argv[1],"event_flag_wait")) return test_event_flag_wait(false);
@@ -1681,6 +1694,12 @@ int main(int argc, char** argv) {
             for(unsigned attempt=0;attempt<100;++attempt) {
                 c.gpr[3]=mutex;c.gpr[4]=0;if(sys_mutex_lock(&c)) return 22;
                 const auto owner=vm_read32(mapped+24);
+                if(own_ui_pending && own_ui_calls.load(std::memory_order_acquire) && !own_ui_ready.load()) {
+                    const char* root=getenv("PS3_HDD0_ROOT");
+                    if(!root || owner!=1 || vm_read32(mapped+16)!=1952 ||
+                        std::filesystem::exists(std::filesystem::path(root)/".native-savedata/00000001/.pending-OWN00002")) return 182;
+                    own_ui_ready.store(true,std::memory_order_release);
+                }
                 if(pending && !attempt) {
                     if(owner!=1 || vm_read32(mapped+16)!=packet_size) return 23;
                     synthetic_video_ready=1;
@@ -1863,6 +1882,7 @@ int main(int argc, char** argv) {
                         }
                         if(save_stat && np_step==4) {
                             if(save_open) {
+                                if(own_ui_pending && (!own_ui_ready.load() || own_ui_calls.load()<2)) return 183;
                                 if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=16 || word(tree+32)!=1 || word(tree+36) ||
                                    strcmp((char*)response+strings,"resOpenSaveData") || strcmp((char*)response+strings+16,"elmResult")) return 97;
                                 if(save_write) {

@@ -102,6 +102,13 @@ if os.name=='nt':
             payload=b'SAVE'+bytes((i^0xA5)&255 for i in range(4,length)) if length else b''
             if data.read_bytes()!=(bytes(2)+payload if length else b''):raise AssertionError(('SAVE stored bytes',mode))
             if (data.parent.parent.parent/'OWN00002').exists():raise AssertionError('Unfinished write published a save')
+    with tempfile.TemporaryDirectory(prefix='ps3-save-ui-pending-') as tmp:
+        root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
+        env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_open_indicator_pending'],capture_output=True,timeout=5,env=env)
+        if result.returncode!=0:raise AssertionError(('Pending original UI retry',result.returncode,result.stderr[-1800:]))
+        if not (root/'.native-savedata/00000001/.pending-OWN00002').is_dir():
+            raise AssertionError('SAVE was not opened after the required UI became ready')
     for suffix in ('', '_missing_pointer', '_badsize', '_badmode', '_custom', '_overlap'):
         with tempfile.TemporaryDirectory(prefix='ps3-save-ui-') as tmp:
             root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
