@@ -1833,7 +1833,7 @@
  def collect_duff_targets(insns, code_start, code_end, window=12, span=64):
      """Mid-ladder entries of a Duff's device (computed jump into an unrolled
      loop). Sony's SPU job CRT clears BSS with one:
-@@ -491,6 +607,61 @@
+@@ -491,6 +607,106 @@
      return targets
  
  
@@ -1841,6 +1841,42 @@
 +    """Original position-independent CRT: proved base probe, reverse ctor walk and relative indirect call."""
 +    targets = set()
 +    word = lambda pc: insns[pc].raw if pc in insns else None
++
++    def preserves_base(entry, link=None, stop=None):
++        pending, seen, returned = [entry], set(), False
++        while pending:
++            address = pending.pop()
++            if address == stop:
++                returned = True
++                continue
++            if address in seen:
++                continue
++            ins = insns.get(address)
++            if ins is None or not code_start <= address < code_end or len(seen) >= 128:
++                return False
++            seen.add(address)
++            mn = ins.mnemonic
++            ops = [p.strip() for p in ins.operands.split(',')]
++            if mn == 'brsl' and stop is not None:
++                if ops[0] == '$r126' or not preserves_base(int(ops[1], 0), ops[0]):
++                    return False
++            elif mn in ('brsl', 'brasl', 'bisl', 'bisled', '.word', 'stop', 'stopd', 'iret'):
++                return False
++            elif mn in ('bi', 'biz', 'binz', 'bihz', 'bihnz'):
++                if ops[-1] != link:
++                    return False
++                returned = True
++                if mn == 'bi':
++                    continue
++            elif mn in ('br', 'bra', 'brz', 'brnz', 'brhz', 'brhnz'):
++                pending.append(int(ops[-1], 0))
++                if mn in ('br', 'bra'):
++                    continue
++            elif ops and ops[0] in ('$r126', link) and not mn.startswith(('stq', 'hbr')):
++                return False
++            pending.append(address + 4)
++        return returned
++
 +    for pc, instruction in insns.items():
 +        if instruction.mnemonic != 'ila' or instruction.raw & 127 != 80:
 +            continue
@@ -1856,18 +1892,27 @@
 +        back = word(loop + 24)
 +        if back != 0x207FFD02:  # brz r2, loop (six instructions back)
 +            continue
-+        proved = False
++        origin = None
 +        for probe in range(max(code_start, pc - 0x200), pc - 8, 4):
 +            first = insns.get(probe)
-+            if (first and first.mnemonic == 'ila' and first.raw & 127 == 2 and
-+                    word(probe + 4) == 0x330000FE and word(probe + 8) == 0x081F817E and
-+                    probe + 8 - ((first.raw >> 7) & 0x3FFFF) == code_start and
-+                    all(word(a) is not None and word(a) & 127 != 126 for a in range(probe + 12, pc, 4))):
-+                proved = True
-+                break
-+        if not proved:
++            if not (first and first.mnemonic == 'ila' and first.raw & 127 == 2 and
++                    word(probe + 4) == 0x330000FE):
++                continue
++            # BSS arguments may be scheduled between PC capture and subtraction.
++            subtract = probe + 8
++            while subtract < min(pc, probe + 28) and word(subtract) != 0x081F817E:
++                item = insns.get(subtract)
++                if item is None or item.mnemonic not in ('il', 'ila') or item.raw & 127 in (2, 126):
++                    break
++                subtract += 4
++            base = probe + 8 - ((first.raw >> 7) & 0x3FFFF)
++            if word(subtract) != 0x081F817E or not 0 <= base <= code_start or base & 3:
++                continue
++            if preserves_base(subtract + 4, stop=pc):
++                origin = base; break
++        if origin is None:
 +            continue
-+        address = code_start + ((instruction.raw >> 7) & 0x3FFFF)
++        address = origin + ((instruction.raw >> 7) & 0x3FFFF)
 +        for ph in phs:
 +            start, length = ph['vaddr'], ph['filesz']
 +            if ph.get('type') != 1 or not start + 4 <= address < start + length - 4:
@@ -1882,7 +1927,7 @@
 +                if value == 0xFFFFFFFF:
 +                    targets.update(entries)
 +                    break
-+                target = code_start + value
++                target = origin + value
 +                if not value or value & 3 or not code_start <= target < code_end or target not in insns or insns[target].mnemonic == '.word':
 +                    break
 +                entries.add(target)
@@ -1895,7 +1940,7 @@
  def collect_function_pointer_tables(buf, phs, code_start, code_end,
                                      insns_by_addr, min_run=3, max_run=1024):
      """Function-pointer tables that live in DATA, not .text.
-@@ -518,9 +689,38 @@
+@@ -518,9 +734,38 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -1936,7 +1981,7 @@
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +728,27 @@
+@@ -528,20 +773,27 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -1969,7 +2014,7 @@
      return targets
  
  
-@@ -568,8 +775,8 @@
+@@ -568,8 +820,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -1980,7 +2025,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +787,7 @@
+@@ -580,7 +832,7 @@
      return ops == ["$r0"]
  
  
@@ -1989,7 +2034,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +802,7 @@
+@@ -595,7 +847,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -1998,7 +2043,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +812,9 @@
+@@ -605,7 +857,9 @@
      return min(next_start, code_end)
  
  
@@ -2009,7 +2054,7 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -653,10 +862,12 @@
+@@ -653,10 +907,12 @@
      # hold a small constant cannot seed a bogus function.
      fptr_targets = collect_function_pointer_tables(
          buf, elf["phs"], code_start, code_end, insns_by_addr)
@@ -2023,7 +2068,7 @@
                | collect_duff_targets(insns, code_start, code_end)
                | fptr_targets):
          if code_start <= t < code_end and (t & 3) == 0 and t in insns_by_addr:
-@@ -679,7 +890,8 @@
+@@ -679,7 +935,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:

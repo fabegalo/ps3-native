@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/ps3recomp/0001-aot-codegen.patch",
-        "sha256": "867c3c34a4e060e6956b9a9da59bef63e4e14fe7e9c66593c51ede280c84af38",
+        "sha256": "ae1543d95c771d7a149431ce7cc6c69becf12112474b3945fed839561eb5d0b6",
         "source_hash_normalization": "LF",
         "files": {
           "tools/test_spu_program_pipeline.py": {
@@ -41,7 +41,7 @@
           },
           "tools/find_spu_functions.py": {
             "before": "bc2aaf1d93217b7ce5c2976827a876b4c63443ca864cd78e6c4f367ee11a9f2e",
-            "after": "e3cb41a73e33e453b8809ac0e8562cb7991008d1889a78c1b509d0a40e96e8e1"
+            "after": "cd0049ddf5aa941cba54c69732a8117f73f2f7caef92dbfbb8ce3ffd63f895d6"
           }
         }
       },
