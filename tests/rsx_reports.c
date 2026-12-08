@@ -1337,9 +1337,11 @@ int main(int argc, char** argv)
         word(label,0);word(label+16,0);
         fifo_emit(0x64,0x90);fifo_emit(0x68,1);fifo_emit(0x64,0xA0);fifo_emit(0x6C,9);
         word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
-        if(guest_word(cellGcm_control_guest_addr()+4)!=pending+8 || guest_word(label+16)) return 125;
+        // GET exposes fetched bytes: it covers the acquire argument and stays within PUT.
+        const u32 fetched=guest_word(cellGcm_control_guest_addr()+4);
+        if(fetched<pending+16 || fetched>fifo_size || guest_word(label+16)) return 125;
         cellGcm_syscall_iounmap(0x100000,0x100000);
-        if(guest_word(cellGcm_control_guest_addr()+4)!=pending+8 || guest_word(label+16)) return 126;
+        if(guest_word(cellGcm_control_guest_addr()+4)!=fetched || guest_word(label+16)) return 126;
         const u64 completed=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
         if(s_d3d.draw_count || completed<=fence || completed<s_d3d.fence_values[s_d3d.frame_index]) return 124;
         u64 stamp=0;u32 samples=0;
