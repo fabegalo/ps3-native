@@ -36,7 +36,7 @@ It follows the seven shared boundaries of [x360-native](https://github.com/fabeg
 | **God of War: Ascension** | Original setup, PAF/audio service, save commit/reload, menus and new-game loading with virtual input/appliance class; experimental RSX/SPURS coordination | Normal-profile synchronization; remaining AOT/RSX blockers and visible gameplay |
 | **El Chavo** | Original intro, six SPU workers, streamed AOT jobs and original registry creation in virtual flash | PAF initialization reaches the AIM PS Code query; original save indicator, menu and gameplay |
 | **Original VSH/XMB** | Partial original firmware execution through AOT | Complete boot, navigation and system/game return |
-| **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions | Runtime evidence on Linux, macOS, ARM64 and Steam Deck |
+| **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions; Linux x64 (Ubuntu 26.04 under WSL, Clang 21) builds, passes its CTest suite and runs the production runner fixture | Game evidence on Linux; macOS, ARM64 and Steam Deck runtime evidence; native SAVE and trophy backends outside Windows |
 
 These results apply to the tested revision and prepared modules. They do not certify the entire game. Physical-controller input and audible output were not revalidated in this session.
 

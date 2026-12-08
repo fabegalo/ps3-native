@@ -36,7 +36,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | **God of War: Ascension** | Configuração original, serviço PAF/áudio, gravação/leitura de save, menus e carregamento de nova partida com controle/classe de aparelho virtuais; coordenação RSX/SPURS experimental | Sincronização no perfil normal; bloqueios AOT/RSX restantes e gameplay visível |
 | **El Chavo** | Intro original, seis workers SPU, jobs AOT por DMA e criação do registro original na flash virtual | Inicialização do PAF chega à consulta PS Code do AIM; indicador original de save, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
-| **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release | Evidência de execução em Linux, macOS, ARM64 e Steam Deck |
+| **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release; Linux x64 (Ubuntu 26.04 no WSL, Clang 21) compila, passa sua suíte CTest e executa a fixture do runner de produção | Evidência de jogos no Linux; execução em macOS, ARM64 e Steam Deck; backends nativos de SAVE e troféus fora do Windows |
 
 Os resultados valem para a revisão e os módulos preparados que foram testados. Não certificam o jogo inteiro. O controle físico e a saída audível não foram revalidados nesta sessão.
 
