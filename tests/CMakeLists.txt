@@ -664,7 +664,7 @@ add_test(NAME runtime.lle.deferred COMMAND ps3-native-lle "${gen}/ppu.elf" defer
 add_test(NAME runtime.lle.fs_bridge COMMAND ps3-native-lle "${gen}/ppu.elf" fs_bridge)
 add_test(NAME runtime.lle.libraries COMMAND ps3-native-lle "${gen}/ppu.elf" libraries)
 add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
-foreach(mode aot process)
+foreach(mode aot process elf elf_process)
     add_test(NAME runtime.lle.static_${mode} COMMAND ps3-native-lle "${gen}/ppu.elf" static_${mode})
     set_tests_properties(runtime.lle.static_${mode} PROPERTIES TIMEOUT 15)
 endforeach()

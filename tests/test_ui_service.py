@@ -1,6 +1,7 @@
 """Own service-image fixtures; original firmware is never part of these tests."""
 from pathlib import Path
 import json
+import hashlib
 import struct
 import sys
 import tempfile
@@ -9,13 +10,27 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from ps3native.ui_service import service_elf, program, CODE, DATA, TOC, bind_crt_main, image_offset, CRT_MAIN_SLOT, CRT_MAIN_WORD, artifacts
+from ps3native.ui_service import service_elf, program, CODE, DATA, TOC, bind_crt_main, image_offset, CRT_MAIN_SLOT, CRT_MAIN_WORD, artifacts, elf_provider_definition
 from ps3native.catalog import digest
 from ui_fixture import own_image
 from ps3native.audio_service import program as audio_program
 
 
 class UiServiceTests(unittest.TestCase):
+    def test_elf_provider_uses_original_exports_ranges_and_source_identity(self):
+        original=bytearray(own_image(service_memory=True))
+        struct.pack_into('>BB5H4I',original,0x2500,28,0,1,1,0,1,0,0,0x6C0540,0x6C0560,0x6C0568)
+        original[0x2540:0x2544]=b'paf\0'
+        struct.pack_into('>4I',original,0x2560,0xFACEBEEF,0xFACEBEEF,0x6C0088,0x6C008C)
+        text=elf_provider_definition(original,0x6C0500)
+        self.assertIn('{"paf",0xFACEBEEFu,0x006C0088u}',text)
+        self.assertIn(hashlib.sha256(original).hexdigest(),text)
+        self.assertIn('{0x6C0000u,0x100000u}',text)
+        for offset,fmt,value in ((0x2500,'B',44),(0x2501,'B',1),(0x2502,'H',2),
+                                 (0x250A,'H',1),(0x2508,'H',2),(0x2568,'I',0x800000)):
+            invalid=bytearray(original);struct.pack_into('>'+fmt,invalid,offset,value)
+            with self.subTest(offset=offset),self.assertRaises(ValueError):elf_provider_definition(invalid,0x6C0500)
+
     def test_shared_service_preserves_original_loads_tls_and_nonoverlapping_boot(self):
         original=own_image(service_memory=True)
         audio,_=audio_program(['/dev_flash/sys/external/own.sprx'],shared_ui=True)

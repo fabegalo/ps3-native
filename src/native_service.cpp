@@ -155,6 +155,7 @@ extern "C" void ps3_native_start_system_services(ppu_context* parent) {
         if(ui && !cancelling.load()) {
             const auto stage=vm_read32(ui->progress_address),application=vm_read32(ui->progress_address+4);
             if(ui_phase.load()!=1 || stage!=4 || !application)stop("original PAF initialization did not complete");
+            if(!ps3_native_lle_admit_initialized_elf(ui->provider))stop("original ELF data provider was not initialized or registered");
             std::fprintf(stderr,"[native-service] original PAF constructor returned stage=%u application=0x%08X process=%llu\n",
                 stage,application,(unsigned long long)audio_process);
             ui_phase.store(2,std::memory_order_release);

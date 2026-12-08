@@ -1,6 +1,7 @@
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_lle.h"
+#include "native_elf_provider.h"
 #include "guest_process.h"
 #include "vm.h"
 #include <atomic>
@@ -68,6 +69,7 @@ struct LleProcessState {
     std::array<Resident, 64> modules;
     std::atomic<size_t> count{0};
     ProcessBoot boot;
+    std::atomic<const NativeLleElfProvider*> elf_provider{nullptr};
     std::mutex mutex;
     std::mutex input_mutex;
     int32_t input_handle=-1,input_port=-1;
@@ -308,6 +310,35 @@ static bool source_hash(const char* hash) {
     for(unsigned i=0;i<64;++i) if(!((hash[i]>='0' && hash[i]<='9') || (hash[i]>='a' && hash[i]<='f'))) return false;
     return true;
 }
+static bool elf_data_range(const NativeLleElfProvider* provider,uint64_t address) {
+    for(size_t i=0;i<provider->range_count;++i) {
+        const auto& range=provider->ranges[i];
+        if(address>=range.address && address<uint64_t(range.address)+range.size)return true;
+    }
+    return false;
+}
+extern "C" int ps3_native_lle_admit_initialized_elf(const NativeLleElfProvider* provider) {
+    auto& state=lle_state();std::lock_guard lock(state.mutex);
+    if(state.elf_provider || !provider || !source_hash(provider->original_sha256) ||
+       !provider->data_exports || !provider->data_export_count || provider->data_export_count>4096 ||
+       !provider->ranges || !provider->range_count || provider->range_count>128)return 0;
+    for(size_t i=0;i<provider->range_count;++i) {
+        const auto& range=provider->ranges[i];
+        if(!range.address || !range.size || uint64_t(range.address)+range.size>UINT64_C(0x100000000) ||
+           !ps3_native_guest_range_backed(range.address,range.size))return 0;
+        for(size_t j=0;j<i;++j)if(range.address<uint64_t(provider->ranges[j].address)+provider->ranges[j].size &&
+           provider->ranges[j].address<uint64_t(range.address)+range.size)return 0;
+    }
+    for(size_t i=0;i<provider->data_export_count;++i) {
+        const auto& symbol=provider->data_exports[i];
+        if(!symbol.library || !*symbol.library || std::strlen(symbol.library)>255 || !elf_data_range(provider,symbol.address) ||
+           !ps3_native_guest_range_backed(symbol.address,1) ||
+           !ppu_prx_registered_export(symbol.library,symbol.nid,symbol.address,1))return 0;
+        for(size_t j=0;j<i;++j)if(symbol.nid==provider->data_exports[j].nid &&
+           !std::strcmp(symbol.library,provider->data_exports[j].library))return 0;
+    }
+    state.elf_provider.store(provider,std::memory_order_release);return 1;
+}
 static bool static_data_ready(const NativeLleModule* module, bool check_code, bool require_started) {
     for(size_t i=0;i<module->static_data_import_count;++i) {
         const auto& ref=module->static_data_imports[i];bool found=false;
@@ -323,6 +354,16 @@ static bool static_data_ready(const NativeLleModule* module, bool check_code, bo
                value>=uint64_t(provider.module->base)+provider.module->size ||
                !ps3_native_guest_range_backed(uint32_t(value),1)) return false;
             found=true;break;
+        }
+        if(!found)if(const auto* provider=lle_state().elf_provider.load(std::memory_order_acquire);
+            provider && !std::strcmp(provider->original_sha256,ref.provider_sha256)) {
+            for(size_t j=0;j<provider->data_export_count;++j) {
+                const auto& symbol=provider->data_exports[j];
+                if(symbol.nid==ref.nid && symbol.address==ref.address && !std::strcmp(symbol.library,ref.library) &&
+                   elf_data_range(provider,uint64_t(ref.address)+ref.addend) &&
+                   ps3_native_guest_range_backed(ref.address+ref.addend,1) &&
+                   ppu_prx_registered_export(ref.library,ref.nid,ref.address,1)) {found=true;break;}
+            }
         }
         if(!found || (check_code && vm_read32(ref.slot-2)!=be32(module->image+ref.slot-module->base-2))) return false;
     }

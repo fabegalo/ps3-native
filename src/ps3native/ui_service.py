@@ -1,6 +1,7 @@
 """Link the native service entry to original PAF and its static CRT offline."""
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import re
 import struct
@@ -41,7 +42,7 @@ def bind_crt_main(original, target=CODE):
     return bytes(linked), entry
 
 
-def program():
+def program(exports_header=0):
     def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 65535)
     words = [0x7C0802A6, d(62, 0, 1, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1)]
     def call(address):
@@ -78,6 +79,10 @@ def program():
     no_memory = len(words); words.append(0)
     words.extend([d(15, 4, 0, DATA >> 16), d(14, 4, 4, 0x100)])
     call(0x357254)  # Original PAF application constructor, not VSH main.
+    if exports_header:
+        words.extend([d(15,3,0,exports_header>>16),d(24,3,3,exports_header),
+                      d(14,11,0,486),0x44000002,(11<<26)|(3<<16)])
+        init_checks.append(len(words));words.append(0)
     stage(4)
     words.extend([d(15, 9, 0, 0x73), d(32, 9, 9, 0x191C), 0x7C09F000])
     wrong_application = len(words); words.append(0)
@@ -194,6 +199,31 @@ def crt_entry_bridge(original):
             'ui_crt_func_00010230(ctx);\n}\n')
 
 
+def elf_provider_definition(original, header):
+    entry=image_offset(original,header,28)
+    size,reserved,version,attributes,functions,variables,tls=struct.unpack_from('>BB5H',original,entry)
+    if size!=28 or reserved or version!=1 or attributes!=1 or tls or not 0<variables<=4096 or functions+variables>4096:
+        raise ValueError('Unsupported original ELF export table')
+    name,nids,values=struct.unpack_from('>III',original,entry+16)
+    text=image_offset(original,name,4)
+    if original[text:text+4]!=b'paf\0':raise ValueError('Original PAF library name changed')
+    ni=image_offset(original,nids,(functions+variables)*4)
+    va=image_offset(original,values,(functions+variables)*4)
+    symbols=[struct.unpack_from('>I',original,ni+i*4)+struct.unpack_from('>I',original,va+i*4)
+             for i in range(functions,functions+variables)]
+    first=struct.unpack_from('>Q',original,32)[0]
+    loads=[struct.unpack_from('>IIQQQQQQ',original,first+i*56)
+           for i in range(struct.unpack_from('>H',original,56)[0])]
+    ranges=[(p[3],p[6]) for p in loads if p[0]==1 and p[6]]
+    if len({n for n,a in symbols})!=len(symbols) or any(not any(b<=a<b+s for b,s in ranges) for n,a in symbols):
+        raise ValueError('Original ELF variable export escapes or duplicates its image')
+    return ('static const NativeLleDataExport elf_variables[]={\n'+
+        ''.join(f'{{"paf",0x{nid:08X}u,0x{address:08X}u}},\n' for nid,address in symbols)+'};\n'+
+        'static const NativeLleRange elf_ranges[]={'+','.join(f'{{0x{a:X}u,0x{s:X}u}}' for a,s in ranges)+'};\n'+
+        'static const NativeLleElfProvider elf_provider{"'+hashlib.sha256(original).hexdigest()+'",elf_variables,'+
+        str(len(symbols))+',elf_ranges,'+str(len(ranges))+'};\n')
+
+
 def artifacts(root, directory):
     directory = Path(directory).resolve()
     receipt_path = directory / 'receipt.json'
@@ -258,7 +288,7 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
             raise ValueError('Original PAF audio imports changed')
         imports=(0x642354,0x642380)
     crt, linked, entry = lift_crt(original_bytes,target)
-    words = program(); lifter = PPULifter(prefix='ui_boot_')
+    words = program(0x641EB8); lifter = PPULifter(prefix='ui_boot_')
     lifter.lift_function([decode(word, CODE + i * 4) for i, word in enumerate(words)], CODE, CODE + len(words) * 4)
     lifter.header_name = 'ui_boot.h'
     output.mkdir(parents=True, exist_ok=True)
@@ -270,6 +300,7 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
                   'void ui_boot_func_00800000(ppu_context*);',
                   'void ui_crt_func_00010230(ppu_context*);void ui_crt_func_00010338(ppu_context*);',
                   crt_entry_bridge(original_bytes),
+                  elf_provider_definition(original_bytes,0x641EB8),
                   'static const NativeLleFunction functions[] = {']
     definition.extend(f'{{0x{name[5:]}u,' + ('ui_process_entry' if name=='func_00010230' else
         ('ui_crt_' if name=='func_00010338' else '')+name) + '},' for name in sorted(names))
@@ -277,7 +308,7 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
     definition.extend(','.join(str(b) for b in elf[i:i + 64]) + ',' for i in range(0, len(elf), 64))
     definition += ['};', 'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
                    'static const NativeUiServiceDefinition definition{elf,sizeof elf,functions,sizeof(functions)/sizeof(functions[0]),0x8100C0u,{' +
-                   ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL};',
+                   ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL,&elf_provider};',
                    'return &definition;', '}', '']
     definition.extend(f'void ui_boot_func_{address:08X}(ppu_context* ctx) {{ func_{address:08X}(ctx); }}'
                       for address in sorted(lifter.call_targets))

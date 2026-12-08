@@ -1,6 +1,7 @@
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "native_lle.h"
+#include "native_elf_provider.h"
 #include "native_ldd.h"
 #include "vm.h"
 #include "guest_process.h"
@@ -30,6 +31,8 @@ void lv2_init_syscalls(void);
 int ppu_run(uint32_t, uint32_t);
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
 void ps3_indirect_call(ppu_context*);
+int32_t ppu_prx_register_module(uint64_t,uint64_t);
+int32_t ppu_prx_register_library(uint64_t);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern u32 g_ppu_main_stack_addr, g_ppu_main_stack_size;
 }
@@ -151,6 +154,7 @@ int main(int argc, char** argv) {
     const u32 game_entry = ppu_load_elf(argv[1]);
     if (!game_entry) return 1;
     if(argc==3 && !std::strncmp(argv[2],"static_",7)) {
+        const bool elf=!std::strncmp(argv[2],"static_elf",10);
         const char* hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         uint8_t provider_image[0x9000]{},consumer_image[128]{};
         auto put=[](uint8_t* bytes,u32 at,u32 value) { for(unsigned i=0;i<4;++i) bytes[at+i]=uint8_t(value>>(24-i*8)); };
@@ -167,8 +171,30 @@ int main(int argc, char** argv) {
         NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,1,nullptr,0,0x09000000};
         consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=2;consumer.original_sha256=hash;
         if(ps3_native_lle_load(&consumer)) return 170;
+        const NativeLleRange region{0x09200000,sizeof provider_image};
+        const NativeLleElfProvider elf_provider{hash,variables,1,&region,1};
+        auto admit_elf=[&] {
+            auto fail=[](const char* reason) { std::fprintf(stderr,"Own ELF provider fixture: %s\n",reason);return false; };
+            if(!ppu_register_image_region(region.address,region.size))return fail("map");
+            auto* memory=guest_process_current()?guest_process_base():vm_base;
+            std::memcpy(memory+region.address,provider_image,sizeof provider_image);
+            vm_write64(0x09200200,0x30);vm_write64(0x09200208,1);
+            vm_write8(0x09200250,'e');vm_write8(0x09200251,0);
+            if(ppu_prx_register_module(0x09200250,0x09200200))return fail("resident registration");
+            own_prx_exports(memory+region.address,region.address,"ownStaticData",0xFACEBEEF,0x09208000);
+            vm_write16(0x09200306,0);vm_write16(0x09200308,1);
+            if(ps3_native_lle_admit_initialized_elf(&elf_provider) || ps3_native_lle_load(&consumer))return fail("early admission");
+            if(ppu_prx_register_library(0x09200300))return fail("library registration");
+            auto invalid=elf_provider;invalid.original_sha256="not-a-source-hash";
+            if(ps3_native_lle_admit_initialized_elf(&invalid))return false;
+            auto bad_symbol=variables[0];bad_symbol.address+=4;invalid=elf_provider;invalid.data_exports=&bad_symbol;
+            if(ps3_native_lle_admit_initialized_elf(&invalid))return false;
+            NativeLleRange bad_range{0x09200000,0x8000};invalid=elf_provider;invalid.ranges=&bad_range;
+            if(ps3_native_lle_admit_initialized_elf(&invalid))return false;
+            return ps3_native_lle_admit_initialized_elf(&elf_provider) && !ps3_native_lle_admit_initialized_elf(&elf_provider);
+        };
         if(!std::strcmp(argv[2],"static_lifecycle")) provider.start_opd=0x09200000;
-        if(!ps3_native_lle_load(&provider)) return 171;
+        if(elf ? !admit_elf() : !ps3_native_lle_load(&provider)) return 171;
         auto invalid=consumer;invalid.static_data_imports=nullptr;
         if(ps3_native_lle_load(&invalid)) return 172;
         for(unsigned mode=0;mode<6;++mode) {
@@ -182,10 +208,10 @@ int main(int argc, char** argv) {
             if(ps3_native_lle_load(&consumer)) return 173;
             refs[0]=saved;
         }
-        if(!std::strcmp(argv[2],"static_process")) {
+        if(!std::strcmp(argv[2],"static_process") || !std::strcmp(argv[2],"static_elf_process")) {
             const auto child=guest_process_create();
             if(!child || !guest_process_bind(child) || ps3_native_lle_load(&consumer) ||
-               !ps3_native_lle_load(&provider)) return 174;
+               (elf ? !admit_elf() : !ps3_native_lle_load(&provider))) return 174;
             vm_write32(0x09208008,100);
             if(!ps3_native_lle_load(&consumer)) return 175;
             ppu_context c{};if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=101) return 176;
@@ -196,7 +222,7 @@ int main(int argc, char** argv) {
         if(!std::strcmp(argv[2],"static_opcode")) vm_write32(0x09000020,0x60600921);
         ppu_context c{};
         if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=1) return 179;
-        if(!ps3_native_lle_load(&provider) || vm_read32(0x09208008)!=1) return 180;
+        if((!elf && !ps3_native_lle_load(&provider)) || vm_read32(0x09208008)!=1) return 180;
         puts("Static AOT bindings: exact provider, instruction operands, lifecycle and process isolation verified");return 0;
     }
     if(argc==4 && !std::strcmp(argv[2],"input_ldd")) {
