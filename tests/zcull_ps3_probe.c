@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "zcull_cases.h"
 #include "colour_initial_cases.h"
+#include "aa_probe_cases.h"
 
 static gcmContextData* context;
 static volatile unsigned char* local;
@@ -186,34 +187,24 @@ static int colour_initial_probe(void* io) {
     puts("{\"probe_complete\":true,\"initial_colour_semantics_verified\":false}");
     return 1;
 }
-static int aa2_probe(void) {
-    /* Sweep an edge through one pixel in 1/16-pixel steps, on both axes.
-     * Observe both raw colour/depth sample words; infer no sample positions.
-     * No compression is bound, so a compressed-memory decoder is unnecessary. */
-    for (unsigned axis = 0; axis < 2; ++axis) for (unsigned step = 0; step <= 16; ++step) {
-        if (!complete()) return 0;
-        zcull_probe_scene(emit, store, base_offset);
-        emit(0x208, 0x3148); emit(0x20C, 512); emit(0x22C, 512);
-        rsxSetAntialiasingControl(context, 1, 0, 0, 0xFFFF);
-        /* The 64-pixel viewport maps NDC [-1,1] to [0,64]. */
-        const float edge = (axis ? -1.0f : 1.0f) * (float)step / 512.0f;
-        uint32_t bits; memcpy(&bits, &edge, 4);
-        store(base_offset + 0x20000 + (axis ? 2 : 1) * 32 + axis * 4, bits);
-        store(base_offset + 0x20000 + (axis ? 3 : 2) * 32 + axis * 4, bits);
-        __sync_synchronize(); emit(0x1714, 0); /* INVALIDATE_VERTEX_CACHE_FILE */
-        emit(0x1D90, 0xFF000000); emit(0x1D8C, 0xFFFFFF5A); emit(0x1D94, 0xF3);
-        probe_draw(emit);
-        if (!complete()) return 0;
-        const uint32_t at = 32 * 512 + 32 * 8;
-        printf("{\"probe\":\"ps3-native-aa2-edge-v1\",\"backend\":\"ps3\",\"aa\":3,"
-               "\"samples\":2,\"pitch\":512,\"axis\":%u,\"step_16ths\":%u,\"pixel\":[32,32],"
-               "\"colour_words\":[\"%08x\",\"%08x\"],\"depth_stencil_words\":[\"%08x\",\"%08x\"]}\n",
-               axis, step, load_local_word(at), load_local_word(at + 4),
-               load_local_word(0x100000 + at), load_local_word(0x100000 + at + 4));
-        fflush(stdout);
+static int aa_observe(unsigned axis,unsigned step,unsigned samples) {
+    if(!complete()) return 0;
+    printf("{\"probe\":\"ps3-native-aa%u-edge-v1\",\"backend\":\"ps3\",\"aa\":%u,"
+        "\"samples\":%u,\"pitch\":512,\"axis\":%u,\"step_16ths\":%u,\"pixel\":[32,32],\"colour_words\":[",
+        samples,samples==2?3:4,samples,axis,step);
+    for(unsigned plane=0;plane<2;++plane) {
+        if(plane) fputs("],\"depth_stencil_words\":[",stdout);
+        for(unsigned i=0;i<samples;++i) {
+            const uint32_t at=(32*(samples/2)+i/2)*512+32*8+(i&1)*4;
+            printf("%s\"%08x\"",i?",":"",load_local_word(plane*0x100000+at));
+        }
     }
-    puts("{\"probe_complete\":true,\"sample_positions_verified\":false}");
-    return 1;
+    puts("]}");fflush(stdout);return 1;
+}
+static int aa_probe(unsigned samples) {
+    /* Untiled, uncompressed physical words; no NV47 sample order is assumed. */
+    if(!complete() || !aa_probe_cases(emit,store,aa_observe,samples,base_offset)) return 0;
+    puts("{\"probe_complete\":true,\"sample_positions_verified\":false}");return 1;
 }
 static int overlap_probe(void) {
     zcull_probe_scene(emit,store,base_offset);
@@ -242,13 +233,13 @@ static int partial_probe(void) {
     puts("{\"probe_complete\":true,\"counter_semantics_verified\":false}");return 1;
 }
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--colour-initial") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority") && strcmp(argv[1], "--zcull-partial"))) return 1;
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--tile9") && strcmp(argv[1], "--tile10") && strcmp(argv[1], "--tile7") && strcmp(argv[1], "--colour-initial") && strcmp(argv[1], "--aa2") && strcmp(argv[1], "--aa4") && strcmp(argv[1], "--zcull-overlap") && strcmp(argv[1], "--zcull-priority") && strcmp(argv[1], "--zcull-partial"))) return 1;
     void* io = memalign(0x100000, 0x100000);
     if (!io || rsxInit(&context, 0x10000, 0x100000, io)) return 1;
     local = rsxMemalign(0x10000, 0x200000);
     if (!local || rsxAddressToOffset((const void*)local, &base_offset)) return 1;
     if (argc == 2 && !strcmp(argv[1], "--colour-initial")) return colour_initial_probe(io) ? 0 : 2;
-    if (argc == 2 && !strcmp(argv[1], "--aa2")) return aa2_probe() ? 0 : 2;
+    if (argc == 2 && (!strcmp(argv[1], "--aa2") || !strcmp(argv[1], "--aa4"))) return aa_probe(!strcmp(argv[1],"--aa4")?4:2) ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-overlap")) return overlap_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-partial")) return partial_probe() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--zcull-priority")) return priority_probe() ? 0 : 2;

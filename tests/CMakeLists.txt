@@ -782,6 +782,12 @@ if(WIN32)
     add_test(NAME rsx.d3d12.main_clear COMMAND ps3-native-rsx-reports main_clear_state)
     add_test(NAME rsx.d3d12.msaa_clear COMMAND ps3-native-rsx-reports msaa_clear)
     add_test(NAME rsx.d3d12.native_msaa COMMAND ps3-native-rsx-reports native_msaa)
+    add_test(NAME rsx.d3d12.native_msaa4 COMMAND ps3-native-rsx-reports native_msaa4)
+    add_test(NAME rsx.d3d12.native_msaa4.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> native_msaa4_wrong_oracle)
+    add_test(NAME rsx.d3d12.native_msaa4_export.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> native_msaa4_export_wrong_oracle)
+    set_tests_properties(rsx.d3d12.native_msaa4 rsx.d3d12.native_msaa4.negative rsx.d3d12.native_msaa4_export.negative PROPERTIES TIMEOUT 35)
     add_test(NAME rsx.d3d12.native_msaa_export.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> native_msaa_export_wrong_oracle)
     set_tests_properties(rsx.d3d12.native_msaa_export.negative PROPERTIES TIMEOUT 25)
