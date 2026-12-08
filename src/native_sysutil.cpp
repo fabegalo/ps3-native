@@ -213,7 +213,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                        bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
                     result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
                 } else {
-                    if(word(attr+4)!=1 || length || (bit==8 && reading && offset) || (bit==2 && offset>5)) return false;
+                    // VSH readData 132D90 stores progress locally; the original game route does not consume it.
+                    if(word(attr+4)!=1 || length || (bit==2 && offset>5)) return false;
                     if(bit==2) result.payload=offset;
                     if(bit==8) result.progress=offset;
                 }
@@ -266,7 +267,8 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 }
             }
             if(result.payload==1) {
-                if(seen!=47 || result.set || result.handle) return false;
+                // Original game utility 18FD0/19030 keeps the existing directory for reCreateMode 1.
+                if(seen!=47 || result.set || result.handle>1 || indicator_pointer) return false;
                 result.id=4;return true;
             }
             if((seen!=63 && seen!=127) || bool(indicator_pointer)!=result.save_indicator ||

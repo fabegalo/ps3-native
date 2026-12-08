@@ -139,8 +139,11 @@ if os.name=='nt':
         if (target.parent/'.pending-OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():raise AssertionError('Native SAVE publication touched wrong paths')
         result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
         if result.returncode:raise AssertionError(('Native SAVE metadata reload',result.returncode,result.stderr[-2000:]))
-        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read'],capture_output=True,timeout=5,env=env)
-        if result.returncode:raise AssertionError(('Native SAVE read stream',result.returncode,result.stderr[-2000:]))
+        for suffix,expected in (('',0),('_recreate',0),('_recreate_progress',0),('_recreate_bad',86)):
+            result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read'+suffix],capture_output=True,timeout=5,env=env)
+            if result.returncode!=expected:raise AssertionError(('Native SAVE read stream',suffix,result.returncode,result.stderr[-2000:]))
+            if (target/'data/file-DATA.BIN').read_bytes()!=data or (target/'files.bin').read_bytes()!=manifest:
+                raise AssertionError('Read-only SAVE open changed stored data')
         for filename,offset in (('state.bin',8),('files.bin',28),('data/file-DATA.BIN',3)):
             path=target/filename;original=path.read_bytes();altered=bytearray(original);altered[offset]^=1;path.write_bytes(altered)
             result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)

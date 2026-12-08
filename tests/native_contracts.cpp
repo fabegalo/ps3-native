@@ -1781,6 +1781,7 @@ int main(int argc, char** argv) {
                                 for(u32 off:{72u,76u,80u,84u,88u,172u,188u,204u}) put(off,UINT32_MAX);
                                 put(92,13);put(96,1);put(100,1);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
                                 put(140,55);put(144,6);put(152,12);put(156,67);put(160,1);memcpy(packet+224,names,sizeof names);
+                                put(308,std::strstr(argv[2],"_recreate_bad")?2:std::strstr(argv[2],"_recreate")?1:0);
                                 if(!send_save_request(320)) return 138;continue;
                             }
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 127;
@@ -1794,6 +1795,7 @@ int main(int argc, char** argv) {
                             for(u32 off:{72u,76u,80u,84u,88u}) put(off,UINT32_MAX);
                             put(92,9);put(96,6);put(104,48);put(108,24);put(112,1);put(116,std::strstr(argv[2],"_secure")?0:1);
                             put(124,36);put(128,3);put(132,48);put(136,8);put(140,57);put(144,1);memcpy(packet+160,names,sizeof names);
+                            if(std::strstr(argv[2],"_progress"))put(148,50);
                             put(248,std::strstr(argv[2],"_secure")?0:1);for(unsigned i=0;i<16;++i) packet[252+i]=std::strstr(argv[2],"_secure")?uint8_t(i+1):0;
                             put(272,2);put(276,save_bytes);put(280,save_bytes);put(284,0x40000);
                             if(!send_save_request(288)) return 140;continue;
