@@ -8,11 +8,33 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from ps3native.firmware import validate_prx, prepare_prx, firmware_artifacts, data_interfaces
-from ps3native.prx_identity import identity
+from ps3native.prx_identity import identity, attach_self
 from lle_fixture import own_prx, own_prx_data_export, own_prx_data_import, own_prx_function_import
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_original_self_location_can_be_added_to_existing_verified_aot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp);source=d/'own.prx';data=own_prx();source.write_bytes(data)
+            out=prepare_prx(ROOT,source,d/'cache',0x09000000,'ownSynthetic')
+            paired=d/'dev_flash/vsh/module/own.sprx';paired.parent.mkdir(parents=True)
+            count=struct.unpack_from('>H',data,56)[0];ph=struct.unpack_from('>Q',data,32)[0]
+            control=(224+count*56+15)&~15;image=bytearray(control+48)
+            image[:8]=b'SCE\0\0\0\0\2';image[10:12]=b'\0\1'
+            struct.pack_into('>Q',image,16,len(image));struct.pack_into('>Q',image,40,112)
+            struct.pack_into('>QQ',image,48,160,224);struct.pack_into('>QQ',image,88,control,48)
+            image[160:224]=data[:64];image[224:224+count*56]=data[ph:ph+count*56]
+            struct.pack_into('>IIQ',image,control,1,48,0)
+            paired.write_bytes(image)
+            before=(out/'receipt.json').read_bytes();bad=bytearray(image);bad[160+24]^=4;paired.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError,'headers differ'):attach_self(ROOT,out,paired)
+            self.assertEqual((out/'receipt.json').read_bytes(),before)
+            paired.write_bytes(image)
+            self.assertEqual(attach_self(ROOT,out,paired)['guest_path'],'/dev_flash/vsh/module/own.sprx')
+            bound=(out/'receipt.json').read_bytes();attach_self(ROOT,out,paired)
+            self.assertEqual((out/'receipt.json').read_bytes(),bound)
+            self.assertIn(str(paired.resolve()),firmware_artifacts(ROOT,out))
+
     def test_function_address_references_use_the_existing_import_dispatch(self):
         sys.path.insert(0,str(ROOT/'external/ps3recomp/tools'))
         from lift_prx import Prx
@@ -53,6 +75,12 @@ class FirmwareTests(unittest.TestCase):
             receipt['inputs'][str(original)]='identity-test-only'
             (out/'receipt.json').write_text(json.dumps(receipt))
             self.assertEqual(identity(out)['guest_path'],'/dev_flash/sys/internal/own.sprx')
+            vsh=d/'dev_flash/vsh/module/own.sprx'
+            receipt['inputs'][str(vsh)]=receipt['inputs'].pop(str(original))
+            (out/'receipt.json').write_text(json.dumps(receipt))
+            self.assertEqual(identity(out)['guest_path'],'/dev_flash/vsh/module/own.sprx')
+            receipt['inputs'][str(original)]=receipt['inputs'].pop(str(vsh))
+            (out/'receipt.json').write_text(json.dumps(receipt))
             data=bytearray(source.read_bytes()); struct.pack_into('>I',data,124,5); source.write_bytes(data)
             self.assertEqual(identity(out)['memory_bytes'],0x10000)
             struct.pack_into('>Q',data,168,3); source.write_bytes(data)

@@ -5,6 +5,36 @@ import re
 import struct
 
 
+def attach_self(root, directory, source):
+    """Add verified original location metadata without regenerating identical AOT."""
+    from ps3native.firmware import firmware_artifacts
+    from ps3native.catalog import digest
+    from ps3native.session import _self_metadata
+    directory,source=Path(directory).resolve(),Path(source).resolve()
+    firmware_artifacts(Path(root),directory)
+    path=directory/'receipt.json';before=path.read_bytes();receipt=json.loads(before)
+    originals=[Path(p) for p in receipt['inputs'] if Path(p).suffix=='.prx']
+    if (len(originals)!=1 or source.name!=originals[0].stem+'.sprx' or
+        source.parts[-4:-1] not in (('dev_flash','sys','external'),('dev_flash','sys','internal'),('dev_flash','vsh','module'))):
+        raise ValueError('Original SELF location does not match its PRX')
+    existing=[p for p in receipt['inputs'] if Path(p).suffix=='.sprx']
+    if existing and existing!=[str(source)]:raise ValueError('Original PRX already has another SELF identity')
+    _self_metadata(source,originals[0])
+    sha=digest(source)
+    if receipt['inputs'].get(str(source))!=sha:
+        receipt['inputs'][str(source)]=sha
+        if path.read_bytes()!=before:raise ValueError('Original PRX receipt changed during identity binding')
+        temporary=path.with_suffix('.identity.tmp')
+        if temporary.exists():raise ValueError('Another original identity update is pending')
+        try:
+            temporary.write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+            temporary.replace(path)
+        finally:
+            if temporary.exists():temporary.unlink()
+    firmware_artifacts(Path(root),directory)
+    return identity(directory)
+
+
 def identity(directory):
     directory = Path(directory)
     receipt = json.loads((directory / 'receipt.json').read_text(encoding='utf-8'))
@@ -16,7 +46,7 @@ def identity(directory):
     selves = [Path(p) for p in receipt['inputs'] if Path(p).suffix == '.sprx']
     if selves:
         if len(selves) != 1 or selves[0].name != filename or selves[0].parts[-4:-1] not in (
-                ('dev_flash', 'sys', 'external'), ('dev_flash', 'sys', 'internal')):
+                ('dev_flash', 'sys', 'external'), ('dev_flash', 'sys', 'internal'), ('dev_flash', 'vsh', 'module')):
             raise ValueError('Original PRX location is not verified')
         guest_path = '/' + '/'.join(selves[0].parts[-4:])
     data = source.read_bytes()

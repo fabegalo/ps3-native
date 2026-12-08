@@ -727,7 +727,8 @@ extern "C" int ps3_native_prx_prepare(const NativePrxIdentity* identity) {
         if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_' && c != '.') return 0;
     const auto* m = identity->module;
     const std::string path = identity->guest_path ? identity->guest_path : "/dev_flash/sys/external/" + filename;
-    if (path != "/dev_flash/sys/external/" + filename && path != "/dev_flash/sys/internal/" + filename) return 0;
+    if (path != "/dev_flash/sys/external/" + filename && path != "/dev_flash/sys/internal/" + filename &&
+        path != "/dev_flash/vsh/module/" + filename) return 0;
     if (identity->memory_bytes && (identity->memory_bytes & 0xFFFF)) return 0;
     if (!identity->exports_begin || identity->exports_begin < m->base || identity->exports_end < identity->exports_begin ||
         uint64_t(identity->exports_end) > uint64_t(m->base) + m->size) return 0;
@@ -807,7 +808,8 @@ extern "C" int64_t ps3_native_prx_get_module_id_by_name(ppu_context* ctx) {
     return (int32_t)0x8001112Eu; // 0x82864: named module is absent.
 }
 static Resident& prepared_prx(const std::string& path) {
-    if (!path.starts_with("/dev_flash/sys/external/") && !path.starts_with("/dev_flash/sys/internal/")) prx_blocked("unprepared load location");
+    if (!path.starts_with("/dev_flash/sys/external/") && !path.starts_with("/dev_flash/sys/internal/") &&
+        !path.starts_with("/dev_flash/vsh/module/")) prx_blocked("unprepared load location");
     for (size_t i = 0; i < loaded_count.load(); ++i) {
         auto& module = loaded[i];
         if (module.filename.empty() || path != module.guest_path) continue;

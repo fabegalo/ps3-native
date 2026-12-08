@@ -307,6 +307,12 @@ int main(int argc, char** argv) {
         NativePrxIdentity identity{&module, "own.sprx", true,0x09000300,0x0900031C};
         const bool container_mode=!strncmp(prx_mode,"prx_container",13);
         if (container_mode) { identity.guest_path="/dev_flash/sys/internal/own.sprx"; identity.memory_bytes=0x20000; identity.stop_opd=0x09000010; }
+        if(!strcmp(prx_mode,"prx_vsh")) {
+            identity.guest_path="/dev_flash/vsh/module/own.sprx";
+            memset(image+0x100,0,64);memcpy(image+0x100,identity.guest_path,strlen(identity.guest_path)+1);
+            auto invalid=identity;invalid.guest_path="/dev_flash/vsh/module/../own.sprx";
+            if(ps3_native_prx_prepare(&invalid))return 108;
+        }
         if (!ps3_native_prx_prepare(&identity) || ps3_native_prx_prepare(&identity)) return 60;
         auto overlap=module; overlap.name="ownOverlap"; overlap.library="ownOverlap";
         const NativeLleExport overlap_exports[]={{0xD00DC004,0x09000008}};

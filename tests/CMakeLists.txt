@@ -662,6 +662,8 @@ add_test(NAME runtime.lle.crt COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_S
 set_tests_properties(runtime.lle.crt PROPERTIES TIMEOUT 30)
 add_test(NAME runtime.lle.deferred COMMAND ps3-native-lle "${gen}/ppu.elf" deferred)
 add_test(NAME runtime.lle.fs_bridge COMMAND ps3-native-lle "${gen}/ppu.elf" fs_bridge)
+add_test(NAME runtime.lle.vsh_module COMMAND ps3-native-lle "${gen}/ppu.elf" prx_vsh)
+set_tests_properties(runtime.lle.vsh_module PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.lle.libraries COMMAND ps3-native-lle "${gen}/ppu.elf" libraries)
 add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
 foreach(mode aot process elf elf_process)
