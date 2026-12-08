@@ -281,9 +281,13 @@ if(WIN32)
     set_tests_properties(rsx.d3d12.zcull_plane_switch rsx.d3d12.zcull_plane_switch.negative PROPERTIES TIMEOUT 25)
     add_test(NAME rsx.d3d12.mrt_compressed COMMAND ps3-native-rsx-reports mrt_compressed)
     add_test(NAME rsx.d3d12.mrt_compressed.texture COMMAND ps3-native-rsx-reports mrt_compressed_texture)
+    add_test(NAME rsx.d3d12.mrt_compressed.texture_unnorm COMMAND ps3-native-rsx-reports mrt_compressed_texture_unnorm)
+    add_test(NAME rsx.d3d12.mrt_compressed.texture_unnorm_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_texture_unnorm_wrong_oracle)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_texture_wrong_oracle)
-    set_tests_properties(rsx.d3d12.mrt_compressed.texture rsx.d3d12.mrt_compressed.texture_negative PROPERTIES TIMEOUT 30)
+    set_tests_properties(rsx.d3d12.mrt_compressed.texture rsx.d3d12.mrt_compressed.texture_negative
+        rsx.d3d12.mrt_compressed.texture_unnorm rsx.d3d12.mrt_compressed.texture_unnorm_negative PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_init COMMAND ps3-native-rsx-reports mrt_compressed_zero_init)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_partial_clear COMMAND ps3-native-rsx-reports mrt_compressed_zero_partial_clear)
     add_test(NAME rsx.d3d12.mrt_compressed.zero_negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
