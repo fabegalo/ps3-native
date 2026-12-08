@@ -87,6 +87,7 @@ extern "C" int ps3_native_ui_show_save(uint32_t position,uint32_t mode) {
 #include <process.h>
 #include <sys/timeb.h>
 #else
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 extern "C" {
@@ -7694,15 +7695,17 @@ int main(int argc, char** argv) {
     if (vm_read32(0x25004) != available - 0x10000) return 8;
     const u32 local_output = allocation + 0x100;
     vm_write8(local_output - 1, 0xA5); vm_write8(local_output + 16, 0x5A);
-    // Bracket the same CRT clock used by cellRtc; time() can have a different
-    // second-boundary resolution on Windows.
+    // Bracket the same clock used by cellRtc: time() can have a different
+    // second-boundary resolution (Windows CRT, glibc's coarse vDSO clock).
     auto local_epoch = []() -> std::time_t {
 #ifdef _WIN32
         _timeb sample{};
         if (_ftime_s(&sample)) std::abort();
         return sample.time;
 #else
-        return std::time(nullptr);
+        timeval sample{};
+        if (gettimeofday(&sample, nullptr)) std::abort();
+        return sample.tv_sec;
 #endif
     };
     const auto local_before = local_epoch();
