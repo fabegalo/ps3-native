@@ -692,6 +692,10 @@ static int mrt_probe(const char* mode)
            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 40;
         if(strstr(mode,"uninitialized") || (strstr(mode,"partial_clear") && !strstr(mode,"_zero"))) local_word(0x1BFFFC,1);
         if(cellGcm_syscall_tile(2,0,0x180000,strstr(mode,"four_clear")?0x80000:0x40000,512,7,16,0,1)) return 40;
+        if(strstr(mode,"upload_guard")) {
+            vp_upload_tex_slot_data(strstr(mode,"cross")?0xC017FF80u:0xC0180000u,64,64,0xA5,0,1,512,NULL);
+            return 70;
+        }
         method(NV4097_SET_SURFACE_FORMAT,0x108);
         method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_B,512);
         const int uninitialized=strstr(mode,"uninitialized")!=NULL,masked=strstr(mode,"masked")!=NULL;
@@ -779,6 +783,25 @@ static int mrt_probe(const char* mode)
         }
         if(strstr(mode,"_texture")) {
             const int unnorm=strstr(mode,"unnorm")!=NULL;
+            if(strstr(mode,"disabled")) {
+                rsx_texture_state texture={0};
+                texture.offset=0x1B0000;texture.format=0x0001A529;texture.image_rect=64u<<16|64u;
+                texture.control0=0x80000000u;texture.control1=0xAAE4;texture.control3=512;
+                d3d12_bind_texture(NULL,2,&texture);
+                if(!s_d3d.cur_texs[2].set) return 65;
+                texture.control0=0;d3d12_bind_texture(NULL,2,&texture);
+                if(s_d3d.cur_texs[2].set) return 66;
+                texture.control0=0x80000000u;texture.offset=0x180000;
+                d3d12_bind_texture(NULL,2,&texture);
+                if(!s_d3d.cur_texs[2].set || s_d3d.cur_texs[2].raw!=texture.offset) return 67;
+                texture.control0=0;d3d12_bind_texture(NULL,2,&texture);
+                if(s_d3d.cur_texs[2].set || s_d3d.cur_texs[2].raw!=texture.offset) return 68;
+                texture.format=0x0001A129;texture.offset=0x40000;texture.control0=0x80000000u;
+                d3d12_bind_texture(NULL,0,&texture);
+                if(!s_d3d.tex_bound || !s_d3d.cur_texs[0].set) return 71;
+                texture.control0=0;d3d12_bind_texture(NULL,0,&texture);
+                if(s_d3d.tex_bound || s_d3d.cur_texs[0].set) return 72;
+            }
             method(NV4097_SET_SURFACE_COLOR_TARGET,2);method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF0000FF);
             method(NV4097_CLEAR_SURFACE,0xF0);if(!d3d12_submit(NULL)) return 60;
             if(unnorm) {
@@ -811,6 +834,7 @@ static int mrt_probe(const char* mode)
                 method(NV4097_SET_TEXTURE_OFFSET,source?0x1A0000:0x180000);
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 61;
                 draw();u64 stamp;u32 samples;u8 rgba[4];u8 expected[4]={0,source?0:255,source?255:0,source?255:0};
+                if(strstr(mode,"disabled") && s_d3d.draws[s_d3d.draw_count-1].tex[2].set) return 69;
                 if(unnorm) {expected[0]=source?0x44:0x11;expected[1]=source?0x55:0x22;expected[2]=source?0x66:0x33;expected[3]=0xFF;}
                 if(strstr(mode,"wrong_oracle")) expected[0]=1;
                 if(!report(&stamp,&samples) || samples!=4096 || !texture_pixel(0x1E0000,rgba) || memcmp(rgba,expected,4))
