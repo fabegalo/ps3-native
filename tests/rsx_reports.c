@@ -1016,6 +1016,8 @@ static int inspect_fragment_program(int argc, char** argv)
     return ferror(stdout) ? 4 : 0;
 }
 
+#include "rsx_color_local.h"
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strncmp(argv[1],"fp_texture_components",21)) {
@@ -1546,6 +1548,7 @@ int main(int argc, char** argv)
         puts("ZCULL MSAA registration preserves physical bytes, unused aliases, region identity and GPU completion; depth sample contents remain uninitialized and unsupported consumers remain blocked");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
+    if(argc==2 && !strncmp(argv[1],"color_local_",12)) return color_local_probe(argv[1]+12);
     if (argc == 2 && !strncmp(argv[1], "color_download_", 15)) {
         extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
         if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||

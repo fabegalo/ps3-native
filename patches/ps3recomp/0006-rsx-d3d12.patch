@@ -1517,7 +1517,7 @@
  }
  
  static const rsx_tiled_mem s_gcm_mem = { gcm_tiled_ptr, gcm_tiled_store, NULL };
-@@ -1379,6 +2218,49 @@
+@@ -1379,6 +2218,57 @@
                       s_nv309e.active, 10);
            }
        } }
@@ -1539,8 +1539,11 @@
 +        if(s_nv3089.fmt!=3 || s_gcm2d.color_fmt!=0xAu || s_nv3089.op!=3 ||
 +           s_nv3089.in_fmt>>16!=2 || (s_nv3089.in_uv&0x000F000Fu) ||
 +           s_nv3089.ds_dx!=0x100000u || s_nv3089.dt_dy!=0x100000u ||
-+           s_nv3089.dst_surf!=0x313371C3u || s_gcm2d.dst_dma!=0xFEED0001u) {
-+            fprintf(stderr,"[native-blocked] compressed colour transfer format, sampling or destination unsupported\n");
++           s_nv3089.dst_surf!=0x313371C3u || (s_gcm2d.dst_dma!=0xFEED0001u && s_gcm2d.dst_dma!=0xFEED0000u)) {
++            fprintf(stderr,"[native-blocked] compressed colour transfer format, sampling or destination unsupported src=%08X src_dma=%08X dst=%08X dst_dma=%08X pitches=%u,%u in=%08X uv=%08X out=%08X,%08X clip=%08X,%08X formats=%X,%X op=%X input=%08X surface=%08X step=%08X,%08X\n",
++                s_nv3089.in_off,s_nv3089.src_dma,s_gcm2d.dst_offset,s_gcm2d.dst_dma,in_pitch,dst_pitch,
++                s_nv3089.in_sz,s_nv3089.in_uv,s_nv3089.out_pt,s_nv3089.out_sz,s_nv3089.clip_pt,s_nv3089.clip_sz,
++                s_nv3089.fmt,s_gcm2d.color_fmt,s_nv3089.op,s_nv3089.in_fmt,s_nv3089.dst_surf,s_nv3089.ds_dx,s_nv3089.dt_dy);
 +            fflush(stderr);ps3_native_stop();
 +        }
 +        const u32 cx=s_nv3089.clip_pt&0xFFFFu,cy=s_nv3089.clip_pt>>16;
@@ -1554,10 +1557,15 @@
 +        const u64 source=(u64)s_nv3089.in_off+(u64)sy*in_pitch+(u64)sx*4;
 +        const u64 destination=(u64)s_gcm2d.dst_offset+(u64)top*dst_pitch+(u64)left*4;
 +        rsx_backend* backend=rsx_get_backend();
-+        if((u64)sx+width>(s_nv3089.in_sz&0xFFFFu) || (u64)sy+height>(s_nv3089.in_sz>>16) ||
-+           (u64)(left+width)*4>dst_pitch || source>UINT32_MAX || destination>UINT32_MAX ||
-+           !backend || !backend->copy_color_to_main ||
-+           !backend->copy_color_to_main(backend->userdata,(u32)source,in_pitch,(u32)destination,dst_pitch,width,height)) {
++        int copied=0;
++        if((u64)sx+width<=(s_nv3089.in_sz&0xFFFFu) && (u64)sy+height<=(s_nv3089.in_sz>>16) &&
++           (u64)(left+width)*4<=dst_pitch && source<=UINT32_MAX && destination<=UINT32_MAX && backend) {
++            if(s_gcm2d.dst_dma==0xFEED0001u && backend->copy_color_to_main)
++                copied=backend->copy_color_to_main(backend->userdata,(u32)source,in_pitch,(u32)destination,dst_pitch,width,height);
++            else if(s_gcm2d.dst_dma==0xFEED0000u && backend->copy_color_to_local)
++                copied=backend->copy_color_to_local(backend->userdata,(u32)source,in_pitch,s_gcm2d.dst_offset,dst_pitch,left,top,width,height);
++        }
++        if(!copied) {
 +            fprintf(stderr,"[native-blocked] compressed colour transfer requires a valid initialized GPU source and mapped destination\n");
 +            fflush(stderr);ps3_native_stop();
 +        }
@@ -1567,7 +1575,7 @@
      /* A copy out of a surface the live renderer drew exists only on the GPU;
       * mirror 1:1 blits there too (the guest-memory copy below still runs). */
      if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
-@@ -1439,9 +2321,9 @@
+@@ -1439,9 +2329,9 @@
          /* Copy words verbatim through raw pointers rather than vm_read32/
           * vm_write32: this moves ~500k pixels per blit and several blits run per
           * frame, and the two byte swaps would cancel anyway. */
@@ -1580,7 +1588,7 @@
            for (u32 y = 0; y < out_h; y++) {
                u64 sv = nv3089_origin(v0b) + (u64)y * s_nv3089.dt_dy;
                const u8* srow = sbase + (u32)(sv >> 20) * in_pitch;
-@@ -1600,11 +2482,9 @@
+@@ -1600,11 +2490,9 @@
  
  static void gcm_2d_method(u32 subch, u32 method, u32 data)
  {
@@ -1595,7 +1603,7 @@
      { static int tr = -1;
        if (tr < 0) { const char* e = getenv("GCM2D_TRACE"); tr = e ? atoi(e) : 0; }
        if (tr) {
-@@ -1624,10 +2504,34 @@
+@@ -1624,10 +2512,34 @@
                printf("---%c", 10);
            }
        } }
@@ -1634,7 +1642,7 @@
      if (subch == 2 || subch == 3) {         /* NV3062 context surface 2D */
          switch (method) {
          case 0x0184: case 0x0188: s_gcm2d.dst_dma = data; return;
-@@ -1638,8 +2542,30 @@
+@@ -1638,8 +2550,30 @@
          return;
      }
      if (subch == 4 || subch == 5) {         /* NV308A image-from-CPU, or NV309E */
@@ -1667,7 +1675,7 @@
          if (method == 0x0300) { s_nv309e.fmt = data; s_nv309e.active = 1;
                                  s_nv309e.subch = (int)subch;
              { static int _n = 0; if (PS3_LOG_FIRST(_n, 4))
-@@ -1649,12 +2575,19 @@
+@@ -1649,12 +2583,19 @@
              return; }
          if (method == 0x0304 && s_nv309e.active && s_nv309e.subch == (int)subch) {
              s_nv309e.offset = data; return; }
@@ -1687,7 +1695,7 @@
              /* COLOR data word: write into the destination surface. Inline
               * transfers use format Y32 (4 bytes/px, one row per point.y).
               * DMA 0xFEED0000 = local memory, 0xFEED0001 = main memory. */
-@@ -1728,7 +2661,18 @@
+@@ -1728,7 +2669,18 @@
   * and halved the frame rate). Call AFTER draining. */
  int cellGcm_take_flip_pending_synced(void)
  {
@@ -1706,7 +1714,7 @@
      u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
      u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
      if (get != put) return 0;   /* frame not fully drained yet */
-@@ -1749,8 +2693,12 @@
+@@ -1749,8 +2701,12 @@
   * for >= 16 ms, like hardware. (Throttling the DRAIN at fence boundaries
   * instead starved wrap recycles and wedged the backend -- don't.) */
  #define GCM_REF_QLEN 4096
@@ -1720,7 +1728,7 @@
  
  /* A JUMP/CALL whose target has no IO mapping must not be taken. Taking one
   * teleports the walker into unmapped space, where it can never reach `put`
-@@ -1773,9 +2721,15 @@
+@@ -1773,9 +2729,15 @@
  /* Last words the walker actually consumed, so a bad branch can show the decode
   * chain that led there rather than raw memory around it. */
  #define GCM_TRACE_N 64
@@ -1737,7 +1745,7 @@
  
  /* A branch we cannot take leaves the walker pointing at whatever it
   * mis-decoded, and it never recovers -- get freezes for the rest of the
-@@ -1802,8 +2756,12 @@
+@@ -1802,8 +2764,12 @@
   * a mapped IO range is a candidate pushbuffer; the one that ends just short of
   * `put` is the block the RSX is actually being pointed at. */
  #define GCM_SPU_BLK_N 16
@@ -1750,7 +1758,7 @@
  
  /* EA -> IO through the mapping list (range lookup; the by-ea helper is exact). */
  static u32 gcm_ea2io_range(u32 ea, u32* room)
-@@ -1849,7 +2807,7 @@
+@@ -1849,7 +2815,7 @@
      return s_spu_put_kick;
  }
  
@@ -1759,7 +1767,7 @@
  {
      /* [ea, ea + size) covers the put word (unsigned: a transfer below it wraps). */
      if (size && GCM_CONTROL_GUEST_ADDR - ea < size && gcm_spu_put_kick_on()) {
-@@ -1870,6 +2828,17 @@
+@@ -1870,6 +2836,17 @@
      s_spu_blk[s_spu_blk_w].io_start = io;
      s_spu_blk[s_spu_blk_w].io_end   = io + size;
      s_spu_blk_w = (s_spu_blk_w + 1) % GCM_SPU_BLK_N;
@@ -1777,7 +1785,7 @@
  }
  
  /* The recorded block the RSX is being pointed at, or 0xFFFFFFFF.
-@@ -1903,6 +2872,10 @@
+@@ -1903,6 +2880,10 @@
   * is not, it deadlocks the title. Sweep the skipped range first. */
  static void gcm_fifo_resync_why(const char* why, u32* getoff, u32 put)
  {
@@ -1788,7 +1796,7 @@
      static int n = 0;
      if (PS3_LOG_FIRST(n, 8))
          fprintf(stderr, "[cellGcmSys] FIFO resync (%s) 0x%08X -> put 0x%08X\n",
-@@ -1971,7 +2944,7 @@
+@@ -1971,7 +2952,7 @@
                  if (m == 0x64u) s_sema_offset = v;
                  else if (m == 0x6Cu) {
                      atomic_thread_fence(memory_order_release);
@@ -1797,7 +1805,7 @@
                      labels++;
                  } else if (m == 0x01A4u || m == 0x1D6Cu || m == 0x1D70u || m == 0x1D74u) {
                      rsx_process_method(&s_resync_state, m, v);
-@@ -1985,6 +2958,7 @@
+@@ -1985,6 +2966,7 @@
                      " write(s) from 0x%08X..0x%08X\n", rescued, labels, from, land); }
      }
      *getoff = land;
@@ -1805,7 +1813,7 @@
  }
  
  static void gcm_fifo_dump_around(u32 getoff)
-@@ -2014,6 +2988,17 @@
+@@ -2014,6 +2996,17 @@
  
  static void gcm_ref_push_at(u32 v, u32 getoff)
  {
@@ -1823,7 +1831,7 @@
      { static int _d = -1; if (_d < 0) _d = getenv("GCM_REFLOG") ? 1 : 0;
        if (_d) fprintf(stderr, "[refq] drained fence 0x%X at getoff=%08X\n", v, getoff); }
      u32 t = s_ref_qtail;
-@@ -2071,7 +3056,6 @@
+@@ -2071,7 +3064,6 @@
  /* Serializes the FIFO walker between the 60 Hz present thread and the
   * poll-path below. TryAcquire on the poll path avoids re-entrancy (the walker
   * itself performs guest reads) and never blocks a spinning game thread. */
@@ -1831,7 +1839,7 @@
  static void gcm_rsx_process_fifo_unlocked(void);
  
  /* Kick event: a game thread whose fence wait finds the queue DRY signals the
-@@ -2148,6 +3132,10 @@
+@@ -2148,6 +3140,10 @@
  
  void cellGcm_ref_on_poll(void)
  {
@@ -1842,7 +1850,7 @@
      /* Pace: leave each published value observable for >= ~200us of spins
       * (equality-waiters at any poll rate see every value; still ~5000/s so
       * loading's fence storms clear in seconds, not minutes). */
-@@ -2169,7 +3157,9 @@
+@@ -2169,7 +3165,9 @@
          SetEvent(s_gcm_kick_ev);       /* dry: ask the present thread to walk */
  }
  
@@ -1853,7 +1861,7 @@
  
  /* RSX_WALKER_PROF=<file>: an in-process sampling profile of the FIFO walker
   * thread, for hosts where an external sampler cannot attach. Once
-@@ -2294,17 +3284,21 @@
+@@ -2294,17 +3292,21 @@
  /* Host thread that last walked the FIFO, for PS3_SAMPLE_DRAIN. */
  volatile unsigned long g_gcm_drain_tid;
  
@@ -1881,7 +1889,7 @@
      if (ft_t0) {
          const uint64_t t1 = ps3_ft_now();
          if (t1 - ft_t0 >= ps3_ft_min_ns())
-@@ -2351,16 +3345,70 @@
+@@ -2351,16 +3353,70 @@
  }
  
  /* One data word for the 3D engine (subchannel 0, or 1 unless GCM_SUBCH1_2D),
@@ -1959,7 +1967,7 @@
      /* #466: rsx_state feeds only the legacy vtable backend. With the draw
       * engine up and no vtable registered, the state it builds is never read,
       * so only the methods with effects outside it are worth handing over.
-@@ -2379,6 +3427,7 @@
+@@ -2379,6 +3435,7 @@
       * tells the title every queried object is occluded. */
      if (m == 0x1A8) s_report_dma = v;
      if (m == 0x1800) {
@@ -1967,7 +1975,7 @@
          const u32 off = v & 0xFFFFFFu, idx = off / 16u;
          const u32 val = (v >> 24) == 1u ? 0xFFFFu : 0u;
          const u64 ts = gcm_report_timestamp();
-@@ -2397,10 +3446,82 @@
+@@ -2397,10 +3454,82 @@
              s_report_data[idx].timestamp = ts;
              s_report_data[idx].value = val;
          }
@@ -2054,7 +2062,7 @@
  /* GCM_REPORT_SPU_HOLD_MS=<ms> (off by default): a GET_REPORT waits, up to <ms>,
   * while SPU tasks that work in signal-driven rounds are in one
   * (spu_taskset_round_busy). The real RSX spends a frame's time drawing between
-@@ -2441,11 +3562,83 @@
+@@ -2441,11 +3570,83 @@
      return 0;
  }
  
@@ -2138,7 +2146,7 @@
      { static unsigned _n = 0; static unsigned long long _t0 = 0;
        extern unsigned long long ps3_ms_now(void);
        _n++;
-@@ -2459,8 +3652,9 @@
+@@ -2459,8 +3660,9 @@
                _n = 0; _t0 = now;
            }
        } }
@@ -2150,7 +2158,7 @@
      extern u32 g_rsx_last_reference;
  
      /* A statically-linked libgcm (PS3 firmware modules -- ps1_netemu) never calls
-@@ -2470,7 +3664,7 @@
+@@ -2470,7 +3672,7 @@
       * that does read the context (the ring-recycle heuristic) is separately guarded
       * by s_gcm_ctx_out_ea, which stays 0 on that path. */
      if (!s_gcm_context_ea && !s_gcm_syscall_mode) return;
@@ -2159,7 +2167,7 @@
      const int wdiag = gcm_word_diag();
      /* rsx_state feeds only the legacy vtable backend. With the draw engine
       * up and no vtable registered, the state it builds is never read, and the
-@@ -2490,6 +3684,12 @@
+@@ -2490,6 +3692,12 @@
       * own command ring, so everything after the jump (including the reference
       * writes its waits spin on) silently never executed. */
      u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
@@ -2172,7 +2180,7 @@
      /* The words behind `put` were stored by another thread (the title, or the
       * recycle below) before it stored `put`. On x86 the hardware keeps loads
       * in order; on arm64 it does not, so without an acquire here the ring
-@@ -2528,10 +3728,12 @@
+@@ -2528,10 +3736,12 @@
      if (s_draindbg < 0) s_draindbg = getenv("GCM_DRAINDBG") ? 1 : 0;
      if (s_draindbg) {
          static int n = 0;
@@ -2189,7 +2197,7 @@
      }
  
      /* GCM_SCANREF=1 (one-shot): list every NV406E_SET_REFERENCE actually
-@@ -2583,7 +3785,19 @@
+@@ -2583,7 +3793,19 @@
      const char* why = "caught-up";
      while (s_fifo_getoff != put && budget-- > 0) {
          u32 ea = gcm_io2ea(s_fifo_getoff);
@@ -2210,7 +2218,7 @@
              /* get is sitting on an IO offset with no mapping -- the title
               * branched into a region and then unmapped it, or the offset was
               * never valid. Breaking silently (what this did) leaves get stuck
-@@ -2607,8 +3821,19 @@
+@@ -2607,8 +3829,19 @@
              s_fifo_flips_reached = s_fifo_flips_queued;
              why = "no-io-mapping";
              break;
@@ -2231,7 +2239,7 @@
          /* Only remember offsets BELOW put -- those are positions in the
           * ring the title is writing. A park in another region is where the
           * walker gave up, not how far it got through the ring. */
-@@ -2657,9 +3882,13 @@
+@@ -2657,9 +3890,13 @@
           * cost one word). */
          if (!w && !wdiag) {
              const u32 page_end = (s_fifo_getoff | 0xFFFFFu) + 1u;
@@ -2247,7 +2255,7 @@
              if (s_fifo_getoff < put) s_last_ring_off = off;
              s_fifo_getoff = off;
              continue;
-@@ -2678,7 +3907,92 @@
+@@ -2678,7 +3915,92 @@
          if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off))
              park_off = 0;
  
@@ -2340,7 +2348,7 @@
              /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
               * this word into the FIFO instead of calling any import. Fire the
               * flip (status/count/handler) and STOP this drain so the ticker's
-@@ -2727,6 +4041,9 @@
+@@ -2727,6 +4049,9 @@
               * 3 MB ring at boot, wraps, and a walker stopping at every flip
               * then crawled ~1 KB a tick while the title wrote over the
               * commands ahead of it. */
@@ -2350,7 +2358,7 @@
              if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES)
                  { why = "flip"; break; }
              continue;
-@@ -2763,6 +4080,7 @@
+@@ -2763,6 +4088,7 @@
                     * patch time to arrive, and resync only for a park that
                     * has stood with the same put for longer than any title
                     * takes between the two stores. */
@@ -2358,7 +2366,7 @@
                    if (put != s_fifo_getoff) {
                        extern unsigned long long ps3_ms_now(void);
                        const unsigned long long now = ps3_ms_now();
-@@ -2781,29 +4099,31 @@
+@@ -2781,29 +4107,31 @@
                            gcm_fifo_resync_why("jump-park", &s_fifo_getoff, put);
                        }
                    }
@@ -2394,7 +2402,7 @@
              s_fifo_calloff = 0;
              continue;
          }
-@@ -2842,18 +4162,42 @@
+@@ -2842,18 +4170,42 @@
               * the method, so the next pass re-reads it -- which is what the hardware does
               * while it waits. Semaphore offsets index the same label window
               * cellGcmGetLabelAddress hands out. */
@@ -2442,7 +2450,7 @@
                      { static int sn = 0, recdbg = -1; if (recdbg < 0) recdbg = getenv("GCM_RECDBG") ? 1 : 0;
                        if (recdbg && PS3_LOG_FIRST(sn, 12))
                          fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
-@@ -2862,8 +4206,34 @@
+@@ -2862,8 +4214,34 @@
                          ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
                          s_ft_sema_t0 = 0;
                      }
@@ -2479,7 +2487,7 @@
                          /* The RSX has fetched past a RELEASE before its
                           * semaphore write lands, so a guest that sees the
                           * label must also see `get` past the command. `get`
-@@ -2874,7 +4244,7 @@
+@@ -2874,7 +4252,7 @@
                           * before the RELEASE never does. GCM_GET_EQ_PUT keeps
                           * publishing put at the end of the pass instead. */
                          if (!gcm_get_eq_put())
@@ -2488,7 +2496,7 @@
                          atomic_thread_fence(memory_order_release);
                          vm_write32(la, v);
                          { static int rn = 0; if (s_sema_offset != 0x400u && PS3_LOG_FIRST(rn, 40))   /* TEMP */
-@@ -2886,8 +4256,12 @@
+@@ -2886,8 +4264,12 @@
               * ever writes would wedge the drain permanently, and RELEASE on
               * its own is the half that unblocks a waiting guest. */
              static int blk = -1; static unsigned blk_ms;
@@ -2501,7 +2509,7 @@
              if (blk) {
                  /* GCM_SEMA_ACQUIRE_MS=<ms>: a bounded wait. The hardware waits
                   * for ever; an emulated producer that never comes (a boot-time
-@@ -2901,6 +4275,10 @@
+@@ -2901,6 +4283,10 @@
                  if (!b_t0 || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; b_t0 = now; }
                  if (!blk_ms || now - b_t0 < blk_ms) {
                      if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
@@ -2512,7 +2520,7 @@
                      sem_blocked = 1; break;
                  }
                  { static int tn; if (PS3_LOG_FIRST(tn, 12))
-@@ -2911,9 +4289,22 @@
+@@ -2911,9 +4297,22 @@
          }
                  }
                  if (sem_blocked) { s_sema_blocked_pass = 1; break; }
@@ -2535,7 +2543,7 @@
              static int s1_2d = -1;
              if (s1_2d < 0) { const char* e = getenv("GCM_SUBCH1_2D"); s1_2d = e ? atoi(e) : 0; }
              /* A run of 3D methods inside one 1 MB IO page, with no per-word
-@@ -2922,25 +4313,78 @@
+@@ -2922,25 +4321,78 @@
               * which can match, are skipped. Most of a frame's words come this
               * way (God of War HD: about five million vertex-program microcode and
               * constant words a second). */
@@ -2622,7 +2630,7 @@
                  /* GCM_SET_USER_COMMAND is method 0xEB00, which this decode
                   * splits into subchannel 7 / method 0x0B00 -- so it was landing
                   * in the 2D engine path and being dropped as unrecognised. It
-@@ -2951,16 +4395,16 @@
+@@ -2951,16 +4403,16 @@
                    if (sd < 0) sd = getenv("GCM_SUBCH7") ? 1 : 0;
                    if (sd && subch == 7 && (PS3_LOG_FIRST(s7, 16)))
                        fprintf(stderr, "[subch7] method=0x%04X data=0x%08X\n",
@@ -2642,7 +2650,7 @@
                      continue;
                  }
                  /* GCM_SUBCH1_3D=1: treat subchannel 1 as the 3D object too.
-@@ -2977,7 +4421,7 @@
+@@ -2977,7 +4429,7 @@
                    if (od < 0) { const char* e = getenv("GCM_OBJDBG"); od = e ? 1 : 0; }
                    if (od && m == 0) {
                        static unsigned seen[8]; static int have[8];
@@ -2651,7 +2659,7 @@
                        if (subch < 8 && (!have[subch] || seen[subch] != h)) {
                            have[subch] = 1; seen[subch] = h;
                            printf("[GCM-OBJ] subch=%u SET_OBJECT handle=0x%08X%c",
-@@ -3005,7 +4449,7 @@
+@@ -3005,7 +4457,7 @@
                    /* GCM_VAL_WATCH=<hex>: every FIFO word carrying that value, any method. */
                    { static u32 vw = 1;
                      if (vw == 1) { const char* e = getenv("GCM_VAL_WATCH"); vw = e ? (u32)strtoul(e, 0, 16) : 0; }
@@ -2660,7 +2668,7 @@
                          static int vn; if (PS3_LOG_FIRST(vn, 64))
                              printf("[valwatch] subch=%u method=0x%04X = 0x%08X get=0x%X%c", subch, m, vw, s_fifo_getoff, 10);
                      } }
-@@ -3013,11 +4457,11 @@
+@@ -3013,11 +4465,11 @@
                    if (sg && !subch && (cm3 == 0x210 || cm3 == 0x214 || cm3 == 0x218 || cm3 == 0x288 || cm3 == 0x28C ||
                                         cm3 == 0x1A20)) {
                        if ((poll++ & 255u) == 0) { FILE* g = fopen(sg, "rb"); open_g = g != NULL; if (g) fclose(g); }
@@ -2674,7 +2682,7 @@
                    } }
                  /* Mirror the whole method stream into the live NV4097->D3D12
                   * engine (caner / canersaka). Inert unless RSX_LIVE_DRAW is set.
-@@ -3025,7 +4469,7 @@
+@@ -3025,7 +4477,7 @@
                   * canonicalises with & 0x1FFC itself. */
                  if (wdiag) { static int live = -1;
                    if (live < 0) live = rsx_live_draw_enabled();
@@ -2683,7 +2691,7 @@
                  /* GCM_METHOD_HIST=<secs>: every <secs>, the most frequent
                   * (subchannel, method) pairs dispatched since the last report --
                   * what a frame is actually made of when nothing draws. */
-@@ -3057,7 +4501,7 @@
+@@ -3057,7 +4509,7 @@
                   * same reason the live engine does, and masks them itself. */
                  if (wdiag) { static int eng = -1;
                    if (eng < 0) eng = rsx_draw_engine_enabled();
@@ -2692,7 +2700,7 @@
  
                  /* RSX_LIVE_FEED_DBG=1: what the FIFO actually carries. Counted
                   * for any run, live engine or not, so the method stream and the
-@@ -3081,15 +4525,19 @@
+@@ -3081,15 +4533,19 @@
                   * the draw-engine call above does. */
                  { const u32 mfull = (subch << 13) | m;
                  if (mfull == 0xEB00u || mfull == 0xEB04u) {
@@ -2717,7 +2725,7 @@
              s_fifo_getoff += 4 + count * 4;
              continue;
          }
-@@ -3123,6 +4571,10 @@
+@@ -3123,6 +4579,10 @@
       * ponytail: consecutive-budget-burn is a heuristic, not a proof. The real
       * fix is knowing which buffer the RSX is bound to -- that needs the
       * SetQueueHandler / context-switch path modelled, not a walker rule. */
@@ -2728,7 +2736,7 @@
      { static int burned = 0, passes = -1;
        if (passes < 0) { const char* e = getenv("GCM_FIFO_CIRCLE_PASSES");
                          passes = e ? atoi(e) : 4; }
-@@ -3149,6 +4601,7 @@
+@@ -3149,6 +4609,7 @@
                burned = 0;
            }
        } else burned = 0; }
@@ -2736,7 +2744,7 @@
  
      /* A drain stopped on a semaphore acquire (GCM_SEMA_ACQUIRE) holds `get`
       * on purpose: that is the wait, not a stuck walker, and the acquire's own
-@@ -3161,9 +4614,9 @@
+@@ -3161,9 +4622,9 @@
       * for good that way in about one New Marais run in five ("stuck-get" at a
       * self-jump with no "jump-park" before it). */
      { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
@@ -2748,7 +2756,7 @@
        else if (s_fifo_getoff == last && s_fifo_getoff != put) {
            if (++stuck >= 8) { gcm_fifo_dump_around(s_fifo_getoff);
                               gcm_fifo_resync_why("stuck-get", &s_fifo_getoff, put); stuck = 0; }
-@@ -3282,7 +4735,18 @@
+@@ -3282,7 +4743,18 @@
       * to answer one question for a title that reports its ring full while the
       * walker says it is drained: is the title reading `get`, or something else?
       * If the overflow survives this, `get` is not what it consults. */
@@ -2768,7 +2776,7 @@
  
      AcquireSRWLockExclusive(&s_ref_pub_lock);                           /* ref */
      gcm_ref_publish_one();
-@@ -3461,11 +4925,24 @@
+@@ -3461,11 +4933,24 @@
      if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
          return CELL_GCM_ERROR_INVALID_VALUE;
  
@@ -2793,7 +2801,7 @@
  
      /* Tell the live engine too, or it has no registered scanout to present and
       * falls back to whatever surface happens to be current. Display buffers are
-@@ -3682,33 +5159,53 @@
+@@ -3682,33 +5167,53 @@
  /* NID: 0xA2478CA3 */
  s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
  {
@@ -2873,7 +2881,7 @@
  }
  
  /* NID: 0x1BFAB6EE */
-@@ -3816,7 +5313,7 @@
+@@ -3816,7 +5321,7 @@
        if (cap < 0) { const char* e = getenv("A2O_DBG"); cap = e ? atoi(e) : 0; }
        if (cap && k < cap) { k++;
          u32 nz = 0;
@@ -2882,7 +2890,7 @@
          printf("[A2O] ea=0x%08X  (first 1KB nonzero=%u/79)\n", address, nz); } }
  
      /* Local memory: offset = address - localBase. Record the offset page as
-@@ -3847,12 +5344,17 @@
+@@ -3847,12 +5352,17 @@
      }
  
      /* Legacy fallback for initial IO region */
@@ -2900,7 +2908,7 @@
      /* Auto-map unmapped main memory. On real hardware PSL1GHT pre-maps its
       * whole RSX heap in gcmInitBody, so its libraries never call MapMainMemory
       * before handing an EA to the RSX (Tiny3D's command ring lives in an
-@@ -4089,6 +5591,9 @@
+@@ -4089,6 +5599,9 @@
  /* NID: 0xDB23E867 (disambiguation by context) */
  s32 cellGcmUnmapEaIoAddress(u32 ea)
  {
@@ -2910,7 +2918,7 @@
      IoMapping* mapping = find_mapping_by_ea(ea);
      if (!mapping)
          return CELL_GCM_ERROR_FAILURE;
-@@ -4100,11 +5605,15 @@
+@@ -4100,11 +5613,15 @@
      s_io_mapping_count--;
  
      return CELL_OK;
@@ -2926,7 +2934,7 @@
      IoMapping* mapping = find_mapping_by_io(io);
      if (!mapping)
          return CELL_GCM_ERROR_FAILURE;
-@@ -4116,6 +5625,7 @@
+@@ -4116,6 +5633,7 @@
      s_io_mapping_count--;
  
      return CELL_OK;
@@ -2934,7 +2942,7 @@
  }
  
  /* NID: 0xC47D0812 */
-@@ -4138,7 +5648,7 @@
+@@ -4138,7 +5656,7 @@
  }
  
  /* Resolve an RSX FIFO offset (from a vertex-array / texture / surface method)
@@ -2943,7 +2951,7 @@
   *
   * An RSX offset refers to either IO-mapped *main* memory or *local* video
   * memory, distinguished on hardware by a per-object location bit that the
-@@ -4203,7 +5713,16 @@
+@@ -4203,7 +5721,16 @@
      if (local)
          return s_config.localAddress + offset;
      const u32 ea = cellGcmResolveIO(offset);
@@ -2960,7 +2968,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4250,12 +5769,16 @@
+@@ -4250,12 +5777,16 @@
      if (index >= CELL_GCM_MAX_REPORT_COUNT)
          return 0;
  
@@ -2977,7 +2985,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4263,16 +5786,19 @@
+@@ -4263,16 +5794,19 @@
   * -----------------------------------------------------------------------*/
  
  /* NID: 0x0B4B62D5 */
@@ -3001,7 +3009,7 @@
      s_tiles[index].offset = offset;
      s_tiles[index].size   = size;
      s_tiles[index].pitch  = pitch;
-@@ -4281,14 +5807,18 @@
+@@ -4281,14 +5815,18 @@
      s_tiles[index].bank   = bank;
      /* SetTile binds too (as it does on RPCS3), so a
       * title that never calls BindTile still has its tiles in force. */
@@ -3022,7 +3030,7 @@
  }
  
  /* NID: 0x06EDEA25 */
-@@ -4304,20 +5834,9 @@
+@@ -4304,20 +5842,9 @@
          printf("[cellGcmSys] SetZcull(index=%u, offset=0x%X, %ux%u)\n",
                 index, offset, width, height);
  
@@ -3046,7 +3054,7 @@
  }
  
  /* NID: 0x2BB1F1E5 */
-@@ -4327,8 +5846,9 @@
+@@ -4327,8 +5854,9 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] BindTile(index=%u)\n", index);
@@ -3057,7 +3065,7 @@
      return CELL_OK;
  }
  
-@@ -4339,8 +5859,8 @@
+@@ -4339,8 +5867,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] BindZcull(index=%u)\n", index);
@@ -3068,7 +3076,7 @@
  }
  
  /* NID: 0x75843042 */
-@@ -4350,8 +5870,9 @@
+@@ -4350,8 +5878,9 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] UnbindTile(index=%u)\n", index);
@@ -3079,7 +3087,7 @@
      return CELL_OK;
  }
  
-@@ -4362,8 +5883,8 @@
+@@ -4362,8 +5891,8 @@
          return CELL_GCM_ERROR_INVALID_VALUE;
  
      if (ps3_log_verbose()) printf("[cellGcmSys] UnbindZcull(index=%u)\n", index);
@@ -3090,7 +3098,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -4447,11 +5968,13 @@
+@@ -4447,11 +5976,13 @@
                         u32 pitch, u8 comp, u16 base, u8 bank)
  {
      /* Delegates to existing SetTile */
@@ -3106,7 +3114,7 @@
  
  s32 cellGcmSetDefaultFifoSize(u32 size)
  {
-@@ -4541,9 +6064,17 @@
+@@ -4541,9 +6072,17 @@
  void cellGcmTerminate(void)
  {
      printf("[cellGcmSys] Terminate\n");
@@ -3125,7 +3133,7 @@
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
      s_debug_level = CELL_GCM_DEBUG_LEVEL0;
      s_vblank_count = 0;
-@@ -4558,9 +6089,15 @@
+@@ -4558,9 +6097,15 @@
      memset(&s_control, 0, sizeof(s_control));
      memset(s_io_mappings, 0, sizeof(s_io_mappings));
      __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
@@ -3144,7 +3152,7 @@
      memset(s_report_data, 0, sizeof(s_report_data));
      s_report_dma = 0xFEED0000u;
      memset(s_labels, 0, sizeof(s_labels));
-@@ -4644,7 +6181,7 @@
+@@ -4644,7 +6189,7 @@
          printf("[cellGcmSys] WARNING: GetZcullInfo index %u out of range\n", index);
          return NULL;
      }
@@ -3153,7 +3161,7 @@
  }
  
  /* Return display buffer info by index */
-@@ -4727,7 +6264,20 @@
+@@ -4727,7 +6272,20 @@
  s32 cellGcmSetFlipImmediate(u32 bufferId)
  {
      printf("[cellGcmSys] SetFlipImmediate(bufferId=%u)\n", bufferId);
@@ -3174,7 +3182,7 @@
  }
  
  /* Set flip status directly */
-@@ -4790,8 +6340,9 @@
+@@ -4790,8 +6348,9 @@
  
      printf("[cellGcmSys] SetInvalidateTile(index=%u)\n", index);
  
@@ -3185,7 +3193,7 @@
      return CELL_OK;
  }
  
-@@ -4834,8 +6385,12 @@
+@@ -4834,8 +6393,12 @@
   * a lookup, not a fix for the offset bookkeeping itself.
   * -----------------------------------------------------------------------*/
  #define RSX_UPLOAD_LOG 256
@@ -3198,7 +3206,7 @@
  
  void rsx_note_vram_upload(u32 dst_ea, u32 size)
  {
-@@ -4883,14 +6438,21 @@
+@@ -4883,14 +6446,21 @@
  /* Bring the GCM state up the way cellGcmInit would, minus the IO window (the
   * driver maps that itself with sys_rsx_context_iomap). Returns the guest base of
   * RSX local memory, which is what sys_rsx_memory_allocate hands back. */
@@ -3223,7 +3231,7 @@
  }
  
  /* Guest EA of the put/get/ref triple. The driver gets this as
-@@ -4898,13 +6460,55 @@
+@@ -4898,13 +6468,55 @@
   * `lwz r3,0x18(r9)` / `addi r3,r3,64`), so the syscall returns this minus 0x40
   * and the driver's own flushes land exactly where the walker reads. */
  u32 cellGcm_control_guest_addr(void) { return GCM_CONTROL_GUEST_ADDR; }
@@ -3279,7 +3287,7 @@
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
      IoMapping* m = find_free_mapping();
-@@ -4913,23 +6517,252 @@
+@@ -4913,23 +6525,252 @@
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -3898,7 +3906,7 @@
  } rsx_state;
  
  /* ---------------------------------------------------------------------------
-@@ -457,7 +482,41 @@
+@@ -457,7 +482,47 @@
  
      /* Texture */
      void (*bind_texture)(void* userdata, u32 unit, const rsx_texture_state* tex);
@@ -3926,6 +3934,12 @@
 +     * real GPU bytes coherently after completion; no present or report reset.
 +     * Zero rejects unsupported mappings/layouts before guest publication. */
 +    int (*copy_color_to_main)(void* userdata,u32 src,u32 src_pitch,u32 dst,u32 dst_pitch,u32 width,u32 height);
++    /* Ordered mode-7, single-sample A8R8G8B8 local copy with matching pitches.
++     * Preserve destination pixels outside the rectangle. A new canonical view
++     * needs a verified initial-zero region; shifted self copies are unsupported.
++     * Complete real GPU work without presenting or resetting reports. */
++    int (*copy_color_to_local)(void* userdata,u32 src,u32 src_pitch,u32 dst,u32 dst_pitch,
++        u32 dst_x,u32 dst_y,u32 width,u32 height);
  } rsx_backend;
 +
 +/* One RSX region table, shared by original kernel packets and GCM HLE. */
@@ -6634,7 +6648,7 @@
      for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
          if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
              flip_has_display = 1;
-@@ -6150,9 +7360,188 @@
+@@ -6150,9 +7360,257 @@
      }
  }
  
@@ -6720,22 +6734,19 @@
 +    free(row);return success;
 +}
 +
-+static int d3d12_copy_color_to_main(void* user,u32 source,u32 src_pitch,u32 destination,u32 dst_pitch,u32 w,u32 h)
++static int d3d12_color_source(u32 source,u32 src_pitch,u32 w,u32 h,u32* out_x,u32* out_y,
++    int* out_index,CellGcmTileInfo* out_tile)
 +{
-+    (void)user;
-+    if(!w || !h || w>16384 || h>16384 || (source&3u) || (destination&3u) ||
-+       !src_pitch || !dst_pitch || (src_pitch&63u) || (dst_pitch&63u) || (u64)w*4>src_pitch) return 0;
-+    const u32 aligned=destination&~63u,left=(destination&63u)/4;
-+    const u32 initial_ea=main_surface_ea(aligned,left+w,h,dst_pitch);
-+    rsx_tile initial_tile;
++    if(!w || !h || w>16384 || h>16384 || (source&3u) || !src_pitch ||
++       (src_pitch&63u) || (u64)w*4>src_pitch) return -1;
 +    const u64 source_bytes=(u64)(h-1)*src_pitch+(u64)w*4;
-+    if(!initial_ea || source_bytes>UINT32_MAX || main_surface_tile(aligned,left+w,h,dst_pitch,&initial_tile)<0) return 0;
++    if(source_bytes>UINT32_MAX) return -1;
 +    const int tile_index=compressed_tile_range(source,source_bytes);
-+    if(tile_index<0) return 0;
++    if(tile_index<0) return -1;
 +    const CellGcmTileInfo tile=*cellGcmGetTileInfo((u8)tile_index);
-+    if(tile.format!=7 || tile.pitch!=src_pitch || source<tile.offset || (u64)source+source_bytes>(u64)tile.offset+tile.size) return 0;
++    if(tile.format!=7 || tile.pitch!=src_pitch || source<tile.offset || (u64)source+source_bytes>(u64)tile.offset+tile.size) return -1;
 +    const u64 owner=s_d3d.owner;
-+    if(!d3d12_submit(NULL)) return 0;
++    if(!d3d12_submit(NULL)) return -1;
 +    int slot=-1;u32 sx=0,sy=0;
 +    for(int i=0;i<MAX_OFF_RTS;++i) {
 +        const OffRT* r=&s_d3d.off_rt[i];
@@ -6745,7 +6756,7 @@
 +        if(source<base) continue;
 +        const u32 delta=source-base,x=(delta%src_pitch)/4,y=delta/src_pitch;
 +        if((delta&3u) || (u64)x+w>r->w || (u64)y+h>r->h || base<tile.offset || (u64)base+(u64)(r->h-1)*src_pitch+r->w*4>(u64)tile.offset+tile.size) continue;
-+        if(slot>=0) return 0;
++        if(slot>=0) return -1;
 +        slot=i;sx=x;sy=y;
 +    }
 +    if(slot<0 && (s_d3d.zero_colour_tiles&(1u<<tile_index))) {
@@ -6754,11 +6765,11 @@
 +         * general physical imports and NV47 calibration remain unsupported. */
 +        const u32 base=source-(source-tile.offset)%src_pitch;
 +        const u64 end=(u64)base+(u64)h*src_pitch;
-+        if((src_pitch&3u) || (u64)(source-base)+(u64)w*4>src_pitch || end>(u64)tile.offset+tile.size) return 0;
-+        if(!initial_zero_colour_region(tile_index,base,src_pitch,h,-1)) return 0;
++        if((src_pitch&3u) || (u64)(source-base)+(u64)w*4>src_pitch || end>(u64)tile.offset+tile.size) return -1;
++        if(!initial_zero_colour_region(tile_index,base,src_pitch,h,-1)) return -1;
 +        const u32 frame=s_d3d.frame_index;
 +        if(FAILED(s_d3d.cmd_allocators[frame]->lpVtbl->Reset(s_d3d.cmd_allocators[frame])) ||
-+           FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list,s_d3d.cmd_allocators[frame],NULL))) return 0;
++           FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list,s_d3d.cmd_allocators[frame],NULL))) return -1;
 +        slot=off_rt_get(base?base:0x7FFFFFFFu,src_pitch/4,h,8,0);
 +        if(slot<0) report_failure("zero colour import allocation");
 +        off_rt_transition(slot,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -6773,7 +6784,28 @@
 +        if(PS3_LOG_FIRST(zero_import_logs,8)) fprintf(stderr,"[rsx-colour-zero-import] offset=%08X width=%u height=%u tile=%d completed=%llu\n",
 +            base,src_pitch/4,h,tile_index,(unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence));
 +    }
-+    if(slot<0) return 0;
++    if(slot<0) return -1;
++    if(s_d3d.owner!=owner || memcmp(&tile,cellGcmGetTileInfo((u8)tile_index),sizeof tile))
++        report_failure("colour source mapping changed before use");
++    s_d3d.off_rt[slot].used=1;
++    *out_x=sx;*out_y=sy;*out_index=tile_index;*out_tile=tile;
++    return slot;
++}
++
++static int d3d12_copy_color_to_main(void* user,u32 source,u32 src_pitch,u32 destination,u32 dst_pitch,u32 w,u32 h)
++{
++    (void)user;
++    if(!w || !h || w>16384 || h>16384 || (source&3u) || (destination&3u) ||
++       !src_pitch || !dst_pitch || (src_pitch&63u) || (dst_pitch&63u) || (u64)w*4>src_pitch) return 0;
++    const u32 aligned=destination&~63u,left=(destination&63u)/4;
++    const u32 initial_ea=main_surface_ea(aligned,left+w,h,dst_pitch);
++    rsx_tile initial_tile;
++    const u64 source_bytes=(u64)(h-1)*src_pitch+(u64)w*4;
++    if(!initial_ea || source_bytes>UINT32_MAX || main_surface_tile(aligned,left+w,h,dst_pitch,&initial_tile)<0) return 0;
++    const u64 owner=s_d3d.owner;
++    int tile_index=-1;CellGcmTileInfo tile;u32 sx=0,sy=0;
++    const int slot=d3d12_color_source(source,src_pitch,w,h,&sx,&sy,&tile_index,&tile);
++    if(slot<0 || s_d3d.owner!=owner) return 0;
 +    ID3D12Resource* readback=NULL;void* mapped=NULL;u8* row=malloc((size_t)w*4);int success=0;
 +    const u32 pitch=(w*4+255u)&~255u;
 +    D3D12_HEAP_PROPERTIES hp={0};hp.Type=D3D12_HEAP_TYPE_READBACK;
@@ -6814,6 +6846,57 @@
 +    if(mapped) {D3D12_RANGE written={0,0};readback->lpVtbl->Unmap(readback,0,&written);}
 +    if(readback) readback->lpVtbl->Release(readback);free(row);return success;
 +}
++
++static int d3d12_copy_color_to_local(void* user,u32 source,u32 src_pitch,u32 destination,
++    u32 dst_pitch,u32 dx,u32 dy,u32 w,u32 h)
++{
++    (void)user;
++    if(!s_d3d.initialized || src_pitch!=dst_pitch || (destination&3u) ||
++       (u64)dx+w>dst_pitch/4u || (u64)dy+h>16384u) return 0;
++    const u64 owner=s_d3d.owner;
++    u32 sx=0,sy=0,tx=0,ty=0;int source_tile=-1,destination_tile=-1;
++    CellGcmTileInfo source_binding,destination_binding;
++    const int src=d3d12_color_source(source,src_pitch,w,h,&sx,&sy,&source_tile,&source_binding);
++    if(src<0 || s_d3d.owner!=owner) return 0;
++    const u32 sw=s_d3d.off_rt[src].w,sh=s_d3d.off_rt[src].h;
++    const u32 capacity_w=sw>dx+w?sw:dx+w,capacity_h=sh>dy+h?sh:dy+h;
++    /* Capacity covers the source view and actual destination rectangle.
++     * Every newly allocated pixel still requires the pre-binding zero proof. */
++    const int dst=d3d12_color_source(destination,dst_pitch,capacity_w,capacity_h,
++        &tx,&ty,&destination_tile,&destination_binding);
++    if(dst<0 || s_d3d.owner!=owner || (u64)tx+dx+w>s_d3d.off_rt[dst].w ||
++       (u64)ty+dy+h>s_d3d.off_rt[dst].h) return 0;
++    tx+=dx;ty+=dy;
++    if(src==dst) return sx==tx && sy==ty;
++    const OffRT* sr=&s_d3d.off_rt[src];const OffRT* dr=&s_d3d.off_rt[dst];
++    const u32 sb=sr->off==0x7FFFFFFFu?0:sr->off,db=dr->off==0x7FFFFFFFu?0:dr->off;
++    if((u64)sb+(u64)(sr->h-1)*src_pitch+sr->w*4u>db &&
++       (u64)db+(u64)(dr->h-1)*dst_pitch+dr->w*4u>sb) return 0;
++    const u32 frame=s_d3d.frame_index;
++    if(FAILED(s_d3d.cmd_allocators[frame]->lpVtbl->Reset(s_d3d.cmd_allocators[frame])) ||
++       FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list,s_d3d.cmd_allocators[frame],NULL))) return 0;
++    off_rt_transition(src,D3D12_RESOURCE_STATE_COPY_SOURCE);
++    off_rt_transition(dst,D3D12_RESOURCE_STATE_COPY_DEST);
++    D3D12_TEXTURE_COPY_LOCATION from={0},to={0};
++    from.pResource=sr->res;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    to.pResource=dr->res;to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    const D3D12_BOX box={sx,sy,0,sx+w,sy+h,1};
++    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list,&to,tx,ty,0,&from,&box);
++    off_rt_transition(src,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    off_rt_transition(dst,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 0;
++    ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
++    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);wait_for_gpu();
++    if(s_d3d.owner!=owner ||
++       memcmp(&source_binding,cellGcmGetTileInfo((u8)source_tile),sizeof source_binding) ||
++       memcmp(&destination_binding,cellGcmGetTileInfo((u8)destination_tile),sizeof destination_binding))
++        report_failure("local colour copy mapping changed before completion");
++    s_d3d.off_rt[dst].initialized=1;s_d3d.off_rt[dst].used=1;
++    static u32 copies;
++    if(PS3_LOG_FIRST(copies,8)) fprintf(stderr,"[rsx-colour-local] src=%08X dst=%08X at=%u,%u size=%ux%u fence=%llu\n",
++        source,destination,dx,dy,w,h,(unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence));
++    return 1;
++}
 +#endif
 +
  static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
@@ -6823,7 +6906,7 @@
  
      /* Convert RSX ARGB u32 to float[4] RGBA */
      float cc[4];
-@@ -6168,8 +7557,61 @@
+@@ -6168,8 +7626,61 @@
            if (e && sscanf(e, "%f,%f,%f", &_co[0], &_co[1], &_co[2]) == 3) _con = 1; }
        if (_con) { cc[0] = _co[0]; cc[1] = _co[1]; cc[2] = _co[2]; } }
  
@@ -6886,7 +6969,7 @@
  
      /* An OFFSCREEN clear is just an ordered op in the current frame's pass
       * chain (demosaic clears each effect pass's surface) -- record it, don't
-@@ -6183,6 +7625,7 @@
+@@ -6183,6 +7694,7 @@
              D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count++];
              memset(dr, 0, sizeof(*dr));
              dr->is_vp = 1; dr->is_clear = 1; dr->tex_slot = -1;
@@ -6894,7 +6977,7 @@
              dr->rt_off = rt; memcpy(dr->rt_mrt, mrt, sizeof(mrt));
              rec_zeta(dr);
              dr->rt_w = rt_w; dr->rt_h = rt_h;
-@@ -6312,17 +7755,17 @@
+@@ -6312,17 +7824,17 @@
   * component big-endian, so every lane is byte-swapped. */
  static void read_rsx_vertex(const rsx_state* state, u32 vindex, BasicVertex* out)
  {
@@ -6915,7 +6998,7 @@
          out->x = rsx_rd_bef(src);
          out->y = rsx_rd_bef(src + 4);
          if (pos->size >= 3) out->z = rsx_rd_bef(src + 8);
-@@ -6351,7 +7794,7 @@
+@@ -6351,7 +7863,7 @@
  
      const rsx_vertex_attrib* col = &state->vertex_attribs[3];
      if (col->enabled && col->size >= 3) {
@@ -6924,7 +7007,7 @@
          if (col->type == 4 /* ubyte */) {
              out->r = src[0] / 255.0f;
              out->g = src[1] / 255.0f;
-@@ -6621,22 +8064,23 @@
+@@ -6621,22 +8133,23 @@
        int ai = 0, cnt = 8; sscanf(e, "%d:%d", &ai, &cnt);
        const rsx_vertex_attrib* a = &state->vertex_attribs[ai];
        if (!a->enabled || !a->stride) return;
@@ -6954,7 +7037,7 @@
                                "  RAW@0x%X=(%g,%g,%g)%c",
                        ai, aoff, la, rsx_rd_bef(lp), rsx_rd_bef(lp+4), rsx_rd_bef(lp+8),
                        ma, rsx_rd_bef(mp), rsx_rd_bef(mp+4), rsx_rd_bef(mp+8),
-@@ -6657,13 +8101,13 @@
+@@ -6657,13 +8170,13 @@
         * is a degenerate mesh: it rasterizes nothing, which looks the same as
         * "the draw never happened". */
        { float f0[3]; u32 o0 = (a->offset & 0x7FFFFFFFu);
@@ -6970,7 +7053,7 @@
                            ? cellGcmResolveLocated(0, ao) : cellGcmResolveLocated(1, ao));
              for (int k = 0; k < 3; k++)
                  if (rsx_rd_bef(q + k * 4) != f0[k]) { diff++; break; }
-@@ -6675,14 +8119,14 @@
+@@ -6675,14 +8188,14 @@
          { float lo[3] = {1e30f,1e30f,1e30f}, hi[3] = {-1e30f,-1e30f,-1e30f};
            for (int v = 0; v < cnt; v++) {
                u32 ao = o0 + (u32)v * a->stride;
@@ -6987,7 +7070,7 @@
                              ? cellGcmResolveLocated(0, ao) : cellGcmResolveLocated(1, ao));
                int bad = 0;
                for (int k = 0; k < 3; k++) { float f = rsx_rd_bef(q + k * 4);
-@@ -6696,8 +8140,8 @@
+@@ -6696,8 +8209,8 @@
  
  static u32 upload_quads_vp(const rsx_state* state, u32 first, u32 count)
  {
@@ -6998,7 +7081,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      vp_attrs_dbg(state);
      u32 quads = count / 4;
-@@ -6729,9 +8173,9 @@
+@@ -6729,9 +8242,9 @@
   * TRIANGLES, prim 5 -- no expansion needed). */
  static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
  {
@@ -7010,7 +7093,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      vp_attrs_dbg(state);
      u32 maxv = (MAX_VERTICES * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / VP_VERT_STRIDE;
-@@ -6796,8 +8240,8 @@
+@@ -6796,8 +8309,8 @@
   * collapsed to a line) and textured=0 (the Y/U/V planes never sampled). */
  static u32 upload_strip_vp(const rsx_state* state, u32 first, u32 count, int fan)
  {
@@ -7021,7 +7104,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      if (count < 3) return 0;
      u32 tris = count - 2;
-@@ -6822,8 +8266,8 @@
+@@ -6822,8 +8335,8 @@
  
  static u32 upload_quad_strip_vp(const rsx_state* state, u32 first, u32 count)
  {
@@ -7032,7 +7115,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      if (count < 4) return 0;
      u32 quads = (count - 2) / 2;
-@@ -6856,11 +8300,11 @@
+@@ -6856,11 +8369,11 @@
   * Indices are big-endian in guest memory. */
  static u32 read_guest_index(const rsx_state* st, u32 k)
  {
@@ -7046,7 +7129,7 @@
      if (((st->index_array_dma >> 4) & 0xF) == 1) {
          p += (u64)k * 2;
          return ((u32)p[0] << 8) | p[1];
-@@ -6872,8 +8316,8 @@
+@@ -6872,8 +8385,8 @@
  /* Indexed variants of the VP-path uploads. */
  static u32 upload_quads_vp_indexed(const rsx_state* state, u32 first, u32 count)
  {
@@ -7057,7 +7140,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      u32 quads = count / 4;
      u32 maxv = (MAX_VERTICES * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / VP_VERT_STRIDE;
-@@ -6948,9 +8392,9 @@
+@@ -6948,9 +8461,9 @@
  /* Returns the number of indices written; 0 means "use the list path". */
  static u32 upload_tris_vp_ix(const rsx_state* state, u32 first, u32 count, int cont)
  {
@@ -7069,7 +7152,7 @@
      if (!state->vertex_attribs[0].enabled || !count) return 0;
      if (s_d3d.vp_ib_offset + count > VP_MAX_INDICES) return 0;
      if (!s_ix_stamp) {
-@@ -6966,7 +8410,7 @@
+@@ -6966,7 +8479,7 @@
      VPSlot* vb = (VPSlot*)((u8*)s_d3d.vp_vb_mapped + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE);
      u32* ib = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
      const int local = ((state->index_array_dma & 0xF) == 0);
@@ -7078,7 +7161,7 @@
      const int sixteen = (((state->index_array_dma >> 4) & 0xF) == 1);
      u32 n = s_ix_nverts;
      for (u32 k = 0; k < count; k++) {
-@@ -6998,9 +8442,9 @@
+@@ -6998,9 +8511,9 @@
  
  static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
  {
@@ -7090,7 +7173,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      vp_attrs_dbg(state);
      u32 maxv = (MAX_VERTICES * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / VP_VERT_STRIDE;
-@@ -7198,7 +8642,7 @@
+@@ -7198,7 +8711,7 @@
          extern u32 cellGcmResolveOffset(u32);
          const rsx_vertex_attrib* a0 = &state->vertex_attribs[0];
          u32 vbase = cellGcmResolveOffset(a0->offset & 0x7FFFFFFFu);
@@ -7099,7 +7182,7 @@
          fprintf(stderr, "[IDX] idxoff=0x%X idx: %u %u %u | a0 off=0x%08X(->0x%08X nz=%u/142)"
                          " stride=%u size=%u type=%u  pos0=(%g %g %g)%c",
                  state->index_array_offset,
-@@ -7218,8 +8662,8 @@
+@@ -7218,8 +8731,8 @@
   * HD's fullscreen 4-index quads lost their lower-right half). */
  static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count, int fan)
  {
@@ -7110,7 +7193,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      if (count < 3) return 0;
      u32 tris = count - 2;
-@@ -7243,8 +8687,8 @@
+@@ -7243,8 +8756,8 @@
  
  static u32 upload_quad_strip_vp_indexed(const rsx_state* state, u32 first, u32 count)
  {
@@ -7121,7 +7204,7 @@
      if (!state->vertex_attribs[0].enabled) return 0;
      if (count < 4) return 0;
      u32 quads = (count - 2) / 2;
-@@ -7274,6 +8718,9 @@
+@@ -7274,6 +8787,9 @@
  
  static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -7131,7 +7214,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7339,6 +8786,7 @@
+@@ -7339,6 +8855,7 @@
                  for (int _u = 0; _u < 16; _u++) {
                      dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                      dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -7139,7 +7222,7 @@
                      dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
                      dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
                      dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-@@ -7364,7 +8812,7 @@
+@@ -7364,7 +8881,7 @@
                      if (!f && ns<32) { seen[ns++]=k;
                          fprintf(stderr, "[BLEND] enable=%d key=0x%X%c",
                                  dr->blend, dr->blend_key, 10); } }
@@ -7148,7 +7231,7 @@
                  dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
                  if (s_d3d.current_rsx_state) {
                      dr->vp_x = s_d3d.current_rsx_state->viewport_x;
-@@ -7472,6 +8920,7 @@
+@@ -7472,6 +8989,7 @@
              for (int _u = 0; _u < 16; _u++) {
                  dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                  dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -7156,7 +7239,7 @@
                  dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
                  dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
                  dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-@@ -7491,7 +8940,7 @@
+@@ -7491,7 +9009,7 @@
              dr->is_clear = 0;
              dr->blend = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->blend_enable : 1;
              dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
@@ -7165,7 +7248,7 @@
              dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
              if (s_d3d.current_rsx_state) {
                  dr->vp_x = s_d3d.current_rsx_state->viewport_x;
-@@ -7541,6 +8990,9 @@
+@@ -7541,6 +9059,9 @@
  
  static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
  {
@@ -7175,7 +7258,7 @@
      /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
       * carries no draw batches" can be checked against "the backend is told
       * to draw" in the same run. */
-@@ -7648,6 +9100,7 @@
+@@ -7648,6 +9169,7 @@
          for (int _u = 0; _u < 16; _u++) {
              dr->tex[_u].off = s_d3d.cur_texs[_u].off;
              dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -7183,7 +7266,7 @@
              dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
              dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
              dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-@@ -7667,7 +9120,7 @@
+@@ -7667,7 +9189,7 @@
          dr->is_clear = 0;
          dr->blend = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->blend_enable : 1;
          dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
@@ -7192,7 +7275,7 @@
          dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
          if (s_d3d.current_rsx_state) {
              dr->vp_x = s_d3d.current_rsx_state->viewport_x;
-@@ -7687,7 +9140,7 @@
+@@ -7687,7 +9209,7 @@
  static void d3d12_bind_texture(void* ud, u32 unit, const rsx_texture_state* tex)
  {
      (void)ud;
@@ -7201,7 +7284,7 @@
      extern u32 cellGcmResolveOffset(u32);
  
      u32 width  = (tex->image_rect >> 16) & 0xFFFF;
-@@ -7749,9 +9202,9 @@
+@@ -7749,9 +9271,9 @@
              u32 ea_main = cellGcmResolveLocated(0, offset);
              u32 plane = width * height;
              u32 nz_loc = 0, nz_main = 0;
@@ -7214,7 +7297,7 @@
              }
              fprintf(stderr, "[mv-bind] unit=%u fmt=0x%02X loc=%u %ux%u off=0x%X | LOCAL ea=0x%08X nz=%u | MAIN ea=0x%08X nz=%u\n",
                      unit, format, loc, width, height, offset,
-@@ -7759,7 +9212,7 @@
+@@ -7759,7 +9281,7 @@
          }
      }
  
@@ -7223,7 +7306,7 @@
  
      /* Record the currently-bound atlas so subsequent quad draws sample it. The
       * actual GPU upload happens in render_frame (we have no open command list
-@@ -7797,15 +9250,15 @@
+@@ -7797,15 +9319,15 @@
             * empty over a sample and the other one is not, take the other. */
            { static int _tp = -1;
              if (_tp < 0) _tp = getenv("TEX_PROBE") ? 1 : 0;
@@ -7242,7 +7325,7 @@
                      }
                      if (nz_r == 0 && nz_a > 0) {
                          static u32 seen[32]; static int ns = 0; int known = 0;
-@@ -7822,6 +9275,7 @@
+@@ -7822,6 +9344,7 @@
              } }
            s_d3d.cur_texs[unit].off = _r; }
          s_d3d.cur_texs[unit].raw = offset;
@@ -7250,7 +7333,7 @@
          s_d3d.cur_texs[unit].w = width; s_d3d.cur_texs[unit].h = height;
          s_d3d.cur_texs[unit].fmt = format;   /* full byte: LN(0x20)/UN(0x40) kept */
          s_d3d.cur_texs[unit].ctrl1 = tex->control1;
-@@ -7936,6 +9390,227 @@
+@@ -7936,6 +9459,227 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend s_d3d12_backend = {0};
@@ -7478,7 +7561,7 @@
  
  /* ---------------------------------------------------------------------------
   * Public API
-@@ -7947,6 +9622,19 @@
+@@ -7947,6 +9691,19 @@
       * as always. */
      if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
      memset(&s_d3d, 0, sizeof(s_d3d));
@@ -7498,7 +7581,7 @@
      s_d3d.width = width;
      s_d3d.height = height;
      s_d3d.clear_color[0] = 0.0f;
-@@ -7960,6 +9648,17 @@
+@@ -7960,6 +9717,17 @@
          const char* dv = getenv("CELLMARK_DUMP");
          int n = dv ? atoi(dv) : 0;
          s_d3d.dump_frames_left = dv ? (n > 1 ? n : 24) : 0;
@@ -7516,7 +7599,7 @@
          /* CELLMARK_DUMP_SKIP=N: ignore the first N presents before dumping.
           * The opening frames are the loading screen; the interesting content
           * only appears once the sim SPUs have advanced the scene. */
-@@ -7992,6 +9691,14 @@
+@@ -7992,6 +9760,15 @@
      s_d3d12_backend.begin_frame       = d3d12_begin_frame;
      s_d3d12_backend.end_frame         = d3d12_end_frame;
      s_d3d12_backend.present           = d3d12_present;
@@ -7527,11 +7610,12 @@
 +    s_d3d12_backend.set_tile          = d3d12_set_tile;
 +#ifdef PS3_NATIVE_STRICT
 +    s_d3d12_backend.copy_color_to_main = d3d12_copy_color_to_main;
++    s_d3d12_backend.copy_color_to_local = d3d12_copy_color_to_local;
 +#endif
      s_d3d12_backend.clear             = d3d12_clear;
      s_d3d12_backend.set_render_target = d3d12_set_render_target;
      s_d3d12_backend.set_viewport      = d3d12_set_viewport;
-@@ -8002,6 +9709,7 @@
+@@ -8002,6 +9779,7 @@
      s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
      s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
      s_d3d12_backend.bind_texture      = d3d12_bind_texture;
@@ -7539,7 +7623,7 @@
  
      rsx_set_backend(&s_d3d12_backend);
  
-@@ -8017,8 +9725,22 @@
+@@ -8017,8 +9795,22 @@
      if (!s_d3d.initialized) return;
  
      wait_for_gpu();
@@ -7562,7 +7646,7 @@
      if (s_d3d.vertex_buffer) {
          s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
          s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
-@@ -8052,6 +9774,14 @@
+@@ -8052,6 +9844,14 @@
  
  int rsx_d3d12_backend_pump_messages(void)
  {
@@ -7577,7 +7661,7 @@
      MSG msg;
      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
          if (msg.message == WM_QUIT) return -1;
-@@ -8086,7 +9816,7 @@
+@@ -8086,7 +9886,7 @@
       * empty present is a flip/drain race and wipes the screen for a frame
       * (wave: black flashes and layout flicker between frames). */
      static int s_seen_content = 0;
