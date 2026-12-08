@@ -106,6 +106,10 @@ foreach(mode okay cancel no_memory)
     add_test(NAME runtime.system_service.${mode} COMMAND ps3-native-system-service-test "${gen}/system_service/service.elf" ${mode})
     set_tests_properties(runtime.system_service.${mode} PROPERTIES TIMEOUT 15)
 endforeach()
+add_test(NAME runtime.system_service.entry_negative COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=12); assert r.returncode!=0 and b'Own service contract failed' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-system-service-test> "${gen}/system_service/service.elf" unadapted_entry)
+set_tests_properties(runtime.system_service.entry_negative PROPERTIES TIMEOUT 15)
 target_compile_definitions(ps3-native-ui-test PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-ui-test PRIVATE fixture_ppu)
 foreach(mode okay no_memory bad_application dependency_failed bad_allocator)

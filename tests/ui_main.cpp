@@ -15,6 +15,7 @@
 extern "C" int ppu_process_set_control(const void*,uint32_t);
 void audio_boot_func_00820000(ppu_context*);
 void audio_boot_func_00820400(ppu_context*);
+void ui_process_entry(ppu_context*);
 static std::atomic<uint32_t> shared_gate{0};
 static uint64_t service_tls=0,service_tid=0;
 static guest_process_id service_process=0;
@@ -33,10 +34,20 @@ void ui_crt_func_00010338(ppu_context*);
 static unsigned calls[6]{};
 static const char* mode;
 #define check(okay) do { if(!(okay)) { std::fprintf(stderr,"Own service contract failed at line %u\n",unsigned(__LINE__)); std::fflush(stderr); std::abort(); } } while(0)
-void ui_crt_func_005FBE60(ppu_context*) { check(vm_read32(0x8100C0)==0);++calls[0]; }
+void ui_crt_func_005FBE60(ppu_context* c) {
+#ifdef UI_SHARED_SERVICE
+    check(c->gpr[7]==c->thread_id && c->gpr[8]==0x6C0080 && c->gpr[9]==8 && c->gpr[10]==396);
+#endif
+    check(vm_read32(0x8100C0)==0);++calls[0];
+}
 void ui_crt_func_00010200(ppu_context*) { check(vm_read32(0x8100C0)==0);++calls[1]; }
 void ui_crt_func_00800000(ppu_context* c) { ui_boot_func_00800000(c); }
 #ifdef UI_SHARED_SERVICE
+static void shared_crt_entry(ppu_context* c) {
+    c->gpr[7]=0x8214910;c->gpr[8]=0x6C0000;c->gpr[9]=0;c->gpr[10]=0;
+    if(!strcmp(mode,"unadapted_entry"))ui_crt_func_00010230(c);
+    else ui_process_entry(c);
+}
 void ui_crt_func_00820000(ppu_context* c) { audio_boot_func_00820000(c); }
 void audio_boot_func_00820820(ppu_context* c) {
     check(guest_process_current()==service_process && ps3_native_lle_ready("ownLib") &&
@@ -106,7 +117,11 @@ int main(int argc,char** argv) {
     if(!process || !guest_process_bind(process)) return 2;
     const auto entry=ppu_load_elf(argv[1]);if(!entry) return 3;
     ppu_register_function(0x800000,ui_boot_func_00800000);
+#ifdef UI_SHARED_SERVICE
+    ppu_register_function(0x10230,shared_crt_entry);
+#else
     ppu_register_function(0x10230,ui_crt_func_00010230);
+#endif
     ppu_register_function(0x10338,ui_crt_func_00010338);
 #ifdef UI_SHARED_SERVICE
     prepare_shared_service();

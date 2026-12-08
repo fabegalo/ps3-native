@@ -13,7 +13,7 @@ sys.path.insert(0,str(root/'src'))
 sys.path.insert(0,str(tools))
 from spu_external_fixture import generate as generate_external_calls
 generate_external_calls(root,out/'external_calls')
-from ps3native.ui_service import service_elf, program as ui_program, CODE as UI_CODE, lift_crt as ui_lift_crt
+from ps3native.ui_service import service_elf, program as ui_program, CODE as UI_CODE, lift_crt as ui_lift_crt, crt_entry_bridge
 from ui_fixture import own_image as ui_image
 from ppu_disasm import decode as ui_decode
 from ppu_lifter import PPULifter as UiLifter
@@ -266,7 +266,7 @@ _,shared_sources=lift_bootstrap(root,shared_functions)
 for name,text in shared_sources.items():(shared/name).write_text(text,encoding='utf-8')
 shared_crt,shared_linked,shared_entry=ui_lift_crt(ui_image(service_memory=True),0x820000)
 (shared/'ui_crt.h').write_text(shared_crt.emit_header(),encoding='utf-8')
-(shared/'ui_crt.cpp').write_text(shared_crt.emit_source(),encoding='utf-8')
+(shared/'ui_crt.cpp').write_text(shared_crt.emit_source()+crt_entry_bridge(ui_image(service_memory=True)),encoding='utf-8')
 (shared/'service.elf').write_bytes(service_elf(shared_linked,ui_words,entry=shared_entry,service=shared_image))
 def addi(rt, ra, value): return (14 << 26) | (rt << 21) | (ra << 16) | (value & 0xffff)
 def ld(rt, ra, offset): return (58 << 26) | (rt << 21) | (ra << 16) | (offset & 0xfffc)

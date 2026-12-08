@@ -181,6 +181,19 @@ def lift_crt(original, target=CODE):
     return crt, linked, entry
 
 
+def crt_entry_bridge(original):
+    """The static CRT consumes loader TLS registers clobbered by the PRX CRT."""
+    image = service_elf(original, program())
+    headers = [struct.unpack_from('>IIQQQQQQ', image, 64 + i * 56)
+               for i in range(struct.unpack_from('>H', image, 56)[0])]
+    tls = next(p for p in headers if p[0] == 7)
+    return ('void ui_process_entry(ppu_context* ctx) {\n'
+            'ctx->gpr[7]=ctx->thread_id;\n' +
+            ''.join(f'ctx->gpr[{reg}]=0x{value:X}u;\n'
+                    for reg, value in zip((8, 9, 10), (tls[3], tls[5], tls[6]))) +
+            'ui_crt_func_00010230(ctx);\n}\n')
+
+
 def artifacts(root, directory):
     directory = Path(directory).resolve()
     receipt_path = directory / 'receipt.json'
@@ -256,8 +269,10 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
     definition = ['#include "native_ui.h"', '#include "' + (generation / 'ppu_recomp.h').as_posix() + '"',
                   'void ui_boot_func_00800000(ppu_context*);',
                   'void ui_crt_func_00010230(ppu_context*);void ui_crt_func_00010338(ppu_context*);',
+                  crt_entry_bridge(original_bytes),
                   'static const NativeLleFunction functions[] = {']
-    definition.extend(f'{{0x{name[5:]}u,{"ui_crt_" if name in ("func_00010230", "func_00010338") else ""}{name}}},' for name in sorted(names))
+    definition.extend(f'{{0x{name[5:]}u,' + ('ui_process_entry' if name=='func_00010230' else
+        ('ui_crt_' if name=='func_00010338' else '')+name) + '},' for name in sorted(names))
     definition += [f'{{0x{CODE:08X}u,ui_boot_func_00800000}},', '};', 'static const uint8_t elf[] = {']
     definition.extend(','.join(str(b) for b in elf[i:i + 64]) + ',' for i in range(0, len(elf), 64))
     definition += ['};', 'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
