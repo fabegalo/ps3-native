@@ -267,8 +267,9 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 }
             }
             if(result.payload==1) {
-                // Original game utility 18FD0/19030 keeps the existing directory for reCreateMode 1.
-                if(seen!=47 || result.set || result.handle>1 || indicator_pointer) return false;
+                // Original game utility 18FCC reads the low halfword; bit 16 only disables trophy ownership checks.
+                // Native loads still require the current user's verified save and authenticate every secure file.
+                if(seen!=47 || result.set || (result.handle&~0x10000u)>1 || indicator_pointer) return false;
                 result.id=4;return true;
             }
             if((seen!=63 && seen!=127) || bool(indicator_pointer)!=result.save_indicator ||

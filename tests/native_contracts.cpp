@@ -1781,7 +1781,8 @@ int main(int argc, char** argv) {
                                 for(u32 off:{72u,76u,80u,84u,88u,172u,188u,204u}) put(off,UINT32_MAX);
                                 put(92,13);put(96,1);put(100,1);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
                                 put(140,55);put(144,6);put(152,12);put(156,67);put(160,1);memcpy(packet+224,names,sizeof names);
-                                put(308,std::strstr(argv[2],"_recreate_bad")?2:std::strstr(argv[2],"_recreate")?1:0);
+                                const u32 recreate=std::strstr(argv[2],"_recreate_bad")?2:std::strstr(argv[2],"_recreate")?1:0;
+                                put(308,recreate|(std::strstr(argv[2],"_trophy_unknown")?0x20000u:std::strstr(argv[2],"_trophy")?0x10000u:0));
                                 if(!send_save_request(320)) return 138;continue;
                             }
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 127;
