@@ -6,7 +6,8 @@ static int color_local_probe(const char* mode)
        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 240;
     const int clipped=!strcmp(mode,"clip"),same=!strcmp(mode,"same"),initial=!strcmp(mode,"initial");
     const int overlap=!strcmp(mode,"overlap"),bounds=!strcmp(mode,"bounds");
-    const int existing=strstr(mode,"existing")!=NULL,counts=!strcmp(mode,"reports"),wrong=!strcmp(mode,"wrong_oracle");
+    const int interior=!strcmp(mode,"interior");
+    const int existing=strstr(mode,"existing")!=NULL || interior,counts=!strcmp(mode,"reports"),wrong=!strcmp(mode,"wrong_oracle");
     const u32 source=!strcmp(mode,"zero")?0:0x100000;
     const u32 destination=same || overlap?source:!strcmp(mode,"untiled_destination")?0x180000:source+0x10000;
     const u32 io=0x80000,ea=cellGcmResolveIO(io),pitch=512,main_pitch=320;
@@ -42,12 +43,12 @@ static int color_local_probe(const char* mode)
     const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
     if(!strcmp(mode,"no_backend")) s_d3d12_backend.copy_color_to_local=NULL;
     fifo_emit((3u<<13)|0x184,0xFEED0000);fifo_emit((3u<<13)|0x300,0xA);
-    fifo_emit((3u<<13)|0x304,(!strcmp(mode,"pitch")?pitch/2:pitch)<<16);fifo_emit((3u<<13)|0x30C,destination);
+    fifo_emit((3u<<13)|0x304,(!strcmp(mode,"pitch")?pitch/2:pitch)<<16);fifo_emit((3u<<13)|0x30C,destination+(interior?32u*4:0));
     fifo_emit((6u<<13)|0x184,0xFEED0000);fifo_emit((6u<<13)|0x198,0x313371C3);
     fifo_emit((6u<<13)|0x300,3);fifo_emit((6u<<13)|0x304,3);
     fifo_emit((6u<<13)|0x308,clipped?(12u<<16|12u):0);
     fifo_emit((6u<<13)|0x30C,clipped?(24u<<16|24u):(64u<<16|(bounds?256u:64u)));
-    fifo_emit((6u<<13)|0x310,8u<<16|(bounds?120u:overlap?9u:8u));fifo_emit((6u<<13)|0x314,32u<<16|32u);
+    fifo_emit((6u<<13)|0x310,8u<<16|(bounds?120u:overlap?9u:interior?0u:8u));fifo_emit((6u<<13)|0x314,32u<<16|32u);
     fifo_emit((6u<<13)|0x318,0x100000);fifo_emit((6u<<13)|0x31C,0x100000);
     fifo_emit((6u<<13)|0x400,32u<<16|33u);fifo_emit((6u<<13)|0x404,0x20000|pitch);
     fifo_emit((6u<<13)|0x408,source+8*pitch+8*4);fifo_emit((6u<<13)|0x40C,0);
@@ -64,10 +65,11 @@ static int color_local_probe(const char* mode)
     }
     const u32 copied_height=initial?40u:64u;
     if(!s_d3d12_backend.copy_color_to_main(NULL,destination,pitch,io,main_pitch,64,copied_height)) return 245;
-    const u32 left=clipped?12:8,top=left,right=clipped?36:40,bottom=right;
+    const u32 left=interior?32:clipped?12:8,top=clipped?12:8,right=interior?64:clipped?36:40,bottom=clipped?36:40;
     for(u32 y=0;y<64;++y) for(u32 x=0;x<main_pitch/4;++x) {
         const int copied=x>=left && x<right && y>=top && y<bottom;
-        const u32 pattern=initial?0:((x>=16 && x<32 && y>=16 && y<32)?0xFF123456:0x7FDCBA98);
+        const u32 source_x=interior?x-24:x;
+        const u32 pattern=initial?0:((source_x>=16 && source_x<32 && y>=16 && y<32)?0xFF123456:0x7FDCBA98);
         u32 expected=x>=64 || y>=copied_height?0xA5A5A5A5:(same || copied)?pattern:existing?0xFF2468AC:0;
         if(wrong && x==20 && y==20) expected^=1;
         const u32 actual=guest_word(ea+y*main_pitch+x*4);
