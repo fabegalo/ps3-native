@@ -163,6 +163,54 @@ static void terminal_outer(spu_context* context) {
     terminal_leaf(context);
     continued_after_stop = 2;
 }
+static int verified_copy(const char* mode)
+{
+    const uint32_t canon=0x10000, source=0xD0000, donor=0x18000, span=0x60;
+    const uint32_t copy=!strcmp(mode,"copy_bounds")?0x3FFF0:0x35000;
+    const spu_overlay_code_segment parts[]={
+        {canon,0x14,own_reloc_bytes},{canon+0x20,0x10,own_reloc_bytes+0x20}};
+    if(!spu_overlay_register_verified_reloc(source,canon,span,160,parts,2)) return 120;
+    spu_begin_image(160);own_reloc_spu_recomp_register();spu_begin_image(0);
+    spu_context_init(&ctx,0);ctx.image_id=123;
+    memcpy(ctx.ls+donor,own_reloc_bytes,sizeof own_reloc_bytes);
+    spu_overlay_note_get(&ctx,source,ctx.ls+donor,sizeof own_reloc_bytes);
+    if(!strcmp(mode,"copy_no_donor")) memset(ctx.resident_code,0,sizeof ctx.resident_code);
+    memcpy(ctx.ls+copy,ctx.ls+donor,span<SPU_LS_SIZE-copy?span:SPU_LS_SIZE-copy);
+    if(!strcmp(mode,"copy_code")) ctx.ls[copy+0x24]^=1;
+    if(!strcmp(mode,"copy_data")) ctx.ls[copy+0x43]=49;
+    if(!strcmp(mode,"copy_donor_code")) ctx.ls[donor+0x24]^=1;
+    if(!strcmp(mode,"copy_partial")) memset(ctx.ls+copy+0x20,0,span-0x20);
+    if(!strcmp(mode,"copy_ambiguous")) {
+        if(!spu_overlay_register_verified_reloc(source+0x1000,canon,span,161,parts,2)) return 121;
+        spu_begin_image(161);own_reloc_spu_recomp_register();spu_begin_image(0);
+        memcpy(ctx.ls+0x20000,ctx.ls+donor,span);
+        spu_overlay_note_get(&ctx,source+0x1000,ctx.ls+0x20000,span);
+    }
+    if(!strcmp(mode,"copy_overlap")) {
+        const spu_overlay_code_segment other={copy+0x20,0x10,own_reloc_bytes+0x20};
+        if(!spu_overlay_register_verified_region(source+0x2000,copy+0x20,0x10,162,&other,1)) return 127;
+        spu_overlay_note_get(&ctx,source+0x2000,ctx.ls+copy+0x20,0x10);
+    }
+    if(strcmp(mode,"copy") && strcmp(mode,"copy_data")) {
+        if(spu_lifted_lookup(&ctx,copy)) return 122;
+        puts("Unproven SPU LS copy rejected");return 0;
+    }
+    if(spu_lifted_lookup(&ctx,copy)!=own_reloc_spu_func_00010000 ||
+       ctx.reloc_delta!=(int32_t)copy-(int32_t)canon) return 123;
+    ctx.reloc_delta=7;
+    if(spu_lifted_lookup(&ctx,copy)!=own_reloc_spu_func_00010000 ||
+       ctx.reloc_delta!=(int32_t)copy-(int32_t)canon || spu_lifted_lookup(&ctx,copy+4)) return 124;
+    ctx.pc=copy;ctx.status=SPU_STATUS_RUNNING;
+    spu_run_with_halt(spu_indirect_branch,&ctx);
+    if(ctx.status!=SPU_STATUS_STOPPED_BY_STOP ||
+       spu_ls_read32(&ctx,copy+0x50)!=(!strcmp(mode,"copy_data")?51u:43u) ||
+       spu_ls_read32(&ctx,donor+0x40)!=41) return 125;
+    spu_code_enter(&ctx,&parts[0],(int32_t)copy-(int32_t)canon);
+    spu_ls_write32(&ctx,copy+0x20,0);
+    if(spu_lifted_lookup(&ctx,copy+0x20) ||
+       spu_lifted_lookup(&ctx,donor)!=own_reloc_spu_func_00010000) return 126;
+    puts("Verified SPU LS copy executes original AOT and rejects later code changes");return 0;
+}
 static int verified_overlap(void)
 {
     const uint32_t canon = 0x10000, old_base = 0x18000, new_base = old_base + 0x100;
@@ -264,6 +312,7 @@ static int verified_overlap(void)
     return 0;
 }
 int main(int argc, char** argv) {
+    if(argc>1 && !strncmp(argv[1],"copy",4)) return verified_copy(argv[1]);
     if(argc>1 && !strcmp(argv[1],"target_diagnostic")) {
         spu_context_init(&ctx,112);ctx.pc=SPU_LS_SIZE-16;
         for(unsigned word=0;word<16;++word)
