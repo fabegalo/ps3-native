@@ -346,6 +346,16 @@ if(WIN32)
     add_test(NAME rsx.d3d12.depth_copy.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> depth_copy_wrong_oracle)
     set_tests_properties(rsx.d3d12.depth_copy.negative PROPERTIES TIMEOUT 35)
+    foreach(mode depth_storage depth_storage_depth_only depth_storage_stencil)
+        add_test(NAME rsx.d3d12.${mode} COMMAND ps3-native-rsx-reports ${mode})
+        set_tests_properties(rsx.d3d12.${mode} PROPERTIES TIMEOUT 30)
+    endforeach()
+    add_test(NAME rsx.d3d12.depth_storage.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> depth_storage_wrong_oracle)
+    add_test(NAME rsx.d3d12.depth_storage.uninitialized COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run([sys.argv[1],'depth_storage_hole'],capture_output=True,text=True,timeout=25); print(r.stdout+r.stderr); assert r.returncode==86 and 'depth texture conversion requires initialized source planes' in r.stderr"
+        $<TARGET_FILE:ps3-native-rsx-reports>)
+    set_tests_properties(rsx.d3d12.depth_storage.negative rsx.d3d12.depth_storage.uninitialized PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.texture_identity COMMAND ps3-native-rsx-reports texture_identity)
     set_tests_properties(rsx.d3d12.texture_identity PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.texture_identity.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"

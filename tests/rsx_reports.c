@@ -384,7 +384,7 @@ static int depth_copy_probe(int wrong_oracle)
         wait_for_gpu();
         if (FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
             FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL))) return 3;
-        const int z = off_ds_get(0x100000, 64, 64, 1), rt = off_rt_get(0x180000, 64, 64, 8,0);
+        const int z = off_ds_get(0x100000, 64, 64, 1, 256), rt = off_rt_get(0x180000, 64, 64, 8,0);
         if (z < 0 || rt < 0 || !dsconv_init()) return 4;
         const u8 stencil = (u8)(n * 37);
         off_ds_transition(z, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -465,7 +465,7 @@ static int msaa_clear_probe(int wrong)
     const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
     method(NV4097_CLEAR_SURFACE,0xF3);if(!d3d12_submit(NULL)) return 4;
     const int first=off_ds_find(0x100000);if(first<0 || s_d3d.off_ds[first].samples!=2 ||
-       off_ds_get(0x100000,64,64,1)!=-1 || off_ds_get(0x100000,128,64,2)!=-1) return 5;
+       off_ds_get(0x100000,64,64,1,512)!=-1 || off_ds_get(0x100000,128,64,2,512)!=-1) return 5;
     if(wrong==2) { ds_convert(first,off_rt_find(0x80000)); return 12; }
     static u8 pixels[64*128*4];
     for(u32 stage=0;stage<5;++stage) {
@@ -534,12 +534,12 @@ static int native_msaa_probe(int wrong)
         if(!d3d12_report(NULL,0x17C8,1,NULL,NULL) || !d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 8;
         D3D12DrawRecord clear={0};clear.is_vp=clear.is_clear=1;clear.tex_slot=-1;
         clear.zcull_region=clear.compressed_tile=-1;clear.rt_off=0x190000;clear.zeta_off=0x110000;
-        clear.rt_w=clear.rt_h=64;clear.rt_fmt=0x3148;clear.samples=2;clear.sample_mask=UINT_MAX;
+        clear.rt_w=clear.rt_h=64;clear.rt_fmt=0x3148;clear.samples=2;clear.sample_mask=UINT_MAX;clear.zeta_pitch=512;
         clear.clear_mask=0xF3;clear.cc[3]=1;clear.clear_z=1;clear.clear_s=0x5A;
         clear.clear_has_rect=1;clear.clear_rect=(D3D12_RECT){0,0,64,64};
         s_d3d.draws[0]=clear;s_d3d.draws[1]=seed;s_d3d.draw_count=2;
         D3D12DrawRecord* dr=&s_d3d.draws[1];dr->rt_off=clear.rt_off;dr->zeta_off=clear.zeta_off;
-        dr->rt_fmt=clear.rt_fmt;dr->samples=2;dr->sample_mask=mask;
+        dr->rt_fmt=clear.rt_fmt;dr->samples=2;dr->sample_mask=mask;dr->zeta_pitch=clear.zeta_pitch;
         u64 timestamp=0;u32 count=UINT_MAX;
         const u32 expected_count=((mask&1u)+((mask>>1)&1u))*4096;
         if(!report(&timestamp,&count) || !timestamp) return 9;
@@ -1091,6 +1091,7 @@ static int inspect_fragment_program(int argc, char** argv)
 }
 
 #include "rsx_color_local.h"
+#include "rsx_depth_storage.h"
 
 int main(int argc, char** argv)
 {
@@ -1170,6 +1171,9 @@ int main(int argc, char** argv)
     rsx_test_vp_mov_out(expected_vp + 16, 3, RSX_TEST_VP_SWZ_IDENT, 1, 1);
     rsx_test_fp_mov_r0_col0(expected_fp, RSX_TEST_FP_SWZ_IDENT);
     if (memcmp(scene_vp, expected_vp, 32) || memcmp(vm_base + 0xC0030000u, expected_fp, 16)) return 82;
+    if(argc==2 && !strncmp(argv[1],"depth_storage",13)) {
+        const int result=depth_storage_probe(argv[1]);rsx_d3d12_backend_shutdown();vm_shutdown();return result;
+    }
     if(argc==2 && !strcmp(argv[1],"view_guest_offset")) {
         if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 12;
