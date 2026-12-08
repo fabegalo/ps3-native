@@ -22,6 +22,16 @@ static int depth_storage_probe(const char* mode)
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before)) ||
        vm_commit(0xC0100000,0x840000) || vm_commit(0xC0A00000,0x400000) ||
        cellGcmSetTile(2,0,0x100000,0x840000,6144,9,0,0)) return 2;
+    if(strstr(mode,"zcull")) {
+        CellGcmZcullInfo a={0x100000,576,704,0,2,0,0,1,5,128,255,1};
+        CellGcmZcullInfo b={0x980000,64,64,0,2,0,0,1,5,128,255,1};
+        if(vm_commit(0xC0980000,0x10000) || rsx_zcull_set(0,&a,0x10000000) ||
+           rsx_zcull_set(1,&b,0x10000000)) return 15;
+        method(NV4097_SET_SURFACE_ZETA_OFFSET,0x980000);
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00);method(NV4097_CLEAR_SURFACE,3);
+        if(!report(&timestamp,&count)) return 16;
+        method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);
+    }
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0xA00000);
     method(NV4097_SET_SURFACE_PITCH_Z,6144);
     method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,372u<<16);
@@ -56,6 +66,17 @@ static int depth_storage_probe(const char* mode)
         draw();if(!report(&timestamp,&count) || count!=4096) return 11;
         if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 12;
         draw();if(!report(&timestamp,&count) || count) { fprintf(stderr,"retained depth second ZPASS=%u\n",count);return 13; }
+        if(strstr(mode,"zcull")) {
+            method(NV4097_SET_SURFACE_COLOR_TARGET,0);
+            method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,372u<<16);
+            method(NV4097_SET_SURFACE_CLIP_VERTICAL,668u<<16);
+            method(NV4097_SET_SCISSOR_VERTICAL,64u<<16|600u);
+            method(NV4097_SET_VIEWPORT_VERTICAL,64u<<16|600u);
+            scalar(0xA24,632.0f);
+            method(NV4097_SET_DEPTH_FUNC,0x204);method(NV4097_SET_DEPTH_MASK,0);
+            if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 17;
+            draw();if(!report(&timestamp,&count) || count!=4096) return 18;
+        }
     }
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 14;
     puts("GPU depth storage: changed clip retains native resource, both planes and old rows; independent clears, real ZPASS and no presentation");

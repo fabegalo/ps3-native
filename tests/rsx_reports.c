@@ -259,8 +259,11 @@ static int context_probe(int wrong_oracle,int partial) {
         cellGcm_rsx_process_fifo();
         if(partial) for(u32 plane=0;plane<2;++plane) {
             const u32 edge=n?16:64;
-            if(s_d3d.zcull_clear_w[plane][n]!=edge || s_d3d.zcull_clear_h[plane][n]!=edge ||
-               s_d3d.zcull_clear_w[plane][n^1] || s_d3d.zcull_clear_h[plane][n^1]) return 22;
+            if(!s_d3d.zcull_clear_rows[n] || s_d3d.zcull_clear_heights[n]!=64) return 22;
+            for(u32 y=0;y<64;++y)
+                if(s_d3d.zcull_clear_rows[n][plane*64+y]!=(y<edge?edge:0)) return 22;
+            if(s_d3d.zcull_clear_rows[n^1]) for(u32 y=0;y<s_d3d.zcull_clear_heights[n^1];++y)
+                if(s_d3d.zcull_clear_rows[n^1][plane*s_d3d.zcull_clear_heights[n^1]+y]) return 22;
         }
         if(!s_d3d.current_rsx_state || s_d3d.current_rsx_state->surface_color_dma[1] !=
             (n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER)) return 18;
