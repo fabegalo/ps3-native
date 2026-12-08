@@ -10,13 +10,38 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from ps3native.ui_service import service_elf, program, CODE, DATA, TOC, bind_crt_main, image_offset, CRT_MAIN_SLOT, CRT_MAIN_WORD, artifacts, elf_provider_definition
+from ps3native.ui_service import service_elf, program, frame_program, function_exports, CODE, DATA, TOC, bind_crt_main, image_offset, CRT_MAIN_SLOT, CRT_MAIN_WORD, artifacts, elf_provider_definition
 from ps3native.catalog import digest
 from ui_fixture import own_image
 from ps3native.audio_service import program as audio_program
 
 
 class UiServiceTests(unittest.TestCase):
+    def test_static_exports_require_original_identity_backing_and_descriptor(self):
+        image=bytearray(own_image(service_memory=True))
+        struct.pack_into('>BB5H4I',image,0x2500,28,0,1,1,1,0,0,0,0x6C0540,0x6C0560,0x6C0568)
+        image[0x2540:0x254A]=b'allocator\0'
+        struct.pack_into('>III',image,0x2560,0x83B2CC6F,0,0x6C0600)
+        struct.pack_into('>II',image,0x2600,0x10010,TOC)
+        self.assertEqual(function_exports(image,0x6C0500,'allocator'),{0x10010})
+        for offset,value in ((0x2600,0x800000),(0x2600,0x10011),(0x2604,0),(0x2568,0x800000)):
+            invalid=bytearray(image);struct.pack_into('>I',invalid,offset,value)
+            with self.subTest(offset=offset,value=value),self.assertRaises(ValueError):function_exports(invalid,0x6C0500,'allocator')
+        with self.assertRaises(ValueError):function_exports(image,0x6C0500,'stdc')
+    def test_frame_uses_original_delta_and_original_begin_run_end(self):
+        sys.path.insert(0,str(ROOT/'external/ps3recomp/tools'))
+        from ppu_disasm import decode
+        words=frame_program();instructions=[decode(w,CODE+0x400+i*4) for i,w in enumerate(words)]
+        calls=[]
+        for i,w in enumerate(words):
+            if w>>26==18:
+                offset=w&0x3FFFFFC
+                if offset&0x2000000:offset-=0x4000000
+                calls.append(CODE+0x400+i*4+offset)
+        self.assertEqual(calls,[0x3981D4,0x356F20,0x356F94,0x356EFC])
+        self.assertEqual(sum(i.mnemonic=='fmuls' for i in instructions),1)
+        self.assertEqual(sum(i.mnemonic=='fmr' for i in instructions),3)
+        self.assertLess(len(words)*4,0x400)
     def test_elf_provider_uses_original_exports_ranges_and_source_identity(self):
         original=bytearray(own_image(service_memory=True))
         struct.pack_into('>BB5H4I',original,0x2500,28,0,1,1,0,1,0,0,0x6C0540,0x6C0560,0x6C0568)

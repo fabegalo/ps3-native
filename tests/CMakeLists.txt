@@ -98,6 +98,14 @@ target_compile_definitions(ps3-native-process PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-process PRIVATE fixture_ppu)
 add_executable(ps3-native-service-test service_main.cpp "${gen}/service/audio_boot_recomp.cpp")
 add_executable(ps3-native-ui-test ui_main.cpp "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_crt.cpp")
+add_executable(ps3-native-ui-presentation ui_presentation.cpp "${PROJECT_SOURCE_DIR}/src/native_ui.cpp")
+target_compile_definitions(ps3-native-ui-presentation PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-ui-presentation PRIVATE fixture_ppu)
+add_test(NAME runtime.ui.presentation COMMAND ps3-native-ui-presentation)
+add_test(NAME runtime.ui.presentation.rejected COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'rejected'],capture_output=True,timeout=10); assert r.returncode==86 and b'original indicator rejected' in r.stderr,(r.returncode,r.stderr)"
+    $<TARGET_FILE:ps3-native-ui-presentation>)
+set_tests_properties(runtime.ui.presentation runtime.ui.presentation.rejected PROPERTIES TIMEOUT 15)
 add_executable(ps3-native-system-service-test ui_main.cpp "${gen}/ui/ui_boot.cpp"
     "${gen}/system_service/ui_crt.cpp" "${gen}/system_service/audio_boot_recomp.cpp")
 target_compile_definitions(ps3-native-system-service-test PRIVATE PS3_NATIVE_STRICT UI_SHARED_SERVICE)

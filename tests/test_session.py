@@ -329,6 +329,18 @@ class SessionTests(unittest.TestCase):
                 added=flash/'added';added.write_bytes(b'new')
                 with self.assertRaisesRegex(ValueError,'dev_flash contents changed'):run(root,original,build)
                 launch.assert_not_called();added.unlink()
+                before_cache=cache.read_text()
+                ui_self=root/'dev_flash/vsh/module/vsh.self';ui_self.parent.mkdir(parents=True);ui_self.write_bytes(b'own original SELF')
+                cache.write_text(before_cache+f'PS3_NATIVE_UI_SERVICE_AOT:PATH={root / "ui-aot"}\nPS3_NATIVE_UI_SERVICE_SELF:FILEPATH={ui_self}\n')
+                with patch('ps3native.ui_service.artifacts',return_value={str(ui_self.resolve()):digest(ui_self)}) as ui_files:
+                    receipt=bind(root,original,elf,generation,build)
+                    self.assertEqual(receipt['dev_flash']['root'],str((root/'dev_flash').resolve()))
+                    run(root,original,build)
+                    self.assertEqual(launch.call_args.kwargs['env']['PS3_DEV_FLASH'],str((root/'dev_flash').resolve()))
+                    with self.assertRaisesRegex(ValueError,'resource root differs'):bind(root,original,elf,generation,build,dev_flash=flash)
+                    ui_files.return_value={}
+                    with self.assertRaisesRegex(ValueError,'verified canonical VSH'):bind(root,original,elf,generation,build)
+                cache.write_text(before_cache)
                 bind(root,original,elf,generation,build)
                 with self.assertRaisesRegex(ValueError, 'restricted'):
                     run(root, original, build, experimental_sm_boot=True)

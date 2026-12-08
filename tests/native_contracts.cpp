@@ -1895,6 +1895,7 @@ int main(int argc, char** argv) {
                                     for(u32 p:{72u,76u,80u,84u,88u}) put(p,UINT32_MAX);
                                     put(92,set);put(96,6);put(104,48);put(108,type);put(112,1);put(116,save_secure?0:1);
                                     put(124,filename);put(128,3);put(132,value);put(136,8);put(140,progress);put(144,1);
+                                    if(std::strstr(argv[2],"_progress"))put(148,50);
                                     memcpy(packet+160,names.data(),names.size());put(payload,1);put(payload+8,save_secure?0:1);put(payload+32,save_zero?0:2);
                                     if(save_secure) for(unsigned i=0;i<16;++i) packet[payload+12+i]=uint8_t(i+1);
                                     put(payload+36,save_bytes);put(payload+40,save_bytes);put(payload+44,0x12340);

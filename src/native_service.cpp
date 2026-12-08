@@ -64,12 +64,25 @@ void signal_ui() {
 }
 void shutdown_service() {
     if(!initializer.joinable())return;
+    cancelling.store(true,std::memory_order_release);
     unsigned idle=0;
     if(ui_phase.compare_exchange_strong(idle,1)) {
-        cancelling.store(true,std::memory_order_release);signal_ui();
+        signal_ui();
     }
     initializer.join();
 }
+}
+extern "C" int ps3_native_service_stopping() {return cancelling.load(std::memory_order_acquire);}
+extern "C" void ps3_native_service_ui_begin(ppu_context* c) {
+    const auto* ui=ps3_native_ui_service_definition();
+    if(!c || !ui || guest_process_current()!=audio_process || ui_phase.load()!=1 ||
+       !guest_process_range_backed(ui->progress_address,8) || vm_read32(ui->progress_address)!=4 ||
+       !vm_read32(ui->progress_address+4))stop("original PAF initialization did not complete");
+    if(!ps3_native_lle_admit_initialized_elf(ui->provider))stop("original ELF data provider was not initialized or registered");
+    prepare(dependency("gindicator_plugin_module"));
+    ui_phase.store(2,std::memory_order_release);
+    std::fprintf(stderr,"[native-service] original PAF ready for view loading process=%llu\n",
+        (unsigned long long)audio_process);
 }
 extern "C" void ps3_native_service_ui_ready(ppu_context* c) {
     const auto* audio=ps3_native_audio_service_definition();
@@ -152,14 +165,7 @@ extern "C" void ps3_native_start_system_services(ppu_context* parent) {
         if(!main || g_ppu_threads[main-1].state!=PPU_THREAD_STATE_FINISHED ||
            g_ppu_threads[main-1].exit_status || !ps3_native_lle_ready("_cellAudio"))
             stop("original initialization did not complete");
-        if(ui && !cancelling.load()) {
-            const auto stage=vm_read32(ui->progress_address),application=vm_read32(ui->progress_address+4);
-            if(ui_phase.load()!=1 || stage!=4 || !application)stop("original PAF initialization did not complete");
-            if(!ps3_native_lle_admit_initialized_elf(ui->provider))stop("original ELF data provider was not initialized or registered");
-            std::fprintf(stderr,"[native-service] original PAF constructor returned stage=%u application=0x%08X process=%llu\n",
-                stage,application,(unsigned long long)audio_process);
-            ui_phase.store(2,std::memory_order_release);
-        }
+        if(ui && !cancelling.load())stop("original UI frame continuation exited unexpectedly");
         if(!ppu_thread_unregister_main(main) || !guest_process_bind(0)) stop("main continuation cleanup failed");
     });
     ppu_scheduler_block_current();

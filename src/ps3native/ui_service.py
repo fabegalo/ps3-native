@@ -42,7 +42,7 @@ def bind_crt_main(original, target=CODE):
     return bytes(linked), entry
 
 
-def program(exports_header=0):
+def program(exports_header=0, continuation=0, additional_exports=()):
     def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 65535)
     words = [0x7C0802A6, d(62, 0, 1, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1)]
     def call(address):
@@ -79,18 +79,34 @@ def program(exports_header=0):
     no_memory = len(words); words.append(0)
     words.extend([d(15, 4, 0, DATA >> 16), d(14, 4, 4, 0x100)])
     call(0x357254)  # Original PAF application constructor, not VSH main.
-    if exports_header:
-        words.extend([d(15,3,0,exports_header>>16),d(24,3,3,exports_header),
+    for header in (*additional_exports,exports_header):
+        if not header:continue
+        words.extend([d(15,3,0,header>>16),d(24,3,3,header),
                       d(14,11,0,486),0x44000002,(11<<26)|(3<<16)])
         init_checks.append(len(words));words.append(0)
     stage(4)
     words.extend([d(15, 9, 0, 0x73), d(32, 9, 9, 0x191C), 0x7C09F000])
     wrong_application = len(words); words.append(0)
+    if continuation:call(continuation)
     words.extend([d(14, 3, 0, 0), d(14, 11, 0, 41), 0x44000002])
     failed = len(words)
     words.extend([d(14, 3, 0, -1), d(14, 11, 0, 41), 0x44000002, 0x4E800020])
     for index, condition in [(no_memory, 12), (wrong_application, 4)] + [(i, 4) for i in init_checks]:
         words[index] = (16 << 26) | (condition << 21) | (2 << 16) | ((failed - index) * 4)
+    return words
+
+
+def frame_program():
+    """Original VSH D4050 computes milliseconds once for Begin/Run/End."""
+    def d(op,rt,ra,v):return op<<26|rt<<21|ra<<16|(v&65535)
+    words=[0x7C0802A6,d(62,0,1,16),d(62,1,1,(-128&0xFFFC)|1),d(54,31,1,112)]
+    def call(a):words.append(0x48000001|((a-(CODE+0x400+len(words)*4))&0x3FFFFFC))
+    call(0x3981D4)
+    words += [d(15,9,0,0x67),d(48,0,9,0xACFC), (59<<26)|(31<<21)|(1<<16)|(0<<6)|(25<<1)]
+    for address in (0x356F20,0x356F94,0x356EFC):
+        words += [d(15,9,0,DATA>>16),d(32,3,9,0xC4),(63<<26)|(1<<21)|(31<<11)|(72<<1)]
+        call(address)
+    words += [d(50,31,1,112),d(58,0,1,144),d(14,1,1,128),0x7C0803A6,0x4E800020]
     return words
 
 
@@ -224,6 +240,25 @@ def elf_provider_definition(original, header):
         str(len(symbols))+',elf_ranges,'+str(len(ranges))+'};\n')
 
 
+def function_exports(original,header,library):
+    at=image_offset(original,header,28)
+    size,reserved,version,attributes,functions,variables,tls=struct.unpack_from('>BB5H',original,at)
+    if size!=28 or reserved or version!=1 or attributes!=1 or tls or not 0<functions or functions+variables>4096:
+        raise ValueError('Unsupported original static library export table')
+    name,nids,values=struct.unpack_from('>III',original,at+16)
+    text=image_offset(original,name,len(library)+1)
+    if original[text:text+len(library)+1]!=library.encode('ascii')+b'\0':
+        raise ValueError('Original static library identity changed')
+    image_offset(original,nids,(functions+variables)*4)
+    pointers=image_offset(original,values,(functions+variables)*4);result=set()
+    for i in range(functions):
+        opd=struct.unpack_from('>I',original,pointers+i*4)[0]
+        code,toc=struct.unpack_from('>II',original,image_offset(original,opd,8))
+        if code&3 or toc!=TOC:raise ValueError('Original static export descriptor changed')
+        image_offset(original,code,4);result.add(code)
+    return result
+
+
 def artifacts(root, directory):
     directory = Path(directory).resolve()
     receipt_path = directory / 'receipt.json'
@@ -288,29 +323,50 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
             raise ValueError('Original PAF audio imports changed')
         imports=(0x642354,0x642380)
     crt, linked, entry = lift_crt(original_bytes,target)
-    words = program(0x641EB8); lifter = PPULifter(prefix='ui_boot_')
+    static_exports=(0x641DF4,0x641E10)
+    for header,library in zip(static_exports,('stdc','allocator')):
+        if any(f'func_{a:08X}' not in names for a in function_exports(original_bytes,header,library)):
+            raise ValueError('Original static library export is missing from AOT')
+    words = program(0x641EB8,CODE+0x800,static_exports); lifter = PPULifter(prefix='ui_boot_')
     lifter.lift_function([decode(word, CODE + i * 4) for i, word in enumerate(words)], CODE, CODE + len(words) * 4)
+    frame=frame_program()
+    lifter.lift_function([decode(word,CODE+0x400+i*4) for i,word in enumerate(frame)],CODE+0x400,CODE+0x400+len(frame)*4)
     lifter.header_name = 'ui_boot.h'
     output.mkdir(parents=True, exist_ok=True)
     files = {'ui_boot.h': lifter.emit_header(), 'ui_boot.cpp': lifter.emit_source(),
              'ui_crt.h': crt.emit_header(), 'ui_crt.cpp': crt.emit_source(),
              'symbols.h': '#pragma once\n' + ''.join(f'#define {name} paf_{name}\n' for name in sorted(names))}
     elf = service_elf(linked, words, entry=entry,service=service,imports=imports)
+    operations=(0x1344A0,0x134284,0x35A678,0xC0944,0xC128C,0x36561C,0x36555C,0x3583A0,CODE+0x400)
+    if any(f'func_{a:08X}' not in names for a in (*operations[:-1],0x3981D4,0x356F20,0x356F94,0x356EFC)):
+        raise ValueError('Original view/frame operation is missing from AOT')
+    elf=bytearray(elf)
+    struct.pack_into('>'+'I'*len(frame),elf,image_offset(elf,CODE+0x400,len(frame)*4),*frame)
+    struct.pack_into('>II',elf,image_offset(elf,CODE+0x800,8),0x4E800020,0x4E800020)
+    for i,a in enumerate((*operations,CODE+0x804)):
+        struct.pack_into('>II',elf,image_offset(elf,DATA+0x800+i*8,8),a,TOC)
     definition = ['#include "native_ui.h"', '#include "' + (generation / 'ppu_recomp.h').as_posix() + '"',
                   'void ui_boot_func_00800000(ppu_context*);',
+                  'void ui_boot_func_00800400(ppu_context*);',
                   'void ui_crt_func_00010230(ppu_context*);void ui_crt_func_00010338(ppu_context*);',
                   crt_entry_bridge(original_bytes),
                   elf_provider_definition(original_bytes,0x641EB8),
                   'static const NativeLleFunction functions[] = {']
     definition.extend(f'{{0x{name[5:]}u,' + ('ui_process_entry' if name=='func_00010230' else
         ('ui_crt_' if name=='func_00010338' else '')+name) + '},' for name in sorted(names))
-    definition += [f'{{0x{CODE:08X}u,ui_boot_func_00800000}},', '};', 'static const uint8_t elf[] = {']
+    definition += [f'{{0x{CODE:08X}u,ui_boot_func_00800000}},',
+                  '{0x800400u,ui_boot_func_00800400},{0x800800u,ps3_native_ui_run},{0x800804u,ps3_native_ui_view_loaded},',
+                  '};', 'static const uint8_t elf[] = {']
     definition.extend(','.join(str(b) for b in elf[i:i + 64]) + ',' for i in range(0, len(elf), 64))
-    definition += ['};', 'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
+    definition += ['};',
+                   'static const NativeUiPresentation presentation{0x810300u,{'+','.join(f'0x{DATA+0x800+i*8:X}u' for i in range(9))+'},'+
+                   '{0x6739B0u,0x673B18u,0x673CB0u,0x673C78u},0x810848u,0x6D7160u};',
+                   'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
                    'static const NativeUiServiceDefinition definition{elf,sizeof elf,functions,sizeof(functions)/sizeof(functions[0]),0x8100C0u,{' +
-                   ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL,&elf_provider};',
+                   ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL,&elf_provider,&presentation};',
                    'return &definition;', '}', '']
-    definition.extend(f'void ui_boot_func_{address:08X}(ppu_context* ctx) {{ func_{address:08X}(ctx); }}'
+    definition.extend(f'void ui_boot_func_{address:08X}(ppu_context* ctx) {{ '+
+                      ('ps3_native_ui_run(ctx);' if address==CODE+0x800 else f'func_{address:08X}(ctx);')+' }'
                       for address in sorted(lifter.call_targets))
     for address in sorted(crt.call_targets - {0x10230, 0x10338}):
         if address != target and f'func_{address:08X}' not in names:

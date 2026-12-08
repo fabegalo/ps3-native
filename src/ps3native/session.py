@@ -167,7 +167,17 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     ui_service = re.search(r'^PS3_NATIVE_UI_SERVICE_AOT:PATH=(.+)$', cache, re.M)
     if ui_service:
         from ps3native.ui_service import artifacts
-        firmware_files.update(artifacts(root, build / 'module/ui_boot'))
+        ui_files=artifacts(root, build / 'module/ui_boot')
+        firmware_files.update(ui_files)
+        ui_self=re.search(r'^PS3_NATIVE_UI_SERVICE_SELF:FILEPATH=(.+)$',cache,re.M)
+        source=Path(ui_self[1]).resolve() if ui_self else None
+        if (source is None or source.parts[-4:]!=('dev_flash','vsh','module','vsh.self') or
+                str(source) not in ui_files):
+            raise ValueError('Original UI resources require its verified canonical VSH SELF')
+        resource_root=source.parents[2]
+        if dev_flash is not None and Path(dev_flash).resolve()!=resource_root:
+            raise ValueError('Original UI resource root differs from its verified firmware')
+        dev_flash=resource_root
     trophy_reference = re.search(r'^PS3_NATIVE_TROPHY_SERVICE_PRX:FILEPATH=(.+)$', cache, re.M)
     if trophy_reference:
         from ps3native.trophy_reference import reference

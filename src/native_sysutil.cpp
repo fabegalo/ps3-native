@@ -33,6 +33,9 @@ extern "C" [[noreturn]] void ps3_native_stop();
 extern "C" __attribute__((weak)) int ps3_native_ui_show_save(uint32_t,uint32_t) {
     std::fputs("[native-blocked] original UI service is not prepared\n",stderr);ps3_native_stop();
 }
+extern "C" __attribute__((weak)) int ps3_native_ui_hide_save() {
+    std::fputs("[native-blocked] original UI hide service is not prepared\n",stderr);ps3_native_stop();
+}
 extern "C" int ppu_host_video_state();
 extern "C" int32_t ps3_native_audio_output_count(uint32_t);
 extern "C" int32_t ps3_native_audio_device_info(uint32_t,uint32_t,void*);
@@ -64,7 +67,7 @@ bool started;
 bool np_manager_subscribed;
 struct LookupSession { uint32_t user; };
 std::unique_ptr<LookupSession> lookup_session;
-struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false; };
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false,indicator=false; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
@@ -87,6 +90,7 @@ struct Request {
     std::array<uint8_t,48> file_set{};
     bool save_indicator=false;
     uint32_t indicator_position=0,indicator_mode=0;
+    uint32_t progress=0;
 };
 bool request(const std::vector<uint8_t>& bytes,Request& result) {
     if(bytes.size()<64 || read32(bytes.data()+4)!=0x110) return false;
@@ -209,8 +213,9 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                        bytes[strings+offset+length] || std::memchr(bytes.data()+strings+offset,0,length)) return false;
                     result.directory.assign(reinterpret_cast<const char*>(bytes.data()+strings+offset),length);
                 } else {
-                    if(word(attr+4)!=1 || length || (bit==8 && offset) || (bit==2 && offset>5)) return false;
+                    if(word(attr+4)!=1 || length || (bit==8 && reading && offset) || (bit==2 && offset>5)) return false;
                     if(bit==2) result.payload=offset;
+                    if(bit==8) result.progress=offset;
                 }
             }
             const auto* file=result.file_set.data();
@@ -827,8 +832,10 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
             std::fputs("[native-blocked] SAVE write has no matching open transaction\n",stderr);ps3_native_stop();
         }
         const auto* file=call.file_set.data();
-        std::fprintf(stderr,"[sysutil-server] SAVE write requested type=%u operation=%u offset=%u bytes=%u\n",
-            call.payload,read32(file),read32(file+32),read32(file+36));
+        // VSH 133464 parses progress; game utility 16134 -> 2A960 writes only fd at +0,
+        // leaving progress at +4 unused in the admitted auto/list-auto file path.
+        std::fprintf(stderr,"[sysutil-server] SAVE write requested type=%u operation=%u offset=%u bytes=%u progress=%u\n",
+            call.payload,read32(file),read32(file+32),read32(file+36),call.progress);
         save_lease.store->write=native_savedata::open_write(*save_lease.store->transaction,call.directory,call.payload,
             read32(file),read32(file+32),read32(file+36),std::span<const uint8_t,16>(file+12,16));
         auto reply=np_result("SAVE",0);reply.resize(144);
@@ -851,6 +858,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
             }
             save_lease.store->reading=true;
         } else save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data(),call.handle);
+        save_lease.store->indicator=call.save_indicator;
         auto reply=np_result("SAVE",0);reply.resize(144);
         write32(reply.data()+28,26);std::memcpy(reply.data()+112,"resOpenSaveData\0elmResult",26);
         for(unsigned field:{32u,40u,48u}) write32(reply.data()+field,144);
@@ -1493,6 +1501,13 @@ void receive(std::stop_token stop) {
                    (call.set && (((call.id==0x4B07 || call.id==0x4C09) && call.size==28) || (call.id==0x4B0B && call.size==8))))) {
                     if(call.save && call.id==4 && call.save_indicator &&
                        !ps3_native_ui_show_save(call.indicator_position,call.indicator_mode)) {
+                        sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
+                    }
+                    if(call.save && call.id==3 && save_lease.active && save_lease.store &&
+                       save_lease.store->indicator && save_lease.store->directory==call.directory &&
+                       save_lease.type==call.payload && save_lease.option==(call.size&~0x10u) &&
+                       !save_lease.store->write && !read32(call.cancellation.data()+8) && !ps3_native_ui_hide_save()) {
                         sys_mutex_service_unlock(token);pending_banks.fetch_or(1u<<i,std::memory_order_release);
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
                     }

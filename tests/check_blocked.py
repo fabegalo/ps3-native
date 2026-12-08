@@ -91,7 +91,7 @@ if os.name=='nt':
             raise AssertionError('Native SAVE caller metadata changed')
         if (pending.parent.parent/'OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():
             raise AssertionError('Open prematurely published a save')
-    for mode,expected,length in (('save_owner_stat_open_write',0,51),('save_owner_stat_open_write_full',0,0x7C00+17),('save_owner_stat_open_write_zero',0,0),
+    for mode,expected,length in (('save_owner_stat_open_write',0,51),('save_owner_stat_open_write_progress',0,51),('save_owner_stat_open_write_full',0,0x7C00+17),('save_owner_stat_open_write_zero',0,0),
                                  ('save_owner_stat_open_write_short',86,27),('save_owner_stat_open_write_extra',86,17)):
         with tempfile.TemporaryDirectory(prefix='ps3-save-stream-') as tmp:
             root=Path(tmp)/'save ação';(root/'home/00000001').mkdir(parents=True)

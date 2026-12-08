@@ -22,3 +22,5 @@ extern "C" void ps3_native_start_system_services(ppu_context*);
 extern "C" void ps3_native_service_ui_ready(ppu_context*);
 extern "C" void ps3_native_service_ui_dispatch(ppu_context*);
 extern "C" int ps3_native_service_request_ui();
+extern "C" void ps3_native_service_ui_begin(ppu_context*);
+extern "C" int ps3_native_service_stopping();
