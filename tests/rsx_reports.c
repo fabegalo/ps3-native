@@ -1398,7 +1398,8 @@ int main(int argc, char** argv)
             second_region.bound = 0;
             if (rsx_zcull_set(1, &second_region, 0x200000)) return 99;
         }
-        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00); method(NV4097_CLEAR_SURFACE, 3);
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00);
+        method(NV4097_CLEAR_SURFACE,!strcmp(argv[1],"zcull_alias_reset_depth_stencil_missing")?1:3);
         const int color_only = !strcmp(argv[1], "zcull_alias_color_only");
         if (color_only) {
             method(NV4097_SET_SURFACE_ZETA_OFFSET, second_region.offset);
@@ -1417,7 +1418,7 @@ int main(int argc, char** argv)
         }
         if(!strncmp(argv[1],"zcull_alias_reset",17)) {
             const int depth_only=strstr(argv[1],"_depth")!=NULL;
-            if(depth_only) {
+            if(depth_only && strcmp(argv[1],"zcull_alias_reset_depth_stencil_missing")) {
                 method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF5A);method(NV4097_CLEAR_SURFACE,3);
                 method(NV4097_SET_SURFACE_ZETA_OFFSET,second_region.offset);
                 method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF6B);method(NV4097_CLEAR_SURFACE,3);
@@ -1431,10 +1432,17 @@ int main(int argc, char** argv)
                 method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00|(n?0x6B:0x5A));
                 method(NV4097_CLEAR_SURFACE,depth_only?1:3);
                 if(stage==0 && !strcmp(argv[1],"zcull_alias_reset_depth_stencil_missing")) {
-                    method(NV4097_SET_STENCIL_TEST_ENABLE,1);draw();return 11;
+                    method(NV4097_SET_STENCIL_TEST_ENABLE,1);draw();
+                    u64 timestamp=0;u32 samples=0;report(&timestamp,&samples);return 11;
                 }
                 if(stage==1 && !strcmp(argv[1],"zcull_alias_reset_stale")) {
-                    method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);draw();return 8;
+                    method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);
+                    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 8;
+                    draw();u64 timestamp=0;u32 samples=UINT32_MAX;u8 pixel[4];
+                    const u8 expected[]={0,0,0x5A,0x80};
+                    if(!report(&timestamp,&samples) || samples || !depth_pixel(0x100000,pixel) || memcmp(pixel,expected,4)) return 8;
+                    puts("GPU ZCULL alias: retained depth and stencil survive A-B-A without another clear; real ZPASS remains zero");
+                    rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
                 }
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 4;
                 draw();u64 stamp=0;u32 count=0;

@@ -23,6 +23,7 @@ static int depth_storage_probe(const char* mode)
        vm_commit(0xC0100000,0x840000) || vm_commit(0xC0A00000,0x400000) ||
        cellGcmSetTile(2,0,0x100000,0x840000,6144,9,0,0)) return 2;
     if(strstr(mode,"zcull")) {
+        method(NV4097_SET_ZCULL_EN,3);
         CellGcmZcullInfo a={0x100000,576,704,0,2,0,0,1,5,128,255,1};
         CellGcmZcullInfo b={0x980000,64,64,0,2,0,0,1,5,128,255,1};
         if(vm_commit(0xC0980000,0x10000) || rsx_zcull_set(0,&a,0x10000000) ||
@@ -76,6 +77,22 @@ static int depth_storage_probe(const char* mode)
             method(NV4097_SET_DEPTH_FUNC,0x204);method(NV4097_SET_DEPTH_MASK,0);
             if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 17;
             draw();if(!report(&timestamp,&count) || count!=4096) return 18;
+            if(strstr(mode,"reuse")) {
+                method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,64u<<16);
+                method(NV4097_SET_SURFACE_CLIP_VERTICAL,64u<<16);
+                method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
+                method(NV4097_SET_VIEWPORT_VERTICAL,64u<<16);scalar(0xA24,32.0f);
+                method(NV4097_SET_SURFACE_ZETA_OFFSET,0x980000);method(NV4097_SET_SURFACE_PITCH_Z,256);
+                method(NV4097_SET_DEPTH_FUNC,0x201);method(NV4097_SET_STENCIL_TEST_ENABLE,1);
+                method(NV4097_SET_STENCIL_FUNC,0x202);method(NV4097_SET_STENCIL_FUNC_REF,0);
+                method(NV4097_SET_STENCIL_FUNC_MASK,255);method(NV4097_SET_STENCIL_MASK,0);
+                if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 19;
+                draw();if(!report(&timestamp,&count) || count!=(strstr(mode,"bad_result")?0u:4096u)) return strstr(mode,"bad_result")?1:20;
+                method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);method(NV4097_SET_SURFACE_PITCH_Z,6144);
+                method(NV4097_SET_DEPTH_FUNC,0x202);method(NV4097_SET_STENCIL_FUNC_REF,second_stencil);
+                if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 21;
+                draw();if(!report(&timestamp,&count) || count!=4096) return 22;
+            }
         }
     }
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 14;
