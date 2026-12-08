@@ -12,9 +12,31 @@ sys.path.insert(0, str(ROOT / 'src'))
 from ps3native.ui_service import service_elf, program, CODE, DATA, TOC, bind_crt_main, image_offset, CRT_MAIN_SLOT, CRT_MAIN_WORD, artifacts
 from ps3native.catalog import digest
 from ui_fixture import own_image
+from ps3native.audio_service import program as audio_program
 
 
 class UiServiceTests(unittest.TestCase):
+    def test_shared_service_preserves_original_loads_tls_and_nonoverlapping_boot(self):
+        original=own_image(service_memory=True)
+        audio,_=audio_program(['/dev_flash/sys/external/own.sprx'],shared_ui=True)
+        linked,entry=bind_crt_main(original,0x820000)
+        output=service_elf(linked,program(),entry=entry,service=audio,imports=(0x6C0500,0x6C052C))
+        self.assertEqual(struct.unpack_from('>Q',output,24)[0],entry)
+        word=struct.unpack_from('>I',output,image_offset(output,CRT_MAIN_SLOT,4))[0]
+        self.assertEqual(CRT_MAIN_SLOT+(word&0x3FFFFFC),0x820000)
+        headers=[struct.unpack_from('>IIQQQQQQ',output,64+i*56) for i in range(struct.unpack_from('>H',output,56)[0])]
+        self.assertEqual([p[3] for p in headers if p[0]==1],[0x10000,0x6C0000,CODE,DATA,0x820000,0x830000])
+        for a,size in ((0x820000,0x900),(0x830000,0x400)):
+            self.assertEqual(output[image_offset(output,a,size):][:size],audio[image_offset(audio,a,size):][:size])
+        param=next(p for p in headers if p[0]==0x60000002)
+        self.assertEqual(struct.unpack_from('>II',output,param[2]+24),(0x6C0500,0x6C052C))
+        self.assertEqual(output[image_offset(output,0x6C0080,8):][:8],original[0x2080:0x2088])
+        for offset,fmt,value in ((64+16,'Q',CODE),(64+56+16,'Q',0x820000),
+                                 (64+32,'Q',len(audio)),(54,'H',55)):
+            bad=bytearray(audio);struct.pack_into('>'+fmt,bad,offset,value)
+            with self.subTest(offset=offset),self.assertRaises(ValueError):service_elf(original,program(),service=bad)
+        with self.assertRaises(ValueError):bind_crt_main(original,0x4000000)
+
     def test_service_preserves_load_bytes_tls_permissions_and_alignment(self):
         original = own_image(); output = service_elf(original, program())
         self.assertEqual(struct.unpack_from('>Q', output, 24)[0], DATA)

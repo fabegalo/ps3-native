@@ -26,7 +26,7 @@ def image_offset(image, address, size):
     raise ValueError('Original UI CRT address is not file-backed')
 
 
-def bind_crt_main(original):
+def bind_crt_main(original, target=CODE):
     """Link the service program to the original static CRT before compilation."""
     entry = struct.unpack_from('>Q', original, 24)[0]
     if struct.unpack_from('>II', original, image_offset(original, entry, 8)) != (0x10230, TOC):
@@ -35,7 +35,9 @@ def bind_crt_main(original):
     if struct.unpack_from('>I', original, slot)[0] != CRT_MAIN_WORD:
         raise ValueError('Original UI CRT program-main binding changed')
     linked = bytearray(original)
-    struct.pack_into('>I', linked, slot, (18 << 26) | ((CODE - CRT_MAIN_SLOT) & 0x3FFFFFC) | 1)
+    if target & 3 or not 0 <= target-CRT_MAIN_SLOT < 0x2000000:
+        raise ValueError('Service main exceeds the original CRT branch range')
+    struct.pack_into('>I', linked, slot, (18 << 26) | ((target - CRT_MAIN_SLOT) & 0x3FFFFFC) | 1)
     return bytes(linked), entry
 
 
@@ -87,7 +89,7 @@ def program():
     return words
 
 
-def service_elf(original, words, *, entry=None):
+def service_elf(original, words, *, entry=None, service=None, imports=(0, 0)):
     """Give the service its own entry/parameters; preserve each original load byte."""
     if (len(original) < 64 or original[:7] != b'\x7fELF\x02\x02\x01' or
             struct.unpack_from('>HH', original, 16) != (2, 21)):
@@ -124,6 +126,29 @@ def service_elf(original, words, *, entry=None):
     struct.pack_into('>' + 'I' * len(words), image, code, *words)
     output.extend([(1, 5, code, CODE, CODE, 0x1000, 0x1000, 0x1000),
                    (1, 6, code + 0x1000, DATA, DATA, 0x1000, 0x1000, 0x1000)])
+    if service is not None:
+        if (len(service)<64 or service[:7]!=b'\x7fELF\x02\x02\x01' or
+                struct.unpack_from('>HH',service,16)!=(2,21)):
+            raise ValueError('Invalid shared service ELF')
+        first=struct.unpack_from('>Q',service,32)[0]
+        width,count=struct.unpack_from('>HH',service,54)
+        if width!=56 or not 0<count<=16 or first+width*count>len(service):
+            raise ValueError('Invalid shared service headers')
+        for i in range(count):
+            p=struct.unpack_from('>IIQQQQQQ',service,first+i*width)
+            if p[0]!=1:continue
+            kind,flags,file,address,physical,size,memory,align=p
+            if (flags not in (5,6) or not size or size>memory or memory>0x10000 or
+                    file+size>len(service) or address<0x820000 or address+memory>0x840000 or
+                    not align or align&(align-1) or align>0x10000 or (address-file)&(align-1) or
+                    any(address<q[3]+q[6] and q[3]<address+memory for q in output)):
+                raise ValueError('Shared service load collides or exceeds its image')
+            alignment=max(align,0x1000)
+            position=((len(image)-address+alignment-1)&-alignment)+address
+            image.extend(bytes(position-len(image)));image.extend(service[file:file+size])
+            output.append((kind,flags,position,address,physical,size,memory,align))
+        if len(output)!=len(loads)+4:
+            raise ValueError('Shared service requires exactly two load segments')
     t = tls[0]
     backing = next((p for p in output if p[3] <= t[3] and t[3] + t[5] <= p[3] + p[5]), None)
     if not backing or t[5] > t[6]:
@@ -137,14 +162,16 @@ def service_elf(original, words, *, entry=None):
     struct.pack_into('>II', image, code + 0x1000, CODE, TOC)
     # Keep the original static libraries' SDK ABI; priority/stack describe our service.
     struct.pack_into('>8I', image, code + 0x1040, 32, 0x13BCC5F6, 1, sdk, 1001, 0x100000, 0x100000, 0)
-    struct.pack_into('>8I', image, code + 0x1080, 32, 0x1B434CEC, 4, 0, 0, 0, 0, 0)
+    if imports[1]<imports[0]:raise ValueError('Invalid service import range')
+    if imports[0]!=imports[1]:image_offset(original,imports[0],imports[1]-imports[0])
+    struct.pack_into('>8I', image, code + 0x1080, 32, 0x1B434CEC, 4, 0, 0, 0, *imports)
     return bytes(image)
 
 
-def lift_crt(original):
+def lift_crt(original, target=CODE):
     from ppu_disasm import decode
     from ppu_lifter import PPULifter
-    linked, entry = bind_crt_main(original)
+    linked, entry = bind_crt_main(original,target)
     crt = PPULifter(prefix='ui_crt_')
     for start, end in ((0x10230, 0x1027C), (0x10338, 0x1050C)):
         offset = image_offset(linked, start, end-start)
@@ -173,7 +200,7 @@ def artifacts(root, directory):
     return result
 
 
-def generate(root, original, generation, output, self_source):
+def generate(root, original, generation, output, self_source, audio_boot=None):
     root, original, generation, output, self_source = map(lambda p: Path(p).resolve(), (root, original, generation, output, self_source))
     _, lock = dependency(root)
     if digest(original) != VSH_SHA256:
@@ -206,7 +233,18 @@ def generate(root, original, generation, output, self_source):
     sys.path.insert(0, str(root / 'external/ps3recomp/tools'))
     from ppu_disasm import decode
     from ppu_lifter import PPULifter
-    crt, linked, entry = lift_crt(original.read_bytes())
+    original_bytes=original.read_bytes();service=None;imports=(0,0);target=CODE
+    if audio_boot:
+        audio_boot=Path(audio_boot).resolve();service=audio_boot.read_bytes();inputs[str(audio_boot)]=digest(audio_boot)
+        target=0x820000
+        # This original VSH internal import record belongs to its single sys_audio provider.
+        record=original_bytes[image_offset(original_bytes,0x642354,44):][:44]
+        if (record[:8]!=bytes.fromhex('2c00000100090018') or
+                struct.unpack_from('>III',record,16)!=(0x641994,0x641C58,0x6D57B0) or
+                original_bytes[image_offset(original_bytes,0x641994,11):][:11]!=b'_cellAudio\0'):
+            raise ValueError('Original PAF audio imports changed')
+        imports=(0x642354,0x642380)
+    crt, linked, entry = lift_crt(original_bytes,target)
     words = program(); lifter = PPULifter(prefix='ui_boot_')
     lifter.lift_function([decode(word, CODE + i * 4) for i, word in enumerate(words)], CODE, CODE + len(words) * 4)
     lifter.header_name = 'ui_boot.h'
@@ -214,7 +252,7 @@ def generate(root, original, generation, output, self_source):
     files = {'ui_boot.h': lifter.emit_header(), 'ui_boot.cpp': lifter.emit_source(),
              'ui_crt.h': crt.emit_header(), 'ui_crt.cpp': crt.emit_source(),
              'symbols.h': '#pragma once\n' + ''.join(f'#define {name} paf_{name}\n' for name in sorted(names))}
-    elf = service_elf(linked, words, entry=entry)
+    elf = service_elf(linked, words, entry=entry,service=service,imports=imports)
     definition = ['#include "native_ui.h"', '#include "' + (generation / 'ppu_recomp.h').as_posix() + '"',
                   'void ui_boot_func_00800000(ppu_context*);',
                   'void ui_crt_func_00010230(ppu_context*);void ui_crt_func_00010338(ppu_context*);',
@@ -229,10 +267,11 @@ def generate(root, original, generation, output, self_source):
     definition.extend(f'void ui_boot_func_{address:08X}(ppu_context* ctx) {{ func_{address:08X}(ctx); }}'
                       for address in sorted(lifter.call_targets))
     for address in sorted(crt.call_targets - {0x10230, 0x10338}):
-        if address != CODE and f'func_{address:08X}' not in names:
+        if address != target and f'func_{address:08X}' not in names:
             raise ValueError('Original UI CRT dependency has no verified AOT body')
-        target = 'ui_boot_func_00800000' if address == CODE else f'func_{address:08X}'
-        definition.append(f'void ui_crt_func_{address:08X}(ppu_context* ctx) {{ {target}(ctx); }}')
+        symbol = f'audio_boot_func_{target:08X}' if service is not None and address==target else 'ui_boot_func_00800000' if address == CODE else f'func_{address:08X}'
+        if address==target and service is not None:definition.append(f'void {symbol}(ppu_context*);')
+        definition.append(f'void ui_crt_func_{address:08X}(ppu_context* ctx) {{ {symbol}(ctx); }}')
     files['definition.cpp'] = '\n'.join(definition)
     for name, text in files.items():
         path = output / name
@@ -241,7 +280,7 @@ def generate(root, original, generation, output, self_source):
     provenance = dict(stage='original-ui-service-aot', pin=lock['commit'], inputs=inputs,
                       outputs={name: digest(output / name) for name in files}, sources=sorted(sources),
                       functions=len(names), table_source=tables[0], original_ui_rendered=False,
-                      crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=CODE),
+                      crt_main_binding=dict(address=CRT_MAIN_SLOT, before=CRT_MAIN_WORD, target=target),
                       paf_parameters=dict(original_caller=0xD3A6C,mode=2,local_memory_bytes=5*1024*1024),
                       original_dependencies=dict(initializer=0x5151E4,original_combined_entry=0x515294,caller=0xCB5CC,
                                                  callbacks=X3_CALLBACKS,allocator_table=0x73F458))
@@ -251,5 +290,6 @@ def generate(root, original, generation, output, self_source):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('root'); p.add_argument('original'); p.add_argument('generation'); p.add_argument('output');p.add_argument('self_source')
+    p.add_argument('--audio-boot')
     args = p.parse_args()
-    generate(args.root, args.original, args.generation, args.output, args.self_source)
+    generate(args.root, args.original, args.generation, args.output, args.self_source,args.audio_boot)

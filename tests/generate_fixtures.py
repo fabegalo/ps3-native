@@ -11,6 +11,8 @@ tools = root / 'external/ps3recomp/tools'
 out.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0,str(root/'src'))
 sys.path.insert(0,str(tools))
+from spu_external_fixture import generate as generate_external_calls
+generate_external_calls(root,out/'external_calls')
 from ps3native.ui_service import service_elf, program as ui_program, CODE as UI_CODE, lift_crt as ui_lift_crt
 from ui_fixture import own_image as ui_image
 from ppu_disasm import decode as ui_decode
@@ -257,6 +259,15 @@ _, service_sources=lift_bootstrap(root,service_functions)
 (out/'service').mkdir(exist_ok=True)
 for name,text in service_sources.items():
     (out/'service'/name).write_text(text,encoding='utf-8')
+
+shared_image,shared_functions=program(['/dev_flash/sys/external/own.sprx'],shared_ui=True)
+shared=out/'system_service';shared.mkdir(exist_ok=True)
+_,shared_sources=lift_bootstrap(root,shared_functions)
+for name,text in shared_sources.items():(shared/name).write_text(text,encoding='utf-8')
+shared_crt,shared_linked,shared_entry=ui_lift_crt(ui_image(service_memory=True),0x820000)
+(shared/'ui_crt.h').write_text(shared_crt.emit_header(),encoding='utf-8')
+(shared/'ui_crt.cpp').write_text(shared_crt.emit_source(),encoding='utf-8')
+(shared/'service.elf').write_bytes(service_elf(shared_linked,ui_words,entry=shared_entry,service=shared_image))
 def addi(rt, ra, value): return (14 << 26) | (rt << 21) | (ra << 16) | (value & 0xffff)
 def ld(rt, ra, offset): return (58 << 26) | (rt << 21) | (ra << 16) | (offset & 0xfffc)
 def std(rs, ra, offset): return (62 << 26) | (rs << 21) | (ra << 16) | (offset & 0xfffc)

@@ -86,7 +86,10 @@ def generate_mapped(root, audio, symbol, output):
         output.write_text(source, encoding='utf-8', newline='\n')
 
 
-def program(paths):
+def program(paths, *, shared_ui=False):
+    code, data = (0x820000, 0x830000) if shared_ui else (0x10000, 0x20000)
+    helper_address = code + (0x400 if shared_ui else 0x100)
+    callbacks = code + (0x800 if shared_ui else 0x200)
     def d(op, rt, ra, value): return (op << 26) | (rt << 21) | (ra << 16) | (value & 0xFFFF)
     def ld(rt, offset): return d(58, rt, 1, offset & 0xFFFC)
     def store(rt, offset): return d(62, rt, 1, offset & 0xFFFC)
@@ -95,10 +98,25 @@ def program(paths):
     main = [0x7C0802A6, store(0, 16), d(62, 1, 1, (-256 & 0xFFFC) | 1)]
     errors = []
     for index in range(len(paths)):
-        main += [d(15, 3, 0, 2), d(24, 3, 3, 0x100 + index * 0x80)]
-        pc = 0x10000 + len(main) * 4
-        main += [(18 << 26) | ((0x10100 - pc) & 0x3FFFFFC) | 1, compare(3)]
+        main += [d(15, 3, 0, data >> 16), d(24, 3, 3, 0x100 + index * 0x80)]
+        pc = code + len(main) * 4
+        main += [(18 << 26) | ((helper_address - pc) & 0x3FFFFFC) | 1, compare(3)]
         errors.append(len(main)); main.append(0)
+    if shared_ui:
+        # A real private LV2 semaphore keeps the original CRT/TLS continuation alive.
+        main += [d(15,9,0,data>>16),d(14,0,0,1),d(36,0,9,0x340),
+                 d(14,0,0,0x200),d(36,0,9,0x344),d(14,3,9,0x380),
+                 d(14,4,9,0x340),d(14,5,0,0),d(14,6,0,1),d(14,11,0,90),0x44000002,compare(3)]
+        errors.append(len(main));main.append(0)
+        main += [d(15,9,0,data>>16),d(32,3,9,0x380)]
+        pc=code+len(main)*4
+        main.append((18<<26)|((callbacks+0x20-pc)&0x3FFFFFC)|1)
+        main += [d(15,9,0,data>>16),d(32,3,9,0x380),d(14,4,0,0),d(14,11,0,92),0x44000002,compare(3)]
+        errors.append(len(main));main.append(0)
+        main += [d(15,9,0,data>>16),d(32,3,9,0x380),d(14,11,0,91),0x44000002,compare(3)]
+        errors.append(len(main));main.append(0)
+        pc=code+len(main)*4
+        main.append((18<<26)|((callbacks+0x24-pc)&0x3FFFFFC)|1)
     leave = len(main)
     main += [ld(0, 272), d(14, 1, 1, 256), 0x7C0803A6, d(14, 11, 0, 41), 0x44000002, 0x4E800020]
     for index in errors:
@@ -126,22 +144,26 @@ def program(paths):
     helper[start_error] = (16 << 26) | (4 << 21) | (2 << 16) | ((end - start_error) * 4)
     helper[absent] = (16 << 26) | (12 << 21) | (2 << 16) | ((no_start - absent) * 4)
     helper[finished] = (18 << 26) | ((complete - finished) * 4)
-    if len(main) > 64 or len(helper) > 64 or len(paths) > 2:
+    if len(main) > (256 if shared_ui else 64) or len(helper) > 64 or len(paths) > 2:
         raise ValueError('Native service bootstrap exceeds its prepared layout')
     image = bytearray(0x2300)
     image[:64] = struct.pack('>16sHHIQQQIHHHHHH', b'\x7fELF\x02\x02\x01' + bytes(9),
-                             2, 21, 1, 0x20000, 64, 0, 0, 64, 56, 4, 0, 0, 0)
-    headers = [(1, 5, 0x1000, 0x10000, 0x220, 16), (1, 6, 0x2000, 0x20000, 0x300, 16),
+                             2, 21, 1, data, 64, 0, 0, 64, 56, 4, 0, 0, 0)
+    if shared_ui: image.extend(bytes(0x100))
+    headers = [(1, 5, 0x1000, code, 0x900 if shared_ui else 0x220, 16),
+               (1, 6, 0x2000, data, 0x400 if shared_ui else 0x300, 16),
                (0x60000001, 0, 0x2040, 0, 32, 4), (0x60000002, 0, 0x2080, 0, 32, 4)]
     for index, (kind, flags, offset, address, size, alignment) in enumerate(headers):
         struct.pack_into('>IIQQQQQQ', image, 64 + index * 56, kind, flags, offset, address, address, size, size, alignment)
-    for base, words in ((0x10000, main), (0x10100, helper)):
-        struct.pack_into('>' + 'I' * len(words), image, 0x1000 + base - 0x10000, *words)
+    for base, words in ((code, main), (helper_address, helper)):
+        struct.pack_into('>' + 'I' * len(words), image, 0x1000 + base - code, *words)
     # Declared native HLE callbacks, distinct from every original PRX export.
     for index in range(7):
-        struct.pack_into('>I', image, 0x1200 + index * 4, 0x4E800020)
-        struct.pack_into('>II', image, 0x2200 + index * 8, 0x10200 + index * 4, 0x20000)
-    struct.pack_into('>II', image, 0x2000, 0x10000, 0x20000)
+        struct.pack_into('>I', image, 0x1000 + callbacks-code + index * 4, 0x4E800020)
+        struct.pack_into('>II', image, 0x2200 + index * 8, callbacks + index * 4, data)
+    if shared_ui:
+        struct.pack_into('>II',image,0x1000+callbacks-code+0x20,0x4E800020,0x4E800020)
+    struct.pack_into('>II', image, 0x2000, code, data)
     # This is our LV2-only program, without an SDK; these are its declared parameters.
     struct.pack_into('>8I', image, 0x2040, 32, 0x13BCC5F6, 1, 0, 1001, 0x100000, 0x100000, 0)
     struct.pack_into('>8I', image, 0x2080, 32, 0x1B434CEC, 4, 0, 0, 0, 0, 0)
@@ -150,7 +172,7 @@ def program(paths):
         if len(encoded) > 0x80:
             raise ValueError('Original service path exceeds its owned bootstrap slot')
         image[0x2100 + index * 0x80:0x2100 + index * 0x80 + len(encoded)] = encoded
-    return bytes(image), ((0x10000, main), (0x10100, helper))
+    return bytes(image), ((code, main), (helper_address, helper))
 
 
 def lift_bootstrap(root, functions):
@@ -164,7 +186,7 @@ def lift_bootstrap(root, functions):
     return lifter, {'audio_boot_recomp.h': lifter.emit_header(), 'audio_boot_recomp.cpp': lifter.emit_source()}
 
 
-def generate(root, audio, io, output):
+def generate(root, audio, io, output, shared_ui=False):
     root, audio, io, output = map(Path, (root, audio, io, output))
     firmware_artifacts(root, audio)
     firmware_artifacts(root, io)
@@ -177,7 +199,7 @@ def generate(root, audio, io, output):
         raise ValueError('Audio service needs its verified original SELF metadata')
     metadata = _self_metadata(selves[0], images[0])
     dma = dma_contract(receipt)
-    elf, functions = program([identity(io)['guest_path'], identity(audio)['guest_path']])
+    elf, functions = program([identity(io)['guest_path'], identity(audio)['guest_path']],shared_ui=shared_ui)
     lifter, sources = lift_bootstrap(root, functions)
     output.mkdir(parents=True, exist_ok=True)
     source = ['#include "audio_boot_recomp.h"', '#include "native_service.h"',
@@ -185,18 +207,27 @@ def generate(root, audio, io, output):
               'extern "C" const NativeLleModule* ps3_native_audio_firmware_definition(void);',
               'static void register_boot() {']
     source.extend(f'ppu_register_function(0x{function.start_addr:08X}u,{function.name});' for function in lifter.functions)
+    if shared_ui:
+        source += ['ppu_register_function(0x820820u,ps3_native_service_ui_ready);',
+                   'ppu_register_function(0x820824u,ps3_native_service_ui_dispatch);']
     source += ['}', 'static const uint8_t elf[] = {']
     source.extend(','.join(str(byte) for byte in elf[index:index + 32]) + ',' for index in range(0, len(elf), 32))
     source += ['};', 'extern "C" const NativeAudioServiceDefinition* ps3_native_audio_service_definition(void) {',
                'static const NativeAudioServiceDefinition definition{elf,sizeof elf,register_boot,ps3_native_audio_firmware_definition(),{' +
                ','.join(str(byte) for byte in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] +
-               'ULL,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '},0x20200u,0x202F0u};',
+               'ULL,{' + ','.join(f'0x{offset:X}u' for offset in dma) + '},' +
+               ('0x830200u,0x8302F0u,0x830380u' if shared_ui else '0x20200u,0x202F0u,0') + '};',
                'return &definition;', '}']
+    if shared_ui:
+        source += ['void audio_boot_func_00820820(ppu_context* c) { ps3_native_service_ui_ready(c); }',
+                   'void audio_boot_func_00820824(ppu_context* c) { ps3_native_service_ui_dispatch(c); }']
     sources['audio_definition.cpp'] = '\n'.join(source) + '\n'
     for name, text in sources.items():
         path = output / name
         if not path.exists() or path.read_text(encoding='utf-8') != text:
             path.write_text(text, encoding='utf-8', newline='\n')
+    path=output/'audio_boot.elf'
+    if not path.exists() or path.read_bytes()!=elf:path.write_bytes(elf)
 
 
 if __name__ == '__main__':
@@ -205,4 +236,4 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['--mapped']:
         generate_mapped(*sys.argv[2:])
     else:
-        generate(*sys.argv[1:])
+        generate(*sys.argv[1:5],shared_ui=sys.argv[5:]==['--shared-ui'])

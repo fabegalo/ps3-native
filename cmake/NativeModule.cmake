@@ -25,39 +25,7 @@ add_executable(ps3-native-module ${lifted} "${nids}" ${native_host_sources})
 set(PS3_NATIVE_UI_SERVICE_ELF "" CACHE FILEPATH "Audited original ELF providing PAF")
 set(PS3_NATIVE_UI_SERVICE_SELF "" CACHE FILEPATH "Verified SELF paired with the original PAF provider")
 set(PS3_NATIVE_UI_SERVICE_AOT "" CACHE PATH "Verified original PAF PPU generation")
-if(PS3_NATIVE_UI_SERVICE_ELF OR PS3_NATIVE_UI_SERVICE_AOT OR PS3_NATIVE_UI_SERVICE_SELF)
-    if(NOT PS3_NATIVE_UI_SERVICE_ELF OR NOT PS3_NATIVE_UI_SERVICE_AOT OR NOT PS3_NATIVE_UI_SERVICE_SELF)
-        message(FATAL_ERROR "Original UI requires both the audited image and its AOT generation")
-    endif()
-    set(ui_boot "${CMAKE_CURRENT_BINARY_DIR}/module/ui_boot")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" -m ps3native.ui_service
-        "${PROJECT_SOURCE_DIR}" "${PS3_NATIVE_UI_SERVICE_ELF}" "${PS3_NATIVE_UI_SERVICE_AOT}" "${ui_boot}" "${PS3_NATIVE_UI_SERVICE_SELF}"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/src" RESULT_VARIABLE ui_rc)
-    if(NOT ui_rc EQUAL 0)
-        message(FATAL_ERROR "Original UI service preparation verification failed")
-    endif()
-    file(READ "${ui_boot}/receipt.json" ui_receipt)
-    string(JSON ui_count LENGTH "${ui_receipt}" sources)
-    if(MSVC)
-        set(ui_symbols "/FI${ui_boot}/symbols.h")
-    else()
-        set(ui_symbols -include "${ui_boot}/symbols.h")
-    endif()
-    math(EXPR ui_last "${ui_count} - 1")
-    foreach(i RANGE 0 ${ui_last})
-        string(JSON ui_source GET "${ui_receipt}" sources ${i})
-        target_sources(ps3-native-module PRIVATE "${ui_source}")
-        set_property(SOURCE "${ui_source}" APPEND PROPERTY COMPILE_OPTIONS ${ui_symbols})
-    endforeach()
-    string(JSON ui_table GET "${ui_receipt}" table_source)
-    set_property(SOURCE "${ui_table}" APPEND PROPERTY COMPILE_DEFINITIONS
-        "function_table=paf_function_table" "function_table_count=paf_function_table_count")
-    set_property(SOURCE "${ui_boot}/definition.cpp" APPEND PROPERTY COMPILE_OPTIONS ${ui_symbols})
-    target_sources(ps3-native-module PRIVATE src/native_ui.cpp "${ui_boot}/definition.cpp" "${ui_boot}/ui_boot.cpp" "${ui_boot}/ui_crt.cpp")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py"
-        "${PROJECT_SOURCE_DIR}/src/ps3native/session.py" "${PS3_NATIVE_UI_SERVICE_AOT}/receipt.json"
-        "${PS3_NATIVE_UI_SERVICE_ELF}" "${PS3_NATIVE_UI_SERVICE_SELF}")
-endif()
+
 target_include_directories(ps3-native-module PRIVATE "${PS3_NATIVE_RECOMP_DIR}"
     "${PROJECT_SOURCE_DIR}/src"
     "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu" "${PS3RECOMP_DIR}/runtime/spu"
@@ -233,8 +201,12 @@ if(PS3_NATIVE_FIRMWARE_DIR OR PS3_NATIVE_EXTRA_FIRMWARE_DIRS OR PS3_NATIVE_AUDIO
             message(FATAL_ERROR "Original audio service requires the prepared original sys_io dependency")
         endif()
         set(audio_boot "${CMAKE_CURRENT_BINARY_DIR}/module/audio_boot")
+        set(shared_ui_arg "")
+        if(PS3_NATIVE_UI_SERVICE_ELF)
+            set(shared_ui_arg --shared-ui)
+        endif()
         execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py"
-            "${PROJECT_SOURCE_DIR}" "${PS3_NATIVE_AUDIO_SERVICE_DIR}" "${audio_io}" "${audio_boot}" RESULT_VARIABLE audio_rc)
+            "${PROJECT_SOURCE_DIR}" "${PS3_NATIVE_AUDIO_SERVICE_DIR}" "${audio_io}" "${audio_boot}" ${shared_ui_arg} RESULT_VARIABLE audio_rc)
         if(NOT audio_rc EQUAL 0)
             message(FATAL_ERROR "Original audio service bootstrap verification failed")
         endif()
@@ -257,6 +229,43 @@ if(PS3_NATIVE_FIRMWARE_DIR OR PS3_NATIVE_EXTRA_FIRMWARE_DIRS OR PS3_NATIVE_AUDIO
     target_sources(ps3-native-module PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/module/firmware_registry.cpp")
 endif()
 
+if(PS3_NATIVE_UI_SERVICE_ELF OR PS3_NATIVE_UI_SERVICE_AOT OR PS3_NATIVE_UI_SERVICE_SELF)
+    if(NOT PS3_NATIVE_UI_SERVICE_ELF OR NOT PS3_NATIVE_UI_SERVICE_AOT OR NOT PS3_NATIVE_UI_SERVICE_SELF)
+        message(FATAL_ERROR "Original UI requires both the audited image and its AOT generation")
+    endif()
+    set(ui_boot "${CMAKE_CURRENT_BINARY_DIR}/module/ui_boot")
+    set(ui_audio_args "")
+    if(PS3_NATIVE_AUDIO_SERVICE_DIR)
+        set(ui_audio_args --audio-boot "${audio_boot}/audio_boot.elf")
+    endif()
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -m ps3native.ui_service
+        "${PROJECT_SOURCE_DIR}" "${PS3_NATIVE_UI_SERVICE_ELF}" "${PS3_NATIVE_UI_SERVICE_AOT}" "${ui_boot}" "${PS3_NATIVE_UI_SERVICE_SELF}" ${ui_audio_args}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/src" RESULT_VARIABLE ui_rc)
+    if(NOT ui_rc EQUAL 0)
+        message(FATAL_ERROR "Original UI service preparation verification failed")
+    endif()
+    file(READ "${ui_boot}/receipt.json" ui_receipt)
+    string(JSON ui_count LENGTH "${ui_receipt}" sources)
+    if(MSVC)
+        set(ui_symbols "/FI${ui_boot}/symbols.h")
+    else()
+        set(ui_symbols -include "${ui_boot}/symbols.h")
+    endif()
+    math(EXPR ui_last "${ui_count} - 1")
+    foreach(i RANGE 0 ${ui_last})
+        string(JSON ui_source GET "${ui_receipt}" sources ${i})
+        target_sources(ps3-native-module PRIVATE "${ui_source}")
+        set_property(SOURCE "${ui_source}" APPEND PROPERTY COMPILE_OPTIONS ${ui_symbols})
+    endforeach()
+    string(JSON ui_table GET "${ui_receipt}" table_source)
+    set_property(SOURCE "${ui_table}" APPEND PROPERTY COMPILE_DEFINITIONS
+        "function_table=paf_function_table" "function_table_count=paf_function_table_count")
+    set_property(SOURCE "${ui_boot}/definition.cpp" APPEND PROPERTY COMPILE_OPTIONS ${ui_symbols})
+    target_sources(ps3-native-module PRIVATE src/native_ui.cpp "${ui_boot}/definition.cpp" "${ui_boot}/ui_boot.cpp" "${ui_boot}/ui_crt.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py"
+        "${PROJECT_SOURCE_DIR}/src/ps3native/session.py" "${PS3_NATIVE_UI_SERVICE_AOT}/receipt.json"
+        "${PS3_NATIVE_UI_SERVICE_ELF}" "${PS3_NATIVE_UI_SERVICE_SELF}")
+endif()
 set(PS3_NATIVE_SPU_DIR "" CACHE PATH "Verified local SPU AOT generation")
 if(PS3_NATIVE_SPU_DIR)
     execute_process(COMMAND "${Python3_EXECUTABLE}" -c

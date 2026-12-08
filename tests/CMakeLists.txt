@@ -7,6 +7,10 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/service.elf" "${gen}/service/audio_boot_recomp.cpp" "${gen}/service/audio_boot_recomp.h"
     "${gen}/ui/service.elf" "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_boot.h"
     "${gen}/ui/ui_crt.cpp" "${gen}/ui/ui_crt.h"
+    "${gen}/system_service/service.elf" "${gen}/system_service/audio_boot_recomp.cpp" "${gen}/system_service/audio_boot_recomp.h"
+    "${gen}/system_service/ui_crt.cpp" "${gen}/system_service/ui_crt.h"
+    "${gen}/external_calls/caller.c" "${gen}/external_calls/provider.c" "${gen}/external_calls/other.c"
+    "${gen}/external_calls/registry.c" "${gen}/external_calls/meta.h"
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/reloc/spu_recomp.c" "${gen}/reloc/spu_recomp.h" "${gen}/reloc/bytes.h"
@@ -21,7 +25,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
-    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py spu_external_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
@@ -37,6 +41,24 @@ target_include_directories(fixture_ppu PUBLIC "${PROJECT_SOURCE_DIR}/src" "${gen
     "${PS3RECOMP_DIR}/runtime/platform" "${PS3RECOMP_DIR}/libs/video")
 target_link_libraries(fixture_ppu PUBLIC ps3recomp_runtime)
 add_executable(ps3-native-ppu ppu_main.cpp)
+add_executable(ps3-native-spu-external spu_external_calls.c "${gen}/external_calls/caller.c"
+    "${gen}/external_calls/provider.c" "${gen}/external_calls/other.c" "${gen}/external_calls/registry.c")
+target_include_directories(ps3-native-spu-external PRIVATE "${gen}")
+target_compile_definitions(ps3-native-spu-external PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-spu-external PRIVATE fixture_ppu)
+add_test(NAME spu.aot.external_calls COMMAND ps3-native-spu-external normal)
+add_test(NAME spu.aot.external_calls.other COMMAND ps3-native-spu-external other)
+set_tests_properties(spu.aot.external_calls spu.aot.external_calls.other PROPERTIES TIMEOUT 10)
+foreach(mode missing corrupt)
+    add_test(NAME spu.aot.external_calls.${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run([sys.argv[1],sys.argv[2]],capture_output=True,timeout=8); assert r.returncode==86 and b'unprepared SPU target' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+        $<TARGET_FILE:ps3-native-spu-external> ${mode})
+    set_tests_properties(spu.aot.external_calls.${mode} PROPERTIES TIMEOUT 10)
+endforeach()
+add_test(NAME spu.aot.external_calls.negative COMMAND "${Python3_EXECUTABLE}" -c
+    "import subprocess,sys; r=subprocess.run([sys.argv[1],'wrong_oracle'],capture_output=True,timeout=8); assert r.returncode==5 and b'SPU external result differs from oracle' in r.stderr,(r.returncode,r.stdout,r.stderr)"
+    $<TARGET_FILE:ps3-native-spu-external>)
+set_tests_properties(spu.aot.external_calls.negative PROPERTIES TIMEOUT 10)
 target_link_libraries(ps3-native-ppu PRIVATE fixture_ppu)
 add_executable(ps3-native-process process_main.cpp process_memory.c)
 add_executable(ps3-native-rsx-context rsx_context_main.cpp process_memory.c)
@@ -76,6 +98,14 @@ target_compile_definitions(ps3-native-process PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-process PRIVATE fixture_ppu)
 add_executable(ps3-native-service-test service_main.cpp "${gen}/service/audio_boot_recomp.cpp")
 add_executable(ps3-native-ui-test ui_main.cpp "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_crt.cpp")
+add_executable(ps3-native-system-service-test ui_main.cpp "${gen}/ui/ui_boot.cpp"
+    "${gen}/system_service/ui_crt.cpp" "${gen}/system_service/audio_boot_recomp.cpp")
+target_compile_definitions(ps3-native-system-service-test PRIVATE PS3_NATIVE_STRICT UI_SHARED_SERVICE)
+target_link_libraries(ps3-native-system-service-test PRIVATE fixture_ppu)
+foreach(mode okay cancel no_memory)
+    add_test(NAME runtime.system_service.${mode} COMMAND ps3-native-system-service-test "${gen}/system_service/service.elf" ${mode})
+    set_tests_properties(runtime.system_service.${mode} PROPERTIES TIMEOUT 15)
+endforeach()
 target_compile_definitions(ps3-native-ui-test PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-ui-test PRIVATE fixture_ppu)
 foreach(mode okay no_memory bad_application dependency_failed bad_allocator)
