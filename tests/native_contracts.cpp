@@ -4161,7 +4161,6 @@ int main(int argc, char** argv) {
             memcmp(vm_base+0x31500,"cache-bytes",11) || invoke(804,reopened)) return 11;
         vm_write32(0x31200,0xA5A5A5A5);
         if(invoke(801,0x31000,0xC2,0x31200,0600)!=(u32)CELL_EEXIST || vm_read32(0x31200)!=0xA5A5A5A5) return 12;
-#ifdef _WIN32
         u64 sector=0,allocation=0,logical=0;
         if(ps3_native_storage_geometry("/dev_hdd1",&sector,&allocation,&logical) || !sector || allocation<sector || logical!=sector) return 13;
         const auto reset=[&] { memset(vm_base+0x31600,0xA5,0x40); };
@@ -4188,7 +4187,6 @@ int main(int argc, char** argv) {
             vm_read64(0x31618)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 23;
         std::printf("Native capacity bytes=%llu\n",(unsigned long long)capacity);
         std::printf("Native geometry sector=%llu allocation=%llu logical=%llu\n",(unsigned long long)sector,(unsigned long long)allocation,(unsigned long long)logical);
-#endif
         const auto remove_control=[&](const char* path,u32 expected,u32 opcode=0xE0000007) {
             strcpy((char*)vm_base+0x31000,path);memset(vm_base+0x31600,0xA5,0x28);
             vm_write32(0x31604,0x20);vm_write32(0x31608,0x10);vm_write32(0x3160C,0x18);

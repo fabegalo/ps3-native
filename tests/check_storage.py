@@ -5,7 +5,9 @@ import sys
 import tempfile
 import re
 
-with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
+# Geometry is measured from the backing block device; a tmpfs /tmp has none and
+# must stay blocked, so keep the fixture on the build volume.
+with tempfile.TemporaryDirectory(prefix='ps3-native-storage-',dir=Path(sys.argv[1]).resolve().parent) as temporary:
     root = Path(temporary).resolve()
     for name in ('HDD-ação', 'cache', 'flash2', 'flash3', 'firmware', 'other'):
         (root / name).mkdir()
@@ -39,6 +41,17 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
         reason=b'remove path traversal' if mode.endswith('escape') else b'remove caller write rights require audit' if 'rmdir' in mode or 'unlink' in mode else b'mkdir caller write rights require audit'
         if result.returncode!=expected or (expected==86 and reason not in result.stderr):
             raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
+        if mode=='storage_cache_write' and sys.platform.startswith('linux'):
+            block=Path(f'/sys/dev/block/{os.major(root.stat().st_dev)}:{os.minor(root.stat().st_dev)}')
+            queue=block/'queue/logical_block_size'
+            if not queue.exists() and (block/'partition').exists():queue=block/'../queue/logical_block_size'
+            sector=int(queue.read_text());unit=os.statvfs(root).f_frsize
+            measured=re.search(rb'Native geometry sector=(\d+) allocation=(\d+) logical=(\d+)',result.stdout)
+            if not measured or tuple(map(int,measured.groups()))!=(sector,unit,sector):
+                raise AssertionError(('Geometry differs from the backing block device',sector,unit,result.stdout))
+            capacity=re.search(rb'Native capacity bytes=(\d+)',result.stdout)
+            if not capacity or int(capacity.group(1))!=os.statvfs(root).f_blocks*unit:
+                raise AssertionError(('Capacity differs from the backing filesystem',result.stdout))
         if mode=='storage_cache_write' and os.name=='nt':
             import ctypes
             volume=ctypes.create_unicode_buffer(32768)
@@ -61,3 +74,17 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-') as temporary:
     assert not (cache/'remove-ação').exists()
     assert (root / 'HDD-ação' / 'own').read_bytes() == b'owned'
     assert (root / 'firmware' / 'own').read_bytes() == b'owned'
+# Negative control: a filesystem without a backing block device (tmpfs) has no
+# logical sector, so geometry must stay blocked instead of inventing one.
+shm=Path('/dev/shm')
+if sys.platform.startswith('linux') and shm.is_dir() and os.access(shm,os.W_OK) and \
+        not Path(f'/sys/dev/block/{os.major(shm.stat().st_dev)}:{os.minor(shm.stat().st_dev)}').exists():
+    with tempfile.TemporaryDirectory(prefix='ps3-native-storage-tmpfs-',dir=shm) as temporary:
+        root=Path(temporary)
+        for name in ('HDD-ação','cache','flash2','flash3','firmware','other'):(root/name).mkdir();(root/name/'own').write_bytes(b'owned')
+        env={key:value for key,value in os.environ.items() if not key.startswith('PS3_')}
+        env.update(PS3_HDD0_ROOT=str(root/'HDD-ação'),PS3_HDD1_ROOT=str(root/'cache'),PS3_FLASH2_ROOT=str(root/'flash2'),
+                   PS3_FLASH3_ROOT=str(root/'flash3'),PS3_DEV_FLASH=str(root/'firmware'),PS3_VFS_ROOT=str(root),PS3_VFS_DISC='none')
+        result=subprocess.run([sys.argv[1],'storage_processes',str(root)],env=env,capture_output=True,timeout=15)
+        if result.returncode!=86 or b'host logical sector size is unavailable' not in result.stderr:
+            raise AssertionError(('tmpfs geometry was not blocked',result.returncode,result.stderr[-2000:]))

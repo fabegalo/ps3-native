@@ -29,6 +29,7 @@
 #endif
 
 extern "C" [[noreturn]] void ps3_native_stop(void);
+extern "C" uint64_t ps3_native_host_logical_sector(const char*);
 extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int ppu_process_control_at_least(uint64_t);
 extern "C" uint64_t guest_process_current(void);
@@ -241,6 +242,7 @@ static int32_t measure_allocation(const char* guest,Allocation& out) {
     struct statvfs measured{};
     if(statvfs(path.c_str(),&measured)) return int32_t(errno==EACCES?CELL_EACCES:CELL_EIO);
     bytes=measured.f_frsize;blocks=measured.f_bavail;total_blocks=measured.f_blocks;
+    out.sector=ps3_native_host_logical_sector(path.c_str());
 #endif
     if(!bytes || bytes>UINT32_MAX) storage::blocked("host filesystem allocation unit exceeds the guest field");
     out.unit=uint32_t(bytes);out.available=blocks;out.total=total_blocks;return 0;
