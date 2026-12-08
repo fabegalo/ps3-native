@@ -1779,7 +1779,7 @@ int main(int argc, char** argv) {
                                 const char names[]="openSaveData\0elmUtilType\0elmUserId\0elmDirName\0OWN00002\0elmDataStat\0elmProgress";
                                 put(16,224);put(24,224);put(28,sizeof names);put(32,304);put(40,304);put(48,304);put(52,12);put(68,8);
                                 for(u32 off:{72u,76u,80u,84u,88u,172u,188u,204u}) put(off,UINT32_MAX);
-                                put(92,13);put(96,1);put(100,1);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
+                                put(92,13);put(96,1);put(100,save_owner_type);put(108,25);put(112,1);put(124,35);put(128,3);put(132,46);put(136,8);
                                 put(140,55);put(144,6);put(152,12);put(156,67);put(160,1);memcpy(packet+224,names,sizeof names);
                                 const u32 recreate=std::strstr(argv[2],"_recreate_bad")?2:std::strstr(argv[2],"_recreate")?1:0;
                                 put(308,recreate|(std::strstr(argv[2],"_trophy_unknown")?0x20000u:std::strstr(argv[2],"_trophy")?0x10000u:0));
@@ -2016,7 +2016,7 @@ int main(int argc, char** argv) {
                                 for(u32 offset:{72u,76u,80u,84u,88u}) put(offset,UINT32_MAX);
                                 put(92,16);put(96,1);put(100,save_option);put(108,30);put(112,1);
                                 if(!strcmp(argv[2],"save_owner_stat_type1_v2_mismatch")) put(100,0x102);
-                                put(116,save_type1?1:0);
+                                put(116,save_owner_type);
                                 if(!strcmp(argv[2],"save_owner_stat_type1_mismatch")) put(116,0);
                                 put(124,42);put(128,1);put(140,52);put(144,3);put(148,63);put(152,8);
                                 put(156,72);put(160,1);put(164,64);

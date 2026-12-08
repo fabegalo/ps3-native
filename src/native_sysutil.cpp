@@ -262,11 +262,11 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                         for(unsigned j=8;j<24;j+=4) if(read32(data+j)) return false;
                     }
                 } else {
-                    if(word(attr+4)!=1 || length || (bit==1?offset>1:offset!=0)) return false;
+                    if(word(attr+4)!=1 || length || (bit==1?(offset>1 && offset!=3):offset!=0)) return false;
                     if(bit==1) result.payload=offset;
                 }
             }
-            if(result.payload==1) {
+            if(result.payload==1 || result.payload==3) {
                 // Original game utility 18FCC reads the low halfword; bit 16 only disables trophy ownership checks.
                 // Native loads still require the current user's verified save and authenticate every secure file.
                 if(seen!=47 || result.set || (result.handle&~0x10000u)>1 || indicator_pointer) return false;
@@ -323,7 +323,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 } else {
                     if(word(attr+4)!=1 || word(attr+12)) return false;
                     const auto value=word(attr+8);
-                    if((bit==1 && value!=0x102 && value!=0x202) || (bit==2 && value>1) || (bit==4 && value) || (bit==16 && value>INT32_MAX)) return false;
+                    if((bit==1 && value!=0x102 && value!=0x202) || (bit==2 && value>1 && value!=3) || (bit==4 && value) || (bit==16 && value>INT32_MAX)) return false;
                     if(bit==1) result.size=value;
                     if(bit==2) result.payload=value;
                     if(bit==16) result.handle=value;
@@ -858,7 +858,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
            save_lease.store->user!=current_user() || save_lease.store->directory!=call.directory || save_lease.store->transaction || save_lease.store->reading) {
             std::fputs("[native-blocked] SAVE open requires a matching user operation\n",stderr);ps3_native_stop();
         }
-        if(call.payload==1) {
+        if(call.payload==1 || call.payload==3) {
             if(!native_savedata::inspect(current_user(),call.directory).exists) {
                 std::fputs("[native-blocked] SAVE load target changed after stat\n",stderr);ps3_native_stop();
             }

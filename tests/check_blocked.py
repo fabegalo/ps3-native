@@ -142,10 +142,11 @@ if os.name=='nt':
         state=(target/'state.bin').read_bytes()
         for suffix,expected in (('',0),('_recreate',0),('_recreate_progress',0),('_recreate_bad',86),
                                 ('_trophy',0),('_recreate_trophy',0),('_recreate_trophy_unknown',86),('_recreate_bad_trophy',86)):
-            result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read'+suffix],capture_output=True,timeout=5,env=env)
-            if result.returncode!=expected:raise AssertionError(('Native SAVE read stream',suffix,result.returncode,result.stderr[-2000:]))
-            if (target/'data/file-DATA.BIN').read_bytes()!=data or (target/'files.bin').read_bytes()!=manifest or (target/'state.bin').read_bytes()!=state:
-                raise AssertionError('Read-only SAVE open changed stored data')
+            for kind in ('type1','type3_v2'):
+                result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_'+kind+'_read'+suffix],capture_output=True,timeout=5,env=env)
+                if result.returncode!=expected:raise AssertionError(('Native SAVE read stream',kind,suffix,result.returncode,result.stderr[-2000:]))
+                if (target/'data/file-DATA.BIN').read_bytes()!=data or (target/'files.bin').read_bytes()!=manifest or (target/'state.bin').read_bytes()!=state:
+                    raise AssertionError('Read-only SAVE open changed stored data')
         for filename,offset in (('state.bin',8),('files.bin',28),('data/file-DATA.BIN',3)):
             path=target/filename;original=path.read_bytes();altered=bytearray(original);altered[offset]^=1;path.write_bytes(altered)
             result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
@@ -180,6 +181,9 @@ if os.name=='nt':
                 result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type1_read_secure_recreate_trophy'],capture_output=True,timeout=5,env=env)
                 if result.returncode or record.read_bytes()!=container:
                     raise AssertionError(('Trophy flag preserves authenticated secure reads',result.returncode,result.stderr[-2000:]))
+                result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_type3_v2_read_secure_recreate_trophy'],capture_output=True,timeout=5,env=env)
+                if result.returncode or record.read_bytes()!=container:
+                    raise AssertionError(('List-auto authenticated secure read',result.returncode,result.stderr[-2000:]))
     with tempfile.TemporaryDirectory(prefix='ps3-save-read-chunks-') as tmp:
         root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
         env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}
