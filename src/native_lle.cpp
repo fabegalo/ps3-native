@@ -93,6 +93,10 @@ NativeLleExecution::NativeLleExecution(uint32_t base) : resident(nullptr),proces
     for (size_t i=0;i<loaded_count.load();++i) if (loaded[i].module->base==base) {
         auto& module=loaded[i];
         if (!module.mapped.load() || !module.module->execution_tracked) break;
+        const int stage=module.started.load();
+        if (!module.filename.empty() && (stage==0 || stage==3 || stage==5 ||
+            (stage==4 && (!g_active_ctx || g_active_ctx!=module.start_context ||
+                          g_active_ctx->thread_id!=module.start_thread)))) break;
         if (!static_data_ready(module.module, true, true)) {
             std::fputs("[native-blocked] static PRX data binding identity, operand or provider lifecycle changed\n",stderr);
             std::fflush(stderr);ps3_native_stop();
@@ -890,6 +894,7 @@ static void unmap_module(Resident& module) {
     if(!module.module->execution_tracked || module.active)
         prx_blocked("unload requires tracked, inactive original code");
     const auto* image=module.module;
+    if(!static_data_ready(image,true,true)) prx_blocked("static data provider changed before unload");
     if(!ppu_unregister_image_region(image->base,image->size)) prx_blocked("original image unmapping failed");
     module.mapped.store(false,std::memory_order_release);
     if(module.memory_charge) { sys_memory_release_image(module.memory_charge);module.memory_charge=0; }
@@ -997,11 +1002,27 @@ extern "C" int64_t ps3_native_prx_stop(ppu_context* ctx) {
         if (stage==4) return (int32_t)0x8001113Fu;
         if (stage!=2) return (int32_t)0x80011134u;
         if (!ctx->thread_id) prx_blocked("stop requires a guest thread");
-        if (module->module->data_export_count || module->module->data_import_count || module->module->static_data_import_count)
+        const auto* image=module->module;
+        if (!image->execution_tracked || module->active)
+            prx_blocked("stop requires tracked, inactive original code");
+        if (image->data_export_count || image->data_import_count)
             prx_blocked("variable export/import teardown requires audit");
-        for (size_t i=0;i<loaded_count.load();++i)
-            if (&loaded[i]!=module && loaded[i].mapped.load())
-                prx_blocked("stop dependencies between resident PRXs require audit");
+        // Static operands belong to the consumer image; its providers stay resident.
+        bool leaf=!image->export_count && !image->additional_library_count;
+        for(uint32_t header=module->exports_begin;header<module->exports_end;header+=0x1C) {
+            if(uint64_t(header)+0x1C>module->exports_end || vm_read8(header)!=0x1C ||
+               std::memcmp((guest_process_current()?guest_process_base():vm_base)+header,
+                           image->image+header-image->base,0x1C))
+                prx_blocked("original export header changed before stop");
+            if(vm_read32(header+0x10)) leaf=false;
+        }
+        if(!static_data_ready(image,true,true)) prx_blocked("static data provider changed before stop");
+        if(!leaf) {
+            if(image->static_data_import_count) prx_blocked("public static data consumer teardown requires audit");
+            for(size_t i=0;i<loaded_count.load();++i)
+                if(&loaded[i]!=module && loaded[i].mapped.load())
+                    prx_blocked("stop dependencies between resident PRXs require audit");
+        }
         if (module->stop_opd) {
             const auto* original=module->module->image+module->stop_opd-module->module->base;
             if (vm_read32(module->stop_opd)!=be32(original) || vm_read32(module->stop_opd+4)!=be32(original+4))
@@ -1017,6 +1038,8 @@ extern "C" int64_t ps3_native_prx_stop(ppu_context* ctx) {
     }
     if (module->started.load()!=4) prx_blocked("stop completion has no active original stop");
     if (ctx!=module->start_context || ctx->thread_id!=module->start_thread) prx_blocked("completion from a different stopper");
+    if(module->active) prx_blocked("stop completion requires inactive original code");
+    if(!static_data_ready(module->module,true,true)) prx_blocked("static data provider changed before stop completion");
     const int32_t result=(int32_t)vm_read64(option+0x18);
     if (result) {
         module->started.store(2,std::memory_order_release);

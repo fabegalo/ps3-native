@@ -674,9 +674,15 @@ add_test(NAME runtime.lle.vsh_module COMMAND ps3-native-lle "${gen}/ppu.elf" prx
 set_tests_properties(runtime.lle.vsh_module PROPERTIES TIMEOUT 15)
 add_test(NAME runtime.lle.libraries COMMAND ps3-native-lle "${gen}/ppu.elf" libraries)
 add_test(NAME runtime.lle.data COMMAND ps3-native-lle "${gen}/ppu.elf" data)
-foreach(mode aot process elf elf_process)
+foreach(mode aot process elf elf_process stop elf_stop)
     add_test(NAME runtime.lle.static_${mode} COMMAND ps3-native-lle "${gen}/ppu.elf" static_${mode})
     set_tests_properties(runtime.lle.static_${mode} PROPERTIES TIMEOUT 15)
+endforeach()
+foreach(mode active provider thread retired)
+    add_test(NAME runtime.lle.static_stop_${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=10); assert r.returncode==86 and b'[native-blocked]' in r.stderr,(r.returncode,r.stderr)"
+        $<TARGET_FILE:ps3-native-lle> "${gen}/ppu.elf" static_elf_stop_${mode})
+    set_tests_properties(runtime.lle.static_stop_${mode} PROPERTIES TIMEOUT 15)
 endforeach()
 foreach(mode operand opcode lifecycle)
     add_test(NAME runtime.lle.static_${mode} COMMAND "${Python3_EXECUTABLE}" -c

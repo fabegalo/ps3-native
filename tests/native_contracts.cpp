@@ -1847,6 +1847,7 @@ int main(int argc, char** argv) {
                                     for(u32 p:{72u,76u,80u,84u,88u,108u}) put(p,UINT32_MAX);
                                     put(92,6);put(96,6);put(104,64);memcpy(packet+128,"abort\0elmAbortParam",20);
                                     put(160,save_option|(std::strstr(argv[2],"_badoption")?0x20:std::strstr(argv[2],"_confirm")?0:0x10));memcpy(packet+192,"OWN00002",9);
+                                    if(std::strstr(argv[2],"_errdialog"))put(184,std::strstr(argv[2],"_errdialog_bad")?2:1);
                                     packet_size=224;const auto cursor=vm_read32(mapped+8);
                                     for(u32 i=0;i<packet_size;++i) vm_write8(mapped+0x400+(cursor+i)%0x7C00,packet[i]);
                                     vm_write32(mapped+12,cursor);vm_write32(mapped+8,(cursor+packet_size)%0x7C00);vm_write32(mapped+16,packet_size);

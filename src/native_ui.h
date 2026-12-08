@@ -3,9 +3,9 @@
 #include "native_elf_provider.h"
 
 enum NativeUiOperation { UI_REQUEST_CTOR, UI_REQUEST_DTOR, UI_LOAD_CTOR, UI_STRING_ASSIGN,
-    UI_LOAD_DTOR, UI_VIEW_LOAD, UI_VIEW_FIND, UI_VIEW_INTERFACE, UI_FRAME, UI_OPERATION_COUNT };
+    UI_LOAD_DTOR, UI_VIEW_LOAD, UI_VIEW_FIND, UI_VIEW_INTERFACE, UI_FRAME, UI_VIEW_UNLOAD, UI_OPERATION_COUNT };
 struct NativeUiPresentation {
-    uint32_t workspace,operations[UI_OPERATION_COUNT],strings[4],loaded_callback,completion_callback;
+    uint32_t workspace,operations[UI_OPERATION_COUNT],strings[4],loaded_callback,unloaded_callback,completion_callback;
 };
 
 struct NativeUiServiceDefinition {
@@ -24,3 +24,4 @@ extern "C" int ps3_native_ui_show_save(uint32_t position,uint32_t mode);
 extern "C" int ps3_native_ui_hide_save();
 extern "C" void ps3_native_ui_run(ppu_context*);
 extern "C" void ps3_native_ui_view_loaded(ppu_context*);
+extern "C" void ps3_native_ui_view_unloaded(ppu_context*);

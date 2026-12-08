@@ -119,7 +119,7 @@ if os.name=='nt':
                 raise AssertionError(('Original SAVE indicator must not succeed without presentation',suffix,result.returncode,result.stderr[-1800:]))
             if (root/'.native-savedata/00000001/.pending-OWN00002').exists() or (root/'home/00000001/savedata/OWN00002').exists():
                 raise AssertionError('SAVE opened before the required original indicator was available')
-    for suffix,expected in (('_confirm',0),('_badoption',86),('_v2_confirm',0),('_v2_badoption',86)):
+    for suffix,expected in (('_confirm',0),('_errdialog',0),('_errdialog_bad',86),('_badoption',86),('_v2_confirm',0),('_v2_badoption',86)):
         with tempfile.TemporaryDirectory(prefix='ps3-save-option-') as tmp:
             root=Path(tmp);(root/'home/00000001').mkdir(parents=True)
             env={**sysutil_env,'PS3_HDD0_ROOT':str(root),'PS3_CURRENT_USER_ID':'00000001'}

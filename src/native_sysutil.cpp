@@ -294,7 +294,10 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
             const auto option=read32(parameter);
             if(((option&~0x10u)!=0x102 && (option&~0x10u)!=0x202) || ((option&0x10u) && !completed) ||
                read32(parameter+4)>3 || (!completed && (!callback_error || read32(parameter+4)>1))) return false;
-            for(unsigned field:{20u,24u,28u}) if(read32(parameter+field)) return false;
+            // Original AutoSave2 10E7C -> C878 r16 -> C5B8 r10: errDialog, not padding.
+            // Success bypasses the original error dialog at VSH 138228; errors with it still require the original visual.
+            if(read32(parameter+20) || read32(parameter+28) || read32(parameter+24)>1 ||
+               (!completed && read32(parameter+24)))return false;
             const auto* name=reinterpret_cast<const char*>(parameter+32);
             const auto* end=static_cast<const char*>(std::memchr(name,0,32));
             if(!end || (end==name && read32(parameter+4)<2)) return false;

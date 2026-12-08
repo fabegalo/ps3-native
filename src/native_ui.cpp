@@ -27,6 +27,18 @@ void call(ppu_context* c,NativeUiOperation operation,uint32_t a=0,uint32_t b=0,u
     c->gpr[3]=a;c->gpr[4]=b;c->gpr[5]=d;c->gpr[6]=e;
     ps3_native_call_opd(c,presentation().operations[operation]);
 }
+void load_view(ppu_context* c) {
+    const auto& p=presentation();const auto parameters=p.workspace+0x100;
+    call(c,UI_LOAD_CTOR,parameters);
+    const uint32_t offsets[]={0,0x1C,0x48,0x98};
+    for(unsigned i=0;i<4;++i)call(c,UI_STRING_ASSIGN,parameters+offsets[i],p.strings[i]);
+    vm_write32(parameters+0xB4,1);vm_write32(parameters+0xB8,1);
+    vm_write32(parameters+0x7C,3072);vm_write32(parameters+0x84,1);vm_write32(parameters+0xBC,0x44);
+    stage.store(2,std::memory_order_release);
+    call(c,UI_VIEW_LOAD,parameters,p.loaded_callback,0);
+    call(c,UI_LOAD_DTOR,parameters);
+    std::fputs("[native-ui] original indicator view requested with original SPRX/RCO\n",stderr);
+}
 }
 extern "C" int ps3_native_ui_show_save(uint32_t requested_position,uint32_t requested_mode) {
     {
@@ -41,8 +53,14 @@ extern "C" int ps3_native_ui_show_save(uint32_t requested_position,uint32_t requ
 extern "C" int ps3_native_ui_hide_save() {
     unsigned shown=3;stage.compare_exchange_strong(shown,4,std::memory_order_acq_rel);
     const auto state=stage.load(std::memory_order_acquire);
-    if(state!=4 && state!=5)blocked("hide requires an accepted original indicator");
+    if(state!=4 && state!=5 && state!=7)blocked("close requires an accepted original indicator");
     return state==5;
+}
+extern "C" void ps3_native_ui_view_unloaded(ppu_context* c) {
+    if(!c || guest_process_current()!=owner || stage.load(std::memory_order_acquire)!=7)
+        blocked("unexpected original view unload completion");
+    stage.store(5,std::memory_order_release);
+    std::fputs("[native-ui] original indicator ViewUnload completed\n",stderr);
 }
 extern "C" void ps3_native_ui_view_loaded(ppu_context* c) {
     if(!c || guest_process_current()!=owner || stage.load(std::memory_order_acquire)!=2)
@@ -64,33 +82,20 @@ extern "C" void ps3_native_ui_view_loaded(ppu_context* c) {
 }
 extern "C" void ps3_native_ui_run(ppu_context* c) {
     ps3_native_service_ui_begin(c);owner=guest_process_current();
-    const auto& p=presentation();const auto request=p.workspace,parameters=request+0x100;
+    const auto& p=presentation();const auto request=p.workspace;
     if(!owner || !guest_process_range_backed(request,0x300) || stage.load(std::memory_order_acquire)!=1)
         blocked("invalid original presentation workspace");
     call(c,UI_REQUEST_CTOR,request);
     vm_write32(request,position);vm_write32(request+4,mode);
-    call(c,UI_LOAD_CTOR,parameters);
-    const uint32_t offsets[]={0,0x1C,0x48,0x98};
-    for(unsigned i=0;i<4;++i)call(c,UI_STRING_ASSIGN,parameters+offsets[i],p.strings[i]);
-    vm_write32(parameters+0xB4,1);vm_write32(parameters+0xB8,1);
-    vm_write32(parameters+0x7C,3072);vm_write32(parameters+0x84,1);vm_write32(parameters+0xBC,0x44);
-    stage.store(2,std::memory_order_release);
-    call(c,UI_VIEW_LOAD,parameters,p.loaded_callback,0);
-    call(c,UI_LOAD_DTOR,parameters);
-    std::fputs("[native-ui] original indicator view requested with original SPRX/RCO\n",stderr);
+    load_view(c);
     while(!ps3_native_service_stopping()) {
         if(stage.load(std::memory_order_acquire)==4) {
-            call(c,UI_VIEW_FIND,p.strings[0]);const auto view=uint32_t(c->gpr[3]);
-            if(!view)blocked("original indicator disappeared before hide");
-            call(c,UI_VIEW_INTERFACE,view,1);const auto interface=uint32_t(c->gpr[3]);
-            if(!guest_process_range_backed(interface,12))blocked("original hide interface is unavailable");
-            c->gpr[3]=interface;ps3_native_call_opd(c,vm_read32(interface+8));
-            if(uint32_t(c->gpr[3]))blocked("original indicator rejected the hide request");
-            stage.store(5,std::memory_order_release);
+            stage.store(7,std::memory_order_release);
+            call(c,UI_VIEW_UNLOAD,p.strings[0],p.unloaded_callback,0);
         } else if(stage.load(std::memory_order_acquire)==6) {
             call(c,UI_REQUEST_DTOR,request);call(c,UI_REQUEST_CTOR,request);
             vm_write32(request,position);vm_write32(request+4,mode);
-            stage.store(2,std::memory_order_release);ps3_native_ui_view_loaded(c);
+            load_view(c);
         }
         call(c,UI_FRAME);
         ppu_scheduler_checkpoint(c->thread_id);

@@ -337,13 +337,13 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
              'ui_crt.h': crt.emit_header(), 'ui_crt.cpp': crt.emit_source(),
              'symbols.h': '#pragma once\n' + ''.join(f'#define {name} paf_{name}\n' for name in sorted(names))}
     elf = service_elf(linked, words, entry=entry,service=service,imports=imports)
-    operations=(0x1344A0,0x134284,0x35A678,0xC0944,0xC128C,0x36561C,0x36555C,0x3583A0,CODE+0x400)
-    if any(f'func_{a:08X}' not in names for a in (*operations[:-1],0x3981D4,0x356F20,0x356F94,0x356EFC)):
+    operations=(0x1344A0,0x134284,0x35A678,0xC0944,0xC128C,0x36561C,0x36555C,0x3583A0,CODE+0x400,0x3655A0)
+    if any(f'func_{a:08X}' not in names for a in (*operations[:8],operations[9],0x3981D4,0x356F20,0x356F94,0x356EFC)):
         raise ValueError('Original view/frame operation is missing from AOT')
     elf=bytearray(elf)
     struct.pack_into('>'+'I'*len(frame),elf,image_offset(elf,CODE+0x400,len(frame)*4),*frame)
-    struct.pack_into('>II',elf,image_offset(elf,CODE+0x800,8),0x4E800020,0x4E800020)
-    for i,a in enumerate((*operations,CODE+0x804)):
+    struct.pack_into('>III',elf,image_offset(elf,CODE+0x800,12),0x4E800020,0x4E800020,0x4E800020)
+    for i,a in enumerate((*operations,CODE+0x804,CODE+0x808)):
         struct.pack_into('>II',elf,image_offset(elf,DATA+0x800+i*8,8),a,TOC)
     definition = ['#include "native_ui.h"', '#include "' + (generation / 'ppu_recomp.h').as_posix() + '"',
                   'void ui_boot_func_00800000(ppu_context*);',
@@ -355,12 +355,12 @@ def generate(root, original, generation, output, self_source, audio_boot=None):
     definition.extend(f'{{0x{name[5:]}u,' + ('ui_process_entry' if name=='func_00010230' else
         ('ui_crt_' if name=='func_00010338' else '')+name) + '},' for name in sorted(names))
     definition += [f'{{0x{CODE:08X}u,ui_boot_func_00800000}},',
-                  '{0x800400u,ui_boot_func_00800400},{0x800800u,ps3_native_ui_run},{0x800804u,ps3_native_ui_view_loaded},',
+                  '{0x800400u,ui_boot_func_00800400},{0x800800u,ps3_native_ui_run},{0x800804u,ps3_native_ui_view_loaded},{0x800808u,ps3_native_ui_view_unloaded},',
                   '};', 'static const uint8_t elf[] = {']
     definition.extend(','.join(str(b) for b in elf[i:i + 64]) + ',' for i in range(0, len(elf), 64))
     definition += ['};',
-                   'static const NativeUiPresentation presentation{0x810300u,{'+','.join(f'0x{DATA+0x800+i*8:X}u' for i in range(9))+'},'+
-                   '{0x6739B0u,0x673B18u,0x673CB0u,0x673C78u},0x810848u,0x6D7160u};',
+                   'static const NativeUiPresentation presentation{0x810300u,{'+','.join(f'0x{DATA+0x800+i*8:X}u' for i in range(10))+'},'+
+                   '{0x6739B0u,0x673B18u,0x673CB0u,0x673C78u},0x810850u,0x810858u,0x6D7160u};',
                    'extern "C" const NativeUiServiceDefinition* ps3_native_ui_service_definition() {',
                    'static const NativeUiServiceDefinition definition{elf,sizeof elf,functions,sizeof(functions)/sizeof(functions[0]),0x8100C0u,{' +
                    ','.join(str(b) for b in bytes.fromhex(metadata['control'])) + '},0x' + metadata['authority_id'] + 'ULL,&elf_provider,&presentation};',

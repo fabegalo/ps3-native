@@ -41,6 +41,10 @@ static void static_binding_start(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);
     vm_write32(0x09208008, vm_read32(0x09208008)+1);ctx->gpr[3]=0;
 }
+static void static_binding_stop(ppu_context* ctx) {
+    NativeLleExecution execution(0x09000000);
+    vm_write32(0x0920800C,vm_read32(0x0920800C)+1);ctx->gpr[3]=0;
+}
 static void broken_start(ppu_context* ctx) { ++ctx->gpr[13]; ctx->gpr[3] = 0; }
 static void shared_start(ppu_context* ctx) { vm_write32(0x09000030, vm_read32(0x09000030) + 1); ctx->gpr[3] = 0; }
 static unsigned fs_bridge_calls = 0;
@@ -155,20 +159,22 @@ int main(int argc, char** argv) {
     if (!game_entry) return 1;
     if(argc==3 && !std::strncmp(argv[2],"static_",7)) {
         const bool elf=!std::strncmp(argv[2],"static_elf",10);
+        const bool stopping=std::strstr(argv[2],"_stop")!=nullptr;
         const char* hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        uint8_t provider_image[0x9000]{},consumer_image[128]{};
+        uint8_t provider_image[0x9000]{},consumer_image[0x400]{};
         auto put=[](uint8_t* bytes,u32 at,u32 value) { for(unsigned i=0;i<4;++i) bytes[at+i]=uint8_t(value>>(24-i*8)); };
         put(provider_image,0,0x09200020);put(provider_image,4,0x09208000);
         put(consumer_image,0,0x09000020);put(consumer_image,4,0x09008000);
         put(consumer_image,0x20,0x3C600921);put(consumer_image,0x24,0x38638008);put(consumer_image,0x28,0x4E800020);
-        const NativeLleFunction pf[]={{0x09200020,extra_export}},cf[]={{0x09000020,static_binding_start}};
+        put(consumer_image,8,0x09000040);put(consumer_image,12,0x09008000);
+        const NativeLleFunction pf[]={{0x09200020,extra_export}},cf[]={{0x09000020,static_binding_start},{0x09000040,static_binding_stop}};
         const NativeLleDataExport variables[]={{"ownStaticData",0xFACEBEEF,0x09208000}};
         NativeLleModule provider{"ownStaticProvider","ownStaticData",0x09200000,sizeof provider_image,provider_image,pf,1,nullptr,0};
         provider.data_exports=variables;provider.data_export_count=1;provider.original_sha256=hash;
         NativeLleStaticDataImport refs[]={
             {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000022,6,8,0x921},
             {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000026,4,8,0x8008}};
-        NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,1,nullptr,0,0x09000000};
+        NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,2,nullptr,0,0x09000000};
         consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=2;consumer.original_sha256=hash;
         if(ps3_native_lle_load(&consumer)) return 170;
         const NativeLleRange region{0x09200000,sizeof provider_image};
@@ -216,6 +222,44 @@ int main(int argc, char** argv) {
             if(!ps3_native_lle_load(&consumer)) return 175;
             ppu_context c{};if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=101) return 176;
             if(!guest_process_bind(0) || vm_read32(0x09208008) || !guest_process_destroy(child)) return 177;
+        }
+        if(stopping) {
+            const char* path="/dev_flash/vsh/module/consumer.sprx";
+            memcpy(consumer_image+0x100,path,strlen(path)+1);consumer_image[0x300]=0x1C;
+            const NativeLleExport public_export{0xD00DC009,consumer.start_opd};
+            if(std::strstr(argv[2],"_public")) {
+                consumer.exports=&public_export;consumer.export_count=1;
+                own_prx_exports(consumer_image,consumer.base,consumer.library,public_export.nid,public_export.opd);
+            }
+            NativePrxIdentity identity{&consumer,"consumer.sprx",true,0x09000300,0x0900031C,path,0,0x09000008};
+            if(!ps3_native_prx_prepare(&identity)) return 181;
+            if(!elf) {
+                vm_write64(0x09200200,0x30);vm_write64(0x09200208,1);
+                vm_write8(0x09200250,'p');
+                if(ppu_prx_register_module(0x09200250,0x09200200))return 182;
+            }
+            memcpy(vm_base+0x09200400,path,strlen(path)+1);
+            ppu_context c{};c.thread_id=11;
+            auto call=[&](u32 sc,u32 id,u32 opt=0) { c.gpr[3]=id;c.gpr[4]=0;c.gpr[5]=opt;c.gpr[11]=sc;lv2_syscall(&c);return u32(c.gpr[3]); };
+            lv2_init_syscalls();
+            const auto id=call(480,0x09200400);if(int32_t(id)<=0)return 183;
+            const u32 opt=0x09200500;vm_write64(opt,0x28);vm_write64(opt+8,1);
+            if(call(481,id,opt))return 184;ps3_native_call_opd(&c,consumer.start_opd);
+            vm_write64(opt+8,2);vm_write64(opt+0x18,c.gpr[3]);if(call(481,id,opt))return 185;
+            vm_write64(opt+8,1);
+            if(std::strstr(argv[2],"_active")) { NativeLleExecution frame(consumer.base);call(482,id,opt);return 186; }
+            if(std::strstr(argv[2],"_provider"))refs[0].provider_sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            if(call(482,id,opt))return 187;
+            if(std::strstr(argv[2],"_thread")) { ++c.thread_id;ps3_native_call_opd(&c,identity.stop_opd);return 188; }
+            ps3_native_call_opd(&c,identity.stop_opd);
+            vm_write64(opt+8,2);vm_write64(opt+0x18,c.gpr[3]);if(call(482,id,opt))return 189;
+            if(std::strstr(argv[2],"_retired")) { ps3_native_call_opd(&c,identity.stop_opd);return 190; }
+            if(call(483,id) || call(483,id)!=u32(CELL_ESRCH) ||
+               ps3_native_guest_range_backed(consumer.base,consumer.size) ||
+               vm_read32(0x09208008)!=1 || vm_read32(0x0920800C)!=1)return 191;
+            const auto reloaded=call(480,0x09200400);
+            if(int32_t(reloaded)<=0 || reloaded==id || vm_read32(consumer.base+0x24)!=0x38638008)return 192;
+            puts("Static AOT consumer: original stop, provider retained, stale ID and clean reload verified");return 0;
         }
         if(!ps3_native_lle_load(&consumer)) return 178;
         if(!std::strcmp(argv[2],"static_operand")) vm_write16(0x09000026,0x800C);
