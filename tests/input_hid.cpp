@@ -116,9 +116,17 @@ int main(int argc,char** argv) {
         CHECK(ps3_native_ldd_control(ldd,0x100,0x580,4)==CELL_OK);
         CHECK(ps3_native_hid_read(first,2,0x700,16)==16 && read32(0x704)==0x00080000);
         CHECK(ps3_native_hid_read(second,2,0x700,16)==0);
+        process_privileged=true;
+        CHECK(ps3_native_hid_read(second,0x81,0x740,128)==16 && read32(0x744)==0x00080000);
+        CHECK(ps3_native_hid_read(second,0x81,0x740,128)==0);
+        process_privileged=false;
         // Re-inserting identical data is a new original LDD sample.
         CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
         CHECK(ps3_native_hid_read(second,2,0x700,8)==8);
+        process_privileged=true;
+        CHECK(ps3_native_hid_read(second,0x81,0x740,128)==16 && read32(0x74C)==0x00800080);
+        CHECK(ps3_native_hid_read(second,0x81,0x740,128)==0);
+        process_privileged=false;
         CHECK(ps3_native_hid_read(first,2,0x700,16)==0);
         CHECK(ps3_native_ldd_insert(ldd,0x500)==CELL_OK);
         CHECK(ps3_native_hid_control(first,1,0,0)==CELL_OK);

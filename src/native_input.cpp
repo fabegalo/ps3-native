@@ -48,6 +48,9 @@ struct PadDevice {
     int32_t ldd_handle=-1;
     uint64_t ldd_epoch=0;
     uint32_t ldd_capabilities=0;
+    std::array<uint8_t,128> system_report{};
+    uint32_t system_report_size=0;
+    bool system_fresh=false;
 };
 struct PadHandle {
     guest_process_id owner = 0;
@@ -342,26 +345,38 @@ extern "C" int32_t ps3_native_hid_read(uint32_t id,uint32_t packet,uint64_t outp
     ps3_native_input_poll();
     std::lock_guard lock(pad_mutex);PadHandle* handle=nullptr;
     const auto result=find_pad_handle(id,handle);if (result) return result;
-    if (uint8_t(packet)!=2) {
+    auto& device=pads[handle->port];
+    const bool system=uint8_t(packet)==0x81;
+    if (uint8_t(packet)!=2 && !(system && device.ldd_handle>=0 &&
+            ppu_process_control_at_least(UINT64_C(0x4000000000000000)))) {
         std::fprintf(stderr,"[hid] unsupported report handle=0x%08X packet=0x%02X size=%u\n",id,uint8_t(packet),size);
         input_blocked("report packet requires original driver audit");
     }
     if (size>INT32_MAX) return int32_t(CELL_EINVAL);
-    auto& device=pads[handle->port];
     if(handle->ldd_epoch!=device.ldd_epoch) input_blocked("HID handle belongs to a retired LDD device");
     if (!device.registered) input_blocked("report from a disconnected open device requires driver error audit");
     if(device.ldd_handle>=0) {
         // 292164: ordinary class-5 reads require insertion mode; privileged reads use their original access check.
-        if(!ps3_native_ldd_mode(uint32_t(device.ldd_handle)) && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return 0;
-        uint8_t bytes[128];const auto limit=size<sizeof bytes?size:uint32_t(sizeof bytes);
-        const auto copied=ps3_native_ldd_read_checked(uint32_t(device.ldd_handle),device.ldd_epoch,bytes,limit,0);
-        if(copied<=0) return copied;
+        if(!system && !ps3_native_ldd_mode(uint32_t(device.ldd_handle)) && !ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return 0;
+        uint8_t bytes[128];
+        const auto received=ps3_native_ldd_read_checked(uint32_t(device.ldd_handle),device.ldd_epoch,bytes,sizeof bytes,0);
+        if(received<0)return received;
+        // 4.93 288F1C -> 28A6C8 -> 291EE4/291CAC: privileged system reads
+        // consume flag 0x8A; ordinary reads leave the full cached sample available.
+        if(received>0) {
+            std::memcpy(device.system_report.data(),bytes,uint32_t(received));
+            device.system_report_size=uint32_t(received);device.system_fresh=true;
+        } else if(!system || !device.system_fresh)return 0;
+        const auto available=received>0?uint32_t(received):device.system_report_size;
+        if(!received)std::memcpy(bytes,device.system_report.data(),available);
+        if(system)device.system_fresh=false;
+        const auto copied=std::min(size,available);
         if(!input_range(output,uint32_t(copied))) return int32_t(CELL_EFAULT);
         ppu_write_coherent(uint32_t(output),bytes,uint32_t(copied));
         if(copied>=8) {
             const uint16_t buttons=uint16_t(bytes[5])|uint16_t(bytes[7])<<8;
             if(!handle->reported || handle->last_buttons!=buttons)
-                std::fprintf(stderr,"[hid] LDD report port=%u handle=0x%08X buttons=0x%04X bytes=%d\n",handle->port,id,buttons,copied);
+                std::fprintf(stderr,"[hid] LDD report port=%u handle=0x%08X buttons=0x%04X bytes=%u\n",handle->port,id,buttons,copied);
             handle->last_buttons=buttons;handle->reported=true;
         }
         return copied;
