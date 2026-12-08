@@ -121,8 +121,8 @@ Volume::Volume(const fs::path& image):path(image) {
     if(handle==INVALID_HANDLE_VALUE) invalid("FAT image is already leased or unavailable");
     lease=reinterpret_cast<intptr_t>(handle);
 #else
-    lease=open(lock_path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
-    if(lease<0 || flock(int(lease),LOCK_EX|LOCK_NB)) { if(lease>=0) close(int(lease));lease=-1;invalid("FAT image is already leased or unavailable"); }
+    lease=::open(lock_path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+    if(lease<0 || ::flock(int(lease),LOCK_EX|LOCK_NB)) { if(lease>=0) ::close(int(lease));lease=-1;invalid("FAT image is already leased or unavailable"); }
 #endif
     try {
         if(fs::exists(path)) {
@@ -150,7 +150,7 @@ Volume::Volume(const fs::path& image):path(image) {
 #ifdef _WIN32
         CloseHandle(reinterpret_cast<HANDLE>(lease));
 #else
-        close(int(lease));
+        ::close(int(lease));
 #endif
         lease=-1;throw;
     }
@@ -159,7 +159,7 @@ Volume::~Volume() {
 #ifdef _WIN32
     if(lease!=-1) CloseHandle(reinterpret_cast<HANDLE>(lease));
 #else
-    if(lease!=-1) close(int(lease));
+    if(lease!=-1) ::close(int(lease));
 #endif
 }
 void Volume::validate() {
@@ -331,15 +331,15 @@ void Volume::persist(bool create) {
     const bool replaced=written && MoveFileExW(next.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH|(create?0:MOVEFILE_REPLACE_EXISTING));
     if(!replaced) { DeleteFileW(next.c_str());invalid("FAT transaction was not committed"); }
 #else
-    const int file=open(next.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
+    const int file=::open(next.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
     if(file<0) invalid("cannot create FAT transaction");
-    size_t count=0;while(count<bytes.size()) { const auto n=write(file,bytes.data()+count,bytes.size()-count);if(n<=0) break;count+=size_t(n); }
-    const bool written=count==bytes.size() && fsync(file)==0;close(file);
-    const bool replaced=written && (create ? link(next.c_str(),path.c_str())==0 : rename(next.c_str(),path.c_str())==0);
-    if(!replaced) { unlink(next.c_str());invalid("FAT transaction was not committed"); }
-    if(create) unlink(next.c_str());
-    const int parent=open(path.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    if(parent<0) invalid("cannot flush FAT parent");const int result=fsync(parent);close(parent);if(result) invalid("cannot flush FAT parent");
+    size_t count=0;while(count<bytes.size()) { const auto n=::write(file,bytes.data()+count,bytes.size()-count);if(n<=0) break;count+=size_t(n); }
+    const bool written=count==bytes.size() && ::fsync(file)==0;::close(file);
+    const bool replaced=written && (create ? ::link(next.c_str(),path.c_str())==0 : ::rename(next.c_str(),path.c_str())==0);
+    if(!replaced) { ::unlink(next.c_str());invalid("FAT transaction was not committed"); }
+    if(create) ::unlink(next.c_str());
+    const int parent=::open(path.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(parent<0) invalid("cannot flush FAT parent");const int result=::fsync(parent);::close(parent);if(result) invalid("cannot flush FAT parent");
 #endif
 }
 Stat Volume::stat(const std::string& path) {

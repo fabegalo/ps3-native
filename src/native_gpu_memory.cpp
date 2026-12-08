@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <mutex>
 #include "../external/ps3recomp/runtime/platform/win32_compat.h"
+#include "../external/ps3recomp/runtime/platform/win32_backtrace.h" // RtlCaptureStackBackTrace / module lookup on POSIX
 #include "../external/ps3recomp/runtime/memory/vm.h"
 
 extern "C" [[noreturn]] void ps3_native_stop(void);
@@ -13,11 +14,11 @@ std::atomic<uint32_t> protected_mask{};
 std::once_flag install;
 void fault_stack(EXCEPTION_POINTERS* ep) {
     void* frames[20]{};
-    const auto count=CaptureStackBackTrace(0,20,frames,nullptr);
+    const auto count=RtlCaptureStackBackTrace(0,20,frames,nullptr);
 #if defined(_M_X64) || defined(__x86_64__)
-    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Rip),GetCurrentThreadId());
+    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Rip),(unsigned long)GetCurrentThreadId());
 #elif defined(_M_ARM64) || defined(__aarch64__)
-    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Pc),GetCurrentThreadId());
+    std::fprintf(stderr,"[gpu-memory-fault] instruction=%p thread=%lu\n",reinterpret_cast<void*>(ep->ContextRecord->Pc),(unsigned long)GetCurrentThreadId());
 #endif
     for(unsigned n=0;n<count;++n) {
         HMODULE module=nullptr;char name[32768]{};

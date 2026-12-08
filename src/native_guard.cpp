@@ -425,7 +425,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==348 || n==349 || n==351 || n==352) return;
         if(n==324 || n==325 || n==343 || n==350 || n==331 || n==332 || n==334 || n==335 || n==329 || n==337 || n==339 || n==362) return;
         if(n==330) {
-            const auto flags=ctx->gpr[4],page=flags&~0xFull;
+            const uint64_t flags=ctx->gpr[4],page=flags&~uint64_t(0xF);
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
         }
         if(n==70 || n==71 || (n>=73 && n<=76)) return;

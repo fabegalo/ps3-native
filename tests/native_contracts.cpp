@@ -2049,6 +2049,7 @@ int main(int argc, char** argv) {
                         puts("SAVE utility ownership: original response, exclusive lease and repeated-acquire rejection");return 0;
                     }
                     if(trophy) {
+#ifdef _WIN32
                         if(trophy_state) {
                             const bool populated=strcmp(argv[2],"trophy_state_empty")!=0;
                             if(size!=192 || word(12)!=76 || strings!=144 || word(52)!=16 || word(tree+4)!=3 ||
@@ -2156,6 +2157,9 @@ int main(int argc, char** argv) {
                             word(tree+44) || word(tree+48)!=1 || word(tree+52) || strcmp((char*)response+strings+7,trophy_handle?"mem_context":"context")) return 71;
                         c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 72;
                         puts("NPTR context: authenticated original wire layout and rejected corrupt RSA signature");return 0;
+#else
+                        return 15; // Same POSIX boundary as the request path above.
+#endif
                     }
                     if(cache) {
                         if(cache_clear) {
