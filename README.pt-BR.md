@@ -32,7 +32,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | Alvo | Demonstrado localmente | Ainda pendente |
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Tela inicial/menu, Classic 1-1 concluída com **29.850 pontos**, gravação de saves, progresso offline de troféus e carregamento da Classic 1-2 | Campanha completa, compatibilidade ampla e validação da fidelidade do áudio |
-| **God of War** | God of War I: menus originais, seleção de dificuldade e carregamento de nova partida num ensaio isolado de MSAA nativo | Preparação SPU AOT do MPEG-2, gameplay e calibração das amostras RSX. Seletor: estatísticas ZCULL desconhecidas |
+| **God of War** | God of War I: menus originais, seleção de dificuldade, cinemática de abertura MPEG-2 decodificada por SPU AOT e cerca de dois minutos de gameplay controlável na primeira fase (ataques, movimento, combate) num ensaio isolado de MSAA nativo | Para quando o áudio do gameplay usa canais DMA além do estéreo (roteamento de downmix AV não verificado); calibração das amostras RSX no perfil normal. Seletor: estatísticas ZCULL desconhecidas |
 | **God of War: Ascension** | Configuração original, serviço PAF/áudio, gravação/leitura de save, menus e carregamento de nova partida com controle/classe de aparelho virtuais; coordenação RSX/SPURS experimental | Sincronização no perfil normal; bloqueios AOT/RSX restantes e gameplay visível |
 | **El Chavo** | Intro original, seis workers SPU, jobs AOT por DMA e criação do registro original na flash virtual | Inicialização do PAF chega à consulta PS Code do AIM; indicador original de save, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
