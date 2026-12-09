@@ -18,6 +18,7 @@
 #include <new>
 #include <thread>
 extern "C" int ps3_native_guest_range_backed(uint32_t,uint32_t);
+extern "C" uint32_t ps3_native_audio_downmixer(void);
 extern "C" void ppu_write_coherent(uint32_t,const void*,uint32_t);
 extern "C" uint32_t vm_read32(uint64_t);
 extern "C" uint64_t vm_read64(uint64_t);
@@ -116,13 +117,17 @@ int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
         stop("DMA source is outside its assigned original buffer");
     std::array<float,256> pcm;
     float peak=0;
+    const bool fold=ps3_native_audio_downmixer()!=0;
     for(unsigned frame=0;frame<128;++frame) {
         const uint32_t offset=(frame/32)*0x400+(frame%32)*4;
         pcm[frame*2]=float(int32_t(vm_read32(source+offset)))*0x1p-31f;
         pcm[frame*2+1]=float(int32_t(vm_read32(source+offset+0x80)))*0x1p-31f;
-        for(unsigned lane=2;lane<8;++lane)
+        // Original stereo routing (libaudio 0x8F10 -> 0x9CD8, set by VSH export E49783DE) feeds the
+        // stereo output from ch0/ch1 only, so downmixer None discards lanes 2-7 as the console does.
+        // Type A folds them first (0xD128), which is not routed here.
+        if(fold) for(unsigned lane=2;lane<8;++lane)
             if(vm_read32(source+offset+lane*0x80))
-                stop("non-stereo DMA lanes require verified AV routing");
+                stop("Type A downmix of DMA lanes 2-7 requires original fold routing");
         peak=std::fmax(peak,std::fmax(std::fabs(pcm[frame*2]),std::fabs(pcm[frame*2+1])));
     }
     const int accepted=ps3_audio_output_original_submit128(pcm.data());

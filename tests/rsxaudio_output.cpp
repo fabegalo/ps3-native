@@ -15,6 +15,7 @@ namespace {
 thread_local uint64_t fixture_process=1;
 std::atomic<unsigned> retained{0}, opened{0}, closed{0}, submitted{0}, attempts{0};
 std::atomic<int> accept{0};
+uint32_t downmixer=0;
 std::atomic<uint64_t> clock_value{5000};
 std::atomic<bool> realtime_clock{false};
 std::chrono::steady_clock::time_point clock_origin;
@@ -123,6 +124,7 @@ int32_t sys_event_queue_push_generation(uint32_t queue,uint64_t generation,uint6
     if(!queue || queue>3 || generation!=queue_epoch) return int32_t(CELL_ESRCH);
     events.push_back({source,a,b,c});return 0;
 }
+uint32_t ps3_native_audio_downmixer(void) { return downmixer; }
 int ps3_native_lle_library(const char* name) { return !std::strcmp(name,"_cellAudio"); }
 int ps3_audio_output_claim_original(void) { if(output_owned) return 0;output_owned=true;return 1; }
 void ps3_audio_output_release_original(void) { assert(output_owned && !output_open);output_owned=false; }
@@ -172,8 +174,8 @@ int main() {
     assert(transfer_one(due,due)==1 && vm_read32(ring+8)==2 && !vm_read32(ring+0x14) && events.size()==2);
     assert(vm_read64(ring+0x40+3*0x20)==6000);
     fill(2,12);
-    put(VM_AUDIO_BASE+2*0x1000+0x100,1);
-    blocks([&] { transfer_one(due,due); });put(VM_AUDIO_BASE+2*0x1000+0x100,0);
+    put(VM_AUDIO_BASE+2*0x1000+0x100,1);downmixer=1;
+    blocks([&] { transfer_one(due,due); });put(VM_AUDIO_BASE+2*0x1000+0x100,0);downmixer=0;
     put(0x22098,0x20);blocks([&] { transfer_one(due,due); });put(0x22098,0);
     put(0x2209C,0x01000000);blocks([&] { transfer_one(due,due); });put(0x2209C,0);
     put(0x20104,0x01000000);put(0x22004,0x01000000);
@@ -182,6 +184,14 @@ int main() {
     put(ring+0x18,0);blocks([&] { transfer_one(due,due); });put(ring+0x18,2);
     ++queue_epoch;blocks([&] { transfer_one(due,due); });--queue_epoch;
     assert(vm_read32(ring+8)==2 && vm_read32(ring+0x70)==1);
+    // Downmixer None: the stereo output takes ch0/ch1 and discards lanes 2-7.
+    for(unsigned lane=2;lane<8;++lane) put(VM_AUDIO_BASE+2*0x1000+lane*0x80+0x404,0x5A5A0000u+lane);
+    clock_value=7000;
+    assert(transfer_one(due,due)==1 && vm_read32(ring+8)==3);
+    for(unsigned frame=0;frame<128;++frame) {
+        assert(last_pcm[frame*2]==float(INT32_MIN+int32_t(frame)*1234567)*0x1p-31f);
+        assert(last_pcm[frame*2+1]==float(INT32_MAX-int32_t(frame)*7654321)*0x1p-31f);
+    }
     assert(ps3_audio_output_original_close()==0);retire_device();
 
     // Real host worker lifecycle, with only its output and clock synthetic.
