@@ -292,9 +292,9 @@ class SessionTests(unittest.TestCase):
                         run(root,original,build,experimental_msaa=True,experimental_msaa_export=value)
                 with self.assertRaisesRegex(ValueError,'sample export'):
                     run(root,original,build,experimental_msaa_export=True)
-                with self.assertRaisesRegex(ValueError,'120 seconds'):
-                    run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=121)
-                result=run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=120)
+                with self.assertRaisesRegex(ValueError,'600 seconds'):
+                    run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=601)
+                result=run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=600)
                 self.assertTrue(result['experimental_msaa_export'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_MSAA_EXPORT_DIAGNOSTIC'],'rpcs3-index-order')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-msaa-export-diagnostic')

@@ -212,7 +212,8 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
 def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False, experimental_msaa=False, experimental_msaa_export=False):
     if type(experimental_msaa_export) is not bool or (experimental_msaa_export and not experimental_msaa):
         raise ValueError('Experimental sample export requires explicit MSAA diagnostics')
-    msaa_limit=120 if experimental_msaa_export else 20
+    # Export sessions must outlast unskippable original cinematics before gameplay.
+    msaa_limit=600 if experimental_msaa_export else 20
     if type(experimental_msaa) is not bool or (experimental_msaa and not 0 < seconds <= msaa_limit):
         raise ValueError(f'Experimental MSAA requires an explicit boolean and at most {msaa_limit} seconds')
     if experimental_msaa and (experimental_sm_boot or virtual_storage or virtual_flash):
