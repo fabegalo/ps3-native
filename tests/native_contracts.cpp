@@ -2683,7 +2683,7 @@ int main(int argc, char** argv) {
                query(0x20000)!=(u32)CELL_EFAULT) return 10;
             for(unsigned i=0;i<32;++i) if(vm_base[0x10000+i]!=(i==9?0xFF:0xA5)) return 11;
             const auto child=guest_process_create();
-            if(!child || !guest_process_bind(child) || !guest_process_map_private(0x10000,0x1000) ||
+            if(!child || !guest_process_bind(child) || !guest_process_map_private(0x10000,0x10000) ||
                !ppu_process_set_control(control,sizeof control)) return 12;
             memset(guest_process_base()+0x10000,0x5A,32);
             if(query(0x10009)) return 13;
