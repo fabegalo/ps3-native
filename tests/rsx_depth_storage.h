@@ -11,7 +11,7 @@ static int depth_storage_pixel(u32 width,u32 height,u32 x,u32 y,u8 rgba[4])
     ds_convert(depth,view);
     if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 0;
     ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
-    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);wait_for_gpu();
+    queue_execute(lists[0]);wait_for_gpu();
     return texture_pixel_at(key,x,y,rgba);
 }
 static int depth_storage_probe(const char* mode)

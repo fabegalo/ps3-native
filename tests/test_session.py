@@ -273,32 +273,12 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state')
                 state=root/'.local/state'
                 saved=state/'dev_hdd0/own-save';saved.write_bytes(b'keep')
-                for options in ({'seconds':21},{'seconds':0},{'experimental_sm_boot':True},
-                                {'virtual_storage':True},{'virtual_flash':True}):
-                    with self.assertRaisesRegex(ValueError,'Experimental MSAA'):
-                        run(root,original,build,experimental_msaa=True,**options)
-                for invalid in (1,'yes',None):
-                    with self.assertRaisesRegex(ValueError,'Experimental MSAA'):
-                        run(root,original,build,experimental_msaa=invalid)
-                result=run(root,original,build,experimental_msaa=True,seconds=20)
-                self.assertTrue(result['experimental_msaa'])
-                self.assertFalse(result['gameplay_verified'])
-                self.assertEqual(launch.call_args.kwargs['env']['PS3_MSAA_DIAGNOSTIC'],'d3d12-standard-2x')
-                isolated=root/'.local/state-msaa-diagnostic'
-                self.assertEqual(launch.call_args.kwargs['cwd'],isolated)
-                self.assertNotIn('PS3_MSAA_EXPORT_DIAGNOSTIC',launch.call_args.kwargs['env'])
-                for value in (1,None,'yes'):
-                    with self.assertRaisesRegex(ValueError,'sample export'):
-                        run(root,original,build,experimental_msaa=True,experimental_msaa_export=value)
-                with self.assertRaisesRegex(ValueError,'sample export'):
-                    run(root,original,build,experimental_msaa_export=True)
-                with self.assertRaisesRegex(ValueError,'600 seconds'):
-                    run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=601)
-                result=run(root,original,build,experimental_msaa=True,experimental_msaa_export=True,seconds=600)
-                self.assertTrue(result['experimental_msaa_export'])
-                self.assertEqual(launch.call_args.kwargs['env']['PS3_MSAA_EXPORT_DIAGNOSTIC'],'rpcs3-index-order')
-                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-msaa-export-diagnostic')
-                self.assertFalse((isolated/'dev_hdd0/own-save').exists())
+                # Two-sample RSX surfaces run in the normal profile; no MSAA switch or state remains.
+                result=run(root,original,build,seconds=600)
+                self.assertNotIn('experimental_msaa',result)
+                self.assertFalse(any(k.startswith('PS3_MSAA') for k in launch.call_args.kwargs['env']))
+                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state')
+                self.assertTrue((state/'dev_hdd0/own-save').exists())
                 self.assertEqual(saved.read_bytes(),b'keep')
                 result=run(root,original,build,virtual_flash=True)
                 self.assertTrue(result['virtual_flash'])

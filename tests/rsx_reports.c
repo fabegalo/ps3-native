@@ -156,7 +156,7 @@ static int texture_pixel_at(u32 offset, u32 x, u32 y, u8 rgba[4])
         if (s_d3d.off_rt[i].res) off_rt_transition(i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 0;
     ID3D12CommandList* lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
-    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
+    queue_execute(lists[0]);
     wait_for_gpu();
     void* mapped = NULL; D3D12_RANGE range = {0, 4};
     if (FAILED(readback->lpVtbl->Map(readback, 0, &range, &mapped)) || !mapped) return 0;
@@ -179,7 +179,7 @@ static int depth_pixel(u32 offset,u8 rgba[4]) {
     ds_convert(z,rt);
     if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 0;
     ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
-    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);wait_for_gpu();
+    queue_execute(lists[0]);wait_for_gpu();
     return texture_pixel(0x1C0000,rgba);
 }
 static void context_draw_fifo(void) {
@@ -405,7 +405,7 @@ static int depth_copy_probe(int wrong_oracle)
         s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
         if (FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 5;
         ID3D12CommandList* list[] = {(ID3D12CommandList*)s_d3d.cmd_list};
-        s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, list);
+        queue_execute(list[0]);
         wait_for_gpu();
         void* mapped = NULL; D3D12_RANGE range = {0, 64 * 256};
         if (FAILED(readback->lpVtbl->Map(readback, 0, &range, &mapped)) || !mapped) return 6;
@@ -451,7 +451,7 @@ static int native_sample_snapshot(int index,int depth,u8* pixels)
     dst.PlacedFootprint.Footprint=(D3D12_SUBRESOURCE_FOOTPRINT){DXGI_FORMAT_R8G8B8A8_UNORM,128,height,1,512};
     src.pResource=s_d3d.off_rt[rt].res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     cl->lpVtbl->CopyTextureRegion(cl,&dst,0,0,0,&src,NULL);if(FAILED(cl->lpVtbl->Close(cl))) return 0;
-    ID3D12CommandList* list[]={(ID3D12CommandList*)cl};s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,list);wait_for_gpu();
+    ID3D12CommandList* list[]={(ID3D12CommandList*)cl};queue_execute(list[0]);wait_for_gpu();
     void* data=NULL;D3D12_RANGE range={0,height*512};
     if(FAILED(readback->lpVtbl->Map(readback,0,&range,&data)) || !data) return 0;
     memcpy(pixels,data,height*512);D3D12_RANGE written={0,0};readback->lpVtbl->Unmap(readback,0,&written);readback->lpVtbl->Release(readback);
@@ -950,7 +950,7 @@ static int mrt_probe(const char* mode)
             const int cached=vp_upload_tex_slot(ea,64,64,0xA5,0,1,pitch,0x80000);if(cached<0) return 24;
             if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 25;
             ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
-            s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);wait_for_gpu();
+            queue_execute(lists[0]);wait_for_gpu();
             rsx_test_fp_mrt_col0(vm_base+0xC0030000u,RSX_TEST_FP_SWZ_IDENT,RSX_TEST_FP_SWZ(1,0,2,3));
             method(NV4097_SET_COLOR_MASK_MRT,0xF0);
             method(NV4097_SET_SCISSOR_HORIZONTAL,24u|(1u<<16));method(NV4097_SET_SCISSOR_VERTICAL,24u|(1u<<16));
@@ -1140,12 +1140,6 @@ int main(int argc, char** argv)
     if (argc >= 2 && !strcmp(argv[1], "fp_inspect")) return inspect_fragment_program(argc, argv);
     if (argc == 2 && !strncmp(argv[1], "inline_constants", 16)) return inline_constants_probe(argv[1]);
     setvbuf(stdout, NULL, _IONBF, 0);
-    if(argc==2 && !strncmp(argv[1],"msaa_diagnostic",15))
-        _putenv_s("PS3_MSAA_DIAGNOSTIC",!strcmp(argv[1],"msaa_diagnostic_invalid")?"invalid":"d3d12-standard-2x");
-    if(argc==2 && !strncmp(argv[1],"msaa_export_",12)) {
-        _putenv_s("PS3_MSAA_DIAGNOSTIC","d3d12-standard-2x");
-        _putenv_s("PS3_MSAA_EXPORT_DIAGNOSTIC","rpcs3-index-order");
-    }
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
@@ -1268,9 +1262,9 @@ int main(int argc, char** argv)
                 }
             }
             if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || after!=before) return 10;
-            puts("Experimental RSX sample views: original-method consumers read actual colour/depth/stencil; internal conversion draws excluded from ZPASS; no present or PS3 calibration claim");
+            puts("RSX sample views (RPCS3 column order): original-method consumers read actual colour/depth/stencil; internal conversion draws excluded from ZPASS; no present");
         }
-        puts("Experimental original-method MSAA draw: mode7/11 surfaces and real GPU ZPASS 8192 then 0; no RSX calibration claim");
+        puts("Original-method two-sample draw: mode7/11 surfaces and real GPU ZPASS 8192 then 0");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if(argc==2 && (!strcmp(argv[1],"native_msaa") || !strcmp(argv[1],"native_msaa_wrong_oracle") || !strcmp(argv[1],"native_msaa_export_wrong_oracle") || !strncmp(argv[1],"native_msaa4",12))) {
@@ -1343,7 +1337,7 @@ int main(int argc, char** argv)
         cellGcm_syscall_iounmap(0x100000,0x100000);
         if(guest_word(cellGcm_control_guest_addr()+4)!=fetched || guest_word(label+16)) return 126;
         const u64 completed=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
-        if(s_d3d.draw_count || completed<=fence || completed<s_d3d.fence_values[s_d3d.frame_index]) return 124;
+        if(s_d3d.draw_count || s_d3d.queue_dirty || completed<=fence) return 124;
         u64 stamp=0;u32 samples=0;
         const int got_report = report(&stamp,&samples);
         fprintf(stderr,"[iounmap] first samples=%u timestamp=%llu fence=%llu initial=%llu completed=%llu\n",samples,(unsigned long long)stamp,(unsigned long long)s_d3d.fence_values[s_d3d.frame_index],(unsigned long long)fence,(unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence));
@@ -1653,7 +1647,7 @@ int main(int argc, char** argv)
             method(NV4097_SET_SURFACE_FORMAT, 0x4148); // Unsupported four-sample mode remains guarded.
             method(NV4097_CLEAR_SURFACE, 3); return 137;
         }
-        if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) <= fence ||
+        if (s_d3d.queue_dirty || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < fence ||
             FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &after)) || before != after) return 138;
         puts("ZCULL MSAA registration preserves physical bytes, unused aliases, region identity and GPU completion; depth sample contents remain uninitialized and unsupported consumers remain blocked");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
@@ -1808,7 +1802,7 @@ int main(int argc, char** argv)
         }
         if (!single && (cellGcmSetDisplayBuffer(0, 0x100000, 256, 64, 64) ||
             d3d12_scanout(NULL, 0x100000, 256, 64, 64, CELL_GCM_DISPLAY_VSYNC) != -1)) return 131;
-        if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) <= fence ||
+        if (s_d3d.queue_dirty || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < fence ||
             FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &after)) || before != after) return 130;
         puts("Real GPU mode7 uniform/scissored single/two-sample clears, four RGBA patterns, retained contents, completed fences and no present; raster/sample order and physical encoding not certified");
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;

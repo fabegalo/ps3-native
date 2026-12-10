@@ -85,25 +85,23 @@ for mode,reason in [('compressed_cpu_read',b'compressed RSX memory access'),
         raise AssertionError(('mode10',mode,result.returncode,result.stderr[-2000:]))
 print('Mode 10: physical bytes/aliases, incompatible geometry, missing initialization and dirty export remain blocked')
 
-experimental={**os.environ,'PS3_MSAA_DIAGNOSTIC':'d3d12-standard-2x'}
 for mode,reason in [('msaa_clear_export',b'multisample depth texture needs verified sample export'),
                     ('zcull_msaa_draw',b'multisample rasterization needs a verified sample layout')]:
-    result=subprocess.run([sys.argv[1],mode],env=experimental,capture_output=True,timeout=20)
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=20)
     if result.returncode!=86 or reason not in result.stderr:
-        raise AssertionError(('native-msaa-diagnostic',mode,result.returncode,result.stderr[-2000:]))
-result=subprocess.run([sys.argv[1],'probe'],env=experimental,capture_output=True,timeout=20)
+        raise AssertionError(('native-msaa',mode,result.returncode,result.stderr[-2000:]))
+result=subprocess.run([sys.argv[1],'probe'],capture_output=True,timeout=20)
 if result.returncode or b'"type":2,"available":false' not in result.stdout:
-    raise AssertionError(('native-msaa-diagnostic reports',result.returncode,result.stderr[-2000:]))
-print('Native MSAA diagnostics retain unknown sample-export, AA-control and ZCULL_STATS guards')
-experimental['PS3_MSAA_EXPORT_DIAGNOSTIC']='rpcs3-index-order'
-for mode,reason in [('msaa_export_no_source',b'compressed texture has no native two-sample source'),
+    raise AssertionError(('native-msaa reports',result.returncode,result.stderr[-2000:]))
+print('Native MSAA retains unknown sample-export, AA-control and ZCULL_STATS guards')
+for mode,reason in [('msaa_export_no_source',b'compressed texture alias needs verified conversion'),
                     ('msaa_export_depth_feedback',b'native sample depth feedback needs verified ordering'),
                     ('msaa_export_stencil_uninitialized',b'native sample export source, initialization or view mismatch'),
                     ('msaa_export_feedback',b'native sample colour feedback needs verified ordering')]:
-    result=subprocess.run([sys.argv[1],mode],env=experimental,capture_output=True,timeout=20)
+    result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=20)
     if result.returncode!=86 or reason not in result.stderr:
         raise AssertionError(('native-sample-export guard',mode,result.returncode,result.stderr[-2000:]))
-result=subprocess.run([sys.argv[1],'probe'],env=experimental,capture_output=True,timeout=20)
+result=subprocess.run([sys.argv[1],'probe'],capture_output=True,timeout=20)
 if result.returncode or any(('"type":%d,"available":false'%kind).encode() not in result.stdout for kind in range(2,6)):
     raise AssertionError(('native-sample-export reports',result.returncode,result.stderr[-2000:]))
-print('Expanded native sample diagnostics keep ZCULL_STATS 2..5 unavailable')
+print('Expanded native samples keep ZCULL_STATS 2..5 unavailable')

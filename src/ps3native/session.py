@@ -209,15 +209,7 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False, experimental_msaa=False, experimental_msaa_export=False):
-    if type(experimental_msaa_export) is not bool or (experimental_msaa_export and not experimental_msaa):
-        raise ValueError('Experimental sample export requires explicit MSAA diagnostics')
-    # Export sessions must outlast unskippable original cinematics before gameplay.
-    msaa_limit=600 if experimental_msaa_export else 20
-    if type(experimental_msaa) is not bool or (experimental_msaa and not 0 < seconds <= msaa_limit):
-        raise ValueError(f'Experimental MSAA requires an explicit boolean and at most {msaa_limit} seconds')
-    if experimental_msaa and (experimental_sm_boot or virtual_storage or virtual_flash):
-        raise ValueError('Experimental MSAA requires its own isolated diagnostic state')
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False):
     if type(virtual_flash) is not bool or (virtual_flash and virtual_storage):
         raise ValueError('Virtual flash must be explicit and cannot be combined with separate virtual storage')
     if product_mode is not None and product_mode != 'factory-inactive':
@@ -269,9 +261,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         raise ValueError('Bound dev_flash contents changed; bind the session again')
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
-    state = root / ('.local/state-msaa-export-diagnostic' if experimental_msaa_export else
-                    '.local/state-msaa-diagnostic' if experimental_msaa else
-                    '.local/state-thread-pause-diagnostic' if experimental_pause_threads else
+    state = root / ('.local/state-thread-pause-diagnostic' if experimental_pause_threads else
                     '.local/state-product-mode-diagnostic' if experimental_product_mode else
                     '.local/state-memory-diagnostic' if experimental_memory_boot else
                     '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
@@ -300,8 +290,6 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if experimental_memory_boot: env['PS3_MEMORY_BOOT_DIAGNOSTIC'] = 'reference'
     if experimental_product_mode: env['PS3_PRODUCT_MODE_DIAGNOSTIC'] = 'reference-ff'
     if experimental_pause_threads: env['PS3_THREAD_PAUSE_DIAGNOSTIC'] = 'unimplemented-calls'
-    if experimental_msaa: env['PS3_MSAA_DIAGNOSTIC'] = 'd3d12-standard-2x'
-    if experimental_msaa_export: env['PS3_MSAA_EXPORT_DIAGNOSTIC'] = 'rpcs3-index-order'
     if boot_path is not None: env['PS3_BOOT_PATH'] = boot_path
     if self_input is not None:
         env['PS3_BOOT_CONTROL'] = self_input['control']
@@ -369,8 +357,6 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     return {'exit': code, 'stop': reason, 'seconds': round(time.monotonic() - start, 3),
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
             'diagnostic_only': True, 'gameplay_verified': False,
-            'experimental_msaa': experimental_msaa,
-            'experimental_msaa_export': experimental_msaa_export,
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
             'virtual_product_mode': product_mode,
