@@ -96,6 +96,18 @@ void validate_format() {
         stop("DMA format or original SPU output path is not implemented");
 }
 
+// Type A fold of one stereo side, as sys_audio 4.93 0x0C90D128 computes it (mode 6, before
+// 0x9CD8 keeps the front pair): constants 0x0C962BB0..0x0C962C30, one fused rounding per
+// vmaddfp, |x| limiter gain clamp(1.6-0.2|x|, 0.7, 1). LFE and lanes 6-7 do not contribute.
+// The S32 formatter then saturates to [-1,1].
+// shortcut: the fold runs on the formatted S32 lanes, so a lane the guest mixed above full
+// scale is folded after saturation; route the original mode 6 if a title depends on that.
+float type_a_fold(float front,float surround,float centre) {
+    const float x=std::fmaf(centre,0.5f,std::fmaf(surround,0.5f,front*0.707f));
+    const float gain=std::fmax(std::fmin(std::fmaf(std::fabs(x),-0.2f,1.6f),1.0f),0.7f);
+    return std::fmax(std::fmin(x*gain,1.0f),-1.0f);
+}
+
 // Device mutex held, with the worker bound to the original producer's process.
 // 1 transferred; 0 pending/backpressure; -1 host endpoint failed.
 int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
@@ -120,14 +132,18 @@ int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
     const bool fold=ps3_native_audio_downmixer()!=0;
     for(unsigned frame=0;frame<128;++frame) {
         const uint32_t offset=(frame/32)*0x400+(frame%32)*4;
-        pcm[frame*2]=float(int32_t(vm_read32(source+offset)))*0x1p-31f;
-        pcm[frame*2+1]=float(int32_t(vm_read32(source+offset+0x80)))*0x1p-31f;
+        const auto lane=[&](unsigned index) {
+            return float(int32_t(vm_read32(source+offset+index*0x80)))*0x1p-31f;
+        };
         // Original stereo routing (libaudio 0x8F10 -> 0x9CD8, set by VSH export E49783DE) feeds the
         // stereo output from ch0/ch1 only, so downmixer None discards lanes 2-7 as the console does.
-        // Type A folds them first (0xD128), which is not routed here.
-        if(fold) for(unsigned lane=2;lane<8;++lane)
-            if(vm_read32(source+offset+lane*0x80))
-                stop("Type A downmix of DMA lanes 2-7 requires original fold routing");
+        pcm[frame*2]=lane(0);
+        pcm[frame*2+1]=lane(1);
+        if(fold) {
+            const float centre=lane(2);
+            pcm[frame*2]=type_a_fold(pcm[frame*2],lane(4),centre);
+            pcm[frame*2+1]=type_a_fold(pcm[frame*2+1],lane(5),centre);
+        }
         peak=std::fmax(peak,std::fmax(std::fabs(pcm[frame*2]),std::fabs(pcm[frame*2+1])));
     }
     const int accepted=ps3_audio_output_original_submit128(pcm.data());

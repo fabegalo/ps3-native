@@ -174,8 +174,6 @@ int main() {
     assert(transfer_one(due,due)==1 && vm_read32(ring+8)==2 && !vm_read32(ring+0x14) && events.size()==2);
     assert(vm_read64(ring+0x40+3*0x20)==6000);
     fill(2,12);
-    put(VM_AUDIO_BASE+2*0x1000+0x100,1);downmixer=1;
-    blocks([&] { transfer_one(due,due); });put(VM_AUDIO_BASE+2*0x1000+0x100,0);downmixer=0;
     put(0x22098,0x20);blocks([&] { transfer_one(due,due); });put(0x22098,0);
     put(0x2209C,0x01000000);blocks([&] { transfer_one(due,due); });put(0x2209C,0);
     put(0x20104,0x01000000);put(0x22004,0x01000000);
@@ -192,6 +190,28 @@ int main() {
         assert(last_pcm[frame*2]==float(INT32_MIN+int32_t(frame)*1234567)*0x1p-31f);
         assert(last_pcm[frame*2+1]==float(INT32_MAX-int32_t(frame)*7654321)*0x1p-31f);
     }
+    // Type A (sys_audio 0x0C90D128): 0.707 front + 0.5 surround + 0.5 centre; LFE and lanes 6-7
+    // are dropped, and the S32 formatter saturates the fold.
+    fill(3,13);
+    const auto lanes=[&](unsigned frame,std::array<int32_t,8> value) {
+        for(unsigned lane=0;lane<8;++lane)
+            put(VM_AUDIO_BASE+3*0x1000+(frame/32)*0x400+(frame%32)*4+lane*0x80,uint32_t(value[lane]));
+    };
+    constexpr int32_t half=0x40000000, quarter=0x20000000, eighth=0x10000000;
+    lanes(0,{half,-quarter,quarter,INT32_MAX,half,-half,INT32_MAX,INT32_MIN});
+    lanes(1,{INT32_MAX,INT32_MIN,INT32_MAX,0,INT32_MAX,INT32_MIN,0,0});
+    lanes(2,{0,0,0,INT32_MAX,0,0,INT32_MAX,INT32_MAX});
+    lanes(3,{eighth,eighth,0,0,0,0,0,0});
+    downmixer=1;clock_value=8000;
+    assert(transfer_one(due,due)==1 && vm_read32(ring+8)==0);
+    downmixer=0;
+    const auto approx=[](float a,double b) { return std::fabs(double(a)-b)<1e-6; };
+    assert(approx(last_pcm[0],0.5*0.707+0.25+0.125) && approx(last_pcm[1],-0.25*0.707-0.25+0.125));
+    assert(last_pcm[2]==1.0f && approx(last_pcm[3],-0.707));
+    assert(last_pcm[4]==0.0f && last_pcm[5]==0.0f);
+    assert(last_pcm[6]==0.125f*0.707f && last_pcm[7]==0.125f*0.707f);
+    // The limiter gain only falls below one past |x|=3, where the result still saturates.
+    assert(type_a_fold(5.0f,0,0)==1.0f && type_a_fold(-5.0f,0,0)==-1.0f && type_a_fold(-0.5f,0,0)==-0.5f*0.707f);
     assert(ps3_audio_output_original_close()==0);retire_device();
 
     // Real host worker lifecycle, with only its output and clock synthetic.
