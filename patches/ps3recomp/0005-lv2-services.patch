@@ -77,7 +77,7 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
      { extern unsigned long long ps3_qpc_us(void);
        static int n=0; if (PS3_LOG_FIRST(n, 60))
-@@ -270,95 +291,56 @@
+@@ -270,95 +291,58 @@
          extern void ppu_log_host_chain(const char*);
          ppu_log_host_chain("usleep1ms"); } }
  
@@ -97,8 +97,10 @@
 +    const uint64_t tail_ticks = ((usec % 1000000u) * freq + 999999u) / 1000000u;
 +    if (tail_ticks > max_ticks - whole_ticks) return (int64_t)(int32_t)CELL_EINVAL;
 +    const int64_t deadline = sleep_start.QuadPart + whole_ticks + tail_ticks;
-+    if (usec) {
-+        /* Short guest sleeps must release the core too, rather than busy-yield. */
++    /* Windows timers wake on a ~0.5 ms grid, so a kernel wait turned 10 us guest polls
++     * into ~630 us (God of War I main-thread cellSync polls). Waits of at most 100 us
++     * only run the yielding deadline tail below; longer ones still release the core. */
++    if (usec > 100) {
 +        HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 +                                              TIMER_MODIFY_STATE | SYNCHRONIZE);
 +        if (!timer && usec >= 1000) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
@@ -107,17 +109,10 @@
              due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
 -            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
 -            WaitForSingleObject(timer, INFINITE);
-+            if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
-+                CloseHandle(timer); return (int64_t)(int32_t)CELL_EAGAIN;
-+            }
-+            DWORD waited = WaitForSingleObject(timer, INFINITE);
-             CloseHandle(timer);
+-            CloseHandle(timer);
 -        } else {
 -            Sleep((DWORD)(usec / 1000));
-+            if (waited != WAIT_OBJECT_0) return (int64_t)(int32_t)CELL_EAGAIN;
-+        } else if (usec >= 1000) {
-+            Sleep((DWORD)(usec / 1000 > 0xFFFFFFFEull ? 0xFFFFFFFEu : usec / 1000));
-         }
+-        }
 -    } else if (usec > 0) {
 -        /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
 -         * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
@@ -150,7 +145,21 @@
 -                    WaitForSingleObject(t_timer, INFINITE);
 -                    return CELL_OK;
 -                }
--            }
++            if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
++                CloseHandle(timer); return (int64_t)(int32_t)CELL_EAGAIN;
+             }
++            DWORD waited = WaitForSingleObject(timer, INFINITE);
++            CloseHandle(timer);
++            if (waited != WAIT_OBJECT_0) return (int64_t)(int32_t)CELL_EAGAIN;
++        } else if (usec >= 1000) {
++            Sleep((DWORD)(usec / 1000 > 0xFFFFFFFEull ? 0xFFFFFFFEu : usec / 1000));
+         }
+-        ensure_qpc_init();
+-        LARGE_INTEGER qpc_start, qpc_now;
+-        QueryPerformanceCounter(&qpc_start);
+-        const int64_t qpc_deadline = qpc_start.QuadPart +
+-            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
+-        do {
 +    }
 +    if (usec) {
 +        /* Relative Windows timers can wake before the requested QPC duration.
@@ -159,19 +168,12 @@
 +        for (;;) {
 +            QueryPerformanceCounter(&now);
 +            if (now.QuadPart >= deadline) break;
-+            SwitchToThread();
-         }
--        ensure_qpc_init();
--        LARGE_INTEGER qpc_start, qpc_now;
--        QueryPerformanceCounter(&qpc_start);
--        const int64_t qpc_deadline = qpc_start.QuadPart +
--            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
--        do {
--            SwitchToThread();
+             SwitchToThread();
 -            QueryPerformanceCounter(&qpc_now);
 -        } while (qpc_now.QuadPart < qpc_deadline);
--    }
--#else
++        }
+     }
+ #else
 -    /* PS3RECOMP_USLEEP_SPIN_US=<n> (opt-in; unset or 0 = off): a usleep
 -     * shorter than n microseconds yields to a CLOCK_MONOTONIC deadline instead
 -     * of calling nanosleep, as the Windows branch above does for every
@@ -199,8 +201,6 @@
 -            clock_gettime(CLOCK_MONOTONIC, &now);
 -        } while ((uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec < deadline);
 -    } else if (usec > 0) {
-+    }
-+#else
 +    if (usec > 0) {
          struct timespec ts;
          ts.tv_sec  = (time_t)(usec / 1000000);
@@ -212,7 +212,7 @@
      }
  #endif
  
-@@ -376,8 +358,10 @@
+@@ -376,8 +360,10 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
  
  #ifdef _WIN32
@@ -223,7 +223,7 @@
      sleep(sec);
  #endif
  
-@@ -436,21 +420,11 @@
+@@ -436,21 +422,11 @@
  
      uint64_t sec, nsec;
  
@@ -248,7 +248,7 @@
  
      if (sec_addr != 0) {
          write_be64(sec_addr, sec);
-@@ -477,318 +451,189 @@
+@@ -477,318 +453,189 @@
   * Periodic timer thread
   * -----------------------------------------------------------------------*/
  
@@ -258,26 +258,21 @@
 -/* Microseconds on a monotonic host clock: the timer's expiration times. */
 -static uint64_t timer_now_us(void)
 -{
--#ifdef _WIN32
++/* The existing LV2 timer objects own deadlines and connections. The worker
++ * waits on host time, but publishes the original scheduled time, never wake time.
++ * Retail 4.93: create 0x21954, connect 0x21BCC, start 0x21DCC/0x2AB9C. */
++static uint64_t s_timer_owner[SYS_TIMER_MAX], s_timer_queue_generation[SYS_TIMER_MAX];
+ #ifdef _WIN32
 -    static LARGE_INTEGER f;
 -    if (!f.QuadPart) QueryPerformanceFrequency(&f);
 -    LARGE_INTEGER n; QueryPerformanceCounter(&n);
 -    return (uint64_t)(n.QuadPart / f.QuadPart) * 1000000ull +
 -           (uint64_t)(n.QuadPart % f.QuadPart) * 1000000ull / (uint64_t)f.QuadPart;
--#else
--    return host_monotonic_ns() / 1000ull;
--#endif
--}
--
-+/* The existing LV2 timer objects own deadlines and connections. The worker
-+ * waits on host time, but publishes the original scheduled time, never wake time.
-+ * Retail 4.93: create 0x21954, connect 0x21BCC, start 0x21DCC/0x2AB9C. */
-+static uint64_t s_timer_owner[SYS_TIMER_MAX], s_timer_queue_generation[SYS_TIMER_MAX];
-+#ifdef _WIN32
 +static SRWLOCK s_timer_lock=SRWLOCK_INIT;
 +#define TIMER_LOCK() AcquireSRWLockExclusive(&s_timer_lock)
 +#define TIMER_UNLOCK() ReleaseSRWLockExclusive(&s_timer_lock)
-+#else
+ #else
+-    return host_monotonic_ns() / 1000ull;
 +static pthread_mutex_t s_timer_lock=PTHREAD_MUTEX_INITIALIZER;
 +#define TIMER_LOCK() pthread_mutex_lock(&s_timer_lock)
 +#define TIMER_UNLOCK() pthread_mutex_unlock(&s_timer_lock)
@@ -287,8 +282,9 @@
 +    return guest_process_current();
 +#else
 +    return 0;
-+#endif
-+}
+ #endif
+ }
+-
 +static sys_timer_info* timer_find(uint32_t id) {
 +    return id && id<=SYS_TIMER_MAX && g_sys_timers[id-1].active==1 &&
 +        s_timer_owner[id-1]==timer_owner() ? &g_sys_timers[id-1] : NULL;
@@ -315,12 +311,7 @@
  static DWORD WINAPI timer_thread_proc(LPVOID param)
 -{
 -    sys_timer_info* t = (sys_timer_info*)param;
-+#else
-+static void* timer_thread_proc(void* param)
-+#endif
-+{
-+    sys_timer_info* t=(sys_timer_info*)param;
-     ps3_thread_name("lv2 timer");
+-    ps3_thread_name("lv2 timer");
 -
 -    while (t->running) {
 -        DWORD ms = (DWORD)(t->period_usec / 1000);
@@ -329,42 +320,17 @@
 -        DWORD result = WaitForSingleObject(t->stop_event, ms);
 -        if (result == WAIT_OBJECT_0) {
 -            break; /* stop signaled */
-+    TIMER_LOCK();
-+    while(t->active==1) {
-+        const uint64_t now=ps3_system_time_us();
-+        timer_due(t,now);
-+        const uint64_t remaining=t->running?(t->next_expire>now?t->next_expire-now:0):UINT64_MAX;
-+#ifdef _WIN32
-+        const DWORD ms=remaining==UINT64_MAX?INFINITE:
-+            remaining/1000>=INFINITE-1?INFINITE-1:(DWORD)(remaining/1000+(remaining%1000!=0));
-+        TIMER_UNLOCK();
-+        WaitForSingleObject(t->stop_event,ms);
-+        TIMER_LOCK();
-+#else
-+        if(remaining==UINT64_MAX) pthread_cond_wait(&t->cv,&s_timer_lock);
-+        else {
-+            struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);
-+            /* Recheck long deadlines periodically without overflowing time_t. */
-+            const uint64_t wait=remaining>1000000?1000000:remaining;
-+            deadline.tv_sec+=(time_t)(wait/1000000);
-+            deadline.tv_nsec+=(long)(wait%1000000)*1000;
-+            if(deadline.tv_nsec>=1000000000) {++deadline.tv_sec;deadline.tv_nsec-=1000000000;}
-+            pthread_cond_timedwait(&t->cv,&s_timer_lock,&deadline);
-         }
+-        }
 -
 -        if (t->running) {
 -            timer_send_event(t);
 -        }
 -    }
 -
-+#endif
-+    }
-+    TIMER_UNLOCK();
-+#ifdef _WIN32
-     return 0;
+-    return 0;
 -}
--#else
--static void* timer_thread_proc(void* param)
+ #else
+ static void* timer_thread_proc(void* param)
 -{
 -    sys_timer_info* t = (sys_timer_info*)param;
 -
@@ -390,13 +356,12 @@
 -    }
 -    pthread_mutex_unlock(&t->mtx);
 -
-+#else
-     return NULL;
+-    return NULL;
 -}
--#endif
+ #endif
 -
 -static void timer_send_event(sys_timer_info* t)
--{
+ {
 -    if (t->event_queue_id <= 0 || t->event_queue_id > SYS_EVENT_QUEUE_MAX)
 -        return;
 -
@@ -412,14 +377,48 @@
 -    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id, t->source,
 -                                               t->data1, t->data2, &t->next_expire,
 -                                               t->period_usec);
++    sys_timer_info* t=(sys_timer_info*)param;
++    ps3_thread_name("lv2 timer");
++    TIMER_LOCK();
++    while(t->active==1) {
++        const uint64_t now=ps3_system_time_us();
++        timer_due(t,now);
++        const uint64_t remaining=t->running?(t->next_expire>now?t->next_expire-now:0):UINT64_MAX;
++#ifdef _WIN32
++        const DWORD ms=remaining==UINT64_MAX?INFINITE:
++            remaining/1000>=INFINITE-1?INFINITE-1:(DWORD)(remaining/1000+(remaining%1000!=0));
++        TIMER_UNLOCK();
++        WaitForSingleObject(t->stop_event,ms);
++        TIMER_LOCK();
++#else
++        if(remaining==UINT64_MAX) pthread_cond_wait(&t->cv,&s_timer_lock);
++        else {
++            struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);
++            /* Recheck long deadlines periodically without overflowing time_t. */
++            const uint64_t wait=remaining>1000000?1000000:remaining;
++            deadline.tv_sec+=(time_t)(wait/1000000);
++            deadline.tv_nsec+=(long)(wait%1000000)*1000;
++            if(deadline.tv_nsec>=1000000000) {++deadline.tv_sec;deadline.tv_nsec-=1000000000;}
++            pthread_cond_timedwait(&t->cv,&s_timer_lock,&deadline);
++        }
++#endif
++    }
++    TIMER_UNLOCK();
++#ifdef _WIN32
++    return 0;
++#else
++    return NULL;
 +#endif
  }
  #ifdef PS3_SYNC_TEST_HOOKS
 -void sys_timer_test_send_event(sys_timer_info* t)
 -{
 -    timer_send_event(t);
--}
--#endif
++void sys_timer_test_send_event(sys_timer_info* t) {
++    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id,t->source,
++        t->data1,t->data2,&t->next_expire,t->period_usec);
+ }
+ #endif
 -
 -/* ---------------------------------------------------------------------------
 - * sys_timer_create
@@ -447,11 +446,17 @@
 -    t->stop_event    = NULL;
 -    t->thread_handle = NULL;
 -    t->timer_handle  = NULL;
--#else
++int64_t sys_timer_create(ppu_context* ctx) {
++    const uint32_t out=LV2_ARG_PTR(ctx,0);
++#ifdef PS3_NATIVE_STRICT
++    if(ctx->gpr[3]>UINT32_MAX || !out || !ps3_native_guest_range_backed(out,4))
++        return (int32_t)CELL_EFAULT;
+ #else
 -    pthread_mutex_init(&t->mtx, NULL);
 -    pthread_cond_init(&t->cv, NULL);
 -    t->stop_flag = 0;
--#endif
++    if(!out) return (int32_t)CELL_EFAULT;
+ #endif
 -
 -    uint32_t timer_id = (uint32_t)(slot + 1);
 -    if (id_out_addr != 0) {
@@ -480,7 +485,13 @@
 -    /* Stop if running */
 -    if (t->running) {
 -        t->running = 0;
--#ifdef _WIN32
++    TIMER_LOCK();
++    unsigned slot=0;
++    while(slot<SYS_TIMER_MAX && g_sys_timers[slot].active) ++slot;
++    if(slot==SYS_TIMER_MAX) {TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;}
++    sys_timer_info* t=&g_sys_timers[slot];memset(t,0,sizeof(*t));
++    t->active=1;s_timer_owner[slot]=timer_owner();s_timer_queue_generation[slot]=0;
+ #ifdef _WIN32
 -        if (t->stop_event) SetEvent(t->stop_event);
 -        if (t->thread_handle) {
 -            WaitForSingleObject(t->thread_handle, 3000);
@@ -628,48 +639,25 @@
 -    if (t->stop_event) {
 -        CloseHandle(t->stop_event);
 -        t->stop_event = NULL;
--    }
--#else
--    pthread_mutex_lock(&t->mtx);
--    t->stop_flag = 1;
--    pthread_cond_signal(&t->cv);
--    pthread_mutex_unlock(&t->mtx);
--    pthread_join(t->thread, NULL);
--#endif
--
--    return CELL_OK;
-+void sys_timer_test_send_event(sys_timer_info* t) {
-+    (void)sys_event_queue_push_periodic_by_id((uint32_t)t->event_queue_id,t->source,
-+        t->data1,t->data2,&t->next_expire,t->period_usec);
-+}
-+#endif
-+int64_t sys_timer_create(ppu_context* ctx) {
-+    const uint32_t out=LV2_ARG_PTR(ctx,0);
-+#ifdef PS3_NATIVE_STRICT
-+    if(ctx->gpr[3]>UINT32_MAX || !out || !ps3_native_guest_range_backed(out,4))
-+        return (int32_t)CELL_EFAULT;
-+#else
-+    if(!out) return (int32_t)CELL_EFAULT;
-+#endif
-+    TIMER_LOCK();
-+    unsigned slot=0;
-+    while(slot<SYS_TIMER_MAX && g_sys_timers[slot].active) ++slot;
-+    if(slot==SYS_TIMER_MAX) {TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;}
-+    sys_timer_info* t=&g_sys_timers[slot];memset(t,0,sizeof(*t));
-+    t->active=1;s_timer_owner[slot]=timer_owner();s_timer_queue_generation[slot]=0;
-+#ifdef _WIN32
 +    t->stop_event=CreateEventW(NULL,FALSE,FALSE,NULL);
 +    if(t->stop_event) t->thread_handle=CreateThread(NULL,0,timer_thread_proc,t,0,NULL);
 +    if(!t->thread_handle) {
 +        if(t->stop_event) CloseHandle(t->stop_event);
 +        memset(t,0,sizeof(*t));TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;
-+    }
-+#else
+     }
+ #else
+-    pthread_mutex_lock(&t->mtx);
+-    t->stop_flag = 1;
+-    pthread_cond_signal(&t->cv);
+-    pthread_mutex_unlock(&t->mtx);
+-    pthread_join(t->thread, NULL);
 +    pthread_cond_init(&t->cv,NULL);
 +    if(pthread_create(&t->thread,NULL,timer_thread_proc,t)) {
 +        pthread_cond_destroy(&t->cv);memset(t,0,sizeof(*t));TIMER_UNLOCK();return (int32_t)CELL_EAGAIN;
 +    }
-+#endif
+ #endif
+-
+-    return CELL_OK;
 +    write_be32(out,slot+1);
 +    TIMER_UNLOCK();return CELL_OK;
 +}
@@ -766,7 +754,7 @@
  #include "../platform/win32_compat.h"   /* GetCurrentThreadId on POSIX */
  #include "ps3emu/ps3_ftrace.h"           /* PS3_FTRACE: thread names for the report */
  #include "ps3emu/ps3_tprof.h"            /* PS3_TPROF: in-process thread samples */
-@@ -105,8 +116,44 @@
+@@ -105,9 +116,45 @@
      if (thread_id == 0 || thread_id > PPU_THREAD_MAX) return NULL;
      ppu_thread_info* t = &g_ppu_threads[thread_id - 1];
      if (t->state == PPU_THREAD_STATE_FREE) return NULL;
@@ -775,7 +763,7 @@
 +#endif
      return t;
  }
-+
+ 
 +#ifdef PS3_NATIVE_STRICT
 +static void* thread_memory(uint32_t address) {
 +    return guest_process_current() ? guest_process_base()+address : vm_to_host(address);
@@ -808,9 +796,10 @@
 +#define release_thread_process(t) ((void)0)
 +#define leave_thread_process() ((void)0)
 +#endif
- 
++
  /* ---------------------------------------------------------------------------
   * Priority at thread start (PS3_PRIO_START=1, off by default)
+  *
 @@ -128,6 +175,9 @@
  
  static int prio_start_enabled(void)
@@ -850,7 +839,7 @@
  
      /* Signal anyone waiting for join */
  #ifdef _WIN32
-@@ -321,27 +377,117 @@
+@@ -321,28 +377,118 @@
  uint64_t ppu_thread_register_main(void)
  {
      table_lock();
@@ -893,15 +882,14 @@
          ps3_thread_name("ppu main");      /* registered from the boot thread itself */
  #ifdef _WIN32
          t->finish_event = CreateEventA(NULL, TRUE, FALSE, NULL);
--#else
--        pthread_mutex_init(&t->finish_mutex, NULL);
--        pthread_cond_init(&t->finish_cond, NULL);
 +#ifdef PS3_NATIVE_STRICT
 +        if(!t->finish_event) {
 +            release_thread_process(t);t->state=PPU_THREAD_STATE_FREE;table_unlock();return 0;
 +        }
 +#endif
-+#else
+ #else
+-        pthread_mutex_init(&t->finish_mutex, NULL);
+-        pthread_cond_init(&t->finish_cond, NULL);
 +        if(pthread_mutex_init(&t->finish_mutex, NULL)) {
 +            release_thread_process(t);t->state=PPU_THREAD_STATE_FREE;table_unlock();return 0;
 +        }
@@ -913,10 +901,9 @@
      }
      table_unlock();
 -    return 1;
--}
 +    return id;
-+}
-+
+ }
+ 
 +#ifdef PS3_NATIVE_STRICT
 +int ppu_thread_unregister_main(uint64_t id) {
 +    table_lock();ppu_thread_info* t=find_thread(id);
@@ -973,10 +960,11 @@
 +    table_unlock();return ctx;
 +}
 +#endif
- 
++
  /* The ELF entry path may follow a host bootstrap which already claimed slot
   * zero. Apply its process priority in either case, before guest dispatch. The
-@@ -350,9 +496,29 @@
+  * legacy no-argument registration API remains available for other harnesses. */
+@@ -350,11 +496,31 @@
  {
      uint64_t id = ppu_thread_register_main();
      table_lock();
@@ -984,8 +972,8 @@
 +    if(id) g_ppu_threads[id-1].priority = (priority >= 0 && priority <= 3071) ? priority : 1001;
      table_unlock();
      return id;
-+}
-+
+ }
+ 
 +int ppu_thread_stack_range_backed(uint32_t address, uint32_t size)
 +{
 +    uint64_t end = (uint64_t)address + size;
@@ -1004,9 +992,11 @@
 +    }
 +    table_unlock();
 +    return backed;
- }
- 
++}
++
  /* Fill in the main thread's stack fields after the boot harness has chosen
+  * where the stack lives. register_main() memset()s the whole struct, so
+  * without this sys_ppu_thread_get_stack_information(49) finds tid 1 in the
 @@ -365,7 +531,15 @@
  void ppu_thread_set_main_stack(uint32_t stack_base, uint32_t stack_size)
  {
@@ -1028,7 +1018,8 @@
  }
  
 -int64_t sys_ppu_thread_create(ppu_context* ctx)
--{
++static int64_t spawn_thread_locked(ppu_context* ctx, ppu_thread_info* t, int deferred)
+ {
 -    uint32_t tid_out_addr = LV2_ARG_PTR(ctx, 0);
 -    uint64_t entry        = LV2_ARG_U64(ctx, 1);
 -    uint64_t arg          = LV2_ARG_U64(ctx, 2);
@@ -1094,7 +1085,9 @@
 -    pthread_mutex_init(&t->finish_mutex, NULL);
 -    pthread_cond_init(&t->finish_cond, NULL);
 -    t->finished = 0;
--#endif
++#ifdef PS3_NATIVE_STRICT
++    ppu_scheduler_start(t->ctx.thread_id);
+ #endif
 -
 -    /* Write thread ID to output pointer */
 -    if (tid_out_addr != 0) {
@@ -1141,11 +1134,6 @@
 -        return CELL_OK;
 -    }
 -
-+static int64_t spawn_thread_locked(ppu_context* ctx, ppu_thread_info* t, int deferred)
-+{
-+#ifdef PS3_NATIVE_STRICT
-+    ppu_scheduler_start(t->ctx.thread_id);
-+#endif
 +    const uint64_t entry=t->entry_addr, thread_id=t->ctx.thread_id;
 +    const int32_t priority=t->priority;
      /* Create the host thread. Give it a large RESERVED stack: each recompiled
@@ -1203,11 +1191,10 @@
          table_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
      }
-@@ -638,6 +719,206 @@
-     if (preempts) wait_first_block(t, thread_id);
+@@ -639,6 +720,206 @@
      return CELL_OK;
  }
-+
+ 
 +static int64_t create_thread(ppu_context* ctx, int deferred, uint32_t tls, uint64_t arg2)
 +{
 +    uint32_t tid_out_addr = LV2_ARG_PTR(ctx, 0);
@@ -1407,9 +1394,10 @@
 +    return spawn_thread_locked(ctx,t,1);
 +}
 +#endif
- 
++
  /* ---------------------------------------------------------------------------
   * sys_ppu_thread_exit
+  *
 @@ -646,6 +927,11 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_ppu_thread_exit(ppu_context* ctx)
@@ -1521,11 +1509,10 @@
  
      table_lock();
      ppu_thread_info* t = find_thread(tid);
-@@ -810,6 +1118,18 @@
-         table_unlock();
+@@ -811,6 +1119,18 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-+
+ 
 +    /* 0x1F88C / 0x237A4: only joinable threads without a joiner may detach. */
 +    if (!t->joinable || t->state == PPU_THREAD_STATE_DETACHED) {
 +        table_unlock();
@@ -1537,9 +1524,10 @@
 +    }
 +
 +    if (t->state == PPU_THREAD_STATE_CREATED) { t->joinable=0; table_unlock(); return CELL_OK; }
- 
++
      if (t->state == PPU_THREAD_STATE_FINISHED) {
          /* Already finished, free it */
+ #ifdef _WIN32
 @@ -820,7 +1140,13 @@
          HANDLE h = t->host_thread;
          t->joining = 1;                 /* nobody joins it meanwhile */
@@ -1623,7 +1611,14 @@
 -            *out = (int32_t)u;
 -#else
 -            *out = prio;
--#endif
++    uint32_t address = LV2_ARG_PTR(ctx, 1);
++    int32_t priority;
++    /* 4.93 0x1F7CC publishes effective priority (+0x44), including inheritance. */
++    if (!thread_priority((uint32_t)LV2_ARG_U64(ctx,0),&priority,1)) return (int32_t)CELL_ESRCH;
++    if (!address || address > UINT32_MAX - 3u) return (int32_t)CELL_EFAULT;
++#ifdef PS3_NATIVE_STRICT
++    if (ctx->gpr[4]>UINT32_MAX || !ps3_native_guest_range_backed(address,4)) return (int32_t)CELL_EFAULT;
+ #endif
 -        }
 -        return CELL_OK;
 -    }
@@ -1636,29 +1631,19 @@
 -        u = ((u >> 24) & 0xFF) | ((u >> 8) & 0xFF00) |
 -            ((u <<  8) & 0xFF0000) | ((u << 24) & 0xFF000000u);
 -        *out = (int32_t)u;
--#else
--        *out = prio;
--#endif
--    }
--
--    table_unlock();
-+    uint32_t address = LV2_ARG_PTR(ctx, 1);
-+    int32_t priority;
-+    /* 4.93 0x1F7CC publishes effective priority (+0x44), including inheritance. */
-+    if (!thread_priority((uint32_t)LV2_ARG_U64(ctx,0),&priority,1)) return (int32_t)CELL_ESRCH;
-+    if (!address || address > UINT32_MAX - 3u) return (int32_t)CELL_EFAULT;
-+#ifdef PS3_NATIVE_STRICT
-+    if (ctx->gpr[4]>UINT32_MAX || !ps3_native_guest_range_backed(address,4)) return (int32_t)CELL_EFAULT;
-+#endif
 +    uint32_t value = (uint32_t)priority;
 +#ifdef PS3_NATIVE_STRICT
 +    uint8_t bytes[4]={(uint8_t)(value>>24),(uint8_t)(value>>16),(uint8_t)(value>>8),(uint8_t)value};
 +    ppu_write_coherent(address,bytes,4);
-+#else
+ #else
+-        *out = prio;
 +    uint8_t* output = (uint8_t*)thread_memory(address);
 +    output[0] = (uint8_t)(value >> 24); output[1] = (uint8_t)(value >> 16);
 +    output[2] = (uint8_t)(value >> 8); output[3] = (uint8_t)value;
-+#endif
+ #endif
+-    }
+-
+-    table_unlock();
      return CELL_OK;
  }
  
@@ -2045,11 +2030,10 @@
  
  static int64_t sys_tty_write(ppu_context* ctx)
  {
-@@ -68,6 +265,35 @@
-     uint32_t buf_ea = (uint32_t)ctx->gpr[4];
+@@ -69,6 +266,35 @@
      uint32_t len    = (uint32_t)ctx->gpr[5];
      uint32_t pwr_ea = (uint32_t)ctx->gpr[6];
-+
+ 
 +#ifdef PS3_NATIVE_STRICT
 +    if (ch > 15) return (int64_t)(int32_t)CELL_EINVAL;
 +    if (ch > 2 || ctx->gpr[5] > INT32_MAX) {
@@ -2078,9 +2062,10 @@
 +    ppu_write_coherent(pwr_ea, count, 4);
 +    return CELL_OK;
 +#endif
- 
++
      (void)ch; /* channel number, ignored */
  
+     if (buf_ea && len > 0 && vm_base) {
 @@ -298,6 +524,15 @@
       * it lazily hands every thread the last thread's values. */
      uint64_t args[4];
@@ -2236,10 +2221,9 @@
      p[1] = (uint8_t)(val >> 16);
      p[2] = (uint8_t)(val >>  8);
      p[3] = (uint8_t)(val);
--}
 +#endif
-+}
-+
+ }
+ 
 +#ifdef PS3_NATIVE_STRICT
 +static unsigned s_spu_group_log_disabled;
 +static int64_t sys_spu_thread_group_log_handler(ppu_context* ctx)
@@ -2263,7 +2247,7 @@
 +    return CELL_OK;
 +}
 +#endif
- 
++
  static uint32_t vm_read_be32(uint32_t guest_addr)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -2985,11 +2969,10 @@
                  vm_base[output] = (uint8_t)port;
                  result = CELL_OK;
                  WakeAllConditionVariable(&s_spu_port_bound);
-@@ -1690,6 +2521,50 @@
-             }
+@@ -1691,6 +2522,50 @@
          }
          ReleaseSRWLockExclusive(&s_spu_port_lock);
-+    }
+     }
 +#ifdef PS3_NATIVE_STRICT
 +    group_unlock();
 +#endif
@@ -3033,9 +3016,10 @@
 +#ifdef PS3_NATIVE_STRICT
 +        group_unlock();
 +#endif
-     }
++    }
      ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)result;
      return (int64_t)(int32_t)result;
+ }
 @@ -1740,6 +2615,11 @@
          if (!spu->spu_group_id) {
              queue = spurs_port_queue(port);
@@ -3284,11 +3268,10 @@
  
  static int64_t sys_process_exit_handler(ppu_context* ctx)
  {
-@@ -2329,6 +3387,16 @@
- {
+@@ -2330,6 +3388,16 @@
      ctx->gpr[3] = (uint64_t)(uint32_t)sys_process_getpid();
      return (int64_t)(int32_t)ctx->gpr[3];
-+}
+ }
 +extern int ppu_process_control_at_least(uint64_t);
 +static int64_t process_io_privilege(ppu_context* ctx) {
 +    if ((uint32_t)ctx->gpr[3] != (uint32_t)sys_process_getpid()) {
@@ -3298,9 +3281,10 @@
 +    /* Retail 4.93 0xC326C: attribute set 2 >= 0x4000...0000, normalized
 +     * to a boolean. There is no output pointer; only the PID is consumed. */
 +    return ppu_process_control_at_least(UINT64_C(0x4000000000000000)) != 0;
- }
++}
  
  /* sys_process_get_sdk_version (25)
+  *
 @@ -2354,6 +3422,26 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
@@ -3563,10 +3547,9 @@
 -    InitializeCriticalSection(&s_evt_table_lock);
 -    return TRUE;
 -}
--#else
--static pthread_mutex_t  s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
 +static SRWLOCK s_evt_table_lock = SRWLOCK_INIT;
-+#else
+ #else
+-static pthread_mutex_t  s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
 +static pthread_mutex_t s_evt_table_lock = PTHREAD_MUTEX_INITIALIZER;
  #endif
  
@@ -4052,14 +4035,13 @@
      /* Counted while inside (every return below gives it back): destroy needs it
       * for its EBUSY / FORCE decision and to know when we are out. */
      q->waiters++;
--
 +#ifdef PS3_NATIVE_STRICT
 +    if (ppu_scheduler_enabled()) {
 +        if (q->waiters!=1) { fprintf(stderr,"[native-blocked] event queue multiple receiver scheduling requires integration\n");fflush(stderr);ps3_native_stop(); }
 +        q->scheduler_waiter=ctx->thread_id;
 +    }
 +#endif
-+
+ 
 +#ifndef PS3_NATIVE_STRICT
      /* EVT_RECV_KICK=<qid>:<ms>: an infinite wait on that queue that sees
       * nothing for <ms> gets the last event pushed to the queue re-delivered.
@@ -4076,7 +4058,7 @@
                  LeaveCriticalSection(&q->lock);
                  { static int n = 0; if (n++ < 16)
                      fprintf(stderr, "[evt] EVT_RECV_KICK: q=%u idle %lu ms -> re-delivered last event\n",
-@@ -682,27 +921,16 @@
+@@ -682,28 +921,17 @@
              }
          }
      }
@@ -4091,7 +4073,7 @@
 +            q->scheduler_waiter=0; q->waiters--;
              LeaveCriticalSection(&q->lock);
              return (int64_t)(int32_t)CELL_ECANCELED;
--        }
+         }
 -    } else if (timeout_us < 1000) {
 -        /* Sub-millisecond timeout = the title's non-blocking event poll (it polls
 -         * queues 2 & 3 every frame with a 30us timeout). Windows' ~15.6ms timer
@@ -4104,9 +4086,10 @@
 -            q->waiters--;
 -            LeaveCriticalSection(&q->lock);
 -            return (int64_t)(int32_t)CELL_ETIMEDOUT;
-         }
+-        }
      } else {
          /* Wait to an absolute deadline. A fixed `timeout_us / 1000` per wait
+          * truncated (1500 us became 1 ms) and restarted the FULL timeout after
 @@ -717,10 +945,11 @@
          while (q->count == 0 && q->active && !q->cancelled) {
              const DWORD ms = evt_ms_until(deadline);
@@ -4371,12 +4354,11 @@
  }
  
 -int64_t sys_event_port_create(ppu_context* ctx)
--{
++uint32_t sys_event_port_create_direct(int32_t port_type, uint64_t name)
+ {
 -    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
 -    int32_t  port_type   = LV2_ARG_S32(ctx, 1);
 -    uint64_t name        = LV2_ARG_U64(ctx, 2);
-+uint32_t sys_event_port_create_direct(int32_t port_type, uint64_t name)
-+{
 +    if (port_type != SYS_EVENT_PORT_LOCAL && port_type != 2 && port_type != SYS_EVENT_PORT_IPC) return 0;
  
      evt_table_lock();
@@ -4386,11 +4368,9 @@
      if (slot < 0) {
          evt_table_unlock();
 -        return (int64_t)(int32_t)CELL_EAGAIN;
--    }
--
 +        return 0;
-+    }
-+
+     }
+ 
 +    const uint64_t process=event_process();
 +    if (!event_retain(process)) { evt_table_unlock(); return 0; }
 +    s_port_process[slot]=process;
@@ -4453,7 +4433,7 @@
      return CELL_OK;
  }
  
-@@ -1110,19 +1439,24 @@
+@@ -1110,21 +1439,26 @@
          return (int64_t)(int32_t)CELL_ESRCH;
      if (queue_id == 0 || queue_id > SYS_EVENT_QUEUE_MAX)
          return (int64_t)(int32_t)CELL_ESRCH;
@@ -4473,23 +4453,25 @@
 +    if (!g_sys_event_queues[queue_id - 1].active || s_queue_process[queue_id-1]!=event_process()) {
          evt_table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
-+    }
-+
+     }
+ 
 +    if (p->type != SYS_EVENT_PORT_LOCAL) {
 +        evt_table_unlock();
 +        return (int64_t)(int32_t)CELL_EINVAL;
-     }
- 
++    }
++
      if (p->connected_queue != 0) {
-@@ -1137,8 +1471,25 @@
+         evt_table_unlock();
+         return (int64_t)(int32_t)CELL_EISCONN;
+@@ -1137,10 +1471,27 @@
       * takes 1,901 receives and delivers zero events; knowing whether any port
       * points at it is the difference between "no sender ran" and "no sender
       * exists". */
 -    fprintf(stderr, "[evt] port_connect_local(port=%u -> q=%u)\n", port_id, queue_id);
 +    if (ps3_log_verbose()) fprintf(stderr, "[evt] port_connect_local(port=%u -> q=%u)\n", port_id, queue_id);
      return CELL_OK;
-+}
-+
+ }
+ 
 +int64_t sys_event_port_connect_ipc(ppu_context* ctx)
 +{
 +    const uint32_t port_id = (uint32_t)ctx->gpr[3];
@@ -4505,9 +4487,11 @@
 +    else if (port->connected_queue) result = (int32_t)CELL_EISCONN;
 +    else port->connected_queue = (int32_t)queue;
 +    evt_table_unlock(); return result;
- }
- 
++}
++
  int64_t sys_event_port_disconnect(ppu_context* ctx)
+ {
+     uint32_t port_id = LV2_ARG_U32(ctx, 0);
 @@ -1151,6 +1502,9 @@
      evt_table_lock();
  
@@ -4664,12 +4648,10 @@
      c.gpr[4] = 0;
      c.gpr[5] = init_pattern;
 -    return sys_event_flag_create(&c);
--}
--
--int64_t sys_event_flag_create(ppu_context* ctx)
 +    return event_flag_create(&c, 1);
-+}
-+
+ }
+ 
+-int64_t sys_event_flag_create(ppu_context* ctx)
 +static int64_t event_flag_create(ppu_context* ctx, int host)
  {
      uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
@@ -4738,9 +4720,8 @@
      memset(f, 0, sizeof(*f));
      f->active  = 1;
      f->pattern = init_pattern;
--
 +    f->ipc_key=ipc_key;
-+
+ 
 +#ifdef PS3_NATIVE_STRICT
 +    f->protocol=protocol;f->type=type;
 +    if (!host) for (unsigned i=0;i<8;++i) f->name[i]=(char)vm_read8(attr_addr+24+i);
@@ -4805,11 +4786,10 @@
      evt_table_unlock();
      return CELL_OK;
  }
-@@ -1443,6 +1961,134 @@
-         return (pattern & bitpat) != 0;
+@@ -1444,6 +1962,134 @@
      }
  }
-+
+ 
 +
 +#ifdef PS3_NATIVE_STRICT
 +static void flag_consume(sys_event_flag_info* flag,uint64_t bits,uint32_t mode)
@@ -4937,9 +4917,10 @@
 +    event_release(process);return published;
 +}
 +#endif
- 
++
  /* ---------------------------------------------------------------------------
   * sys_event_flag_wait
+  *
 @@ -1455,6 +2101,9 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_event_flag_wait(ppu_context* ctx)
@@ -5012,9 +4993,8 @@
 +#ifndef PS3_NATIVE_STRICT
      if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX)
          return (int64_t)(int32_t)CELL_ESRCH;
--
 +#endif
-+
+ 
 +    /* Keep the slot alive until the locked update and notification finish. */
 +    evt_table_lock();
 +#ifdef PS3_NATIVE_STRICT
@@ -5023,14 +5003,12 @@
 +#endif
      sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
 -    if (!f->active)
--        return (int64_t)(int32_t)CELL_ESRCH;
--
--#ifdef _WIN32
 +    if (!f->active) {
 +        evt_table_unlock();
-+        return (int64_t)(int32_t)CELL_ESRCH;
+         return (int64_t)(int32_t)CELL_ESRCH;
 +    }
-+
+ 
+-#ifdef _WIN32
 +#ifdef PS3_NATIVE_STRICT
 +    f->pattern |= bitpat;
 +    flag_deliver(flag_id-1);
@@ -5063,10 +5041,9 @@
      sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
 -    if (!f->active)
 -        return (int64_t)(int32_t)CELL_ESRCH;
--
--#ifdef _WIN32
 +    if (!f->active) { evt_table_unlock();return (int64_t)(int32_t)CELL_ESRCH; }
-+
+ 
+-#ifdef _WIN32
 +#ifdef PS3_NATIVE_STRICT
 +    f->pattern &= bitpat;
 +#elif defined(_WIN32)
@@ -5218,7 +5195,6 @@
          ((v <<  8) & 0xFF0000) | ((v << 24) & 0xFF000000u);
  #endif
      return v;
--}
 +#endif
 +}
 +
@@ -5331,12 +5307,12 @@
 +    s->value += remaining;
 +    strict_sem_wake();
 +    sem_table_unlock(); return CELL_OK;
-+}
+ }
 +#endif
  
  /* ---------------------------------------------------------------------------
   * lbp_hang_census (diagnostic; called from the hang watchdog)
-@@ -251,7 +396,20 @@
+@@ -251,8 +396,21 @@
      int32_t  initial      = LV2_ARG_S32(ctx, 2);
      int32_t  max_val      = LV2_ARG_S32(ctx, 3);
  
@@ -5351,12 +5327,13 @@
 +    }
 +#endif
      if (max_val <= 0 || initial < 0 || initial > max_val)
-+        return (int64_t)(int32_t)CELL_EINVAL;
+         return (int64_t)(int32_t)CELL_EINVAL;
 +    const uint32_t protocol = read_be32(attr_addr);
 +    if (protocol != 1 && protocol != 2)
-         return (int64_t)(int32_t)CELL_EINVAL;
++        return (int64_t)(int32_t)CELL_EINVAL;
  
      sem_table_lock();
+ 
 @@ -272,6 +430,10 @@
      s->max_value = max_val;
  
@@ -5652,10 +5629,6 @@
   * Globals
   * -----------------------------------------------------------------------*/
  sys_mutex_info g_sys_mutexes[SYS_MUTEX_MAX];
--
--#ifdef _WIN32
--static CRITICAL_SECTION s_mtx_table_lock;
--static int              s_mtx_table_lock_init = 0;
 +#ifdef PS3_NATIVE_STRICT
 +struct mutex_import { uint32_t handle,object; uint64_t process; };
 +static struct mutex_import s_mutex_imports[SYS_MUTEX_MAX];
@@ -5674,8 +5647,10 @@
 +    return 0;
 +}
 +#endif
-+
-+#ifdef _WIN32
+ 
+ #ifdef _WIN32
+-static CRITICAL_SECTION s_mtx_table_lock;
+-static int              s_mtx_table_lock_init = 0;
 +static SRWLOCK s_mtx_table_lock = SRWLOCK_INIT;
  #else
  static pthread_mutex_t  s_mtx_table_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -5702,11 +5677,10 @@
  #else
      pthread_mutex_unlock(&s_mtx_table_lock);
  #endif
-@@ -55,6 +88,44 @@
-     }
+@@ -56,6 +89,44 @@
      return -1;
  }
-+
+ 
 +int32_t sys_mutex_condition_ref(uint32_t id, int delta)
 +{
 +    if (!id || id > SYS_MUTEX_MAX) return (int32_t)CELL_ESRCH;
@@ -5744,9 +5718,10 @@
 +}
 +
 +#endif
- 
++
  /* Byteswap helper for writing u32 to guest memory */
  static void write_be32(uint32_t addr, uint32_t val)
+ {
 @@ -64,7 +135,11 @@
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
@@ -5759,12 +5734,10 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -77,8 +152,65 @@
+@@ -77,9 +152,66 @@
  {
      uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
--
--    mtx_table_lock();
 +    uint64_t ipc_key = 0;
 +    uint32_t ipc_flags = 1;
 +
@@ -5794,9 +5767,9 @@
 +        if (!ipc_key) return (int64_t)(int32_t)CELL_EINVAL;
 +    }
 +#endif
-+
-+    mtx_table_lock();
-+
+ 
+     mtx_table_lock();
+ 
 +    /* 4.93 0x20C90 -> 0x2E2A8: a missing open-only key returns ESRCH
 +     * without allocating or publishing a handle. Imports retain the same object. */
 +    if (ipc_key) for (int i = 0; i < SYS_MUTEX_MAX; ++i) {
@@ -5824,9 +5797,10 @@
 +        }
 +    }
 +    if (ipc_key && !(ipc_flags & 1u)) { mtx_table_unlock(); return (int32_t)CELL_ESRCH; }
- 
++
      int slot = mtx_find_free();
      if (slot < 0) {
+         mtx_table_unlock();
 @@ -88,10 +220,17 @@
  
      sys_mutex_info* m = &g_sys_mutexes[slot];
@@ -6397,7 +6371,6 @@
      lv2_syscall_register(tbl, SYS_MUTEX_LOCK,    sys_mutex_lock);
      lv2_syscall_register(tbl, SYS_MUTEX_TRYLOCK, sys_mutex_trylock);
      lv2_syscall_register(tbl, SYS_MUTEX_UNLOCK,  sys_mutex_unlock);
--}
 +#ifdef PS3_NATIVE_STRICT
 +    lv2_syscall_register(tbl, SYS_LWMUTEX_CREATE, kernel_lw_create);
 +    lv2_syscall_register(tbl, SYS_LWMUTEX_DESTROY, kernel_lw_destroy);
@@ -6406,7 +6379,7 @@
 +    lv2_syscall_register(tbl, SYS_LWMUTEX_TRYLOCK, kernel_lw_trylock);
 +    lv2_syscall_register(tbl, SYS_LWMUTEX_UNLOCK2, kernel_lw_unlock);
 +#endif
-+}
+ }
 --- a/runtime/syscalls/sys_rwlock.c
 +++ b/runtime/syscalls/sys_rwlock.c
 @@ -5,8 +5,25 @@
@@ -6511,17 +6484,18 @@
          uint32_t proto_be;
          memcpy(&proto_be, attr_raw, 4);
  #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-@@ -179,7 +229,15 @@
+@@ -178,8 +228,16 @@
+     InitializeSRWLock(&r->srw);
      r->readers = 0;
      r->writer  = 0;
- #else
++#else
 +#ifdef PS3_NATIVE_STRICT
 +    if (pthread_rwlock_init(&r->rwl, NULL)) {
 +        rw_table_unlock();
 +        fprintf(stderr, "[native-blocked] host RW lock initialization failed\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
-+#else
+ #else
      pthread_rwlock_init(&r->rwl, NULL);
 +#endif
      r->writer_tid = 0;
@@ -6822,10 +6796,9 @@
  /* Lock ordering is table -> condition. No caller holds the condition lock
   * while acquiring a guest mutex. Native locks survive slot recycling. */
 -static sys_cond_info* acquire_cond(uint32_t id)
--{
--    if (!id || id > SYS_COND_MAX) return NULL;
 +static sys_cond_info* acquire_cond(uint32_t id, int kernel_lw)
-+{
+ {
+-    if (!id || id > SYS_COND_MAX) return NULL;
      table_lock();
 +#ifdef PS3_NATIVE_STRICT
 +    id=cond_object(id);
@@ -6983,12 +6956,10 @@
      }
      table_unlock();
 -    return (int32_t)CELL_EAGAIN;
--}
--
--int64_t sys_cond_destroy(ppu_context* ctx)
 +    return release_creation_parent(shared_parent,(int32_t)CELL_EAGAIN);
-+}
-+
+ }
+ 
+-int64_t sys_cond_destroy(ppu_context* ctx)
 +int64_t sys_cond_create(ppu_context* ctx) { return create_cond(ctx, 0); }
 +static int64_t destroy_cond(ppu_context* ctx, int kernel_lw)
  {
@@ -7288,7 +7259,6 @@
      lv2_syscall_register(tbl, SYS_COND_SIGNAL, sys_cond_signal);
      lv2_syscall_register(tbl, SYS_COND_SIGNAL_ALL, sys_cond_signal_all);
      lv2_syscall_register(tbl, SYS_COND_SIGNAL_TO, sys_cond_signal_to);
--}
 +#ifdef PS3_NATIVE_STRICT
 +    lv2_syscall_register(tbl, 111, kernel_lwcond_create);
 +    lv2_syscall_register(tbl, 112, kernel_lwcond_destroy);
@@ -7296,7 +7266,7 @@
 +    lv2_syscall_register(tbl, 115, kernel_lwcond_signal);
 +    lv2_syscall_register(tbl, 116, kernel_lwcond_signal_all);
 +#endif
-+}
+ }
 --- a/runtime/syscalls/sys_mutex.h
 +++ b/runtime/syscalls/sys_mutex.h
 @@ -57,12 +57,17 @@
