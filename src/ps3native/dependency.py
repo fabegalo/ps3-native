@@ -12,9 +12,27 @@ def source_hash(path):
     return hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
 
 
+def packaged(sdk, lock, exported):
+    """Release packages carry the pinned, already patched tree without Git: verify every file."""
+    manifest = json.loads(exported.read_text(encoding='utf-8'))
+    if manifest.get('commit') != lock['commit'] or manifest.get('patches') != lock['patches']:
+        raise ValueError('Packaged upstream export does not match deps.lock.json')
+    actual = {p.relative_to(sdk).as_posix() for p in sdk.rglob('*')
+              if p.is_file() and '__pycache__' not in p.relative_to(sdk).parts}
+    if actual != set(manifest['files']):
+        raise ValueError(f'Packaged upstream files differ: {sorted(actual ^ set(manifest["files"]))[:5]}')
+    for name, expected in manifest['files'].items():
+        if hashlib.sha256((sdk / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f'Packaged upstream file changed: {name}')
+    return sdk
+
+
 def dependency(root, apply=False):
     lock = json.loads((root / 'deps.lock.json').read_text(encoding='utf-8'))['ps3recomp']
     sdk = root / lock['path']
+    exported = root / 'external/ps3recomp-source.json'
+    if not (sdk / '.git').exists() and exported.is_file():
+        return packaged(sdk, lock, exported), lock
     def git(*args):
         try:
             return subprocess.run(['git', '-C', str(sdk), *args], check=True,

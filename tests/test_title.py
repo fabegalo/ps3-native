@@ -1,0 +1,233 @@
+"""Release-path contracts: title profiles, input recipes, user data management and updates."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'scripts'))
+from ps3native import manage, title  # noqa: E402
+import update  # noqa: E402
+import verify_package  # noqa: E402
+
+SHA = re.compile(r'[0-9a-f]{64}')
+
+
+def make_sfo(fields):
+    """A PARAM.SFO with UTF-8 string fields (own fixture, no original bytes)."""
+    keys, values, entries = b'', b'', b''
+    for name, value in fields.items():
+        data = value.encode() + b'\0'
+        entries += struct.pack('<HHIII', len(keys), 0x204, len(data), len(data), len(values))
+        keys += name.encode() + b'\0'
+        values += data
+    start = 20 + len(entries)
+    return struct.pack('<4s4I', b'\0PSF', 0x101, start, start + len(keys), len(fields)) + entries + keys + values
+
+
+def spu_elf(body):
+    """A minimal big-endian ELF32 whose section table ends the image (as spu_parts measures it)."""
+    header = bytearray(52)
+    header[:6] = b'\x7fELF\x01\x02'
+    struct.pack_into('>I', header, 32, 52 + len(body))
+    struct.pack_into('>H', header, 48, 1)
+    return bytes(header) + body + bytes(40)
+
+
+class Profiles(unittest.TestCase):
+    def test_profiles_hold_only_identities_and_options(self):
+        loaded = list(title.profiles())
+        self.assertGreaterEqual(len(loaded), 2)
+        for profile in loaded:
+            text = json.dumps(profile)
+            # No local paths, user names or drive letters leak from the maintainer's machine.
+            self.assertNotRegex(text, r'[A-Za-z]:\\\\|/Users/|\\\\Users\\\\|\.local')
+            self.assertRegex(profile['original']['self_sha256'], SHA)
+            self.assertRegex(profile['firmware']['sha256'], SHA)
+            self.assertEqual(sum(m['role'] == 'primary' for m in profile['modules']), 1)
+            for module in profile['modules']:
+                self.assertRegex(module['sha256'], SHA)
+                self.assertRegex(module['name'], r'^[A-Za-z0-9_]+\.prx$')  # the guest name derives from it
+                if 'guest' in module:
+                    self.assertRegex(module['guest'], r'^/dev_flash/(sys/external|sys/internal|vsh/module)/'
+                                     + re.escape(Path(module['name']).stem) + r'\.sprx$')
+            for item in profile['spu']['inputs']:
+                self.assertRegex(item['sha256'], SHA)
+                if 'literal' in json.dumps(item.get('extract', {})):
+                    self.assertLessEqual(len(json.dumps(item['extract'])), 2200)
+
+
+class Recipes(unittest.TestCase):
+    def test_rebuild_slice_frame_concat_literal(self):
+        blobs = {'a': bytes(range(64))}
+        self.assertEqual(title.rebuild({'source': 'a', 'offset': 4, 'size': 4}, blobs), bytes([4, 5, 6, 7]))
+        framed = title.rebuild({'source': 'a', 'offset': 0, 'size': 2, 'frame': 'aabbcc', 'at': 1}, blobs)
+        self.assertEqual(framed, b'\xaa\x00\x01\xbb\xcc')
+        joined = title.rebuild({'concat': [{'literal': 'ff'}, {'source': 'a', 'offset': 63, 'size': 1}]}, blobs)
+        self.assertEqual(joined, b'\xff\x3f')
+        self.assertEqual(title.recipe_sources({'concat': [{'literal': '00'}, {'source': 'a', 'offset': 0, 'size': 1}]}), {'a'})
+
+    def test_rebuild_refuses_bad_ranges_and_large_literals(self):
+        blobs = {'a': bytes(8)}
+        for recipe in ({'source': 'a', 'offset': 6, 'size': 4}, {'source': 'a', 'offset': 0, 'size': 0},
+                       {'source': 'a', 'offset': 0, 'size': 1, 'frame': '00' * 5000, 'at': 0},
+                       {'literal': '00' * 1025}):
+            with self.assertRaises(ValueError):
+                title.rebuild(recipe, blobs)
+        with self.assertRaises(KeyError):
+            title.rebuild({'source': 'missing', 'offset': 0, 'size': 1}, blobs)
+
+    def test_spu_parts_splits_concatenated_images(self):
+        first, second = spu_elf(b'one!'), spu_elf(b'second!!')
+        self.assertEqual(title.spu_parts(first + second), [first, second])
+        self.assertIsNone(title.spu_parts(first + b'tail'))
+
+    def test_named_inputs_take_the_profile_name_and_verify_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            source = directory / '1234-user-name.prx'
+            source.write_bytes(b'module')
+            sha = hashlib.sha256(b'module').hexdigest()
+            target = title.named(directory / 'data', sha, source, 'libown.prx')
+            self.assertEqual((target.name, target.read_bytes()), ('libown.prx', b'module'))
+            self.assertEqual(title.named(directory / 'data', sha, source, 'libown.prx'), target)
+            guest = title.named(directory / 'data', sha, source, 'dev_flash/sys/internal/own.sprx')
+            self.assertEqual(guest.parts[-4:], ('dev_flash', 'sys', 'internal', 'own.sprx'))
+            for bad in ('../escape.prx', '/absolute.prx'):
+                with self.assertRaises(ValueError):
+                    title.named(directory / 'data', sha, source, bad)
+            with self.assertRaises(ValueError):
+                title.named(directory / 'data', '0' * 64, source, 'other.prx')
+
+    def test_missing_inputs_name_each_module_once(self):
+        profile = {'ppu': {'name': 'EBOOT.elf', 'sha256': 'p' * 64},
+                   'modules': [{'name': 'liba.prx', 'sha256': 'a' * 64, 'firmware': {'name': 'PS3UPDAT.PUP', 'sha256': 'u' * 64}},
+                               {'name': 'libb.prx', 'sha256': 'b' * 64, 'firmware': {'name': 'PS3UPDAT.PUP', 'sha256': 'u' * 64}}],
+                   'spu': {'inputs': []}}
+        missing = title.missing_inputs(profile, {'a' * 64: Path('a')}, 'u' * 64)
+        self.assertEqual([m['name'] for m in missing], ['EBOOT.elf', 'libb.prx'])
+        self.assertIn('decrypted', missing[1]['hint'])
+
+    def test_match_requires_the_original_self_hash(self):
+        profile = next(title.profiles())
+        with tempfile.TemporaryDirectory() as directory:
+            game = Path(directory) / 'PS3_GAME'
+            (game / 'USRDIR').mkdir(parents=True)
+            (game / 'PARAM.SFO').write_bytes(make_sfo({'TITLE_ID': profile['title_id'], 'APP_VER': profile['app_version']}))
+            (game / profile['original']['self']).parent.mkdir(parents=True, exist_ok=True)
+            (game / profile['original']['self']).write_bytes(b'not the original')
+            self.assertEqual(title.game_root(Path(directory)), game.resolve())
+            metadata, matched = title.match(game)
+            self.assertEqual(metadata['TITLE_ID'], profile['title_id'])
+            self.assertIsNone(matched)
+            self.assertEqual(manage.identify(Path(directory))['status'], 'unsupported')
+
+
+class UserData(unittest.TestCase):
+    def test_users_settings_saves_and_trophies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            user = manage.create_user(data, 'Player')
+            self.assertEqual(user['id'], '00000001')
+            self.assertEqual(manage.settings(data)['user'], '00000001')
+            self.assertEqual(manage.create_user(data, 'Second')['id'], '00000002')
+            self.assertEqual(manage.settings(data)['user'], '00000001')  # the selection is kept
+            self.assertEqual(manage.set_setting(data, 'pad_rumble', 'off')['pad_rumble'], 'off')
+            for key, value in (('pad_rumble', 'maybe'), ('user', '00000099'), ('unknown', 'on')):
+                with self.assertRaises(ValueError):
+                    manage.set_setting(data, key, value)
+            with self.assertRaises(ValueError):
+                manage.create_user(data, ' padded ')
+
+            save = data / 'state/dev_hdd0/home/00000001/savedata/TEST00001-SAVE'
+            save.mkdir(parents=True)
+            (save / 'PARAM.SFO').write_bytes(make_sfo({'TITLE': 'Own save', 'SUB_TITLE': 'Slot 1'}))
+            (save / 'DATA.BIN').write_bytes(b'progress-1')
+            listed = manage.saves(data)['saves']
+            self.assertEqual([(s['directory'], s['title']) for s in listed], [('TEST00001-SAVE', 'Own save')])
+            archive = data / 'save.zip'
+            manage.export_save(data, '00000001', 'TEST00001-SAVE', archive)
+            (save / 'DATA.BIN').write_bytes(b'progress-2')
+            restored = manage.import_save(data, '00000001', archive)
+            self.assertEqual((save / 'DATA.BIN').read_bytes(), b'progress-1')
+            self.assertEqual((Path(restored['backup']) / 'DATA.BIN').read_bytes(), b'progress-2')
+
+            for members in ({'../evil/PARAM.SFO': b''}, {'A/PARAM.SFO': b'', 'B/PARAM.SFO': b''}, {'A/DATA.BIN': b''}):
+                bad = data / 'bad.zip'
+                with zipfile.ZipFile(bad, 'w') as output:
+                    for name, body in members.items():
+                        output.writestr(name, body)
+                with self.assertRaises(ValueError):
+                    manage.import_save(data, '00000001', bad)
+
+            trophy = data / 'state/dev_hdd0/.native-trophies/00000001/NPWR99999_00'
+            trophy.mkdir(parents=True)
+            body = bytearray(64 + 8 * 3)
+            body[:8], body[8:17] = b'PS3NTRP2', b'NPWR99999'
+            struct.pack_into('>I', body, 56, 3)
+            struct.pack_into('>Q', body, 72, 1)
+            (trophy / 'state.bin').write_bytes(body)
+            self.assertEqual([(s['np_comm_id'], s['unlocked'], s['total']) for s in manage.trophies(data)['sets']],
+                             [('NPWR99999', 1, 3)])
+
+    def test_clear_touches_only_rebuildable_areas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            for part in ('builds/x', 'session/y', 'state/dev_hdd0', 'catalog'):
+                (data / part).mkdir(parents=True)
+            manage.clear(data, 'preparations')
+            self.assertFalse((data / 'builds').exists())
+            self.assertTrue((data / 'state/dev_hdd0').is_dir() and (data / 'catalog').is_dir())
+            for area in ('console', 'library', 'everything'):
+                with self.assertRaises(ValueError):
+                    manage.clear(data, area)
+
+
+class Release(unittest.TestCase):
+    def test_version_file_is_a_release_version(self):
+        version = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
+        self.assertIsNotNone(update.parse(version))
+        self.assertRegex(version, r'^\d+\.\d+\.\d+(-(preview|alpha|beta|rc)\.\d+)?$')
+
+    def test_packages_keep_user_data_outside_themselves(self):
+        from unittest import mock
+        from ps3native.paths import data_dir
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict('os.environ', {}, clear=False):
+            import os
+            os.environ.pop('PS3_NATIVE_DATA_DIR', None)
+            root = Path(directory)
+            self.assertEqual(data_dir(root), root / '.local')
+            (root / 'package-manifest.json').write_text('{}', encoding='utf-8')
+            self.assertFalse(data_dir(root).is_relative_to(root))
+            self.assertEqual(data_dir(root).name, 'ps3-native')
+            os.environ['PS3_NATIVE_DATA_DIR'] = str(root / 'chosen')
+            self.assertEqual(data_dir(root), root / 'chosen')
+
+    def test_update_channels_nest(self):
+        releases = [{'tag_name': 'v0.1.0'}, {'tag_name': 'v0.2.0-beta.1'}, {'tag_name': 'v0.2.0-preview.3'},
+                    {'tag_name': 'v0.3.0', 'draft': True}, {'tag_name': 'nonsense'}]
+        expected = {'stable': '0.1.0', 'beta': '0.2.0-beta.1', 'alpha': '0.2.0-beta.1', 'preview': '0.2.0-beta.1'}
+        for wanted, version in expected.items():
+            latest, newer = update.newest(releases, '0.1.0-preview.1', wanted)
+            self.assertEqual(latest['version'], version, wanted)
+            self.assertTrue(newer)
+        self.assertEqual(update.newest(releases, '0.2.0', 'beta')[1], False)
+        self.assertLess(update.parse('0.1.0-preview.9'), update.parse('0.1.0-alpha.1'))
+
+    def test_package_policy_refuses_console_content(self):
+        for suffix in ('.self', '.sprx', '.prx', '.elf', '.pup', '.sfo', '.trp', '.pkg'):
+            self.assertIn(suffix, verify_package.FORBIDDEN_SUFFIXES)
+        for part in ('dev_hdd0', 'dev_flash', 'savedata', 'state', 'firmware'):
+            self.assertIn(part, verify_package.FORBIDDEN_PARTS)
+        for magic in (b'SCE\0', b'SCEUF', b'\0PSF', b'\x7fELF\x01\x02', b'\x7fELF\x02\x02'):
+            self.assertTrue(any(magic.startswith(m) for m in verify_package.FORBIDDEN_MAGIC))
+
+
+if __name__ == '__main__':
+    unittest.main()

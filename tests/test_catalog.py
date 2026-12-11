@@ -125,7 +125,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_native_launcher_unicode_and_exit_codes(self):
         fixture_dir = Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR', Path(__file__).resolve().parents[1] / 'build/tests/generated'))
-        exe = fixture_dir.parents[1] / ('ps3-native.exe' if os.name == 'nt' else 'ps3-native')
+        exe = fixture_dir.parents[1] / ('ps3n.exe' if os.name == 'nt' else 'ps3n')
         original = self.write('ゲーム ação/EBOOT.BIN', b'SCE\0fixture')
         result = subprocess.run([str(exe), '--catalog', str(self.root / 'catalog'), 'import', str(original)],
                                 capture_output=True, timeout=15)
