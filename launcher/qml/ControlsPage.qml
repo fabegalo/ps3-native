@@ -76,44 +76,13 @@ ScrollPage {
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            SectionTitle { text: qsTr("Keyboard fallback"); iconName: "terminal"; hint: qsTr("Fixed layout, read-only"); Layout.fillWidth: true }
+            SectionTitle { text: qsTr("Connecting a controller"); iconName: "gamepad"; Layout.fillWidth: true }
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Without a controller, the keyboard acts as controller 1:")
+                text: qsTr("Prepared games read an XInput controller connected over USB, identified by its USB vendor, product and port. The keyboard is not a controller. Connect it before starting the session; physical controllers were not revalidated for this release.")
                 color: Theme.textMuted
                 font.pixelSize: Theme.captionSize + 1
                 wrapMode: Text.WordWrap
-            }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: page.width > 900 ? 4 : 2
-                columnSpacing: 10
-                rowSpacing: 8
-                Repeater {
-                    model: [
-                        { key: qsTr("Arrow keys"), button: qsTr("D-pad") }, { key: "Z", button: qsTr("Cross") },
-                        { key: "X", button: qsTr("Circle") }, { key: "A", button: qsTr("Square") },
-                        { key: "S", button: qsTr("Triangle") }, { key: "Q", button: "L1" }, { key: "W", button: "R1" },
-                        { key: "1", button: "L2" }, { key: "2", button: "R2" }, { key: "Enter", button: "Start" },
-                        { key: "Tab", button: "Select" }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                        radius: Theme.radius
-                        color: Theme.surfaceSunken
-                        border.color: Theme.border
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            Text { text: modelData.key; color: Theme.highlight; font.family: Launcher.monoFamily; font.pixelSize: Theme.captionSize + 1; font.weight: Font.DemiBold }
-                            Item { Layout.fillWidth: true }
-                            Text { text: modelData.button; color: Theme.text; font.pixelSize: Theme.captionSize + 1 }
-                        }
-                    }
-                }
             }
         }
     }
