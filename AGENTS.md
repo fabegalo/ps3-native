@@ -10,7 +10,8 @@ CPU, firmware and service implementations are console-specific; no second runtim
 
 | Module | Responsibility and current location |
 | --- | --- |
-| Management launcher | `src/launcher.cpp`, `src/ps3native/cli.py`: import, inspect, prepare and start; never imitate XMB. |
+| Management launcher | `launcher/` (Qt GUI `ps3-native`), `src/launcher.cpp` (`ps3n` forwarder), `src/ps3native/cli.py`, `manage.py`, `title.py` (profile-driven preparation): import, prepare and start; never imitate XMB. |
+| Release | `VERSION` (single version), `scripts/package.py`, `verify_package.py`, `release_manifest.py`, `update.py`, `tests/package_smoke.py`, `.github/workflows/`; title profiles in `src/ps3native/profiles/` hold hashes and options only. |
 | Content/catalog | `src/ps3native/catalog.py`: original identities, revisions, hashes, firmware and dependencies without copying game trees. |
 | Preparation and native execution | `src/ps3native/preparation.py`, CMake and upstream PPU/SPU lifters; generation is distinct from a compiled, runnable module. |
 | Compatibility runtime + HLE | Pinned ps3recomp LV2, PRX, memory, threads, sync, filesystem, users, audio and input; no second runtime. |
