@@ -402,5 +402,11 @@ def play(root, game, data, **options):
     record, original = prepared(data, game)
     if record is None:
         raise Blocked(dict(blocker='This game is not prepared yet.', missing=[]))
+    # The runtime never invents console preferences; a new console state must choose them first.
+    unset = [name for name, file in (('pad_rumble', 'pad-rumble'), ('magnetometer', 'magnetometer'))
+             if not (data / 'state' / file).is_file()]
+    if unset:
+        raise Blocked(dict(blocker='Choose the controller vibration and magnetometer settings (on or off) in Controls '
+                                   'before the first session.', missing=[dict(kind='setting', name=n) for n in unset]))
     progress('starting', 'Starting the native session')
     return run(root, original, Path(record['build']), interactive=True, **options)

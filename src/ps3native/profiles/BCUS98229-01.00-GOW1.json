@@ -756,14 +756,6 @@
      {
       "owner_sha256": "10a9e32c3e82a8b7cae358d70edb1ef9472244ed3e07ca9c46b01aac534a36b5",
       "variant_sha256": "e0332b216cc4ab387d09a689f78037a38f73c38401547fff4e86dbab34dbc424"
-     },
-     {
-      "owner_sha256": "0cf2145efd6bc9f97fa0c0bc3c47a415921c23eb18c9573a80c9c9196b6f7beb",
-      "variant_sha256": "490876c29bb3faf919cf78526e84f790d17143d0e302c057b113487045971752"
-     },
-     {
-      "owner_sha256": "0cf2145efd6bc9f97fa0c0bc3c47a415921c23eb18c9573a80c9c9196b6f7beb",
-      "variant_sha256": "e0332b216cc4ab387d09a689f78037a38f73c38401547fff4e86dbab34dbc424"
      }
     ]
    },

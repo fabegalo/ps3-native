@@ -105,6 +105,36 @@ class Recipes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 title.named(directory / 'data', '0' * 64, source, 'other.prx')
 
+    def test_profile_options_keep_only_profile_programs(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from title_profile import keep_programs
+        a, b, gone = 'a' * 64, 'b' * 64, 'c' * 64
+        options = keep_programs(dict(
+            extra_funcs=[f'spu_{a}=0x10', f'spu_{gone}=0x20'], handled={gone: 'x'},
+            code_variants=dict(schema_version=1, variants=[dict(owner_sha256=a, variant_sha256=b),
+                                                           dict(owner_sha256=gone, variant_sha256=b)]),
+            external_calls=dict(schema_version=1, calls=[dict(caller_sha256=a, target=16, provider_sha256s=[b, gone]),
+                                                         dict(caller_sha256=gone, target=16, provider_sha256s=[a])])),
+            {f'spu_{a}', f'spu_{b}'})
+        self.assertEqual(options['extra_funcs'], [f'spu_{a}=0x10'])
+        self.assertEqual(options['handled'], {})
+        self.assertEqual(options['code_variants']['variants'], [dict(owner_sha256=a, variant_sha256=b)])
+        self.assertEqual(options['external_calls']['calls'], [dict(caller_sha256=a, target=16, provider_sha256s=[b])])
+
+    def test_play_requires_chosen_console_preferences(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(title, 'prepared', return_value=({'build': directory}, {})), \
+                mock.patch.object(title, 'run', return_value={'exit': 0}) as run:
+            data = Path(directory)
+            with self.assertRaises(title.Blocked) as blocked:
+                title.play(ROOT, data, data)
+            self.assertEqual([m['name'] for m in blocked.exception.result['missing']], ['pad_rumble', 'magnetometer'])
+            run.assert_not_called()
+            manage.set_setting(data, 'pad_rumble', 'on')
+            manage.set_setting(data, 'magnetometer', 'off')
+            self.assertEqual(title.play(ROOT, data, data), {'exit': 0})
+
     def test_missing_inputs_name_each_module_once(self):
         profile = {'ppu': {'name': 'EBOOT.elf', 'sha256': 'p' * 64},
                    'modules': [{'name': 'liba.prx', 'sha256': 'a' * 64, 'firmware': {'name': 'PS3UPDAT.PUP', 'sha256': 'u' * 64}},
@@ -145,20 +175,31 @@ class UserData(unittest.TestCase):
             with self.assertRaises(ValueError):
                 manage.create_user(data, ' padded ')
 
-            save = data / 'state/dev_hdd0/home/00000001/savedata/TEST00001-SAVE'
-            save.mkdir(parents=True)
-            (save / 'PARAM.SFO').write_bytes(make_sfo({'TITLE': 'Own save', 'SUB_TITLE': 'Slot 1'}))
-            (save / 'DATA.BIN').write_bytes(b'progress-1')
+            def native_state(user, name, title_text):
+                raw = bytearray(1636)
+                raw[:20] = b'PS3NSAV1' + struct.pack('>III', user, 1552, 1)
+                raw[20:20 + len(name)] = name.encode()
+                raw[52:52 + len(title_text)] = title_text.encode()
+                raw[1604:] = hashlib.sha256(raw[:1604]).digest()
+                return bytes(raw)
+
+            save = data / 'state/dev_hdd0/.native-savedata/00000001/TEST00001-SAVE'
+            (save / 'data').mkdir(parents=True)
+            (save / 'state.bin').write_bytes(native_state(1, 'TEST00001-SAVE', 'Own save'))
+            (save / 'data/file-DATA.BIN').write_bytes(b'progress-1')
             listed = manage.saves(data)['saves']
             self.assertEqual([(s['directory'], s['title']) for s in listed], [('TEST00001-SAVE', 'Own save')])
             archive = data / 'save.zip'
             manage.export_save(data, '00000001', 'TEST00001-SAVE', archive)
-            (save / 'DATA.BIN').write_bytes(b'progress-2')
+            (save / 'data/file-DATA.BIN').write_bytes(b'progress-2')
             restored = manage.import_save(data, '00000001', archive)
-            self.assertEqual((save / 'DATA.BIN').read_bytes(), b'progress-1')
-            self.assertEqual((Path(restored['backup']) / 'DATA.BIN').read_bytes(), b'progress-2')
+            self.assertEqual((save / 'data/file-DATA.BIN').read_bytes(), b'progress-1')
+            self.assertEqual((Path(restored['backup']) / 'data/file-DATA.BIN').read_bytes(), b'progress-2')
+            with self.assertRaisesRegex(ValueError, 'this user'):
+                manage.import_save(data, '00000002', archive)
 
-            for members in ({'../evil/PARAM.SFO': b''}, {'A/PARAM.SFO': b'', 'B/PARAM.SFO': b''}, {'A/DATA.BIN': b''}):
+            for members in ({'../evil/state.bin': b''}, {'A/state.bin': b'', 'B/state.bin': b''}, {'A/DATA.BIN': b''},
+                            {'A/state.bin': native_state(1, 'B', 'x')}, {'A/state.bin': native_state(1, 'A', 'x')[:-1] + b'!'}):
                 bad = data / 'bad.zip'
                 with zipfile.ZipFile(bad, 'w') as output:
                     for name, body in members.items():

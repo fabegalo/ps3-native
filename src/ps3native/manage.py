@@ -4,6 +4,7 @@ Everything here works on the user data folder (paths.data_dir) and on original f
 user points at; originals are only read. Saves and trophies are listed from the virtual
 console storage the native sessions write (state/dev_hdd0).
 """
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -21,6 +22,8 @@ from ps3native.dependency import dependency
 from ps3native import title
 
 SAVE_LIMIT = 1024 * 1024 * 1024
+SAVE_STATE = 1636  # native_savedata.cpp: magic, user, name, CellSaveDataSystemFileParam, SHA-256
+SAVE_NAME = r'[A-Z0-9_\-]{1,32}'
 
 
 def identify(path):
@@ -156,34 +159,43 @@ def _size(path):
     return sum(p.stat().st_size for p in Path(path).rglob('*') if p.is_file() and not p.is_symlink()) if Path(path).exists() else 0
 
 
+def _save_state(data, user, directory):
+    """Title fields of a native save (dev_hdd0/.native-savedata/<user>/<dir>/state.bin), checked as the runtime does."""
+    raw = Path(data).read_bytes() if not isinstance(data, bytes) else data
+    if (len(raw) != SAVE_STATE or raw[:8] != b'PS3NSAV1' or raw[8:20] != struct.pack('>III', int(user), 1552, 1) or
+            raw[20:52].split(b'\0', 1)[0] != directory.encode('ascii') or hashlib.sha256(raw[:1604]).digest() != raw[1604:]):
+        raise ValueError('Not a native save of this user and folder')
+    text = lambda at, size: raw[52 + at:52 + at + size].split(b'\0', 1)[0].decode('utf-8', 'replace')
+    return dict(title=text(0, 128), subtitle=text(128, 128), detail=text(256, 1024))
+
+
 def saves(data):
     result = []
     for user in users(data):
-        parent = state(data) / 'dev_hdd0/home' / user['id'] / 'savedata'
+        parent = state(data) / 'dev_hdd0/.native-savedata' / user['id']
         for directory in sorted(parent.iterdir()) if parent.is_dir() else []:
-            param = directory / 'PARAM.SFO'
-            if not directory.is_dir() or linked(directory) or not param.is_file():
+            if not directory.is_dir() or linked(directory) or not re.fullmatch(SAVE_NAME, directory.name):
                 continue
             try:
-                meta = sfo(param)
-            except (OSError, ValueError, UnicodeError, struct.error):
-                meta = {}
-            result.append(dict(user=user['id'], directory=directory.name, title=meta.get('TITLE'),
-                               subtitle=meta.get('SUB_TITLE'), detail=meta.get('DETAIL'), bytes=_size(directory),
+                meta = _save_state(directory / 'state.bin', user['id'], directory.name)
+            except (OSError, ValueError):
+                continue
+            result.append(dict(user=user['id'], directory=directory.name, **meta, bytes=_size(directory),
                                modified=int(max(p.stat().st_mtime for p in directory.rglob('*')) * 1000), path=str(directory)))
     return dict(users=users(data), saves=result)
 
 
 def _save_dir(data, user, directory):
-    if not re.fullmatch(r'[0-9]{8}', user) or not re.fullmatch(r'[A-Z0-9_\-]{1,32}', directory):
+    if not re.fullmatch(r'[0-9]{8}', user) or not re.fullmatch(SAVE_NAME, directory):
         raise ValueError('Invalid user or save directory name')
-    return state(data) / 'dev_hdd0/home' / user / 'savedata' / directory
+    return state(data) / 'dev_hdd0/.native-savedata' / user / directory
 
 
 def export_save(data, user, directory, archive):
     source = _save_dir(data, user, directory)
-    if not (source / 'PARAM.SFO').is_file() or linked(source):
+    if linked(source) or not (source / 'state.bin').is_file():
         raise ValueError('Save not found')
+    _save_state(source / 'state.bin', user, directory)
     archive = Path(archive)
     pending = archive.with_name(archive.name + '.pending')
     with zipfile.ZipFile(pending, 'w', zipfile.ZIP_DEFLATED) as output:
@@ -209,8 +221,10 @@ def import_save(data, user, archive):
             relative = PurePosixPath(member.filename)
             if relative.is_absolute() or '..' in relative.parts or (member.external_attr >> 28) == 0xA:
                 raise ValueError('Unsafe save archive member: ' + member.filename)
-        if directory + '/PARAM.SFO' not in {m.filename for m in members}:
-            raise ValueError('The archive does not contain a PS3 save (PARAM.SFO)')
+        if directory + '/state.bin' not in {m.filename for m in members}:
+            raise ValueError('The archive does not contain a ps3-native save (state.bin)')
+        # The runtime binds a save to its local user; restoring one into another user would be refused at boot.
+        _save_state(files.read(directory + '/state.bin'), user, directory)
         staging = target.with_name('.' + directory + '.pending')
         if staging.exists():
             shutil.rmtree(staging)
@@ -218,7 +232,6 @@ def import_save(data, user, archive):
             out = staging / PurePosixPath(member.filename).relative_to(directory)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(files.read(member))
-    sfo(staging / 'PARAM.SFO')
     backup = None
     if target.exists():
         backup = state(data) / 'save-backups' / user / f'{directory}-{time.strftime("%Y%m%d-%H%M%S")}'

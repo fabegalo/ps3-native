@@ -95,6 +95,25 @@ def derive(path, originals, generated=False):
     return recipe
 
 
+def keep_programs(options, kept):
+    """Drop options that name SPU programs outside the profile (their sources were excluded)."""
+    keep = {name.removeprefix('spu_') for name in kept}
+    for name in ('extra_funcs', 'code_end', 'data_range', 'reloc_image'):
+        options[name] = [v for v in options.get(name) or [] if v.split('=', 1)[0] in kept]
+    for name in ('handled', 'image_ids'):
+        if options.get(name):
+            options[name] = {k: v for k, v in options[name].items() if k in keep}
+    if options.get('code_variants'):
+        variants = [v for v in options['code_variants']['variants'] if {v['owner_sha256'], v['variant_sha256']} <= keep]
+        options['code_variants'] = dict(options['code_variants'], variants=variants) if variants else None
+    if options.get('external_calls'):
+        calls = [dict(c, provider_sha256s=[s for s in c['provider_sha256s'] if s in keep])
+                 for c in options['external_calls']['calls'] if c['caller_sha256'] in keep]
+        calls = [c for c in calls if c['provider_sha256s']]
+        options['external_calls'] = dict(options['external_calls'], calls=calls) if calls else None
+    return options
+
+
 def firmware_entry(directory, role):
     receipt = json.loads((Path(directory) / 'receipt.json').read_text(encoding='utf-8'))
     key = receipt['key']
@@ -179,9 +198,7 @@ def main():
             inputs.append(dict(name=Path(item['path']).name, sha256=item['sha256'], extract=recipe))
         kept = {p['name'] for p in inventory['programs']
                 if any(o['path'] not in dropped for o in p.get('occurrences', [])) or not p.get('occurrences')}
-        options = dict(inventory['provenance']['options'])
-        for name in ('extra_funcs', 'code_end', 'data_range', 'reloc_image'):
-            options[name] = [v for v in options.get(name) or [] if v.split('=', 1)[0] in kept]
+        options = keep_programs(dict(inventory['provenance']['options']), kept)
         spu = dict(inputs=inputs, options=options, programs=len(kept))
     trophy = None
     if values.get('PS3_NATIVE_TROPHY_SERVICE_PRX'):
