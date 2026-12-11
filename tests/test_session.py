@@ -68,6 +68,11 @@ class SessionTests(unittest.TestCase):
         receipt['key']['source_sha256'] = '5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653'
         receipt['outputs']['relocated/sys_audio_image.bin'] = '0' * 64
         self.assertEqual(dma_contract(receipt), (0, 0))
+        # The image name follows the input file name; only its bytes are audited.
+        receipt['outputs'] = {'relocated/own-name_image.bin': '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'}
+        self.assertEqual(dma_contract(receipt), (0xB0704, 0xB0A2C))
+        receipt['outputs'] = {'lift/sys_audio_image.bin': '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'}
+        self.assertEqual(dma_contract(receipt), (0, 0))
         self.assertEqual(dma_contract({}), (0, 0))
 
     def test_original_audio_dependency_is_shared_and_verified(self):

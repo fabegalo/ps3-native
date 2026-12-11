@@ -58,8 +58,10 @@ def dma_contract(receipt):
     # firmware_artifacts verifies the receipt's inputs and every output first.
     key = receipt.get('key', {})
     if (key.get('source_sha256') == '5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653'
-            and receipt.get('outputs', {}).get('relocated/sys_audio_image.bin') ==
-            '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb'):
+            # lift_prx.py names the image after the input file, which the user chooses.
+            and '8825bdf0f19ea163d19024693bb621be77a3955a62ffdb59ad7c54f6bfa370eb' in
+            [h for name, h in receipt.get('outputs', {}).items()
+             if name.startswith('relocated/') and name.endswith('_image.bin')]):
         return 0xB0704, 0xB0A2C
     return 0, 0
 
