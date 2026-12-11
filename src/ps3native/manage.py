@@ -1,0 +1,290 @@
+"""Read-mostly management queries for the launcher: identification, diagnostics and user data.
+
+Everything here works on the user data folder (paths.data_dir) and on original files the
+user points at; originals are only read. Saves and trophies are listed from the virtual
+console storage the native sessions write (state/dev_hdd0).
+"""
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zipfile
+
+from ps3native.catalog import digest, linked, pup, sfo
+from ps3native.dependency import dependency
+from ps3native import title
+
+SAVE_LIMIT = 1024 * 1024 * 1024
+
+
+def identify(path):
+    """Fast identification (PARAM.SFO and the boot SELF only, no full-tree hashing)."""
+    path = Path(path)
+    record = dict(path=str(path), kind='unknown', status='invalid', reason='', title=None, title_id=None,
+                  app_version=None, category=None, firmware_version=None, sha256=None, icon=None, profile=None)
+    try:
+        if path.is_file():
+            with path.open('rb') as stream:
+                if stream.read(8) != b'SCEUF\0\0\0':
+                    record['reason'] = 'Not a PS3UPDAT.PUP or a PS3 game folder'
+                    return record
+            info = pup(path)
+            record.update(kind='firmware', status='ready', title='PlayStation 3 system software',
+                          firmware_version=info['version_text'], sha256=digest(path),
+                          reason='Identified by SHA-256 only; the PUP is not decrypted or executed.')
+            return record
+        game = title.game_root(path)
+        metadata, profile = title.match(game)
+        icon = game / 'ICON0.PNG'
+        record.update(kind='game', path=str(game), title=metadata.get('TITLE'), title_id=metadata.get('TITLE_ID'),
+                      app_version=metadata.get('APP_VER'), category=metadata.get('CATEGORY'),
+                      icon=str(icon) if icon.is_file() else None)
+        if profile:
+            record.update(status='ready', profile={k: profile[k] for k in ('id', 'title', 'evidence', 'limitations')})
+        else:
+            record.update(status='unsupported', reason='No verified preparation profile for this title revision yet.')
+    except (OSError, ValueError, KeyError, UnicodeError, struct.error) as error:
+        record['reason'] = str(error)
+    return record
+
+
+def _tool(name, environment):
+    return shutil.which(name, path=environment.get('PATH'))
+
+
+def doctor(root, data):
+    environment = dict(os.environ)
+    tools = root / 'tools'
+    if tools.is_dir():
+        environment['PATH'] = os.pathsep.join([str(tools / 'cmake/bin'), str(tools), environment.get('PATH', '')])
+    checks = []
+    def check(identifier, ok, detail, required=True):
+        checks.append(dict(id=identifier, ok=bool(ok), required=required, detail=detail))
+    check('python', sys.version_info >= (3, 11), sys.version.split()[0])
+    cmake = _tool('cmake', environment)
+    check('cmake', cmake, cmake or 'CMake 3.25+ not found')
+    ninja = _tool('ninja', environment)
+    check('ninja', ninja, ninja or 'Ninja not found')
+    compiler = _tool('clang-cl' if os.name == 'nt' else 'clang', environment)
+    check('clang', compiler, compiler or ('clang-cl not found: install Visual Studio Build Tools with "C++ Clang tools for Windows"'
+                                           if os.name == 'nt' else 'clang not found'))
+    if os.name == 'nt':
+        kits = 'Windows Kits' in environment.get('INCLUDE', '') and 'Windows Kits' in environment.get('LIB', '')
+        check('msvc', kits, 'MSVC and Windows SDK environment active' if kits else
+              'Run from the launcher, which loads the Visual Studio developer environment')
+        d3d12 = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/d3d12.dll'
+        check('d3d12', d3d12.is_file(), str(d3d12) if d3d12.is_file() else 'Direct3D 12 runtime not found')
+    else:
+        check('host', False, 'Interactive game sessions currently require Windows x64 with Direct3D 12')
+    try:
+        dependency(root)
+        check('ps3recomp', True, json.loads((root / 'deps.lock.json').read_text(encoding='utf-8'))['ps3recomp']['commit'])
+    except (OSError, ValueError) as error:
+        check('ps3recomp', False, str(error))
+    data.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(data).free
+    check('disk', free >= 20 * 1024 ** 3, f'{free // 1024 ** 3} GiB free in {data}; a prepared title needs about 5-20 GiB')
+    check('architecture', platform.machine().lower() in ('amd64', 'x86_64'), platform.machine(), required=False)
+    return dict(checks=checks, ok=all(c['ok'] for c in checks if c['required']))
+
+
+def state(data):
+    return data / 'state'
+
+
+def users(data):
+    home = state(data) / 'dev_hdd0/home'
+    result = []
+    for account in sorted(home.glob('[0-9]' * 8)) if home.is_dir() else []:
+        name = account / 'localusername'
+        if account.is_dir() and not linked(account) and name.is_file() and not linked(name) and 0 < name.stat().st_size < 64:
+            result.append(dict(id=account.name, name=name.read_bytes().decode('utf-8', 'replace')))
+    return result
+
+
+def create_user(data, name):
+    """A local user exactly as the sessions read it (home/<id>/localusername, current-user)."""
+    encoded = name.encode('utf-8')
+    if not 0 < len(encoded) < 64 or '\0' in name or name != name.strip():
+        raise ValueError('A user name needs 1-63 UTF-8 bytes without surrounding spaces')
+    taken = {u['id'] for u in users(data)}
+    identifier = next(f'{n:08d}' for n in range(1, 100000000) if f'{n:08d}' not in taken)
+    account = state(data) / 'dev_hdd0/home' / identifier
+    account.mkdir(parents=True, exist_ok=False)
+    (account / 'localusername').write_bytes(encoded)
+    selection = state(data) / 'current-user'
+    if not selection.exists():
+        selection.write_bytes(identifier.encode('ascii'))
+    return dict(id=identifier, name=name)
+
+
+def settings(data):
+    base = state(data)
+    def read(name, allowed):
+        path = base / name
+        value = path.read_bytes().decode('ascii', 'replace') if path.is_file() and not linked(path) and path.stat().st_size < 16 else None
+        return value if value in allowed else None
+    return dict(user=read('current-user', {u['id'] for u in users(data)}),
+                pad_rumble=read('pad-rumble', {'on', 'off'}), magnetometer=read('magnetometer', {'on', 'off'}))
+
+
+def set_setting(data, key, value):
+    files = {'pad_rumble': 'pad-rumble', 'magnetometer': 'magnetometer', 'user': 'current-user'}
+    if key not in files:
+        raise ValueError('Unknown setting: ' + key)
+    if key == 'user' and value not in {u['id'] for u in users(data)}:
+        raise ValueError('Unknown local user')
+    if key != 'user' and value not in ('on', 'off'):
+        raise ValueError(key + ' must be on or off')
+    path = state(data) / files[key]
+    if linked(path) if path.exists() else False:
+        raise ValueError('Setting files cannot be links')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(path.name + '.pending')
+    pending.write_bytes(value.encode('ascii'))
+    os.replace(pending, path)
+    return settings(data)
+
+
+def _size(path):
+    return sum(p.stat().st_size for p in Path(path).rglob('*') if p.is_file() and not p.is_symlink()) if Path(path).exists() else 0
+
+
+def saves(data):
+    result = []
+    for user in users(data):
+        parent = state(data) / 'dev_hdd0/home' / user['id'] / 'savedata'
+        for directory in sorted(parent.iterdir()) if parent.is_dir() else []:
+            param = directory / 'PARAM.SFO'
+            if not directory.is_dir() or linked(directory) or not param.is_file():
+                continue
+            try:
+                meta = sfo(param)
+            except (OSError, ValueError, UnicodeError, struct.error):
+                meta = {}
+            result.append(dict(user=user['id'], directory=directory.name, title=meta.get('TITLE'),
+                               subtitle=meta.get('SUB_TITLE'), detail=meta.get('DETAIL'), bytes=_size(directory),
+                               modified=int(max(p.stat().st_mtime for p in directory.rglob('*')) * 1000), path=str(directory)))
+    return dict(users=users(data), saves=result)
+
+
+def _save_dir(data, user, directory):
+    if not re.fullmatch(r'[0-9]{8}', user) or not re.fullmatch(r'[A-Z0-9_\-]{1,32}', directory):
+        raise ValueError('Invalid user or save directory name')
+    return state(data) / 'dev_hdd0/home' / user / 'savedata' / directory
+
+
+def export_save(data, user, directory, archive):
+    source = _save_dir(data, user, directory)
+    if not (source / 'PARAM.SFO').is_file() or linked(source):
+        raise ValueError('Save not found')
+    archive = Path(archive)
+    pending = archive.with_name(archive.name + '.pending')
+    with zipfile.ZipFile(pending, 'w', zipfile.ZIP_DEFLATED) as output:
+        for path in sorted(source.rglob('*')):
+            if path.is_symlink():
+                raise ValueError('Saves cannot contain links')
+            if path.is_file():
+                output.write(path, directory + '/' + path.relative_to(source).as_posix())
+    os.replace(pending, archive)
+    return dict(exported=str(archive), directory=directory)
+
+
+def import_save(data, user, archive):
+    """Restore an exported save; an existing save of that name is kept under save-backups."""
+    with zipfile.ZipFile(archive) as files:
+        members = [m for m in files.infolist() if not m.is_dir()]
+        names = {PurePosixPath(m.filename).parts[0] for m in members}
+        if len(names) != 1 or sum(m.file_size for m in members) > SAVE_LIMIT:
+            raise ValueError('The archive must hold one save folder of at most 1 GiB')
+        directory = names.pop()
+        target = _save_dir(data, user, directory)
+        for member in members:
+            relative = PurePosixPath(member.filename)
+            if relative.is_absolute() or '..' in relative.parts or (member.external_attr >> 28) == 0xA:
+                raise ValueError('Unsafe save archive member: ' + member.filename)
+        if directory + '/PARAM.SFO' not in {m.filename for m in members}:
+            raise ValueError('The archive does not contain a PS3 save (PARAM.SFO)')
+        staging = target.with_name('.' + directory + '.pending')
+        if staging.exists():
+            shutil.rmtree(staging)
+        for member in members:
+            out = staging / PurePosixPath(member.filename).relative_to(directory)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(files.read(member))
+    sfo(staging / 'PARAM.SFO')
+    backup = None
+    if target.exists():
+        backup = state(data) / 'save-backups' / user / f'{directory}-{time.strftime("%Y%m%d-%H%M%S")}'
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(target, backup)
+    os.replace(staging, target)
+    return dict(imported=directory, user=user, backup=str(backup) if backup else None)
+
+
+def trophies(data):
+    """Local offline trophy sets written by the native trophy service (never PSN)."""
+    sets = []
+    root = state(data) / 'dev_hdd0/.native-trophies'
+    names = {}
+    for profile in title.profiles():
+        if profile.get('trophy'):
+            names[PurePosixPath(profile['trophy']['package']).parent.name] = profile['title']
+    for user_dir in sorted(root.iterdir()) if root.is_dir() else []:
+        for directory in sorted(user_dir.iterdir()) if user_dir.is_dir() else []:
+            body = directory / 'state.bin'
+            if linked(directory) or not body.is_file() or body.stat().st_size > 1024 * 1024:
+                continue
+            raw = body.read_bytes()
+            if raw[:8] not in (b'PS3NTRP1', b'PS3NTRP2') or len(raw) < 64:
+                continue
+            total = struct.unpack_from('>I', raw, 56)[0]
+            if len(raw) < 64 + 8 * total:
+                continue
+            unlocked = sum(raw[64 + 8 * i:72 + 8 * i] != bytes(8) for i in range(total))
+            identity = raw[8:20].decode('ascii', 'replace').rstrip('\0')
+            sets.append(dict(user=user_dir.name, np_comm_id=identity, title=names.get(identity, identity),
+                             unlocked=unlocked, total=total, path=str(directory)))
+    return dict(sets=sets)
+
+
+AREAS = {'preparations': ['prepared', 'inputs', 'firmware-aot', 'spu', 'spu-inputs', 'builds', 'titles'],
+         'logs': ['session'], 'library': ['catalog'], 'console': ['state']}
+
+
+def storage(data):
+    return dict(root=str(data), areas=[dict(id=key, path=str(data), parts=parts, bytes=sum(_size(data / p) for p in parts),
+                                            clearable=key in ('preparations', 'logs')) for key, parts in AREAS.items()])
+
+
+def clear(data, area):
+    """Delete only regenerable data (AOT preparations, builds, session logs); never saves or originals."""
+    if area not in ('preparations', 'logs'):
+        raise ValueError('Only preparations and logs can be cleared')
+    data = data.resolve()
+    for part in AREAS[area]:
+        if not os.path.lexists(data / part):
+            continue
+        target = (data / part).resolve()
+        if target.parent != data or linked(data / part):
+            raise ValueError('Refusing to clear an unexpected path: ' + str(target))
+        shutil.rmtree(target)
+    return storage(data)
+
+
+def prepared_titles(data):
+    result = []
+    for path in sorted(title.titles_dir(data).glob('*.json')):
+        record = json.loads(path.read_text(encoding='utf-8'))
+        build = Path(record['build'])
+        receipt = build / 'module/receipt.json'
+        result.append(dict(original_id=record['original_id'], title_id=record['title_id'], title=record['title'],
+                           profile=record['profile'], game=record['game'], prepared_at=record['prepared_at'] * 1000,
+                           build=str(build), bytes=_size(build), valid=receipt.is_file()))
+    return dict(titles=result)

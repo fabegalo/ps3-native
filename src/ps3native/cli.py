@@ -7,11 +7,14 @@ import subprocess
 import struct
 import sys
 import tempfile
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ps3native.catalog import digest, inventory
 from ps3native.preparation import dependency, prepare
 from ps3native.session import bind, build_native, run
+from ps3native.paths import data_dir, version
+from ps3native import manage, title
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,8 +35,35 @@ def atomic_json(path, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='ps3-native', description='PS3 AOT content manager; original XMB support is pending.')
-    parser.add_argument('--catalog', type=Path, default=ROOT / '.local/catalog')
+    parser.add_argument('--version', action='version', version=version(ROOT))
+    parser.add_argument('--catalog', type=Path, default=data_dir(ROOT) / 'catalog')
     sub = parser.add_subparsers(dest='command', required=True)
+    # Launcher contract: JSON on stdout, "[ps3-native] stage=..." progress on stderr, exit 3 = blocked.
+    sub.add_parser('identify').add_argument('paths', nargs='+', type=Path)
+    p = sub.add_parser('prepare-title', help='Prepare a title from its verified profile and your decrypted modules')
+    p.add_argument('source', type=Path)
+    p.add_argument('--modules', type=Path, required=True, help='Folder with decrypted original modules (ELF/PRX)')
+    p.add_argument('--firmware', type=Path, required=True, help='PS3UPDAT.PUP')
+    p.add_argument('--jobs', type=int)
+    p = sub.add_parser('play', help='Start a prepared title in an interactive native session')
+    p.add_argument('source', type=Path)
+    p.add_argument('--vsync', choices=['on', 'off'], default='on')
+    p.add_argument('--audio-buffer-ms', type=int)
+    p.add_argument('--enter-button', choices=['cross', 'circle'])
+    for name in ('doctor', 'prepared', 'trophies'):
+        sub.add_parser(name)
+    p = sub.add_parser('saves')
+    p.add_argument('action', nargs='?', choices=['export', 'import'])
+    p.add_argument('values', nargs='*')
+    p = sub.add_parser('storage')
+    p.add_argument('action', nargs='?', choices=['clear'])
+    p.add_argument('area', nargs='?')
+    p = sub.add_parser('settings')
+    p.add_argument('action', nargs='?', choices=['set'])
+    p.add_argument('values', nargs='*')
+    p = sub.add_parser('user')
+    p.add_argument('action', choices=['create'])
+    p.add_argument('name')
     for command in ('inspect', 'import', 'prepare', 'run'):
         p = sub.add_parser(command)
         p.add_argument('source', nargs='?', type=Path)
@@ -51,7 +81,7 @@ def main(argv=None):
             p.add_argument('--fixture', choices=['ppu', 'spu'])
             p.add_argument('--build-dir', type=Path, default=ROOT / 'build')
         if command == 'prepare':
-            p.add_argument('--cache', type=Path, default=ROOT / '.local/prepared')
+            p.add_argument('--cache', type=Path, default=data_dir(ROOT) / 'prepared')
             p.add_argument('--elf', type=Path)
             p.add_argument('--aot-dir', type=Path)
             p.add_argument('--bind-native', action='store_true')
@@ -59,7 +89,46 @@ def main(argv=None):
             p.add_argument('--dev-flash', type=Path, help='Bind an extracted original firmware directory by content hash, read-only')
     sub.add_parser('system')
     args = parser.parse_args(argv)
+    data = data_dir(ROOT)
+    def emit(value):
+        print(json.dumps(value, ensure_ascii=True, indent=2))
+        return 0
     try:
+        if args.command == 'identify':
+            for path in args.paths:
+                print(json.dumps(manage.identify(path), ensure_ascii=True))
+            return 0
+        if args.command == 'prepare-title':
+            return emit(title.prepare_title(ROOT, args.source, args.modules, args.firmware, data, args.jobs))
+        if args.command == 'play':
+            result = title.play(ROOT, args.source, data, vsync=args.vsync == 'on', audio_buffer_ms=args.audio_buffer_ms,
+                                enter_button=args.enter_button)
+            emit(result)
+            return result['exit']
+        if args.command == 'doctor':
+            result = manage.doctor(ROOT, data)
+            emit(result)
+            return 0 if result['ok'] else 3
+        if args.command == 'prepared':
+            return emit(manage.prepared_titles(data))
+        if args.command == 'trophies':
+            return emit(manage.trophies(data))
+        if args.command == 'saves':
+            if args.action == 'export' and len(args.values) == 3:
+                return emit(manage.export_save(data, *args.values))
+            if args.action == 'import' and len(args.values) == 2:
+                return emit(manage.import_save(data, *args.values))
+            if args.action or args.values:
+                raise ValueError('Use: saves | saves export <user> <directory> <file.zip> | saves import <user> <file.zip>')
+            return emit(manage.saves(data))
+        if args.command == 'storage':
+            return emit(manage.clear(data, args.area) if args.action else manage.storage(data))
+        if args.command == 'settings':
+            if args.action and len(args.values) != 2:
+                raise ValueError('Use: settings set <key> <value>')
+            return emit(manage.set_setting(data, *args.values) if args.action else manage.settings(data))
+        if args.command == 'user':
+            return emit(manage.create_user(data, args.name))
         if getattr(args, 'dev_flash', None) is not None and not (args.bind_native or args.build_native):
             raise ValueError('--dev-flash requires --bind-native or --build-native')
         if args.command == 'system':
@@ -132,7 +201,10 @@ def main(argv=None):
             return 3
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
-    except (OSError, ValueError, KeyError, UnicodeError, struct.error, subprocess.SubprocessError) as exc:
+    except title.Blocked as blocked:
+        print(json.dumps(blocked.result, ensure_ascii=True, indent=2))
+        return 3
+    except (OSError, ValueError, KeyError, UnicodeError, struct.error, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         print(f'ps3-native: {exc}', file=sys.stderr)
         return 2
 

@@ -1,0 +1,863 @@
+{
+ "schema": 1,
+ "id": "BLUS31054-01.00-EBOOT",
+ "title": "Angry Birds Trilogy",
+ "title_id": "BLUS31054",
+ "app_version": "01.00",
+ "evidence": "gameplay",
+ "limitations": "Windows x64 only. Title screen, menus, Classic 1-1 completed (29,850 points), save writes, offline trophy progress and Classic 1-2 loaded on an RTX 4070. The full campaign, other episodes and audio fidelity are not validated.",
+ "original": {
+  "self": "USRDIR/EBOOT.BIN",
+  "self_sha256": "9c9a84031074f288403dcb500295d2613528ab5f2158ad3a203c392faa3bbb9e",
+  "param_sfo_sha256": "2469b5a25470c2e31806ca2b039782ae6cc0efbe510cf01a353fbbf68fa3fa0d"
+ },
+ "boot_path": "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN",
+ "spawn_attributes": null,
+ "firmware": {
+  "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+ },
+ "ppu": {
+  "name": "EBOOT.elf",
+  "sha256": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67"
+ },
+ "modules": [
+  {
+   "name": "libsre.prx",
+   "sha256": "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
+   "library": "cellSpurs",
+   "base": 134217728,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "primary",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libnet.prx",
+   "sha256": "ea5931b7e96870fba073a91d034b54f8ed36a97b63443eeb302814f16490d671",
+   "library": "sys_net",
+   "base": 184549376,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libgcm_sys.prx",
+   "sha256": "6b02dbb03ed7e3432c632565bbdf428c71a62c67aa98a31e5bf7c77525767873",
+   "library": "cellGcmSys",
+   "base": 150994944,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libhttp.prx",
+   "sha256": "557f36c27a628b61bf312c7e9ac4fddaf92fab2be66ffbfae2fa9b47b928b8d9",
+   "library": "cellHttp",
+   "base": 206569472,
+   "module_start": false,
+   "additional_libraries": [
+    "cellHttpUtil"
+   ],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libssl.prx",
+   "sha256": "d247586a0269a5a4ebe08058492d487056b421421dc0a2ea277ca895422edb59",
+   "library": "cellSsl",
+   "base": 207618048,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libatrac3plus.prx",
+   "sha256": "85b16a71db983ba298c881d4f439e0930969a1455d07fbebbe59ea4a3df04151",
+   "library": "cellAtrac",
+   "base": 208666624,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libadec.prx",
+   "sha256": "88a8f75b97f59930c88695e4436383300f2112badfa44ea4e6dccad6eda60f61",
+   "library": "cellAdec",
+   "base": 209715200,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libat3dec.prx",
+   "sha256": "67f51c3a556fef540ca5da15b1f7560d949640a7607fe4629c3c767264b6ad1b",
+   "library": "cellAtrac3dec",
+   "base": 210763776,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libatxdec.prx",
+   "sha256": "cad06f3a72111aca8f4d6a9c7397310a40a9ef98c703406a75935aaa422f1da1",
+   "library": "cellAtracXdec",
+   "base": 211812352,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "liblv2dbg_for_cex.prx",
+   "sha256": "1bcd4cda4446adce5791354d4ea86dd249e17629622c2f4d70e3d1b214bca356",
+   "library": "sys_lv2dbg",
+   "base": 212860928,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_music.prx",
+   "sha256": "d09bec7d15aface6da33b4eb5f018572e96d6a14c7dff2949c5c918df6459c36",
+   "library": "cellMusicUtility",
+   "base": 213909504,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_userinfo.prx",
+   "sha256": "b512624d957302458176e4f181cdc888938afd60a6810567513cd42c3570ce18",
+   "library": "cellUserInfo",
+   "base": 214958080,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libresc.prx",
+   "sha256": "aec7822c3e49f52d638d5a540f35ad9cf976371bda9e6ee8571b8db4fdfbda8f",
+   "library": "cellResc",
+   "base": 173015040,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_np.prx",
+   "sha256": "bd72d1b82d3b3f9091a1a01708ddb94c7d711b129d32783037c40c23c51ca7ef",
+   "library": "sceNp",
+   "base": 168820736,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_np2.prx",
+   "sha256": "77767395deb4fba58124ce7a3f78f2ff55f4bd9d62d8d00ea9bd57c12acb4777",
+   "library": "sceNp2",
+   "base": 169869312,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_np_tus.prx",
+   "sha256": "2db7fa5990eb800585508dbaf8b694d77d7595daaaceea324735c3fffa51c664",
+   "library": "sceNpTus",
+   "base": 170917888,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_search.prx",
+   "sha256": "2d0f3b7161c34bf022915ce0d631163f58723d4957565abb2919bdd3228bb05a",
+   "library": "cellSearchUtility",
+   "base": 171966464,
+   "module_start": true,
+   "additional_libraries": [
+    "cellSearchUtilityContentManage"
+   ],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_avc2.prx",
+   "sha256": "3d1d3b5fc009e075a0ca1d895281f9474efd89eda6e712ba6bbb96de6cb3d169",
+   "library": "cellSysutilAvc2",
+   "base": 174063616,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libpamf.prx",
+   "sha256": "363d9681d7f24201b1dfb9cc8714e7182a72a25a57734db2a7e1c3dccad09646",
+   "library": "cellPamf",
+   "base": 176160768,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsail.prx",
+   "sha256": "ac33b80980d45113d887c868ff02619dc145e8a80bc102749a31fbd750431bbb",
+   "library": "cellSail",
+   "base": 177209344,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_np_commerce2.prx",
+   "sha256": "8bf8c7d302d7fdc8320759e047b3ac93ba3093bddd91c1875cacbf18e6834324",
+   "library": "sceNpCommerce2",
+   "base": 178257920,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libfiber.prx",
+   "sha256": "3be3192ee20ea993ad28e498bf96d992373a2057c2ce0ca4323e6798ed183430",
+   "library": "cellFiber",
+   "base": 179306496,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libgem.prx",
+   "sha256": "f14422fa664fa789a0af29d46dead598744a29d73c8f36ba15e4048e6c210f4d",
+   "library": "libgem",
+   "base": 180355072,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libcamera.prx",
+   "sha256": "65e43294492761bc627001d0c4f825a074cf0a122ecd1514cb3decd49afa21c2",
+   "library": "cellCamera",
+   "base": 181403648,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libio.prx",
+   "sha256": "1ddab585f28c4c5990a66dddc119b21e86a4e5cff9a306db1208c0229b1d8d65",
+   "library": "sys_io",
+   "base": 182452224,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libnetctl.prx",
+   "sha256": "515b65ebacac505d8cefd45c31f0eb304382d428a5a5fdc906890bac8d5382e1",
+   "library": "cellNetCtl",
+   "base": 183500800,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "liblv2.prx",
+   "sha256": "aac69540830b4a6673b93331bf52266f360551a2732adcbb3c7a808daddf09c5",
+   "library": "sysPrxForUser",
+   "base": 136314880,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysmodule.prx",
+   "sha256": "6e4c69756c84a0965206e64fee264c14d0e5ae09e35ec37f6713f519283c3be0",
+   "library": "cellSysmodule",
+   "base": 185597952,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil.prx",
+   "sha256": "821fab878f7030ccd6045dee436f5458f0a3d0b0e170ec78db3aee094f676325",
+   "library": "cellSysutil",
+   "base": 167772160,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libfs.prx",
+   "sha256": "b927cab05973ef71fbcd6103f1e44f498de0a0c21300c32d7fd7807e006e0e7e",
+   "library": "sys_fs",
+   "base": 205520896,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_np_trophy.prx",
+   "sha256": "afc29565eeb1d155141ce91fdf41ab8eab6accee48c156bdf5b04f181f77aa84",
+   "library": "sceNpTrophy",
+   "base": 201326592,
+   "module_start": false,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libaudio.prx",
+   "sha256": "1e9a8281acd1b5b75af21139a07775c5e01091452d1a8629f62ccea5129f7d70",
+   "library": "cellAudio",
+   "base": 186646528,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "librtc.prx",
+   "sha256": "4b4388915cf495223877686941f68f74ba2c41dfed223bc13bdfd874b845214e",
+   "library": "cellRtc",
+   "base": 187695104,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_game.prx",
+   "sha256": "294de370f53831fe44cf0a8682be07f23afacd9cf93ea942573c26b9b23e9f10",
+   "library": "cellGame",
+   "base": 188743680,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "libsysutil_avconf_ext.prx",
+   "sha256": "02591b5c8d68ec4d1afdd93c584076cc9d82ccd84e50270d918aa6de1ae2221e",
+   "library": "cellSysutilAvconfExt",
+   "base": 189792256,
+   "module_start": true,
+   "additional_libraries": [],
+   "role": "extra",
+   "firmware": {
+    "name": "PS3UPDAT.PUP",
+    "sha256": "158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365"
+   }
+  },
+  {
+   "name": "sys_audio.prx",
+   "sha256": "5ba5d0a05c98b5a000933705d2edd8c3b3dc5fec38a88c1fe11f907986a1e653",
+   "library": "_cellAudio",
+   "base": 210763776,
+   "module_start": true,
+   "additional_libraries": [
+    "cellUsbd",
+    "mios2_Client"
+   ],
+   "role": "audio-service",
+   "firmware": {
+    "name": "sys_audio.sprx",
+    "sha256": "4ab68c81878335c349b36ecf17c5ae8a2ae7705383ae6a6dd70d53fe1f3cdd46"
+   },
+   "guest": "/dev_flash/sys/internal/sys_audio.sprx"
+  }
+ ],
+ "spu": {
+  "inputs": [
+   {
+    "name": "EBOOT.elf",
+    "sha256": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67"
+   },
+   {
+    "name": "raw-job.elf",
+    "sha256": "cf421418276bfa80ce2f3aa5e8c901fd67d639a2d04c5d95f600045434e2e0bc",
+    "extract": {
+     "concat": [
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5356800,
+       "size": 1040,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 928
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5313408,
+       "size": 272,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 176
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5363200,
+       "size": 2192,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 2128
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5360896,
+       "size": 2192,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 2096
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5357952,
+       "size": 2832,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 2728
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5355264,
+       "size": 1424,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 1208
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5313792,
+       "size": 6032,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 5840
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5319936,
+       "size": 1936,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 1880
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5321984,
+       "size": 7184,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 6960
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5329280,
+       "size": 5264,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 5128
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5334656,
+       "size": 8848,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 8704
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5343616,
+       "size": 6288,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 6168
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5350016,
+       "size": 5136,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 5024
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5365504,
+       "size": 6544,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 5960
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5372160,
+       "size": 32672,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 22272
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5404928,
+       "size": 18960,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 18784
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5424000,
+       "size": 2192,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 2056
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5426304,
+       "size": 4368,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 4224
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5430784,
+       "size": 3856,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 3736
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5434752,
+       "size": 3856,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 3728
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5438720,
+       "size": 2320,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 2168
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5441152,
+       "size": 7952,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 7808
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5449216,
+       "size": 19088,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 18680
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5468416,
+       "size": 21136,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 20736
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5489664,
+       "size": 20624,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 20120
+      },
+      {
+       "source": "6b1d3572c4577c2627db88c5d6da6e59979445cf0044bc84814d0d3eee4cca67",
+       "offset": 5510400,
+       "size": 16528,
+       "base": 65536,
+       "entry": 65536,
+       "code_size": 15600
+      }
+     ]
+    }
+   },
+   {
+    "name": "init.elf",
+    "sha256": "7ffaf1e0bb8224a994cb580efdbbec465b6a39bb6f9e7be9a3fcdf38bb2e0c0c",
+    "extract": {
+     "source": "f14422fa664fa789a0af29d46dead598744a29d73c8f36ba15e4048e6c210f4d",
+     "offset": 259968,
+     "size": 2336,
+     "base": 19456,
+     "entry": 19456,
+     "code_size": 2336
+    }
+   },
+   {
+    "name": "kernel.elf",
+    "sha256": "fd6853eb80a776294bc3953bac179cbb8ad3f5af59385f5ab34037a71e04fb75",
+    "extract": {
+     "source": "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
+     "offset": 136576,
+     "size": 8704,
+     "base": 2560,
+     "entry": 2560,
+     "code_size": 8440
+    }
+   },
+   {
+    "name": "kernel2.elf",
+    "sha256": "def6acfdffc2850815ff071c0f8c50f29c21075f1a35ccb3a8ccec21244bc9c3",
+    "extract": {
+     "source": "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
+     "offset": 145280,
+     "size": 7744,
+     "base": 2560,
+     "entry": 2560,
+     "code_size": 7160
+    }
+   },
+   {
+    "name": "kernel3.elf",
+    "sha256": "2d66ee8442c4c84c1ff55b42dc9883fc03c02ce2536fcd6c2e9f09e92368ccf6",
+    "extract": {
+     "source": "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6",
+     "offset": 172672,
+     "size": 16000,
+     "base": 2560,
+     "entry": 2560,
+     "code_size": 16000
+    }
+   },
+   {
+    "name": "libsre.prx",
+    "sha256": "9e7ee6edc99b1d372686cf927b883b18f19ed4d32d1faf35e214cca4ae0737b6"
+   }
+  ],
+  "options": {
+   "register_fn": "spu_register_all",
+   "constructor": true,
+   "extra_funcs": [
+    "spu_5b62b86c8979609c33633d53cb0074d1b31a519d5222dec892f5a19da00dfb38=0x808",
+    "spu_d5b208cd3382e58a91c32113c7b7abc043d47834c3aa3448fc2c278dc9a1e1f6=0x1227c,0x12288,0x1230c,0x123f8"
+   ],
+   "code_end": [
+    "spu_37893d5a9c29c23ac56ea73eb3293f4213d1f235b83ae6d9513b85385c407e5f=0xe150",
+    "spu_a77dc6a4576d9a0458a8878dff6bd67109e90d83679edb76b3ebd915fe41d25a=0xa630"
+   ],
+   "allow_partial": false,
+   "handled": {},
+   "image_ids": null,
+   "code_variants": null,
+   "execution_domain": "gameos",
+   "merge_chunks": false,
+   "data_range": [
+    "spu_2d66ee8442c4c84c1ff55b42dc9883fc03c02ce2536fcd6c2e9f09e92368ccf6=0x46a0:0x46d0",
+    "spu_2d66ee8442c4c84c1ff55b42dc9883fc03c02ce2536fcd6c2e9f09e92368ccf6=0x46f0:0x4880",
+    "spu_fdb5f71ebd76a9796a5b646f57181cbfb1b98d67dc5346335a961d044bfc8a13=0x10020:0x10030",
+    "spu_4eea2c2cb90e005bfa06172e28d80fb6ae13e43ea308190567ad0a4ce63b2049=0x10020:0x10030",
+    "spu_852f444434411be0d46bb87211808595aefc2250f9dca8c86ae1d7fb4f1cd6ec=0x10020:0x10030",
+    "spu_bc613c58bf47f9302cc3778c9925bc849f9682a14c4f8df4d3efaf83fc702430=0x10020:0x10030",
+    "spu_9628ad4361b8d0ab87e7963cc957185edfd65b005ba01d6297e5efc71b532c2b=0x10020:0x10030",
+    "spu_71ed264c52267c1768036c15297c4db55c652a2073866403de5197ebb9e0ff8a=0x10020:0x10030",
+    "spu_a6c67fae7d40205adcd1dadfb83a4bbfc7a97630fff2b46c30099058b9a22599=0x10020:0x10030",
+    "spu_747c5faedb78af032aeedfebd2f01fb239a85fbac2dd691a717557364a2cc032=0x10020:0x10030",
+    "spu_a1a5e45fc3b3bed1c2179e79527773d7a2e690421298e0b9d0e1da2e1e799244=0x10020:0x10030",
+    "spu_fff348c3de37d0e544f7a36ce1b454739aa4273066ab6d40d2d8b640c07e520e=0x10020:0x10030",
+    "spu_e1dea7291b652f71987a226166c21ca6e0ef045cdd74d5d5a10204ea8d0b7261=0x10020:0x10030",
+    "spu_5a5944fdcf209358cc042d7c1ec5e62bd0415cfeb41b725400054e14b143faa3=0x10020:0x10030",
+    "spu_b08badfe22fdbeadb3d8efad0bb92b60f775ee006e1b78724b2d2896f59272fa=0x10020:0x10030",
+    "spu_ed248324a81501b05d08c87fa1d4048913550d60871a2cf92c11f20f56d120be=0x10020:0x10030",
+    "spu_dc3419b8b7d766198bd17f64832e4948494c751b6b8740285352a1d69bedfee9=0x10020:0x10030",
+    "spu_d5b208cd3382e58a91c32113c7b7abc043d47834c3aa3448fc2c278dc9a1e1f6=0x10020:0x10030",
+    "spu_d5b208cd3382e58a91c32113c7b7abc043d47834c3aa3448fc2c278dc9a1e1f6=0x12204:0x12214",
+    "spu_8f8701adbe4067ca0dfc65a3ef25cee06f8e11e0a3c64dca555e2c6c02a4c85b=0x10020:0x10030",
+    "spu_d2ac5e8a1333113108c5f79cc38306bedf06e2c232285bbed97699698788673e=0x10020:0x10030",
+    "spu_2bb55b1a4e93b336f6b9b269f981e0aff9c53928e15eb868939184b2d12f63ad=0x10020:0x10030",
+    "spu_e54d704a60ed54b6a7adb5116656490bf067a0aa00f220e9e3126a4f4a60a2f4=0x10020:0x10030",
+    "spu_997b4407e6139fca22b3a807d4802e7409f1bae77bf469c8567df0ccc10ff857=0x10020:0x10030",
+    "spu_e651fba8025d0b26c9df05cbcfc748fcff0162350923fa9d6a40b5216dc4b9a2=0x10020:0x10030",
+    "spu_943fe5239add0aba1bc2202b5146663c6809d2ed4a40bc2faa0d8411a3b3715f=0x10020:0x10030",
+    "spu_d20462507544ddee444a2c022ca991f32f211ed8ef57ea9d7472688b288d56d0=0x10020:0x10030",
+    "spu_31a48af69b3c10e522d84e31e31a896dcc8b9122116dd6234aff1685cc0de8db=0x10020:0x10030",
+    "spu_a70db126b7742cbd556287ca65f3ba4a778e6a93b684c6ab82b4f5904607fcec=0x10020:0x10030"
+   ],
+   "reloc_image": [
+    "spu_fdb5f71ebd76a9796a5b646f57181cbfb1b98d67dc5346335a961d044bfc8a13=0x52bd00",
+    "spu_4eea2c2cb90e005bfa06172e28d80fb6ae13e43ea308190567ad0a4ce63b2049=0x521380",
+    "spu_852f444434411be0d46bb87211808595aefc2250f9dca8c86ae1d7fb4f1cd6ec=0x52d600",
+    "spu_bc613c58bf47f9302cc3778c9925bc849f9682a14c4f8df4d3efaf83fc702430=0x52cd00",
+    "spu_9628ad4361b8d0ab87e7963cc957185edfd65b005ba01d6297e5efc71b532c2b=0x52c180",
+    "spu_71ed264c52267c1768036c15297c4db55c652a2073866403de5197ebb9e0ff8a=0x52b700",
+    "spu_a6c67fae7d40205adcd1dadfb83a4bbfc7a97630fff2b46c30099058b9a22599=0x521500",
+    "spu_747c5faedb78af032aeedfebd2f01fb239a85fbac2dd691a717557364a2cc032=0x522d00",
+    "spu_a1a5e45fc3b3bed1c2179e79527773d7a2e690421298e0b9d0e1da2e1e799244=0x523500",
+    "spu_fff348c3de37d0e544f7a36ce1b454739aa4273066ab6d40d2d8b640c07e520e=0x525180",
+    "spu_e1dea7291b652f71987a226166c21ca6e0ef045cdd74d5d5a10204ea8d0b7261=0x526680",
+    "spu_5a5944fdcf209358cc042d7c1ec5e62bd0415cfeb41b725400054e14b143faa3=0x528980",
+    "spu_b08badfe22fdbeadb3d8efad0bb92b60f775ee006e1b78724b2d2896f59272fa=0x52a280",
+    "spu_ed248324a81501b05d08c87fa1d4048913550d60871a2cf92c11f20f56d120be=0x52df00",
+    "spu_dc3419b8b7d766198bd17f64832e4948494c751b6b8740285352a1d69bedfee9=0x52f900",
+    "spu_d5b208cd3382e58a91c32113c7b7abc043d47834c3aa3448fc2c278dc9a1e1f6=0x537900",
+    "spu_8f8701adbe4067ca0dfc65a3ef25cee06f8e11e0a3c64dca555e2c6c02a4c85b=0x53c380",
+    "spu_d2ac5e8a1333113108c5f79cc38306bedf06e2c232285bbed97699698788673e=0x53cc80",
+    "spu_2bb55b1a4e93b336f6b9b269f981e0aff9c53928e15eb868939184b2d12f63ad=0x53de00",
+    "spu_e54d704a60ed54b6a7adb5116656490bf067a0aa00f220e9e3126a4f4a60a2f4=0x53ed80",
+    "spu_997b4407e6139fca22b3a807d4802e7409f1bae77bf469c8567df0ccc10ff857=0x53fd00",
+    "spu_e651fba8025d0b26c9df05cbcfc748fcff0162350923fa9d6a40b5216dc4b9a2=0x540680",
+    "spu_943fe5239add0aba1bc2202b5146663c6809d2ed4a40bc2faa0d8411a3b3715f=0x542600",
+    "spu_d20462507544ddee444a2c022ca991f32f211ed8ef57ea9d7472688b288d56d0=0x547100",
+    "spu_31a48af69b3c10e522d84e31e31a896dcc8b9122116dd6234aff1685cc0de8db=0x54c400",
+    "spu_a70db126b7742cbd556287ca65f3ba4a778e6a93b684c6ab82b4f5904607fcec=0x551500"
+   ]
+  },
+  "programs": 37
+ },
+ "trophy": {
+  "service": {
+   "name": "np_trophy_util.prx",
+   "sha256": "7eef5982026ac3d40dacc11473663a8da7e61c0f3efd4e733163928c5d8b3c22"
+  },
+  "package": "TROPDIR/NPWR03771_00/TROPHY.TRP",
+  "package_sha256": "732a518186e1b7ab0afa80c60a5f699e1741d09900d5e9edaff6fd254d29da5c"
+ }
+}

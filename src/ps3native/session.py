@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import threading
 import time
 import re
 import struct
@@ -12,6 +14,7 @@ from ps3native.dependency import dependency
 from ps3native.boot_subset import pointer_table_seeds, select_boot
 from ps3native.preparation import spu_artifacts
 from ps3native.firmware import firmware_artifacts
+from ps3native.paths import data_dir
 
 
 def _user_environment(state):
@@ -209,7 +212,22 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
-def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False):
+def _drain(stream, log):
+    for block in iter(lambda: stream.read1(65536), b''):
+        if log.tell() + len(block) > 1024 * 1024:
+            log.seek(0)
+            log.truncate()
+        log.write(block)
+        log.flush()
+
+
+def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm_boot=False, experimental_memory_boot=False, experimental_product_mode=False, experimental_pause_threads=False, virtual_storage=False, usb_devices='none', bluetooth_devices='none', product_mode=None, appliance_profile=None, virtual_flash=False, interactive=False, vsync=True, audio_buffer_ms=None):
+    # Host presentation only: guest-visible state, timing and output stay unchanged.
+    if type(interactive) is not bool or type(vsync) is not bool or (audio_buffer_ms is not None and
+            (type(audio_buffer_ms) is not int or not 10 <= audio_buffer_ms <= 500)):
+        raise ValueError('Interactive, VSync and a 10-500 ms audio buffer must be explicit')
+    if interactive and (experimental_sm_boot or virtual_storage):
+        raise ValueError('Interactive sessions use the normal virtual console state')
     if type(virtual_flash) is not bool or (virtual_flash and virtual_storage):
         raise ValueError('Virtual flash must be explicit and cannot be combined with separate virtual storage')
     if product_mode is not None and product_mode != 'factory-inactive':
@@ -261,12 +279,13 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         raise ValueError('Bound dev_flash contents changed; bind the session again')
     if experimental_sm_boot and boot_path != '/dev_flash/vsh/module/vsh.self':
         raise ValueError('Experimental System Manager boot is restricted to the bound VSH boot path')
-    state = root / ('.local/state-thread-pause-diagnostic' if experimental_pause_threads else
-                    '.local/state-product-mode-diagnostic' if experimental_product_mode else
-                    '.local/state-memory-diagnostic' if experimental_memory_boot else
-                    '.local/state-sm-diagnostic' if experimental_sm_boot else '.local/state')
+    data = data_dir(root)
+    state = data / ('state-thread-pause-diagnostic' if experimental_pause_threads else
+                    'state-product-mode-diagnostic' if experimental_product_mode else
+                    'state-memory-diagnostic' if experimental_memory_boot else
+                    'state-sm-diagnostic' if experimental_sm_boot else 'state')
     if virtual_storage:
-        state = root / ('.local/state-virtual-storage-diagnostic' if experimental_sm_boot else '.local/state-virtual-storage')
+        state = data / ('state-virtual-storage-diagnostic' if experimental_sm_boot else 'state-virtual-storage')
     if virtual_flash:
         for name in ('dev_flash2', 'dev_flash3'):
             directory = state / name
@@ -282,6 +301,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     # Diagnostic overrides in the upstream must not silently change guest behavior.
     env = {k: v for k, v in env.items() if not k.upper().startswith(('YDKJ_', 'PPU_', 'SPU_', 'SPURS_', 'PS3_', 'PAD_', 'D3D12_', 'LBP_', 'GH3_', 'FS_', 'RSX_', 'GCM_', 'PSNR_', 'A2O_', 'SYS_HEAP_', 'TTY_'))}
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
+    if not vsync: env['D3D12_VSYNC'] = '0'
+    if audio_buffer_ms is not None: env['PS3_AUDIO_BUF_MS'] = str(audio_buffer_ms)
     env['PS3_USB_DEVICES'] = usb_devices
     env['PS3_BLUETOOTH_DEVICES'] = bluetooth_devices
     if product_mode is not None: env['PS3_PRODUCT_MODE'] = product_mode
@@ -325,7 +346,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     (state / 'dev_hdd1').mkdir(exist_ok=True)
     (state / 'dev_flash2').mkdir(exist_ok=True)
     (state / 'dev_flash3').mkdir(exist_ok=True)
-    logs = root / '.local/session'
+    logs = data / 'session'
     logs.mkdir(parents=True, exist_ok=True)
     capture = logs / 'sysutil-request.bin'
     if capture.is_symlink() or capture.resolve().parent != logs.resolve():
@@ -335,8 +356,18 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     start = time.monotonic()
     reason = None
     with (logs / 'stdout.log').open('wb') as out, (logs / 'stderr.log').open('wb') as err:
-        process = subprocess.Popen([receipt['binary'], receipt['elf']], cwd=state, env=env, stdout=out, stderr=err)
-        while process.poll() is None:
+        if interactive:
+            # The player owns the lifetime; logs wrap at 1 MiB each instead of stopping the game.
+            process = subprocess.Popen([receipt['binary'], receipt['elf']], cwd=state, env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            drains = [threading.Thread(target=_drain, args=pair) for pair in ((process.stdout, out), (process.stderr, err))]
+            for thread in drains: thread.start()
+            print('[ps3-native] stage=running progress=- Native session running', file=sys.stderr, flush=True)
+            code = process.wait()
+            for thread in drains: thread.join()
+        else:
+            process = subprocess.Popen([receipt['binary'], receipt['elf']], cwd=state, env=env, stdout=out, stderr=err)
+        while not interactive and process.poll() is None:
             if time.monotonic() - start >= seconds:
                 reason = 'duration limit'
             elif out.tell() + err.tell() >= 1024 * 1024:
@@ -345,7 +376,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                 process.kill()
                 break
             time.sleep(0.05)
-        code = process.wait()
+        if not interactive:
+            code = process.wait()
     paused = []
     if experimental_pause_threads:
         # CIA is the context's reported value; AOT does not update it at every instruction.
@@ -356,7 +388,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                                    reported_cia=cia, lr=lr, arguments=args.split(',')))
     return {'exit': code, 'stop': reason, 'seconds': round(time.monotonic() - start, 3),
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
-            'diagnostic_only': True, 'gameplay_verified': False,
+            'diagnostic_only': not interactive, 'interactive': interactive, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
             'virtual_product_mode': product_mode,
@@ -402,7 +434,7 @@ def build_native(root, original, elf, generation, build, *, dev_flash=None):
         limit = len(seeds) + 256
         session_receipt = build / 'module/receipt.json'
         if session_receipt.exists() and json.loads(session_receipt.read_text(encoding='utf-8'))['original_id'] == original['id']:
-            log = root / '.local/session/stderr.log'
+            log = data_dir(root) / 'session/stderr.log'
             if log.exists():
                 priority = [int(a, 16) for a in re.findall(r'\[native-blocked\].*PPU target=0x([0-9A-Fa-f]+)', log.read_text(encoding='utf-8', errors='replace'))]
         if not priority:
