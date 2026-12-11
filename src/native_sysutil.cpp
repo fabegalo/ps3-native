@@ -73,10 +73,12 @@ struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc
 std::vector<BasicContext> basic_contexts;
 bool basic_active;
 bool basic_presence_notified;
-std::jthread worker;
+// std::thread, not std::jthread: the libc++ of AppleClang 17 (macOS 15 runners) lacks jthread.
+std::thread worker;
+std::atomic<bool> worker_stop{false};
 void stop_worker() {
     if(!worker.joinable()) return;
-    worker.request_stop();wake_cv.notify_all();worker.join();
+    worker_stop.store(true,std::memory_order_release);wake_cv.notify_all();worker.join();
 }
 uint32_t read32(const uint8_t* p) { return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3]; }
 void write32(uint8_t* p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=uint8_t(v>>(24-i*8)); }
@@ -1445,10 +1447,10 @@ void publish(Bank& bank,const std::vector<uint8_t>& reply,uint32_t offset,uint32
         if(sys_cond_signal_all(&ctx)) { std::fputs("[native-blocked] Sysutil reply lost its condition\n",stderr);ps3_native_stop(); }
     }
 }
-void receive(std::stop_token stop) {
-    while(!stop.stop_requested()) {
+void receive() {
+    while(!worker_stop.load(std::memory_order_acquire)) {
         { std::unique_lock lock(wake_mutex);wake_cv.wait_for(lock,std::chrono::milliseconds(4),[&] {
-            return stop.stop_requested() || pending_banks.load(std::memory_order_acquire);
+            return worker_stop.load(std::memory_order_acquire) || pending_banks.load(std::memory_order_acquire);
         }); }
         auto pending=pending_banks.exchange(0,std::memory_order_acquire);
         for(unsigned i=0;i<2;++i) if(!banks[i].outgoing.empty()) pending|=1u<<i;
@@ -1588,7 +1590,7 @@ bool initialize_transport(uint32_t address,uint8_t* bytes) {
     ctx.gpr[3]=output;ctx.gpr[4]=callback_mutex;ctx.gpr[5]=attr;
     if(sys_cond_create(&ctx)) return false;
     std::memset(bytes+0x80,0,0x80);
-    worker=std::jthread(receive);
+    worker=std::thread(receive);
     // Runtime activation follows static initialization: join before its dependencies are destroyed.
     if(std::atexit(stop_worker)) { stop_worker();return false; }
     std::fputs("[sysutil-server] original IPC banks and kernel synchronization ready\n",stderr);
