@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- ps3-native launcher icon: original artwork, BSD-3-Clause. A processor die with one
+       wide core and a ring of small cores; no console manufacturer mark. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2230"/>
+      <stop offset="1" stop-color="#07090e"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6aa5ff"/>
+      <stop offset="1" stop-color="#2f7bff"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="62" fill="url(#tile)" stroke="#2f7bff" stroke-opacity="0.7" stroke-width="6"/>
+  <rect x="58" y="58" width="140" height="140" rx="26" fill="none" stroke="#9fd3ff" stroke-opacity="0.35" stroke-width="5"/>
+  <rect x="98" y="84" width="60" height="88" rx="12" fill="url(#core)"/>
+  <g fill="#9fd3ff">
+    <circle cx="78" cy="86" r="9"/><circle cx="78" cy="128" r="9"/><circle cx="78" cy="170" r="9"/>
+    <circle cx="178" cy="86" r="9"/><circle cx="178" cy="128" r="9"/><circle cx="178" cy="170" r="9"/>
+  </g>
+  <circle cx="128" cy="186" r="7" fill="#9fd3ff" opacity="0.6"/>
+  <circle cx="128" cy="70" r="7" fill="#9fd3ff" opacity="0.6"/>
+</svg>
