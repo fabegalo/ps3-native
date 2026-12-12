@@ -34,7 +34,7 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 The maintainer approved coordinating RSX reports and original SPURS tasks in the shared runtime through observed RSX and SPU events. Preserve AOT execution, real GPU results and event order across both graphics paths. Keep title addresses out of this coordination.
 
-For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions.
+For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions. Keep one logical RSX surface and convert matching single-sample and four-sample layouts on the GPU, preserving colour, depth and stencil in both directions.
 
 ## 3. Repository implementation map (ps3-native)
 

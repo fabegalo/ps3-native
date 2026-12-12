@@ -459,6 +459,70 @@ static int native_sample_snapshot(int index,int depth,u8* pixels)
     memcpy(pixels,data,height*512);D3D12_RANGE written={0,0};readback->lpVtbl->Unmap(readback,0,&written);readback->lpVtbl->Release(readback);
     return 1;
 }
+static void square_clear(u32 x,u32 y,u32 edge,u32 rgba,u32 zs)
+{
+    method(NV4097_SET_SCISSOR_HORIZONTAL,(edge<<16)|x);
+    method(NV4097_SET_SCISSOR_VERTICAL,(edge<<16)|y);
+    method(NV4097_SET_COLOR_CLEAR_VALUE,rgba);method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,zs);
+    method(NV4097_CLEAR_SURFACE,0xF3);
+}
+static int square_roundtrip(void)
+{
+    static const u32 colours[]={0xDE123456,0x784A9A5B,0x0055AACC,0xF09F0011,0xFF332211,0x453321EF,0xCC335577};
+    static const u32 depths[]={0x00000000,0x123456A5,0x7FFFFF5A,0xFFFFFFFF,0x812345C3,0x09135829,0xCCDEABFE};
+    u8 pixels[128*128*4];
+    int first_z=-1,first_rt=-1;
+    UINT before=0,after=0;s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before);
+    if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 40;
+    for(int pass=0;pass<2;++pass) {
+        method(NV4097_SET_SURFACE_FORMAT,0x148);
+        method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,128u<<16);method(NV4097_SET_SURFACE_CLIP_VERTICAL,128u<<16);
+        if(!pass) {
+            square_clear(0,0,128,colours[4],depths[4]);
+            for(u32 i=0;i<4;++i) square_clear(i&1,i>>1,1,colours[i],depths[i]);
+        } else square_clear(127,127,1,colours[6],depths[6]);
+        if(!d3d12_submit(NULL)) return 41;
+        const int one_z=off_ds_find(0x100000),one_rt=off_rt_find(0x180000);
+        if(one_z<0 || one_rt<0 || s_d3d.off_ds[one_z].samples!=1 || s_d3d.off_rt[one_rt].samples!=1) return 42;
+        if(pass && (first_z!=one_z || first_rt!=one_rt)) return 43;
+        first_z=one_z;first_rt=one_rt;
+        method(NV4097_SET_SURFACE_FORMAT,0x4148);
+        method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,64u<<16);method(NV4097_SET_SURFACE_CLIP_VERTICAL,64u<<16);
+        const double start=perf_now();
+        square_clear(1+pass,1,1,colours[5],depths[5]);
+        printf("1x to 4x RGBA8+D24S8 (128x128, %s) %.3f ms\n",pass?"warm":"first",(perf_now()-start)*1e3);
+        if(!d3d12_submit(NULL)) return 44;
+        const int four_z=off_ds_find(0x100000);
+        if(four_z<0) return 48;
+        OffDS* src=&s_d3d.off_ds[one_z];
+        const u32 stencil=src->valid_stride*src->allocation_h;
+        src->valid_bits[stencil]&=~1u;
+        if(native_sample_pass(one_z,four_z,SAMPLE_EXPAND_ZS)) return 49;
+        src->valid_bits[stencil]|=1u;
+        if(native_sample_pass(one_z,four_z,SAMPLE_COLLAPSE_ZS)) return 50;
+        for(int plane=0;plane<2;++plane) {
+            const int slot=plane?off_ds_find(0x100000):off_rt_find(0x180000);
+            if(slot<0 || (plane?s_d3d.off_ds[slot].samples:s_d3d.off_rt[slot].samples)!=4 ||
+               !native_sample_snapshot(slot,plane,pixels)) return 45;
+            for(u32 y=0;y<128;++y) for(u32 x=0;x<128;++x) {
+                const u32 index=x<2 && y<2?x+2*y:y/2==1 && (x/2==1 || (pass && x/2==2))?5:
+                                pass && x==127 && y==127?6:4;
+                const u32 value=plane?depths[index]:colours[index];
+                const u8 expected[]={(u8)(value>>16),(u8)(value>>8),(u8)value,(u8)(value>>24)};
+                const u8* got=pixels+4*(128*y+x);
+                if(memcmp(got,expected,4)) {
+                    fprintf(stderr,"roundtrip pass=%d plane=%d at=%u,%u expected=%08X actual=%02X%02X%02X%02X\n",
+                        pass,plane,x,y,value,got[3],got[0],got[1],got[2]);return 46;
+                }
+            }
+        }
+    }
+    u64 stamp=0;u32 count=1;
+    s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after);
+    if(before!=after || !report(&stamp,&count) || !stamp || count) return 47;
+    puts("GPU layout 1x -> 4x -> 1x -> 4x: exact RGBA8/D24S8, partial writes retained, zero ZPASS and presents");
+    return 0;
+}
 static int msaa_clear_probe(int wrong)
 {
     extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
@@ -1229,6 +1293,9 @@ int main(int argc, char** argv)
         method(NV4097_SET_SURFACE_FORMAT,square?0x4148:0x3148);
         method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_Z,512);
         method(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0001);
+        if(!strcmp(argv[1],"msaa_export_square_roundtrip")) {
+            const int rc=square_roundtrip();rsx_d3d12_backend_shutdown();vm_shutdown();return rc;
+        }
         const int depth_only=!strcmp(argv[1],"msaa_export_depth_only");
         const int uninitialized=depth_only || !strcmp(argv[1],"msaa_export_stencil_uninitialized");
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF5A);method(NV4097_CLEAR_SURFACE,uninitialized?0xF1:0xF3);
