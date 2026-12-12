@@ -1611,7 +1611,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,635 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -2082,11 +2082,11 @@
 +    guest_process_id b_process,uint32_t b,uint64_t b_size) {
 +    if(!a_size || !b_size || a_size>space_size-a || b_size>space_size-b) return 0;
 +    const uint64_t a_end=uint64_t(a)+a_size,b_end=uint64_t(b)+b_size;
++    if(a_process==b_process && a<b_end && b<a_end) return 1;
 +    const auto low=__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED);
 +    const auto high=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED);
 +    // Private bytes can overlap only at the same VA in the same process.
-+    if((a_end<=low || a>=high) || (b_end<=low || b>=high))
-+        return a_process==b_process && a<b_end && b<a_end;
++    if((a_end<=low || a>=high) || (b_end<=low || b>=high)) return 0;
 +    struct CachedSpan {
 +        guest_process_id process = 0;
 +        uint64_t generation = 0, first = 0, end = 0, id = 0, offset = 0;
@@ -2099,11 +2099,13 @@
 +        return generation != UINT64_MAX && c.generation == generation && c.process == process &&
 +            address >= c.first && end <= c.end;
 +    };
-+    if (hit(0,a_process,a,a_end) && hit(1,b_process,b,b_end)) {
++    auto overlap = [&] {
 +        const auto& av = cached[0]; const auto& bv = cached[1];
 +        const uint64_t ao = av.offset + a - av.first, bo = bv.offset + b - bv.first;
 +        return av.shared == bv.shared && av.id == bv.id && ao < bo + b_size && bo < ao + a_size;
-+    }
++    };
++    const bool a_hit=hit(0,a_process,a,a_end), b_hit=hit(1,b_process,b,b_end);
++    if(a_hit && b_hit) return overlap();
 +    std::shared_lock lock(alias_mutex);
 +    const auto locked_generation = alias_generation.load(std::memory_order_relaxed);
 +    auto remember = [&](unsigned index, guest_process_id process, uint32_t address) {
@@ -2120,7 +2122,11 @@
 +        const uint64_t end = next != aliases.end() && next->first.first == process ? next->first.second : space_size;
 +        cached[index] = {process,locked_generation,first,end,process,first,false};
 +    };
-+    remember(0,a_process,a); remember(1,b_process,b);
++    // Reservation checks often vary just one side. Reuse the other span
++    // only if no mapping changed while acquiring the shared lock.
++    if(!a_hit || generation!=locked_generation) remember(0,a_process,a);
++    if(!b_hit || generation!=locked_generation) remember(1,b_process,b);
++    if(a_end<=cached[0].end && b_end<=cached[1].end) return overlap();
 +    struct Span { uint64_t id,offset,size;bool shared; };
 +    auto span=[&](guest_process_id process,uint64_t cursor,uint64_t end)->Span {
 +        auto next=aliases.upper_bound({process,uint32_t(cursor)}),it=next;

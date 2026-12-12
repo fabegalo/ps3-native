@@ -599,6 +599,13 @@ int main(int argc, char** argv) {
     CHECK(guest_process_map_shared(shared, 0x50000000, 0, 0x10000));
     CHECK(vm_read32(0x50000000) == 0x11223344);
     CHECK(guest_process_memory_overlaps(a,0x40000000,4,b,0x50000000,4));
+    CHECK(!guest_process_memory_overlaps(a,0x40000000,128,b,0x50000080,128));
+    CHECK(!guest_process_memory_overlaps(a,0x40000000,128,b,0x48000000,128));
+    CHECK(guest_process_map_shared(shared,0x48000000,0,0x10000));
+    CHECK(guest_process_memory_overlaps(a,0x40000000,128,b,0x48000000,128));
+    CHECK(guest_process_memory_overlaps(b,0x47FFFFFF,2,b,0x50000000,1));
+    CHECK(guest_process_unmap(0x48000000,0x10000));
+    CHECK(!guest_process_memory_overlaps(a,0x40000000,128,b,0x48000000,128));
     CHECK(!guest_process_memory_overlaps(a,0x10000,4,b,0x10000,4));
     CHECK(!guest_process_memory_overlaps(a,0x40000000,4,b,0x10000,4));
     CHECK(!guest_process_memory_overlaps(b,0x10000,4,a,0x40000000,4));
