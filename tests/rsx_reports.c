@@ -1242,6 +1242,17 @@ int main(int argc, char** argv)
         if (s_d3d.report_value_known || !report(&stamp,&count) || !stamp || count ||
             !s_d3d.report_value_known || s_d3d.report_completed_fence<=before ||
             s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<s_d3d.report_completed_fence) return 114;
+        if(s_d3d.clock_list) return 116;
+        const u64 frames=s_d3d.frame_count;
+        const u32 parity=s_d3d.vp_parity;
+        ID3D12GraphicsCommandList* clock=NULL;
+        for(u32 i=0;i<32;++i) {
+            const u64 previous=stamp,fence=s_d3d.report_completed_fence;
+            if(!report(&stamp,&count) || stamp<=previous || count || s_d3d.queue_dirty ||
+               s_d3d.report_completed_fence<=fence || s_d3d.frame_count!=frames || s_d3d.vp_parity!=parity ||
+               !s_d3d.clock_list || (clock && clock!=s_d3d.clock_list)) return 117;
+            clock=s_d3d.clock_list;
+        }
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if (!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 115;
@@ -1298,10 +1309,19 @@ int main(int argc, char** argv)
         }
         const int depth_only=!strcmp(argv[1],"msaa_export_depth_only");
         const int uninitialized=depth_only || !strcmp(argv[1],"msaa_export_stencil_uninitialized");
+        const u32 backbuffer=s_d3d.frame_index;
+        const u64 pending_fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF5A);method(NV4097_CLEAR_SURFACE,uninitialized?0xF1:0xF3);
         if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 4;
+        const u64 cleared=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+        if(s_d3d.queue_dirty || s_d3d.frame_index!=backbuffer || cleared<=pending_fence ||
+           !d3d12_submit(NULL) || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)!=cleared) return 51;
         draw();u64 stamp=0;u32 count=0;
         if(!report(&stamp,&count) || !stamp || count!=(square?16384u:8192u)) return 5;
+        if(s_d3d.queue_dirty || s_d3d.frame_index!=backbuffer || s_d3d.report_completed_fence<=cleared ||
+           s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)!=s_d3d.report_completed_fence) return 52;
+        const u64 first_stamp=stamp;
+        if(!report(&stamp,&count) || stamp<=first_stamp || count!=(square?16384u:8192u)) return 53;
         if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 6;
         draw();if(!report(&stamp,&count) || count) return 7;
         if(!strcmp(argv[1],"msaa_export_unused_depth") || !strcmp(argv[1],"msaa_export_depth_feedback")) {
