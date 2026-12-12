@@ -95,6 +95,7 @@ if result.returncode or b'"type":2,"available":false' not in result.stdout:
     raise AssertionError(('native-msaa reports',result.returncode,result.stderr[-2000:]))
 print('Native MSAA retains unknown sample-export, AA-control and ZCULL_STATS guards')
 for mode,reason in [('msaa_export_no_source',b'compressed texture alias needs verified conversion'),
+                    ('msaa_export_square_short',b'native sample texture layout needs verified conversion'),
                     ('msaa_export_depth_feedback',b'native sample depth feedback needs verified ordering'),
                     ('msaa_export_stencil_uninitialized',b'native sample export source, initialization or view mismatch'),
                     ('msaa_export_feedback',b'native sample colour feedback needs verified ordering')]:

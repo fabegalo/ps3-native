@@ -34,6 +34,8 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 The maintainer approved coordinating RSX reports and original SPURS tasks in the shared runtime through observed RSX and SPU events. Preserve AOT execution, real GPU results and event order across both graphics paths. Keep title addresses out of this coordination.
 
+For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions.
+
 ## 3. Repository implementation map (ps3-native)
 
 - Pinned upstream: `external/ps3recomp/` at the `deps.lock.json` gitlink; `patches/ps3recomp/` are hash-locked (patch, before and after hashes) and applied/verified by `src/ps3native/dependency.py` at configuration. Prefer upstream fixes or pin updates; never unrecorded submodule edits or another fork.
