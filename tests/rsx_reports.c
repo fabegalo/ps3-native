@@ -722,6 +722,27 @@ static int mrt_probe(const char* mode)
         }
         method(NV4097_SET_SURFACE_FORMAT,0x108);
         method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_B,512);
+        if(strstr(mode,"msaa4")) {
+            // Both 64x64 targets occupy 128 physical rows of 512 bytes.
+            method(NV4097_SET_SURFACE_FORMAT,0x4148);
+            method(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0001);
+            method(NV4097_SET_SURFACE_COLOR_BOFFSET,strstr(mode,"overlap")?0x188000:0x190000);
+            method(NV4097_SET_SURFACE_COLOR_TARGET,0x13);
+            method(NV4097_SET_COLOR_MASK_MRT,0xF0);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF00FF00);
+            method(NV4097_CLEAR_SURFACE,0xF0);
+            draw();
+            u64 stamp=0;u32 count=0;
+            if(!report(&stamp,&count) || count!=16384) return 76;
+            const u8 expected[][4]={{255,0,0,255},{0,0,255,255}};
+            static u8 pixels[128*128*4];
+            for(u32 i=0;i<2;++i) {
+                const int slot=off_rt_find(0x180000+i*0x10000);
+                if(slot<0 || s_d3d.off_rt[slot].samples!=4 || !native_sample_snapshot(slot,0,pixels)) return 77;
+                for(u32 j=0;j<128*128;++j) if(memcmp(pixels+j*4,expected[i],4)) return 78;
+            }
+            return 0;
+        }
         const int uninitialized=strstr(mode,"uninitialized")!=NULL,masked=strstr(mode,"masked")!=NULL;
         const int four=strstr(mode,"four_clear")!=NULL,b_only=strstr(mode,"b_clear")!=NULL;
         if(four) {
