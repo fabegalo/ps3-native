@@ -2222,8 +2222,8 @@
      p[2] = (uint8_t)(val >>  8);
      p[3] = (uint8_t)(val);
 +#endif
- }
- 
++}
++
 +#ifdef PS3_NATIVE_STRICT
 +static unsigned s_spu_group_log_disabled;
 +static int64_t sys_spu_thread_group_log_handler(ppu_context* ctx)
@@ -2245,9 +2245,9 @@
 +        return (int32_t)CELL_EFAULT;
 +    vm_write_be32((uint32_t)output, 1);
 +    return CELL_OK;
-+}
+ }
 +#endif
-+
+ 
  static uint32_t vm_read_be32(uint32_t guest_addr)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -3340,7 +3340,35 @@
  
      ctx->gpr[3] = (uint64_t)rc;
      return rc;
-@@ -2538,6 +3638,12 @@
+@@ -2404,6 +3504,17 @@
+  * In OR mode (spu_cfg bit 0/1) the value is ORed into the pending register;
+  * in overwrite mode (default) it replaces it. The SPU reads via RdSigNotify1/2
+  * (read-and-clear; channel count = 1 while a value is pending). */
++/* cellSpurs.c, when linked. Windows uses the linker's own default, as
++ * ppu_loader.cpp does for ppu_gcm_pump. */
++#if defined(_MSC_VER)   /* MSVC and clang-cl: link.exe/lld-link */
++int cellSpurs_post_snr(uint32_t tid, uint32_t num, uint32_t val);
++int lv2_spurs_post_snr_absent(uint32_t tid, uint32_t num, uint32_t val) { (void)tid; (void)num; (void)val; return -1; }
++#pragma comment(linker, "/alternatename:cellSpurs_post_snr=lv2_spurs_post_snr_absent")
++#define CELLSPURS_POST_SNR_LINKED 1
++#else
++extern int cellSpurs_post_snr(uint32_t tid, uint32_t num, uint32_t val) __attribute__((weak));
++#define CELLSPURS_POST_SNR_LINKED (cellSpurs_post_snr != NULL)
++#endif
+ static int64_t sys_spu_thread_write_snr_handler(ppu_context* ctx)
+ {
+     uint32_t tid = (uint32_t)ctx->gpr[3];
+@@ -2416,8 +3527,7 @@
+     spu_thread_t* t = spu_find_thread(tid);
+     if (!t) {
+         /* A SPU thread of a SPURS instance (ids from cellSpursGetInfo), which has no spu_thread_t of its own. */
+-        extern int cellSpurs_post_snr(uint32_t tid, uint32_t num, uint32_t val) __attribute__((weak));
+-        if (cellSpurs_post_snr && cellSpurs_post_snr(tid, num, val) == 0) {
++        if (CELLSPURS_POST_SNR_LINKED && cellSpurs_post_snr(tid, num, val) == 0) {
+             ctx->gpr[3] = 0;
+             return 0;
+         }
+@@ -2538,6 +3648,12 @@
      return CELL_OK;
  }
  
@@ -3353,7 +3381,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +3651,46 @@
+@@ -2545,6 +3661,46 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -3400,7 +3428,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2578,6 +3724,10 @@
+@@ -2578,6 +3734,10 @@
  
      /* Filesystem */
      sys_fs_init(tbl);
@@ -3411,7 +3439,7 @@
  
      /* RSX (libs/video/sys_rsx.c). Only a guest that talks to RSX through the
       * kernel needs these -- a title that imports cellGcmSys never issues one.
-@@ -2596,11 +3746,17 @@
+@@ -2596,11 +3756,17 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -3429,7 +3457,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +3769,20 @@
+@@ -2613,7 +3779,20 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -3450,7 +3478,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +3793,23 @@
+@@ -2624,6 +3803,23 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -3474,7 +3502,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +3822,10 @@
+@@ -2636,7 +3832,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -3486,7 +3514,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2651,6 +3840,7 @@
+@@ -2651,6 +3850,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_BIND_QUEUE,      sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
@@ -3494,7 +3522,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +3882,11 @@
+@@ -2692,7 +3892,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
@@ -7318,7 +7346,36 @@
  int64_t sys_mutex_create(ppu_context* ctx);
 --- a/runtime/syscalls/sys_fs.c
 +++ b/runtime/syscalls/sys_fs.c
-@@ -212,6 +212,10 @@
+@@ -150,9 +150,17 @@
+  * their own translation (see docs), and a guest path can arrive at any of them. */
+ /* cellGame.c; weak so fixtures that link sys_fs.c without it still link on
+  * ELF. ld64 does not accept an undefined weak symbol, so on macOS such a
+- * fixture defines it (test_sys_fs.c). The only weak reference to it: under
+- * COFF each one emits its own fallback. */
++ * fixture defines it (test_sys_fs.c). Windows uses the linker's own default
++ * instead, as ppu_loader.cpp does for ppu_gcm_pump. */
++#if defined(_MSC_VER)   /* MSVC and clang-cl: link.exe/lld-link */
++const char* cellGame_get_hdd_title_id(void);
++const char* sys_fs_hdd_title_id_absent(void) { return NULL; }
++#pragma comment(linker, "/alternatename:cellGame_get_hdd_title_id=sys_fs_hdd_title_id_absent")
++#define CELLGAME_HDD_TITLE_ID_LINKED 1
++#else
+ extern __attribute__((weak)) const char* cellGame_get_hdd_title_id(void);
++#define CELLGAME_HDD_TITLE_ID_LINKED (cellGame_get_hdd_title_id != NULL)
++#endif
+ 
+ void ps3_vfs_ps3game_fallback(char* path, size_t cap)
+ {
+@@ -166,7 +174,7 @@
+      * reports it as HDD (#359). Disc titles are left alone: their
+      * /dev_hdd0/game/<id>/ is the update dir, and a miss there is meaningful. */
+     {
+-        const char* id = cellGame_get_hdd_title_id ? cellGame_get_hdd_title_id() : NULL;
++        const char* id = CELLGAME_HDD_TITLE_ID_LINKED ? cellGame_get_hdd_title_id() : NULL;
+         char key[48];
+         char* g;
+         if (id && snprintf(key, sizeof key, "/game/%s/", id) < (int)sizeof key
+@@ -212,6 +220,10 @@
  
  void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size)
  {
@@ -7329,7 +7386,7 @@
      /* /dev/null / dev/null device mapping */
      if (ps3_path && (strcmp(ps3_path, "/dev/null") == 0 || strcmp(ps3_path, "dev/null") == 0)) {
  #ifdef _WIN32
-@@ -384,6 +388,10 @@
+@@ -384,6 +396,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_open(ppu_context* ctx)
  {
@@ -7340,7 +7397,7 @@
      uint32_t path_addr  = LV2_ARG_PTR(ctx, 0);
      int32_t  flags      = LV2_ARG_S32(ctx, 1);
      uint32_t fd_out     = LV2_ARG_PTR(ctx, 2);
-@@ -586,6 +594,10 @@
+@@ -586,6 +602,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_read(ppu_context* ctx)
  {
@@ -7351,7 +7408,7 @@
      int32_t  fd         = LV2_ARG_S32(ctx, 0);
      uint32_t buf_addr   = LV2_ARG_PTR(ctx, 1);
      uint64_t size       = LV2_ARG_U64(ctx, 2);
-@@ -659,6 +671,9 @@
+@@ -659,6 +679,9 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_write(ppu_context* ctx)
  {
@@ -7361,7 +7418,7 @@
      int32_t  fd           = LV2_ARG_S32(ctx, 0);
      uint32_t buf_addr     = LV2_ARG_PTR(ctx, 1);
      uint64_t size         = LV2_ARG_U64(ctx, 2);
-@@ -698,6 +713,10 @@
+@@ -698,6 +721,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_close(ppu_context* ctx)
  {
@@ -7372,7 +7429,7 @@
      int32_t fd = LV2_ARG_S32(ctx, 0);
  
      int slot = fd - 3;
-@@ -728,6 +747,10 @@
+@@ -728,6 +755,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_lseek(ppu_context* ctx)
  {
@@ -7383,7 +7440,7 @@
      int32_t  fd        = LV2_ARG_S32(ctx, 0);
      int64_t  offset    = LV2_ARG_S64(ctx, 1);
      int32_t  whence    = LV2_ARG_S32(ctx, 2);
-@@ -820,6 +843,10 @@
+@@ -820,6 +851,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_stat(ppu_context* ctx)
  {
@@ -7394,7 +7451,7 @@
      uint32_t path_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t stat_addr = LV2_ARG_PTR(ctx, 1);
  
-@@ -852,6 +879,10 @@
+@@ -852,6 +887,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_fstat(ppu_context* ctx)
  {
@@ -7405,7 +7462,7 @@
      int32_t  fd        = LV2_ARG_S32(ctx, 0);
      uint32_t stat_addr = LV2_ARG_PTR(ctx, 1);
  
-@@ -885,6 +916,10 @@
+@@ -885,6 +924,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_opendir(ppu_context* ctx)
  {
@@ -7416,7 +7473,7 @@
      uint32_t path_addr = LV2_ARG_PTR(ctx, 0);
      uint32_t fd_out    = LV2_ARG_PTR(ctx, 1);
  
-@@ -955,6 +990,10 @@
+@@ -955,6 +998,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_readdir(ppu_context* ctx)
  {
@@ -7427,7 +7484,7 @@
      int32_t  dir_fd     = LV2_ARG_S32(ctx, 0);
      uint32_t dirent_addr = LV2_ARG_PTR(ctx, 1);
      uint32_t nread_addr  = LV2_ARG_PTR(ctx, 2);
-@@ -1020,6 +1059,10 @@
+@@ -1020,6 +1067,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_closedir(ppu_context* ctx)
  {
@@ -7438,7 +7495,7 @@
      int32_t dir_fd = LV2_ARG_S32(ctx, 0);
  
      if (dir_fd <= 0 || dir_fd > SYS_FS_DIR_MAX)
-@@ -1050,6 +1093,10 @@
+@@ -1050,6 +1101,10 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_fs_mkdir(ppu_context* ctx)
  {

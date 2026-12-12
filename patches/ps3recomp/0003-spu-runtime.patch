@@ -1613,6 +1613,24 @@
      u128 out; memcpy(&out, &r, 16); return out;
  }
  #elif defined(__ARM_NEON)
+@@ -833,12 +846,12 @@
+ #define SPU__NV_LANES(v, m) uint32_t m[4]; vst1q_u32(m, v)
+ /* SPU_FLOATFIX_STATS=1: count why lanes reach the fix-ups (T-0014) and print the tally every
+  * 2^24 lanes. Only the cold fix-ups count, so it costs nothing on the fast path; the counters
+- * are one weak global shared by every TU that includes this header. */
++ * are one merged global (SPU_GATE) shared by every TU that includes this header. */
+ enum { SPU_FF_ZX, SPU_FF_ZY, SPU_FF_EXT, SPU_FF_GAP, SPU_FF_RANGE, SPU_FF_BOUNDARY, SPU_FF_N };
+-__attribute__((weak)) uint64_t spu_floatfix_stats[3][SPU_FF_N];
+-__attribute__((weak)) uint64_t spu_floatfix_vectors[3];
+-__attribute__((weak)) int spu_floatfix_on = -1;
+-__attribute__((weak)) uint64_t spu_floatfix_lanes;
++SPU_GATE uint64_t spu_floatfix_stats[3][SPU_FF_N] = {{0}};
++SPU_GATE uint64_t spu_floatfix_vectors[3] = {0};
++SPU_GATE int spu_floatfix_on = -1;
++SPU_GATE uint64_t spu_floatfix_lanes = 0;
+ static inline __attribute__((cold, noinline)) void spu__ff_count(int op, int why) {
+     static const char* const ops[3] = { "fa/fs", "fm", "fma/fms/fnms" };
+     __atomic_fetch_add(&spu_floatfix_stats[op][why], 1, __ATOMIC_RELAXED);
 @@ -1970,31 +1983,98 @@
      u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
      return r;
