@@ -801,6 +801,13 @@ int main(int argc, char** argv) {
         c.gpr[3]=allocation;
         if (sys_memory_free(&c) || ps3_native_guest_range_backed(allocation,4) ||
             sys_memory_range_backed(allocation+0xFFFF,2) || !sys_memory_range_backed(next,0x10000)) return 5;
+        // Reusing the first slot must not hide the still-live allocation above it.
+        c.gpr[3]=0x10000;
+        if (sys_memory_allocate(&c)) return 15;
+        const auto reused=vm_read32(0x31000);
+        if (!sys_memory_range_backed(reused,0x10000) || !sys_memory_range_backed(next,0x10000)) return 16;
+        c.gpr[3]=reused;
+        if (sys_memory_free(&c) || sys_memory_range_backed(reused,1)) return 17;
         c.gpr[3]=next;
         if (sys_memory_free(&c) || sys_memory_range_backed(next,1)) return 14;
         g_ppu_main_stack_addr=VM_STACK_BASE;g_ppu_main_stack_size=0x10000;
