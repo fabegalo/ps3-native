@@ -7,6 +7,7 @@ static int color_local_probe(const char* mode)
     const int clipped=!strcmp(mode,"clip"),same=!strcmp(mode,"same"),initial=!strcmp(mode,"initial");
     const int overlap=!strcmp(mode,"overlap"),bounds=!strcmp(mode,"bounds");
     const int interior=!strcmp(mode,"interior");
+    const int square=!strcmp(mode,"existing_msaa4");
     const int existing=strstr(mode,"existing")!=NULL || interior,counts=!strcmp(mode,"reports"),wrong=!strcmp(mode,"wrong_oracle");
     const u32 source=!strcmp(mode,"zero")?0:0x100000;
     const u32 destination=same || overlap?source:!strcmp(mode,"untiled_destination")?0x180000:source+0x10000;
@@ -17,6 +18,10 @@ static int color_local_probe(const char* mode)
     if(cellGcm_syscall_tile(2,0,source,0x20000,pitch,7,16,0,1)) return 241;
     method(NV4097_SET_CONTEXT_DMA_COLOR_A,CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER);
     method(NV4097_SET_SURFACE_COLOR_TARGET,1);method(NV4097_SET_SURFACE_FORMAT,0x108);
+    if(square) {
+        method(NV4097_SET_SURFACE_FORMAT,0x4108);
+        method(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0001);
+    }
     method(NV4097_SET_SURFACE_PITCH_A,pitch);
     method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,64u<<16);method(NV4097_SET_SURFACE_CLIP_VERTICAL,64u<<16);
     method(NV4097_SET_SCISSOR_HORIZONTAL,64u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
@@ -27,7 +32,8 @@ static int color_local_probe(const char* mode)
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,source);
     if(!initial && !strstr(mode,"unknown_source")) {
         method(NV4097_SET_COLOR_CLEAR_VALUE,0x7FDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
-        method(NV4097_SET_SCISSOR_HORIZONTAL,16u<<16|16u);method(NV4097_SET_SCISSOR_VERTICAL,16u<<16|16u);
+        const u32 edge=square?8:16;
+        method(NV4097_SET_SCISSOR_HORIZONTAL,edge<<16|edge);method(NV4097_SET_SCISSOR_VERTICAL,edge<<16|edge);
         method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF123456);method(NV4097_CLEAR_SURFACE,0xF0);
     }
     u64 first_stamp=0,last_stamp=0;u32 first_count=0,last_count=0;
