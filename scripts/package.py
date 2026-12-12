@@ -27,13 +27,14 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from verify_package import verify  # noqa: E402
+import compute_version  # noqa: E402
 
 PLATFORMS = [f'{system}-{arch}' for system in ('windows', 'linux', 'macos') for arch in ('x64', 'arm64')]
 # Platforms whose packaged sessions ran with original software on real hardware (docs/evidence.md).
 EXECUTION_VALIDATED = {'windows-x64'}
 # Platforms whose native sessions have a graphics/host backend validated with original games.
 INTERACTIVE_HOSTS = {'windows-x64'}
-SOURCES = ['CMakeLists.txt', 'VERSION', 'deps.lock.json', 'LICENSE', 'README.md', 'README.pt-BR.md',
+SOURCES = ['CMakeLists.txt', 'deps.lock.json', 'LICENSE', 'README.md', 'README.pt-BR.md',
            'THIRD_PARTY_NOTICES.md']
 # tests/ is configured by CMakeLists.txt (own synthetic fixtures only); launcher/ sources allow relinking Qt.
 SOURCE_DIRS = ['src', 'scripts', 'docs', 'cmake', 'patches', 'tests', 'launcher']
@@ -282,9 +283,10 @@ def main():
         parser.error('a Release build is required')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / '.local'):
         parser.error('stage the package outside the source tree (or under .local)')
-    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    version = compute_version.current()  # CI wrote VERSION
     output.mkdir(parents=True, exist_ok=False)
     project_sources(output)
+    (output / 'VERSION').write_text(version + '\n', encoding='utf-8', newline='\n')
     export_ps3recomp(output)
     qt_version = deploy_qt(launcher, build, output, qt_values, target)
     tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else {}

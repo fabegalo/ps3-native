@@ -5,10 +5,11 @@
 #   cmake -S launcher -B .local/build-launcher -G Ninja -DCMAKE_PREFIX_PATH=<Qt 6 prefix>
 # Qt modules: Core, Gui, Qml, Quick, QuickControls2 (Basic style), Svg.
 cmake_minimum_required(VERSION 3.24)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" PS3_NATIVE_VERSION LIMIT_COUNT 1)
-string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" PS3_NATIVE_VERSION_CORE "${PS3_NATIVE_VERSION}")
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  project(ps3-native-launcher VERSION ${PS3_NATIVE_VERSION_CORE} LANGUAGES CXX)
+  project(ps3-native-launcher LANGUAGES CXX)
+  find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/compute_version.py" --current
+    OUTPUT_VARIABLE PS3_NATIVE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
   set(PS3_NATIVE_LAUNCHER ON)
   enable_testing()
 endif()

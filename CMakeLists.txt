@@ -1,8 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-# VERSION is the single release version (launcher, CLI, packages, manifests and GitHub tags).
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PS3_NATIVE_VERSION LIMIT_COUNT 1)
-string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" PS3_NATIVE_VERSION_CORE "${PS3_NATIVE_VERSION}")
-project(ps3_native VERSION ${PS3_NATIVE_VERSION_CORE} LANGUAGES C CXX)
+project(ps3_native LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +8,11 @@ if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc->")
 endif()
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+# The release version (launcher, CLI, packages, manifests and GitHub tags) comes from Conventional
+# Commits (scripts/compute_version.py): CI and packages write VERSION; a development tree computes
+# it at configure time and marks it -dev.
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compute_version.py" --current
+    OUTPUT_VARIABLE PS3_NATIVE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 enable_testing()
 set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/ps3recomp")
 # Release packages carry a hash-manifested export instead of the Git submodule (dependency.py verifies it).
@@ -73,7 +75,10 @@ endif()
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
     target_compile_options(ps3recomp_runtime PUBLIC "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/msvc_arm64_intrinsics.h")
 endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/deps.lock.json" "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/deps.lock.json")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")  # written by CI and packages
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+endif()
 configure_file(src/launcher_config.h.in generated/launcher_config.h @ONLY)
 # ps3n: the command-line front end of src/ps3native/cli.py; the Qt launcher is ps3-native.
 add_executable(ps3n src/launcher.cpp)

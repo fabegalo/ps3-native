@@ -5,7 +5,10 @@ from pathlib import Path
 
 
 def version(root):
-    return (Path(root) / 'VERSION').read_text(encoding='utf-8').strip()
+    """VERSION where CI or a package wrote it, else the version computed from Conventional Commits, marked -dev."""
+    sys.path.insert(0, str(Path(root) / 'scripts'))  # a package's embedded Python ignores other folders (._pth)
+    from compute_version import current
+    return current(root)
 
 
 def data_dir(root):

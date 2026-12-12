@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from ps3native import manage, title  # noqa: E402
 import update  # noqa: E402
+import compute_version  # noqa: E402
 import verify_package  # noqa: E402
 
 SHA = re.compile(r'[0-9a-f]{64}')
@@ -231,10 +233,66 @@ class UserData(unittest.TestCase):
 
 
 class Release(unittest.TestCase):
-    def test_version_file_is_a_release_version(self):
-        version = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
-        self.assertIsNotNone(update.parse(version))
-        self.assertRegex(version, r'^\d+\.\d+\.\d+(-(preview|alpha|beta|rc)\.\d+)?$')
+    def test_computed_version_follows_x360_rules_from_the_baseline(self):
+        def expect_error(function, text):
+            with self.assertRaises(ValueError) as caught:
+                function()
+            self.assertIn(text, str(caught.exception))
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                                       '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(message, expected, baseline=None):
+                git('commit', '-q', '--allow-empty', '-m', message)
+                version = compute_version.compute(repo, baseline=baseline)
+                assert version == expected, f'after {message.splitlines()[0]!r}: expected {expected}, got {version}'
+
+            git('init', '-q')
+            for message, expected in [
+                    ('chore: initial layout', '0.0.0'), ('feat(core): first feature', '0.1.0'), ('fix: repair', '0.1.1'),
+                    ('perf(launch): faster', '0.1.2'), ('docs: notes', '0.1.2'), ('Update readme', '0.1.2'),
+                    ('fix:missing space is not conventional', '0.1.2'), ('Feat: wrong case is not conventional', '0.1.2'),
+                    ('feat: second feature', '0.2.0'), ('fix(ui): after feature', '0.2.1'),
+                    ('feat(api)!: breaking while major is zero', '0.3.0'),
+                    ('refactor: footer breaking\n\nBREAKING CHANGE: changed contract', '0.4.0'),
+                    ('chore: stabilize\n\nRelease-As: 1.0.0', '1.0.0'), ('fix: after stable', '1.0.1'),
+                    ('feat!: breaking after stable', '2.0.0'), ('test: footer mention\n\nmentions BREAKING CHANGE: inline only', '2.0.0')]:
+                commit(message, expected)
+            git('checkout', '-q', '-b', 'side')
+            commit('feat: on side branch', '2.1.0')
+            git('checkout', '-q', '-')
+            commit('fix: on main', '2.0.1')
+            git('merge', '-q', '--no-ff', 'side', '-m', "Merge branch 'side'")
+            assert compute_version.compute(repo, baseline=None) in ('2.1.1', '2.1.0'), 'a merge replays both parents once'
+            # A release published before the computation is the baseline: its commit keeps that version.
+            baseline = (git('rev-parse', 'HEAD'), (0, 1, 0))
+            assert compute_version.compute(repo, baseline=baseline) == '0.1.0'
+            commit('fix: after the published release', '0.1.1', baseline)
+            commit('feat: next feature', '0.2.0', baseline)
+            expect_error(lambda: compute_version.compute(repo, 'HEAD~3', baseline), 'does not descend from the baseline')
+            git('commit', '-q', '--allow-empty', '-m', 'chore: go back\n\nRelease-As: 0.1.5')
+            expect_error(lambda: compute_version.compute(repo, baseline=baseline), 'does not advance')
+            # A checkout builds the computed version marked -dev (0.0.0-dev without this project's history,
+            # as x360-native does); CI and packages build the VERSION they wrote.
+            assert compute_version.current(repo) == '0.0.0-dev'
+            (repo / 'VERSION').write_text('9.9.9-ci.1\n', encoding='utf-8')
+            assert compute_version.current(repo) == '9.9.9-ci.1'
+
+    def test_published_release_is_the_baseline(self):
+        published, version = compute_version.BASELINE
+        tag = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--verify', '-q', 'v0.1.0-preview.1^{commit}'],
+                             capture_output=True, text=True)
+        self.assertEqual((tag.stdout.strip(), version), (published, (0, 1, 0)), 'the baseline must be the published v0.1.0-preview.1')
+        self.assertEqual(compute_version.compute(ROOT, published), '0.1.0')
+        self.assertRegex(compute_version.compute(ROOT), r'^0\.[1-9][0-9]*\.[0-9]+$')
+        # Every consumer computes the version or reads the VERSION that CI or a package wrote.
+        tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'VERSION'], capture_output=True, text=True, check=True)
+        self.assertEqual(tracked.stdout, '', 'VERSION is written by CI and packages, never tracked')
+        self.assertIn('scripts/compute_version.py" --current', (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8'))
+        self.assertIn('compute_version.current()', (ROOT / 'scripts/package.py').read_text(encoding='utf-8'))
 
     def test_packages_keep_user_data_outside_themselves(self):
         from unittest import mock
@@ -260,6 +318,12 @@ class Release(unittest.TestCase):
             self.assertTrue(newer)
         self.assertEqual(update.newest(releases, '0.2.0', 'beta')[1], False)
         self.assertLess(update.parse('0.1.0-preview.9'), update.parse('0.1.0-alpha.1'))
+        # Development and CI builds precede every release of their version and follow preview.
+        self.assertLess(update.parse('0.2.0-ci.7'), update.parse('0.2.0-preview.1'))
+        self.assertLess(update.parse('0.2.0-dev'), update.parse('0.2.0'))
+        self.assertIsNone(update.parse('1.0.0-dev.1'))
+        self.assertEqual(update.channel('0.2.0-dev'), 'preview')
+        self.assertEqual(update.channel('0.2.0-ci.7'), 'preview')
 
     def test_package_policy_refuses_console_content(self):
         for suffix in ('.self', '.sprx', '.prx', '.elf', '.pup', '.sfo', '.trp', '.pkg'):
