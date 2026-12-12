@@ -665,6 +665,11 @@ int main(int argc, char** argv) {
         spu_begin_image(125); spu_recomp_register();
         spu_register_function(0x400, terminal_leaf); spu_begin_image(0);
         spu_overlay_note_get(&ctx, 0x30000, ctx.ls, 0x404);
+        /* Both code segments match, but a split payload is not ready until
+         * the data between them matches as well. */
+        ctx.ls[0x3ff] ^= 1;
+        if (spu_lifted_lookup(&ctx, 0)) return 36;
+        ctx.ls[0x3ff] ^= 1;
         if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000 ||
             spu_lifted_lookup(&ctx, 0x400) != terminal_leaf) return 31;
         spu_code_enter(&ctx, &parts[0], 0);

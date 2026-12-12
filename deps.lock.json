@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "3a18b2518761a816e57bb7f6d68257007f0085d13842e61bbd2eb71427f10973",
+        "sha256": "53bdfad679d8f3f92ae048db0552f97f6b6bd461b1197cf0de663519ede3526e",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "82016a829b46e0338ecb399ebdfd432f9ca31b9517861e2888075a35462dbbf5"
+            "after": "ea5d0e41d7bc1ece24fdeb36a1aa38c89cb910cc0da6e2f63ffec1665a6f5aa4"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
