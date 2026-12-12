@@ -6246,6 +6246,60 @@ int main(int argc, char** argv) {
                 if(synthetic_report_calls!=3 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x101C) return 163;
                 puts("Original-SPURS report coordination: ordinary reports bypass, selected reports defer before any flip, captured bytes resume once");return 0;
             }
+            if (!strncmp(argv[1],"rsx_context_report_consumer",27)) {
+                const u32 taskset=0x33000,spurs=0x32000;
+                const bool stale=strstr(argv[1],"stale")!=nullptr;
+                const bool failed=strstr(argv[1],"failed")!=nullptr;
+                const bool recreated=strstr(argv[1],"recreated")!=nullptr;
+                const bool expired=strstr(argv[1],"expired")!=nullptr;
+                vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0xC0000000);
+                vm_write32(taskset+0x50,0x80000000); // An unrelated task stays busy.
+                ps3_native_spurs_observe_taskset(taskset,spurs,1);
+                rsx_backend backend{};backend.report=synthetic_report;rsx_set_backend(&backend);
+                const u32 words[]={0x401A8,0xBAD68000,0x41800,0x01002010,0x41800,0x01002300};
+                for(unsigned i=0;i<6;++i) vm_write32(mapped+0x1000+i*4,words[i]);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x44,0x1000);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1010);cellGcm_rsx_process_fifo();
+                if(synthetic_report_calls!=1 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1010) return 164;
+                static spu_context c{};spu_context_init(&c,7);
+                auto read=[&](u32 offset) {
+                    c.mfc_lsa=0x8000;c.mfc_eal=mapped+offset;c.mfc_size=16;
+                    spu_wrch(&c,MFC_Cmd,spu_splat_u32(0x40));
+                };
+                if(stale) vm_write32(mapped+0x201C,1);
+                read(0x2010);
+                if(stale) vm_write32(mapped+0x201C,0);
+                c.mfc_lsa=0x9000;c.mfc_eal=taskset;c.mfc_size=128;
+                spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+                c.ls[0x9040]=0x80;
+                if(failed) c.resv_valid=0;
+                spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
+                if(bool(c.atomic_stat)!=failed || vm_read32(taskset+0x40)!=(failed?0:0x80000000)) return 165;
+                if(recreated) {
+                    ps3_native_spurs_observe_taskset(taskset,spurs,0);
+                    ps3_native_spurs_observe_taskset(taskset,spurs,1);
+                }
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1018);
+                cellGcm_rsx_process_fifo();
+                if(!stale && !failed && !recreated) {
+                    read(0x2010); // Even the signalling SPU must remain runnable.
+                    cellGcm_rsx_process_fifo();
+                    if(synthetic_report_calls!=1 || vm_read32(taskset+0x40)!=0x80000000 ||
+                       vm_read64(mapped+0x2300)==0x12345678ABCDEF01ull) return 166;
+                    if(expired) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    else {
+                        const u32 zero=0;ppu_write_coherent(taskset+0x40,&zero,4);
+                    }
+                    cellGcm_rsx_process_fifo();
+                    if(ps3_native_spurs_round_busy(nullptr,nullptr)!=(expired?2:1) ||
+                       vm_read32(taskset+0x40)!=(expired?0x80000000:0)) return 167;
+                }
+                read(0x2300);
+                if(synthetic_report_calls!=2 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1018 ||
+                   vm_read64(mapped+0x2300)!=0x12345678ABCDEF01ull ||
+                   memcmp(c.ls+0x8000,vm_base+mapped+0x2300,16)) return 168;
+                return 0;
+            }
             if (!strcmp(argv[1],"rsx_context_report_publication")) {
                 synthetic_report_target = mapped + 0x2000;
                 memset(vm_base + synthetic_report_target, 0xA5, 16);

@@ -32,6 +32,8 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 **Settled ps3-native decisions** (do not ask again): the initial request approved pinned ps3recomp as the PPU/SPU AOT, runtime, HLE and RSX base, these seven boundaries, read-only import, original firmware study and Windows x64 first. Interpreter/JIT fallback, replacing RSX with another engine or renderer, runtime replacement, firmware/HLE ownership changes and process-model changes still need the evaluation above. Upstream code that contains an interpreter or HLE placeholders reporting success does not authorize claiming production support; no silent fallback. Title profiles under `src/ps3native/profiles/` hold only identities, metadata and verified original differences, never game-specific logic.
 
+The maintainer approved coordinating RSX reports and original SPURS tasks in the shared runtime through observed RSX and SPU events. Preserve AOT execution, real GPU results and event order across both graphics paths. Keep title addresses out of this coordination.
+
 ## 3. Repository implementation map (ps3-native)
 
 - Pinned upstream: `external/ps3recomp/` at the `deps.lock.json` gitlink; `patches/ps3recomp/` are hash-locked (patch, before and after hashes) and applied/verified by `src/ps3native/dependency.py` at configuration. Prefer upstream fixes or pin updates; never unrecorded submodule edits or another fork.

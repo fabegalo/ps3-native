@@ -11,6 +11,7 @@
 #include <array>
 #include <exception>
 #include <mutex>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -34,7 +35,8 @@ extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" int ps3_native_input_automation_ldd_mode();
 extern "C" uint64_t ps3_native_input_automation_ldd_sample();
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
-extern "C" void cellGcm_set_original_round_observer(int (*)(uint32_t*,uint32_t*));
+extern "C" void cellGcm_set_original_round_observer(int (*)(uint32_t*,uint32_t*),void (*)(uint32_t,const uint8_t*),int (*)(void));
+extern "C" void spu_set_report_observer(void (*)(const spu_context*,uint32_t,const uint8_t*,const uint8_t*));
 
 struct Resident {
     const NativeLleModule* module = nullptr;
@@ -76,7 +78,18 @@ struct LleProcessState {
     uint64_t input_sample=0;
     bool input_inserted=false;
     std::mutex spurs_mutex;
-    struct Taskset { uint32_t address,spurs;bool destroying=false; };
+    struct Report { uint32_t address; uint8_t bytes[16]; };
+    std::array<Report,64> reports{};
+    uint64_t published=0;
+    struct Taskset {
+        uint32_t address,spurs;
+        uint64_t created;
+        bool destroying=false;
+        uint64_t report=0;
+        uint64_t retired=0;
+        std::chrono::steady_clock::time_point deadline{};
+        std::array<uint32_t,4> recipients{};
+    };
     std::vector<Taskset> spurs_tasksets;
 };
 static LleProcessState& lle_state() {
@@ -132,6 +145,95 @@ static uint32_t be32(const uint8_t* p) {
 enum { CSTS_RUNNING=0, CSTS_READY=0x10, CSTS_PENDING_READY=0x20,
     CSTS_ENABLED=0x30, CSTS_SIGNALLED=0x40, CSTS_WAITING=0x50,
     CSTS_SPURS=0x60, CSTS_STRUCT_END=0x1900 };
+static uint32_t pending_tasks(const uint8_t* lane) {
+    return be32(lane+CSTS_ENABLED) & (be32(lane+CSTS_RUNNING) | be32(lane+CSTS_READY) |
+        be32(lane+CSTS_PENDING_READY) | be32(lane+CSTS_SIGNALLED) | ~be32(lane+CSTS_WAITING));
+}
+static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t* data,const uint8_t* prior) {
+    struct Read {
+        const spu_context* ctx;
+        uint64_t process,report;
+        uint32_t epoch,image;
+    };
+    static thread_local Read read{};
+    if(prior && (read.ctx!=ctx || read.epoch!=ctx->dcache_id || read.image!=uint32_t(ctx->image_id) || read.process!=guest_process_current() ||
+        !std::memcmp(prior+CSTS_SIGNALLED,data+CSTS_SIGNALLED,16))) return;
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    if(state.spurs_tasksets.empty()) return;
+    static const bool trace=std::getenv("GCM_RECDBG")!=nullptr;
+    static thread_local unsigned logs=0;
+    if(prior) {
+        // A successful PUTLLC is evidence only for newly signalled waiting tasks.
+        for(auto& set:state.spurs_tasksets) {
+            if(set.address!=ea || set.destroying || read.report<=set.created || read.report<=set.retired || read.report<set.report ||
+               state.published-read.report>=state.reports.size() || be32(data+CSTS_SPURS) ||
+               be32(data+CSTS_SPURS+4)!=set.spurs) continue;
+            for(unsigned i=0;i<4;++i) {
+                const auto before=prior+i*4;
+                const auto raised=be32(data+CSTS_SIGNALLED+i*4) & ~be32(before+CSTS_SIGNALLED) &
+                    be32(before+CSTS_WAITING) & be32(before+CSTS_ENABLED);
+                if(!raised) continue;
+                if(read.report!=set.report) {
+                    set.report=read.report;
+                    set.recipients={};
+                }
+                set.recipients[i]|=raised;
+                if(trace && logs++<48) std::fprintf(stderr,"[report-signal] spu=%u seq=%llu set=%08X lane=%u bits=%08X\n",
+                    ctx->spu_id,(unsigned long long)read.report,ea,i,raised);
+            }
+        }
+        return;
+    }
+    // Match the newest publication at this address, including its timestamp and
+    // completion word. Repeated polls, stale bytes and ordinary GETs do no work.
+    uint64_t seq=state.published;
+    for(;seq && state.published-seq<state.reports.size();--seq) {
+        const auto& slot=state.reports[(seq-1)%state.reports.size()];
+        if(slot.address!=ea) continue;
+        if(std::memcmp(data,slot.bytes,16)) return;
+        break;
+    }
+    if(!seq || state.published-seq>=state.reports.size()) return;
+    read={ctx,guest_process_current(),seq,ctx->dcache_id,uint32_t(ctx->image_id)};
+    if(trace && logs++<48) std::fprintf(stderr,"[report-read] spu=%u seq=%llu ea=%08X image=%u pc=%05X lsa=%05X\n",
+        ctx->spu_id,(unsigned long long)seq,ea,read.image,ctx->pc,ctx->mfc_lsa);
+}
+static int report_pending() {
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    static const bool trace=std::getenv("GCM_RECDBG")!=nullptr;
+    static thread_local unsigned logs=0;
+    using Clock=std::chrono::steady_clock;
+    for(auto& set:state.spurs_tasksets) {
+        if(!set.report || set.destroying || !ps3_native_guest_range_backed(set.address,128)) continue;
+        spu_lockline_lock();
+        const auto line=guest_process_base()+set.address;
+        bool busy=false;
+        if(!be32(line+CSTS_SPURS) && be32(line+CSTS_SPURS+4)==set.spurs)
+            for(unsigned i=0;i<4;++i) busy|=(pending_tasks(line+i*4)&set.recipients[i])!=0;
+        spu_lockline_unlock();
+        // Yield one drain pass at a time. Bound the scheduling opportunity
+        // in case a recipient needs this FIFO to progress. Never acknowledge
+        // completion or change guest state on its behalf.
+        if(busy && set.deadline==Clock::time_point{}) {
+            set.deadline=Clock::now()+std::chrono::milliseconds(250);
+            if(trace && logs++<48) std::fprintf(stderr,"[report-yield] seq=%llu set=%08X\n",
+                (unsigned long long)set.report,set.address);
+        }
+        if(busy && Clock::now()<set.deadline) return 1;
+        if(trace && logs++<48) std::fprintf(stderr,"[report-resume] seq=%llu set=%08X pending=%d\n",
+            (unsigned long long)set.report,set.address,int(busy));
+        set.retired=set.report;set.report=0;set.deadline={};
+    }
+    return 0;
+}
+static void publish_report(uint32_t target,const uint8_t* bytes) {
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    // A reader of the completed DMA must also see its publication record.
+    ppu_write_coherent(target,bytes,16);
+    auto& slot=state.reports[state.published++ % state.reports.size()];
+    slot.address=target;
+    std::memcpy(slot.bytes,bytes,sizeof slot.bytes);
+}
 extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
     static const uint32_t selected=[] {
         const char* text=std::getenv("GCM_ROUND_TASKSET");
@@ -161,11 +263,7 @@ extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
             std::fputs("[native-blocked] original SPURS taskset identity changed\n",stderr);ps3_native_stop();
         }
         for(unsigned lane=0;lane<4;++lane) {
-            const auto enabled=be32(snapshot+CSTS_ENABLED+lane*4);
-            const auto active=be32(snapshot+CSTS_RUNNING+lane*4)|be32(snapshot+CSTS_READY+lane*4)|
-                be32(snapshot+CSTS_PENDING_READY+lane*4)|be32(snapshot+CSTS_SIGNALLED+lane*4);
-            const auto waiting=be32(snapshot+CSTS_WAITING+lane*4);
-            const auto pending=enabled & (active | ~waiting);
+            const auto pending=pending_tasks(snapshot+lane*4);
             for(unsigned bit=0;bit<32;++bit) if(pending & (0x80000000u>>bit)) {
                 if(!busy) { if(taskset)*taskset=address;if(task)*task=lane*32+bit; }
                 ++busy;
@@ -191,8 +289,9 @@ extern "C" void ps3_native_spurs_observe_taskset(uint32_t address,uint32_t spurs
     }
     if(it!=objects.end()) {
         if(it->spurs!=spurs || it->destroying) { std::fputs("[native-blocked] original SPURS taskset owner changed\n",stderr);ps3_native_stop(); }
-    } else objects.push_back({address,spurs});
-    cellGcm_set_original_round_observer(ps3_native_spurs_round_busy);
+    } else objects.push_back({address,spurs,state.published});
+    cellGcm_set_original_round_observer(ps3_native_spurs_round_busy,publish_report,report_pending);
+    spu_set_report_observer(observe_report_dma);
 }
 static const NativeLleExport* find_export(const NativeLleModule* m, uint32_t nid) {
     if (!m) return nullptr;
