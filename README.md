@@ -55,12 +55,13 @@ No clone, IDE or programming knowledge is needed.
 | `…-linux-x64.tar.gz`, `…-linux-arm64.tar.gz`, `…-macos-x64.zip`, `…-macos-arm64.zip` | CI candidates, **not published**: the D3D12 renderer and the save/trophy backends are validated on Windows only |
 
 A package is built from the version tag only after its Release build, every test, the package
-content verification and a clean-install smoke pass in CI. In the smoke, the packaged tools translate, compile, bind and run the project's own PPU/SPU fixture. Each archive has a `.sha256` file;
-`SHA256SUMS.txt` and `release-manifest.json` list the files with the commit and each platform's status.
+content verification and a clean-install smoke pass in CI. In the smoke, the packaged tools translate, compile, bind and run the project's own PPU/SPU fixture. The release page shows each
+archive's SHA-256 beside it, and `package-manifest.json` inside the package records its version,
+platform, source commit and files.
 
 1. Download the Windows zip and check it in PowerShell:
    `(Get-FileHash .\ps3-native-0.1.0-preview.1-windows-x64.zip -Algorithm SHA256).Hash`
-   must equal the value in the `.sha256` file.
+   must equal the SHA-256 that the release page shows beside the archive.
 2. Extract it to a short path you own, for example `C:\Games\ps3-native`. The package folder is
    only read. Your data lives in `%LOCALAPPDATA%\ps3-native` (or `PS3_NATIVE_DATA_DIR`), so
    a newer version can replace the package folder at any time.

@@ -57,12 +57,12 @@ Não é preciso clonar o repositório, usar IDE nem saber programar.
 Um pacote só é gerado a partir da tag de versão depois que passam no CI a compilação Release,
 todos os testes, a verificação do conteúdo do pacote e um teste de instalação limpa. Nesse
 teste, as ferramentas do pacote traduzem, compilam, vinculam e executam a fixture PPU/SPU do
-próprio projeto. Cada arquivo tem um `.sha256`. `SHA256SUMS.txt` e `release-manifest.json`
-listam os arquivos com o commit e a situação de cada plataforma.
+próprio projeto. A página da release mostra o SHA-256 de cada arquivo ao lado dele, e o
+`package-manifest.json` dentro do pacote registra versão, plataforma, commit de origem e arquivos.
 
 1. Baixe o zip do Windows e confira no PowerShell:
    `(Get-FileHash .\ps3-native-0.1.0-preview.1-windows-x64.zip -Algorithm SHA256).Hash`
-   deve ser igual ao valor do arquivo `.sha256`.
+   deve ser igual ao SHA-256 que a página da release mostra ao lado do arquivo.
 2. Extraia para um caminho curto seu, por exemplo `C:\Games\ps3-native`. A pasta do pacote só é
    lida. Seus dados ficam em `%LOCALAPPDATA%\ps3-native` (ou em `PS3_NATIVE_DATA_DIR`), então
    uma versão nova pode substituir a pasta do pacote a qualquer momento.
