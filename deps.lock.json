@@ -434,6 +434,17 @@
             "after": "017a8cfd30945fdb2c22e7d60241a08a5662f9401d6a8f7650fc987542e95b6b"
           }
         }
+      },
+      {
+        "path": "patches/ps3recomp/0011-spu-arm64-spin-wait.patch",
+        "sha256": "2c2fd3f2bf31fa16b091673bde44c9002ecb636b4642b98517655e1086115375",
+        "source_hash_normalization": "LF",
+        "files": {
+          "runtime/spu/spu_lockstep.c": {
+            "before": "cf43f2b8868829417d6d688fc16a0b9a14bd100ca0fc3f9636cf7d4e047dc792",
+            "after": "4cb4d90c087282f04533870c39a0e96b8a92ba5669ca2028987393f7784cd5c5"
+          }
+        }
       }
     ]
   },
