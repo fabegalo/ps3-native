@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/assets/ps3-native-banner.png" alt="Arte conceitual do ps3-native; não é uma captura de jogo" width="100%" />
 
 # ps3-native
 

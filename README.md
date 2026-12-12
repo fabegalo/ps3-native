@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/assets/ps3-native-banner.png" alt="ps3-native project concept artwork; not a gameplay screenshot" width="100%" />
 
 # ps3-native
 
