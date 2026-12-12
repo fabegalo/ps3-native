@@ -68,6 +68,11 @@ endif()
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(ps3recomp_runtime PRIVATE /clang:-ffp-contract=off)
 endif()
+# Lifted code calls the x64-only _mul128/_umul128 for mulhd/mulhdu: on Windows ARM64 the
+# runtime and every target linking it (modules, fixtures) get them from this header.
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+    target_compile_options(ps3recomp_runtime PUBLIC "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/msvc_arm64_intrinsics.h")
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/deps.lock.json" "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 configure_file(src/launcher_config.h.in generated/launcher_config.h @ONLY)
 # ps3n: the command-line front end of src/ps3native/cli.py; the Qt launcher is ps3-native.
