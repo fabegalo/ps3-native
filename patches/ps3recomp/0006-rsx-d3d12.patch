@@ -3278,7 +3278,7 @@
      /* A free slot, not s_io_mappings[count]: an unmap leaves a hole, and the
       * count then indexes a live slot. */
      IoMapping* m = find_free_mapping();
-@@ -4913,23 +6525,252 @@ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
+@@ -4913,23 +6525,254 @@ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
          s_io_mapping_count++;
      }
      if (!s_config.ioSize) { s_config.ioAddress = ea; s_config.ioSize = size; }
@@ -3490,6 +3490,8 @@
 +#ifdef PS3_NATIVE_STRICT
 +void cellGcm_register_rsx_host(void) {
 +    rsx_context_register_host(gcm_walker_wake,gcm_io_mapping_changed);
++    /* The host pumps contexts directly, bypassing cellGcm_rsx_process_fifo. */
++    g_gcm_drain_tid = GetCurrentThreadId();
 +}
 +static void gcm_host_process_context(void* unused) {
 +    (void)unused;

@@ -29,6 +29,7 @@ int ps3_native_guest_range_backed(u32 address, u32 size)
 }
 extern int cellGcm_syscall_bind_context(u32, u32);
 extern void cellGcm_register_rsx_host(void);
+extern volatile unsigned long g_gcm_drain_tid;
 extern int cellGcmVideoNext(u64,u64*);
 extern void cellGcmVideoTick(u64);
 extern u64 ppu_timebase_now(void);
@@ -203,6 +204,7 @@ static int context_probe(int wrong_oracle,int partial) {
         vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
         !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 2;
     cellGcm_register_rsx_host();
+    if (g_gcm_drain_tid != GetCurrentThreadId()) return 23;
     UINT before=0,after=0;
     if (FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 3;
     u64 timestamps[2]={0};int slots[2]={-1,-1};
