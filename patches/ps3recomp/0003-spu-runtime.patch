@@ -2683,7 +2683,7 @@
  #else
  #include <pthread.h>
  #include <time.h>
-@@ -149,12 +127,13 @@
+@@ -149,19 +127,21 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
   * the line held, and a list's scattered nodes were a cache miss per holder on
   * top of the one on each holder's resv_valid, which the walk now prefetches a
   * few entries ahead. */
@@ -2699,7 +2699,28 @@
  }
  static spu_coh_watch* s_coh_watches;
  
-@@ -225,7 +204,7 @@
+ unsigned long g_spu_lr_raise = 0;
+ 
+ /* ===========================================================================
+- * Live holder counts (PS3RECOMP_SPU_LIVE_HOLDERS=1, default off)
++ * Live holder counts (PS3RECOMP_SPU_LIVE_HOLDERS=1, default off; strict native
++ * builds default on, =0 turns them off)
+  *
+  * Marks are sticky, so once any SPU has reserved a line every later write to
+  * it -- PPU stores and store-conditionals, MFC puts, PUTLLC commits -- walks
+@@ -202,7 +182,11 @@ int spu_coh_live_enabled(void)
+     int on = __atomic_load_n(&s_coh_live_on, __ATOMIC_RELAXED);
+     if (__builtin_expect(on < 0, 0)) {
+         const char* e = getenv("PS3RECOMP_SPU_LIVE_HOLDERS");
++#ifdef PS3_NATIVE_STRICT
++        on = !(e && e[0] == '0' && !e[1]);
++#else
+         on = e && e[0] == '1' && !e[1];
++#endif
+         __atomic_store_n(&s_coh_live_on, on, __ATOMIC_RELAXED);
+         if (on) { fprintf(stderr, "[spu-coh] live reservation holder counts on\n"); fflush(stderr); }
+     }
+@@ -225,7 +209,7 @@
  static void spu_coh_live_begin(spu_context* c, uint32_t ea)
  {
      if (!c || spu_coh_live_enabled() <= 0) return;
@@ -2708,7 +2729,7 @@
      if (c->coh_live_counted && c->coh_live_line == line) return;
      spu_coh_live_end(c);
      __atomic_fetch_add(spu_coh_live_slot(line), 1u, __ATOMIC_SEQ_CST);
-@@ -242,26 +221,38 @@
+@@ -242,26 +226,38 @@
      return 1;
  }
  
@@ -2751,7 +2772,7 @@
          if (!grown) {
              fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
              fflush(stderr);
-@@ -270,7 +261,7 @@
+@@ -270,7 +266,7 @@
          s_coh_ctxs = grown;
          s_coh_cap = cap;
      }
@@ -2760,7 +2781,7 @@
      __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
  }
  
-@@ -281,6 +272,7 @@
+@@ -281,6 +277,7 @@
       * the same serialized commit/notify path as SPU reservations. */
      spu_coh_reserve(NULL, ea);
      watch->line = ea & ~127u;
@@ -2768,7 +2789,7 @@
      watch->wake = wake;
      watch->opaque = opaque;
      watch->next = s_coh_watches;
-@@ -297,10 +289,14 @@
+@@ -297,10 +294,14 @@
      }
  }
  
@@ -2785,7 +2806,7 @@
  }
  
  /* Drop a context from the reserving set.
-@@ -323,7 +319,7 @@
+@@ -323,7 +324,7 @@
       * spu_coh_notify_write, reading a freed thread stack. */
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n; i++) {
@@ -2794,7 +2815,7 @@
          s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* order does not matter */
          break;
      }
-@@ -342,12 +338,12 @@
+@@ -342,12 +343,12 @@
  {
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n;) {
@@ -2809,7 +2830,7 @@
              s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
          } else {
              i++;
-@@ -385,6 +381,22 @@
+@@ -385,6 +386,22 @@
  __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
  #endif
  
@@ -2832,16 +2853,15 @@
  /* ===========================================================================
   * GETLLAR without the lock-line lock
   *
-@@ -429,10 +441,77 @@
+@@ -429,10 +446,77 @@
   * ===========================================================================*/
  static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
  
 -static inline int spu_coh_holds(const spu_context* c, uint32_t line)
--{
++void spu_coh_notify_write_range(uint32_t first, uint64_t size)
+ {
 -    return __atomic_load_n(&c->resv_valid, __ATOMIC_RELAXED) &&
 -           (__atomic_load_n(&c->resv_ea, __ATOMIC_RELAXED) & ~127u) == line;
-+void spu_coh_notify_write_range(uint32_t first, uint64_t size)
-+{
 +    if (!size) return;
 +    if ((first & 127u) || (size & 127u) || size > UINT64_C(0x100000000) - first) abort();
 +    ppu_resv_break_range(first, size);
@@ -2914,7 +2934,7 @@
  }
  
  int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
-@@ -453,17 +532,17 @@
+@@ -453,17 +537,17 @@
  
  void spu_coh_notify_write_except(uint32_t ea, const void* self)
  {
@@ -2936,7 +2956,7 @@
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);
              g_spu_lr_raise++;
-@@ -474,17 +553,17 @@
+@@ -474,17 +558,17 @@
  
  void spu_coh_notify_write(uint32_t ea)
  {
