@@ -46,6 +46,7 @@ def main(argv=None):
     p.add_argument('--firmware', type=Path, required=True, help='PS3UPDAT.PUP')
     p.add_argument('--jobs', type=int)
     p = sub.add_parser('play', help='Start a prepared title in an interactive native session')
+    p.add_argument('--appliance-profile', choices=['cex-br-13-6'], help='Declare an offline virtual PS Code class')
     p.add_argument('source', type=Path)
     p.add_argument('--vsync', choices=['on', 'off'], default='on')
     p.add_argument('--audio-buffer-ms', type=int)
@@ -102,7 +103,7 @@ def main(argv=None):
             return emit(title.prepare_title(ROOT, args.source, args.modules, args.firmware, data, args.jobs))
         if args.command == 'play':
             result = title.play(ROOT, args.source, data, vsync=args.vsync == 'on', audio_buffer_ms=args.audio_buffer_ms,
-                                enter_button=args.enter_button)
+                                enter_button=args.enter_button, appliance_profile=args.appliance_profile)
             emit(result)
             return result['exit']
         if args.command == 'doctor':

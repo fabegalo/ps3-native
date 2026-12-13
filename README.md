@@ -34,7 +34,7 @@ It follows the seven shared boundaries of [x360-native](https://github.com/fabeg
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Title/menu, Classic 1-1 completed with **29,850 points**, save writes, offline trophy progress and Classic 1-2 loaded | Full campaign, broad compatibility and audio fidelity validation |
 | **God of War** | God of War I: original menus, difficulty selection, the MPEG-2 opening cinematic through AOT SPU decoding, and controllable first-level gameplay (attacks, movement, combat, the in-game tutorial video with its multichannel audio) in the normal RSX profile with native two-sample MSAA and Type A multichannel downmix | Frame rate (~4.5 FPS in first-level gameplay, 1% low 2.4 FPS). Selector: unknown ZCULL statistics |
-| **God of War: Ascension** | Original setup, PAF/audio service, save commit/reload, menus and new-game loading with virtual input/appliance class; experimental RSX/SPURS coordination | Normal-profile synchronization; remaining AOT/RSX blockers and visible gameplay |
+| **God of War: Ascension** | Development session with original PAF and virtual input reached the prison sequence and inventory with standard RSX/SPURS synchronization | Severe image artifacts, low frame rate and unverified character control |
 | **El Chavo** | Original intro, six SPU workers, streamed AOT jobs and original registry creation in virtual flash | PAF initialization reaches the AIM PS Code query; original save indicator, menu and gameplay |
 | **Original VSH/XMB** | Partial original firmware execution through AOT | Complete boot, navigation and system/game return |
 | **Runtime and platforms** | Windows x64, real D3D12 GPU execution and local Release regressions; Linux x64 (Ubuntu 26.04 under WSL, Clang 21) builds, passes its CTest suite and runs the production runner fixture | Game evidence on Linux; macOS, ARM64 and Steam Deck runtime evidence; native SAVE and trophy backends outside Windows |
@@ -129,7 +129,7 @@ extracted outside the source tree and used with its own empty data folder.
   sys_audio delivered non-zero PCM to the host output), not by ear.
 - In this run God of War I chose stereo output without a downmixer, so the Type A multichannel
   fold was covered only by its unit test.
-- God of War: Ascension, El Chavo, God of War II and the Collection selector were not tested and have no profile.
+- This package did not test God of War: Ascension, El Chavo, God of War II or the Collection selector.
 
 ### Graphics, audio and performance
 
@@ -151,10 +151,10 @@ PFD), so they cannot be copied to a PS3. *Saves* lists, exports (zip) and import
 
 ### Known limitations
 
-- Windows x64 only. Two title revisions have profiles; everything else is refused.
+- Windows x64 only. Two revisions have gameplay profiles. Development builds also include a diagnostic profile for BCUS98232 01.00.
 - The original VSH/XMB boot is **incomplete**. The launcher is a PC manager, not an XMB.
 - God of War I is far from full speed. The God of War Collection selector and God of War II are not supported.
-- God of War: Ascension and El Chavo progress in development builds, but have no gameplay and no profile.
+- Ascension needs the matching VSH ELF and original `dev_flash` tree in the modules folder. To opt into its offline virtual device class, use `settings set appliance_profile cex-br-13-6` or pass `--appliance-profile cex-br-13-6` to `play`. Use `settings set appliance_profile off` to clear the choice. Gameplay remains unverified. El Chavo has no profile.
 - No fullscreen. Input is one USB XInput controller; there is no keyboard input in prepared games, and
   physical controllers were not revalidated for this release (validation used the runtime's virtual controller).
 - Unsigned binaries; the update check only notifies (download and replace the folder yourself).

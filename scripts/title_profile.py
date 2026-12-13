@@ -104,12 +104,18 @@ def keep_programs(options, kept):
         if options.get(name):
             options[name] = {k: v for k, v in options[name].items() if k in keep}
     if options.get('code_variants'):
-        variants = [v for v in options['code_variants']['variants'] if {v['owner_sha256'], v['variant_sha256']} <= keep]
+        variants = [v for v in options['code_variants']['variants'] if v['owner_sha256'] in keep]
+        for variant in variants:
+            if variant['variant_sha256'] not in keep:
+                raise ValueError('Missing SPU code variant for retained owner ' + variant['owner_sha256']
+                                 + ': ' + variant['variant_sha256'])
         options['code_variants'] = dict(options['code_variants'], variants=variants) if variants else None
     if options.get('external_calls'):
         calls = [dict(c, provider_sha256s=[s for s in c['provider_sha256s'] if s in keep])
                  for c in options['external_calls']['calls'] if c['caller_sha256'] in keep]
-        calls = [c for c in calls if c['provider_sha256s']]
+        for call in calls:
+            if not call['provider_sha256s']:
+                raise ValueError('Missing SPU call provider for retained caller ' + call['caller_sha256'])
         options['external_calls'] = dict(options['external_calls'], calls=calls) if calls else None
     return options
 
@@ -117,17 +123,24 @@ def keep_programs(options, kept):
 def firmware_entry(directory, role):
     receipt = json.loads((Path(directory) / 'receipt.json').read_text(encoding='utf-8'))
     key = receipt['key']
-    if receipt.get('stage') != 'original-prx-aot-generated' or key.get('static_providers') or key.get('module_only'):
-        raise ValueError('profiles support plain original PRX preparations only: ' + str(directory))
+    if receipt.get('stage') != 'original-prx-aot-generated':
+        raise ValueError('expected an original PRX preparation: ' + str(directory))
     source = next(Path(p) for p in receipt['inputs'] if receipt['inputs'][p] == key['source_sha256'])
-    provenance = next(Path(p) for p in receipt['inputs'] if receipt['inputs'][p] == key['firmware_sha256'])
+    selves = [Path(p) for p in receipt['inputs'] if Path(p).suffix == '.sprx']
+    firmware = key['firmware_sha256']
+    if not firmware and key.get('module_only') and len(selves) == 1:
+        firmware = receipt['inputs'][str(selves[0])]
+    provenance = next(Path(p) for p in receipt['inputs'] if receipt['inputs'][p] == firmware)
     entry = dict(name=source.name, sha256=key['source_sha256'], library=key['library'], base=key['base'],
                  module_start=key['module_start'], additional_libraries=key.get('additional_libraries', []),
-                 role=role, firmware=dict(name=provenance.name, sha256=key['firmware_sha256']))
+                 role=role, firmware=dict(name=provenance.name, sha256=firmware))
+    if key.get('module_only'):
+        entry['module_only'] = True
+    if key.get('static_providers'):
+        entry['providers'] = [dict(sha256=p['sha256'], exports=p['exports']) for p in key['static_providers']]
     # An attached original SELF (prx_identity.attach_self) fixes the module's guest location.
-    selves = [Path(p) for p in receipt['inputs'] if Path(p).suffix == '.sprx']
     if selves:
-        if len(selves) != 1 or receipt['inputs'][str(selves[0])] != key['firmware_sha256']:
+        if len(selves) != 1 or receipt['inputs'][str(selves[0])] != firmware:
             raise ValueError('attached SELF must be the module firmware provenance: ' + str(directory))
         entry['guest'] = '/' + '/'.join(selves[0].parts[-4:])
     return entry, source
@@ -217,6 +230,14 @@ def main():
                    firmware=dict(sha256=next(iter(pups))),
                    ppu=dict(name=args.elf.name, sha256=generation['key']['input_sha256']),
                    modules=modules, spu=spu, trophy=trophy)
+    if values.get('PS3_NATIVE_UI_SERVICE_AOT'):
+        elf = Path(values['PS3_NATIVE_UI_SERVICE_ELF'])
+        profile['ui_service'] = dict(name=elf.name, sha256=sha(elf),
+                                     self_sha256=sha(values['PS3_NATIVE_UI_SERVICE_SELF']))
+    for module in modules:
+        for provider in module.get('providers', []):
+            if provider['sha256'] != profile.get('ui_service', {}).get('sha256'):
+                raise ValueError('Static provider is outside the verified UI service')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(profile, indent=1, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
     unresolved = [i['name'] for i in (spu or {}).get('inputs', []) if 'extract' in i and not i['extract']]

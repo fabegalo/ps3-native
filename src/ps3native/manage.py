@@ -134,16 +134,20 @@ def settings(data):
         value = path.read_bytes().decode('ascii', 'replace') if path.is_file() and not linked(path) and path.stat().st_size < 16 else None
         return value if value in allowed else None
     return dict(user=read('current-user', {u['id'] for u in users(data)}),
+                appliance_profile=read('appliance-profile', {'cex-br-13-6'}),
                 pad_rumble=read('pad-rumble', {'on', 'off'}), magnetometer=read('magnetometer', {'on', 'off'}))
 
 
 def set_setting(data, key, value):
-    files = {'pad_rumble': 'pad-rumble', 'magnetometer': 'magnetometer', 'user': 'current-user'}
+    files = {'pad_rumble': 'pad-rumble', 'magnetometer': 'magnetometer', 'user': 'current-user',
+             'appliance_profile': 'appliance-profile'}
     if key not in files:
         raise ValueError('Unknown setting: ' + key)
     if key == 'user' and value not in {u['id'] for u in users(data)}:
         raise ValueError('Unknown local user')
-    if key != 'user' and value not in ('on', 'off'):
+    if key == 'appliance_profile' and value not in ('cex-br-13-6', 'off'):
+        raise ValueError('Offline appliance profile must be cex-br-13-6 or off')
+    if key not in ('user', 'appliance_profile') and value not in ('on', 'off'):
         raise ValueError(key + ' must be on or off')
     path = state(data) / files[key]
     if linked(path) if path.exists() else False:

@@ -34,7 +34,7 @@ O projeto segue as sete fronteiras compartilhadas de [x360-native](https://githu
 | --- | --- | --- |
 | **Angry Birds Trilogy** | Tela inicial/menu, Classic 1-1 concluída com **29.850 pontos**, gravação de saves, progresso offline de troféus e carregamento da Classic 1-2 | Campanha completa, compatibilidade ampla e validação da fidelidade do áudio |
 | **God of War** | God of War I: menus originais, seleção de dificuldade, cinemática de abertura MPEG-2 decodificada por SPU AOT e gameplay controlável na primeira fase (ataques, movimento, combate, o vídeo tutorial do jogo com áudio multicanal) no perfil RSX normal, com MSAA nativo de duas amostras e downmix multicanal Type A | Taxa de quadros (~4,5 FPS na gameplay da primeira fase, 1% low 2,4 FPS). Seletor: estatísticas ZCULL desconhecidas |
-| **God of War: Ascension** | Configuração original, serviço PAF/áudio, gravação/leitura de save, menus e carregamento de nova partida com controle/classe de aparelho virtuais; coordenação RSX/SPURS experimental | Sincronização no perfil normal; bloqueios AOT/RSX restantes e gameplay visível |
+| **God of War: Ascension** | Sessão de desenvolvimento com PAF original e controle virtual chegou à prisão e ao inventário com sincronização RSX/SPURS normal | Defeitos graves de imagem, baixa taxa de quadros e controle do personagem sem comprovação |
 | **El Chavo** | Intro original, seis workers SPU, jobs AOT por DMA e criação do registro original na flash virtual | Inicialização do PAF chega à consulta PS Code do AIM; indicador original de save, menu e gameplay |
 | **VSH/XMB original** | Execução parcial do firmware original por AOT | Boot completo, navegação e retorno entre sistema e jogo |
 | **Runtime e plataformas** | Windows x64, GPU real com D3D12 e regressões locais em Release; Linux x64 (Ubuntu 26.04 no WSL, Clang 21) compila, passa sua suíte CTest e executa a fixture do runner de produção | Evidência de jogos no Linux; execução em macOS, ARM64 e Steam Deck; backends nativos de SAVE e troféus fora do Windows |
@@ -131,7 +131,7 @@ extraído fora da árvore de código-fonte e usado com uma pasta de dados própr
   sys_audio original entregou PCM diferente de zero à saída do PC), não de ouvido.
 - Nesta execução o God of War I escolheu saída estéreo sem downmixer, então a conversão multicanal
   Type A foi coberta só pelo teste unitário.
-- God of War: Ascension, El Chavo, God of War II e o seletor da coleção não foram testados e não têm perfil.
+- Este pacote não testou God of War: Ascension, El Chavo, God of War II nem o seletor da coleção.
 
 ### Gráficos, áudio e desempenho
 
@@ -157,10 +157,10 @@ pasta de dados.
 
 ### Limitações conhecidas
 
-- Somente Windows x64. Duas revisões de títulos têm perfil; todo o resto é recusado.
+- Somente Windows x64. Duas revisões têm perfis com gameplay. A versão de desenvolvimento também inclui um perfil de diagnóstico para BCUS98232 01.00.
 - O boot do VSH/XMB original está **incompleto**. O launcher é um gerenciador para PC, não um XMB.
 - God of War I está longe da velocidade normal. O seletor do God of War Collection e o God of War II não são suportados.
-- God of War: Ascension e El Chavo avançam em builds de desenvolvimento, mas não têm gameplay nem perfil.
+- Ascension requer o ELF correspondente do VSH e a árvore original de `dev_flash` na pasta de módulos. Para escolher a classe virtual offline, use `settings set appliance_profile cex-br-13-6` ou passe `--appliance-profile cex-br-13-6` a `play`. Para desfazer a escolha, use `settings set appliance_profile off`. O gameplay segue sem comprovação. El Chavo ainda não tem perfil.
 - Sem tela cheia. A entrada é um controle XInput por USB; não há entrada por teclado nos jogos preparados, e
   controles físicos não foram revalidados nesta versão (a validação usou o controle virtual do runtime).
 - Binários sem assinatura. A verificação de atualização só avisa; baixe e substitua a pasta você mesmo.

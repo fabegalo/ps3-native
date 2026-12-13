@@ -175,6 +175,9 @@ def named(data, sha, source, relative):
 def missing_inputs(profile, found, pup_sha):
     have = set(found) | {pup_sha}
     needed = [('ppu', profile['ppu']['name'], profile['ppu']['sha256'])]
+    if ui := profile.get('ui_service'):
+        needed.extend([('module', ui['name'], ui['sha256']),
+                       ('module', 'dev_flash/vsh/module/vsh.self', ui['self_sha256'])])
     for module in profile['modules']:
         needed.append(('module', module['name'], module['sha256']))
         needed.append(('module', module['firmware']['name'], module['firmware']['sha256']))
@@ -247,8 +250,15 @@ def spu_stage(root, profile, sources, data):
     try:
         log = directory.with_suffix('.log')
         with log.open('wb') as output:
-            result = subprocess.run(spu_command(sdk, inputs, directory, spu['options'], scratch), cwd=scratch,
-                                    stdout=output, stderr=subprocess.STDOUT, timeout=7200)
+            command = spu_command(sdk, inputs, directory, spu['options'], scratch)
+            # Large inventories exceed Windows' CreateProcess limit. Preserve argv and script imports.
+            payload = None
+            if os.name == 'nt' and len(subprocess.list2cmdline(command).encode('utf-16-le')) >= 65534:
+                payload = json.dumps(command[1:]).encode('ascii')
+                command = [sys.executable, '-c', 'import json,os,runpy,sys; sys.argv=json.load(sys.stdin.buffer); '
+                           'sys.path[0]=os.path.dirname(sys.argv[0]); runpy.run_path(sys.argv[0],run_name="__main__")']
+            result = subprocess.run(command, input=payload, cwd=scratch, stdout=output,
+                                    stderr=subprocess.STDOUT, timeout=7200)
         if result.returncode:
             raise ValueError('SPU AOT generation failed; see ' + str(log))
     finally:
@@ -293,6 +303,20 @@ def titles_dir(data):
     return data / 'titles'
 
 
+def prepare_ui(root, ui, found, data):
+    from ps3native.ui_service import VSH_SHA256
+    source = found[ui['self_sha256']].resolve()
+    if (source.parts[-4:] != ('dev_flash', 'vsh', 'module', 'vsh.self') or
+            digest(source) != ui['self_sha256'] or ui['sha256'] != VSH_SHA256):
+        raise ValueError('Original UI needs the verified dev_flash/vsh/module/vsh.self and matching VSH ELF')
+    elf = named(data, VSH_SHA256, found[VSH_SHA256], ui['name'])
+    generation = prepare(root, inventory(elf), data / 'prepared')
+    if 'cache_path' not in generation:
+        raise ValueError(generation['blocker'])
+    return dict(PS3_NATIVE_UI_SERVICE_ELF=str(elf), PS3_NATIVE_UI_SERVICE_SELF=str(source),
+                PS3_NATIVE_UI_SERVICE_AOT=str(generation['cache_path']))
+
+
 def prepare_title(root, game, modules, pup, data, jobs=None):
     game = game_root(game)
     metadata, profile = match(game)
@@ -322,15 +346,25 @@ def prepare_title(root, game, modules, pup, data, jobs=None):
     elf = named(data, profile['ppu']['sha256'], found[profile['ppu']['sha256']], profile['ppu']['name'])
     generation = Path(prepare(root, inventory(elf), data / 'prepared')['cache_path'])
     values = {'PS3_NATIVE_RECOMP_DIR': str(generation)}
+    ui = profile.get('ui_service')
+    if ui:
+        progress('ui-aot', 'Preparing the original VSH/PAF service')
+        values.update(prepare_ui(root, ui, found, data))
     firmware, extra = None, []
     for index, module in enumerate(profile['modules']):
         progress('firmware-aot', f'Translating firmware module {module["library"]}', index / len(profile['modules']))
         provenance = module['firmware']
         identity = named(data, provenance['sha256'], found[provenance['sha256']],
                          module.get('guest', provenance['name']).lstrip('/'))
+        providers = []
+        for provider in module.get('providers', []):
+            if not ui or provider['sha256'] != ui['sha256']:
+                raise ValueError('Static provider is outside the verified UI service')
+            providers.append(dict(source=values['PS3_NATIVE_UI_SERVICE_ELF'], exports=provider['exports']))
         directory = prepare_prx(root, named(data, module['sha256'], found[module['sha256']], module['name']),
                                 data / 'firmware-aot', module['base'], module['library'], identity,
-                                module['module_start'], module['additional_libraries'])
+                                module['module_start'], module['additional_libraries'],
+                                static_providers=providers, module_only=module.get('module_only', False))
         if module.get('guest'):
             attach_self(root, directory, identity)
         for image in (directory / 'relocated').glob('*_image.bin'):
@@ -402,6 +436,14 @@ def play(root, game, data, **options):
     record, original = prepared(data, game)
     if record is None:
         raise Blocked(dict(blocker='This game is not prepared yet.', missing=[]))
+    profile = next((p for p in profiles() if p['id'] == record.get('profile')), None)
+    if profile and profile.get('ui_service'):
+        from ps3native.manage import settings
+        options['appliance_profile'] = options.get('appliance_profile') or settings(data)['appliance_profile']
+        if not options.get('appliance_profile'):
+            raise Blocked(dict(blocker='The original PAF service requires an explicit offline appliance profile. '
+                                       'Use settings set appliance_profile cex-br-13-6.', missing=[]))
+        options.update(virtual_flash=True, product_mode='factory-inactive')
     # The runtime never invents console preferences; a new console state must choose them first.
     unset = [name for name, file in (('pad_rumble', 'pad-rumble'), ('magnetometer', 'magnetometer'))
              if not (data / 'state' / file).is_file()]

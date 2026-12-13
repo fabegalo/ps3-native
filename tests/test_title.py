@@ -122,6 +122,10 @@ class Recipes(unittest.TestCase):
         self.assertEqual(options['handled'], {})
         self.assertEqual(options['code_variants']['variants'], [dict(owner_sha256=a, variant_sha256=b)])
         self.assertEqual(options['external_calls']['calls'], [dict(caller_sha256=a, target=16, provider_sha256s=[b])])
+        with self.assertRaisesRegex(ValueError, 'Missing SPU code variant'):
+            keep_programs(dict(code_variants=options['code_variants']), {f'spu_{a}'})
+        with self.assertRaisesRegex(ValueError, 'Missing SPU call provider'):
+            keep_programs(dict(external_calls=options['external_calls']), {f'spu_{a}'})
 
     def test_play_requires_chosen_console_preferences(self):
         from unittest import mock
@@ -136,6 +140,31 @@ class Recipes(unittest.TestCase):
             manage.set_setting(data, 'pad_rumble', 'on')
             manage.set_setting(data, 'magnetometer', 'off')
             self.assertEqual(title.play(ROOT, data, data), {'exit': 0})
+
+    def test_original_ui_session_needs_explicit_offline_configuration(self):
+        from unittest import mock
+        profile = next(p for p in title.profiles() if p.get('ui_service'))
+        ui = profile['ui_service']
+        missing = title.missing_inputs(profile, {}, profile['firmware']['sha256'])
+        self.assertTrue({ui['sha256'], ui['self_sha256']} <= {m['sha256'] for m in missing})
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(title, 'run') as run:
+            data = Path(directory)
+            record = dict(build=directory, profile=profile['id'])
+            manage.set_setting(data, 'pad_rumble', 'on')
+            manage.set_setting(data, 'magnetometer', 'off')
+            with mock.patch.object(title, 'prepared', return_value=(record, {})):
+                with self.assertRaises(title.Blocked):
+                    title.play(ROOT, data, data)
+                run.assert_not_called()
+                with self.assertRaises(ValueError):
+                    manage.set_setting(data, 'appliance_profile', 'unknown')
+                manage.set_setting(data, 'appliance_profile', 'cex-br-13-6')
+                title.play(ROOT, data, data)
+                run.assert_called_once_with(ROOT, {}, data, interactive=True, appliance_profile='cex-br-13-6',
+                                            virtual_flash=True, product_mode='factory-inactive')
+                manage.set_setting(data, 'appliance_profile', 'off')
+                with self.assertRaises(title.Blocked):
+                    title.play(ROOT, data, data)
 
     def test_missing_inputs_name_each_module_once(self):
         profile = {'ppu': {'name': 'EBOOT.elf', 'sha256': 'p' * 64},
