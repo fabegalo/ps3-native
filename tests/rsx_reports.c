@@ -738,27 +738,39 @@ static int tiled_main_probe(const char* mode)
     const u8 old_color[]={0x12,0x34,0x56,255},green[]={0,255,0,255};u8 sampled[4];
     if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 51;
     const u32 first=s_d3d.vp_parity;
+    const u32 label=(u32)(uintptr_t)cellGcmGetLabelAddress(9);
+    word(label,0);
+    method(0x1A4,0x66606660);method(0x1D6C,0x90);
     draw();
+    if(!rsx_queue_texture_release(&state,1) || guest_word(label)) return 64;
     /* END must submit before the subsequent CPU rewrite, without presenting. */
     word(ea+sample,0xFF00FF00);
     const u64 oldest=s_d3d.batches[first].fence;
     if(!oldest || s_d3d.draw_count || s_d3d.batches[first].samples!=1) return 52;
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1C0000);
     draw();
+    if(!rsx_queue_texture_release(&state,2) || guest_word(label)) return 65;
+    s_d3d12_backend.finish_releases(NULL,0,(label&~127u)+128,128);
+    if(guest_word(label)) return 68;
     const u64 second=s_d3d.batches[first^1].fence;
     if(second<=oldest || s_d3d.batches[first].fence!=oldest) return 53;
     word(ea+sample,0xFFFF0000);
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1B0000);
     draw();
+    if(guest_word(label)!=1 || !rsx_queue_texture_release(&state,3)) return 66;
     if(s_d3d.batches[first].fence<=second || s_d3d.batches[first^1].fence!=second ||
        s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<oldest || s_d3d.report_value!=4096) return 54;
     word(ea+sample,0xFF123456);
     if(!report(&stamp,&count) || count!=3*4096 || s_d3d.batches[0].fence || s_d3d.batches[1].fence) return 55;
+    if(guest_word(label)!=3) return 67;
     const u8 red[]={255,0,0,255};
     if(!texture_pixel(0x1C0000,sampled) || memcmp(sampled,green,4) ||
        !texture_pixel(0x1B0000,sampled) || memcmp(sampled,red,4)) return 56;
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1E0000);
     draw();
+    if(!rsx_queue_texture_release(&state,4)) return 69;
+    s_d3d12_backend.finish_releases(NULL,0,label&~127u,128);
+    if(guest_word(label)!=4) return 70;
     word(ea+sample,0xFF00FF00);
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,old_color,4)) return 45;
     int cached=-1;
@@ -786,6 +798,25 @@ static int tiled_main_probe(const char* mode)
     draw();draw();
     if((s_d3d.null_srvs[group][0]&1) || !d3d12_report(NULL,0x17C8,1,NULL,NULL) ||
        !report(&stamp,&count) || count || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 60;
+    /* A backend exposing only the original completion contract must receive
+     * the same draws and produce identical pixels and query totals. */
+    rsx_backend* backend=rsx_get_backend();
+    int (*capture)(void*)=backend->capture_reads;
+    backend->capture_reads=NULL;
+    const u32 colors[]={0xFF123456,0xFF00FF00,0xFFFF0000};
+    const u32 targets[]={0x1E0000,0x1C0000,0x1B0000};
+    const u8* pixels[]={old_color,green,red};
+    for(u32 i=0;i<3;++i) {
+        word(ea+sample,colors[i]);
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,targets[i]);
+        draw();
+        if(s_d3d.draw_count || s_d3d.batches[0].fence || s_d3d.batches[1].fence ||
+           s_d3d.report_value!=(i+1)*4096) return 61;
+    }
+    backend->capture_reads=capture;
+    if(!report(&stamp,&count) || count!=3*4096) return 62;
+    for(u32 i=0;i<3;++i)
+        if(!texture_pixel(targets[i],sampled) || memcmp(sampled,pixels[i],4)) return 63;
     free(expected);
     for(u32 i=0;i<16;++i) if(vm_base[ea-16+i]!=0xA5 || vm_base[ea+tile.size+i]!=0xA5) return 42;
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 43;
@@ -1496,6 +1527,25 @@ int main(int argc, char** argv)
         fprintf(stderr,"[iounmap] remapped samples=%u timestamp=%llu\n",samples,(unsigned long long)stamp);
         if(!second_report || samples ||
            FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 123;
+        /* Texture releases must retire in order before the acquire in this
+         * same drain, and the final mapped release must retire at PUT. */
+        fifo_emit(0x1A4,0x66606660);fifo_emit(0x1D6C,0x90);
+        for(u32 value=7;value<=8;++value) {
+            fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
+            fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
+            fifo_emit(0x1D74,value);
+        }
+        fifo_emit(0x64,0x90);fifo_emit(0x68,8);fifo_emit(0x64,0xA0);fifo_emit(0x6C,11);
+        word(0x10280000,0);
+        fifo_emit(0x1A4,0xFEED0001);fifo_emit(0x1D6C,0x180000);
+        fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
+        fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
+        fifo_emit(0x1D74,0x1234ABCD);
+        word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+        if(guest_word(label)!=8 || guest_word(label+16)!=11 || guest_word(0x10280000)!=0x1234ABCD ||
+           guest_word(cellGcm_control_guest_addr()+4)!=fifo_size || s_d3d.batches[0].fence ||
+           s_d3d.batches[1].fence || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<
+           s_d3d.fence_values[s_d3d.frame_index]) return 128;
         puts("Verified real GPU IO unmap completion, preserved pending FIFO and semaphore order, remapped bindings, ZPASS 4096 then 0, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
