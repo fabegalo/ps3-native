@@ -1611,7 +1611,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,644 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -1638,9 +1638,15 @@
 +extern "C" {
 +uint32_t guest_memory_alias_low=UINT32_MAX;
 +uint64_t guest_memory_alias_high=0;
-+void spu_coh_mark_shared_range(uint32_t,uint64_t);
++void spu_coh_mark_shared_range_locked(uint32_t,uint64_t);
++void spu_lockline_lock(void);
++void spu_lockline_unlock(void);
 +}
 +namespace {
++struct MappingBarrier {
++    MappingBarrier() { spu_lockline_lock(); }
++    ~MappingBarrier() { spu_lockline_unlock(); }
++};
 +constexpr uint64_t space_size = UINT64_C(0x100000000);
 +struct Backing {
 +#ifdef _WIN32
@@ -2003,6 +2009,7 @@
 +extern "C" int guest_process_map_private(uint32_t address, uint64_t size) {
 +    auto& p = current();
 +    if (!p.base || !valid_range(address, size)) return 0;
++    MappingBarrier barrier;
 +    std::lock_guard lock(p.memory_mutex);
 +    if (!placeholder(p, address, size)) return 0;
 +#ifdef _WIN32
@@ -2151,6 +2158,7 @@
 +extern "C" int guest_process_unmap(uint32_t address, uint64_t size) {
 +    auto& p = current();
 +    if (!p.base || !valid_range(address, size)) return 0;
++    MappingBarrier barrier;
 +    std::lock_guard lock(p.memory_mutex);
 +    auto it = p.regions.find(address);
 +    if (it == p.regions.end() || it->second.size != size || !it->second.mapped) return 0;
@@ -2193,6 +2201,7 @@
 +    { std::lock_guard lock(backings_mutex);
 +      auto it = backings.find(id); if (it == backings.end()) return 0; backing = it->second; }
 +    if (offset > backing->size || size > backing->size - offset) return 0;
++    MappingBarrier barrier;
 +    std::lock_guard lock(p.memory_mutex);
 +    if (!placeholder(p, address, size)) {
 +        std::fprintf(stderr,"[vm] shared view conflicts with reserved mapping process=%llu address=%08X bytes=%llu\n",
@@ -2219,7 +2228,7 @@
 +      aliases.emplace(std::make_pair(p.id,address),Alias{size,key,id,offset});
 +      if(address<guest_memory_alias_low) __atomic_store_n(&guest_memory_alias_low,address,__ATOMIC_RELEASE);
 +      if(uint64_t(address)+size>guest_memory_alias_high) __atomic_store_n(&guest_memory_alias_high,uint64_t(address)+size,__ATOMIC_RELEASE); }
-+    spu_coh_mark_shared_range(key,size);
++    spu_coh_mark_shared_range_locked(key,size);
 +    p.regions.at(address) = Region{size, true, std::move(backing)};
 +    invalidate_cache(p.memory_generation); return 1;
 +}

@@ -4666,6 +4666,53 @@ int main(int argc, char** argv) {
         vm_shutdown(); puts("Original PRX tables: pending weak imports, real error OPD, late AOT binding, opaque variable exports and invalid bounds verified");
         return 0;
     }
+#ifdef _WIN32
+    if (argc == 2 && !strcmp(argv[1], "spu_atomic_stripes")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        // A transfer crossing the boundary owns both lines but permits unrelated writes.
+        auto held=spu_lockline_range(0x3007f,2);
+        std::atomic<unsigned> ready{0}, done{0};
+        auto write=[&](unsigned bit, uint32_t address) {
+            ready.fetch_or(bit);
+            auto guard=spu_lockline_range(address,1);
+            done.fetch_or(bit);
+            spu_lockline_release(guard,0);
+        };
+        std::thread first(write,1,0x30000), second(write,2,0x30080), other(write,4,0x30100);
+        std::thread barrier([&] {
+            while (!(done.load()&4)) std::this_thread::yield();
+            ready.fetch_or(8);
+            spu_lockline_lock();
+            done.fetch_or(8);
+            spu_lockline_unlock();
+        });
+        auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(ready.load()!=15 && std::chrono::steady_clock::now()<until) std::this_thread::yield();
+        const bool independent=ready.load()==15 && done.load()==4;
+        spu_lockline_release(held,0);
+        first.join();second.join();other.join();barrier.join();
+        if(!independent || done.load()!=15) return 2;
+        // Reversed reservation retargets must take the same ordered pair.
+        auto turn=[](uint32_t a,uint32_t b) {
+            for(unsigned i=0;i<20000;++i) {
+                auto guard=spu_lockline_pair(a,b,0);
+                spu_lockline_release(guard,0);
+            }
+        };
+        std::thread peer(turn,0x30080,0x30000);
+        turn(0x30000,0x30080);
+        peer.join();
+        static spu_context owner{};
+        spu_context_init(&owner,1);
+        owner.mfc_lsa=0x8000;owner.mfc_eal=0x30080;
+        spu_wrch(&owner,MFC_Cmd,spu_splat_u32(0xD0));
+        if(spu_rdch(&owner,MFC_RdAtomicStat)._u32[0]!=4 || !owner.resv_valid) return 3;
+        vm_write64(0x3007c,0);
+        if(owner.resv_valid || !(owner.event_status & SPU_EVENT_LR)) return 4;
+        spu_coh_unregister(&owner);
+        return 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "spu_atomic_readers")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
@@ -5891,7 +5938,12 @@ int main(int argc, char** argv) {
         spu_lockline_lock();spu_coh_reserve(&locked,source+0x50);
         spu_coh_watch_add(&watch,source+0x80,[](void* p){++*static_cast<unsigned*>(p);},&wakes);spu_lockline_unlock();
         const auto losses=g_spu_lr_raise;
+        const auto producer_mask=spu_lockline_range(source+0x50,4);
+        spu_lockline_release(producer_mask,0);
         if(!guest_process_bind(0)) return 22;
+        const auto alias_mask=spu_lockline_range(root_view+0x20050,4);
+        spu_lockline_release(alias_mask,0);
+        if(alias_mask!=producer_mask) return 41;
         const uint32_t zero=0;
         // A same-value host copy cannot detect a guest reservation loss on its own.
         memcpy(vm_base+root_view+0x20050,&zero,4);

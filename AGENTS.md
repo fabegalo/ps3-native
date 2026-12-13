@@ -32,6 +32,10 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 **Settled ps3-native decisions** (do not ask again): the initial request approved pinned ps3recomp as the PPU/SPU AOT, runtime, HLE and RSX base, these seven boundaries, read-only import, original firmware study and Windows x64 first. Interpreter/JIT fallback, replacing RSX with another engine or renderer, runtime replacement, firmware/HLE ownership changes and process-model changes still need the evaluation above. Upstream code that contains an interpreter or HLE placeholders reporting success does not authorize claiming production support; no silent fallback. Title profiles under `src/ps3native/profiles/` hold only identities, metadata and verified original differences, never game-specific logic.
 
+The maintainer approved supervisor-managed original VSH/PAF AOT per session for titles requiring it, with verified firmware and explicit virtual device configuration. PAF remains resident until session exit. Persistent VSH and return to XMB remain separate work.
+
+The maintainer approved partitioning reservation exclusion by physical 128-byte line in the shared runtime. Resolve aliases, acquire multi-line DMA locks in fixed order and serialize mapping changes through a global barrier.
+
 The maintainer approved coordinating RSX reports and original SPURS tasks in the shared runtime through observed RSX and SPU events. Preserve AOT execution, real GPU results and event order across both graphics paths. Keep title addresses out of this coordination.
 
 The maintainer approved a bounded asynchronous GPU queue in the shared RSX runtime, initially two batches in flight. Group compatible commands, fence memory reuse and synchronize on demand. Both graphics paths must preserve PPU, SPU and RSX visibility, original event order and every effect.
