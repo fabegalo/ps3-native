@@ -234,6 +234,8 @@ if(WIN32)
         $<TARGET_FILE:ps3-native-rsx-reports> contexts_wrong_oracle)
     set_tests_properties(rsx.d3d12.contexts rsx.d3d12.contexts.negative rsx.d3d12.initial_report PROPERTIES TIMEOUT 45)
     add_test(NAME rsx.d3d12.iounmap COMMAND ps3-native-rsx-reports io_unmap)
+    add_test(NAME rsx.fifo.spu_put_unlocked COMMAND ps3-native-rsx-reports spu_put_unlocked)
+    set_tests_properties(rsx.fifo.spu_put_unlocked PROPERTIES TIMEOUT 30)
     add_test(NAME rsx.d3d12.clear_bound_textures COMMAND ps3-native-rsx-reports clear_bound_textures)
     add_test(NAME rsx.d3d12.clear_bound_textures.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> clear_bound_textures_wrong_oracle)

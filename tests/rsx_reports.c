@@ -111,6 +111,32 @@ static DWORD WINAPI submit_from_worker(void* unused)
     (void)unused;
     return d3d12_submit(NULL) ? 0 : 1;
 }
+/* An SPU transfer reports each PUT to the GCM layer after it lands. That note
+ * must not wait for the RSX context the FIFO walker holds while it executes. */
+static DWORD WINAPI spu_put_from_worker(void* unused)
+{
+    (void)unused;
+    extern void (*g_spu_put_hook)(uint32_t, uint32_t);
+    if (!g_spu_put_hook) return 2;
+    g_spu_put_hook(0x10000000u, 0x80u);   /* mapped IO memory */
+    g_spu_put_hook(0xC0000000u, 0x10u);   /* local memory */
+    return 0;
+}
+static int spu_put_unlocked_probe(void)
+{
+    rsx_context_lock();
+    HANDLE worker = CreateThread(NULL, 0, spu_put_from_worker, NULL, 0, NULL);
+    const DWORD waited = worker ? WaitForSingleObject(worker, 2000) : WAIT_FAILED;
+    rsx_context_unlock();
+    DWORD code = 1;
+    if (worker) { WaitForSingleObject(worker, INFINITE); GetExitCodeThread(worker, &code); CloseHandle(worker); }
+    if (waited != WAIT_OBJECT_0 || code) {
+        fprintf(stderr, "SPU PUT note waited for the RSX context (wait=%lu code=%lu)\n", waited, code);
+        return 1;
+    }
+    puts("SPU PUT notes complete while the FIFO walker holds the RSX context");
+    return 0;
+}
 static int texture_pixel_at(u32 offset, u32 x, u32 y, u8 rgba[4])
 {
     const int rt = off_rt_find(offset);
@@ -1293,6 +1319,7 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
+    if (argc == 2 && !strcmp(argv[1], "spu_put_unlocked")) return spu_put_unlocked_probe();
     if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle") ||
         !strcmp(argv[1],"contexts_partial") || !strcmp(argv[1],"contexts_partial_wrong_oracle")))
     {
