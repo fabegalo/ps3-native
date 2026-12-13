@@ -221,6 +221,12 @@ class SessionTests(unittest.TestCase):
                 self.assertIn('src/native_resources.cpp',receipt['own_sources'])
                 cache = build/'CMakeCache.txt'
                 legacy_cache = cache.read_text()
+                replay = 'src/native_spu_replay.inc'
+                self.assertNotIn(replay, receipt['own_sources'])
+                (root/replay).write_text('// local SPU recorder')
+                cache.write_text(legacy_cache+'PS3_NATIVE_JOB_REPLAY:BOOL=ON\n')
+                self.assertEqual(bind(root, original, elf, generation, build)['own_sources'][replay],
+                                 digest(root/replay))
                 firmware.reset_mock()
                 cache.write_text(legacy_cache+'PS3_NATIVE_RESOLVED_AUDIO_SERVICE_DIR:INTERNAL=\n')
                 receipt=bind(root, original, elf, generation, build)
