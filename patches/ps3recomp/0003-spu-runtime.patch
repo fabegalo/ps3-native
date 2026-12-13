@@ -568,7 +568,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1903,12 +2082,19 @@
+@@ -1903,12 +2082,22 @@
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -580,6 +580,9 @@
  #define SPU_OVL_SRC_MAX 128
  static spu_ovl_src s_ovl_src[SPU_OVL_SRC_MAX];
  static int s_ovl_src_count = 0;
++/* Insert-only negative filter for DMA destinations. A hit still needs the
++ * exact load address, size, fingerprint and original code verification. */
++static atomic_uchar s_initial_load_page[SPU_LS_SIZE / 256u];
 +static int spu_overlay_resident_initial_source(const spu_context* ctx, unsigned slot)
 +{
 +    const int source = ctx->resident_code[slot].source_index;
@@ -589,7 +592,7 @@
  /* Monotonic: published before any signature entry becomes visible through
   * s_ovl_src_count. A reader that acquired that count cannot miss the flag.
   * This lets EA-only registries reject unrelated GETs of every size. */
-@@ -1994,8 +2180,8 @@
+@@ -1994,8 +2183,8 @@
   * once per load, at the first dispatch into the span, instead of at every
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
@@ -600,7 +603,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,18 +2210,520 @@
+@@ -2024,18 +2213,521 @@
      return 1;
  }
  
@@ -635,6 +638,7 @@
 +        return 1;
 +    }
 +    if (!spu_overlay_register_verified_region(0, begin, end - begin, image_id, code, count)) return 0;
++    atomic_store_explicit(&s_initial_load_page[begin >> 8],1,memory_order_release);
 +    s_ovl_src[s_ovl_src_count - 1].initial = 1;
 +    return 1;
 +}
@@ -684,6 +688,17 @@
 +    }
 +    return 0;
 +}
++#ifdef PS3_NATIVE_STRICT
++static inline int spu_segment_changed(const spu_context* ctx,const spu_overlay_code_segment* code,
++    uint32_t lsa,uint32_t size,int32_t delta)
++{
++    const uint32_t address = (uint32_t)((int64_t)code->lsa + delta);
++    const uint32_t start = lsa > address ? lsa : address;
++    const uint64_t write_end = (uint64_t)lsa + size;
++    const uint32_t end = write_end < address + code->size ? (uint32_t)write_end : address + code->size;
++    return start < end && memcmp(ctx->ls + start, code->bytes + (start - address), end - start);
++}
++#endif
 +static int spu_code_region_changed(spu_context* ctx, const spu_ovl_src* o, uint32_t lsa, uint32_t size, int32_t delta)
 +{
 +#ifdef PS3_NATIVE_STRICT
@@ -692,14 +707,7 @@
 +    if (o->span && ((int64_t)((uint64_t)lsa + size) <= begin ||
 +        (int64_t)lsa >= begin + o->span)) return 0;
 +    for (unsigned i = 0; i < o->code_count; ++i) {
-+        const spu_overlay_code_segment* c = &o->code[i];
-+        const uint32_t address = (uint32_t)((int64_t)c->lsa + delta);
-+        const uint32_t start = lsa > address ? lsa : address;
-+        const uint64_t write_end = (uint64_t)lsa + size;
-+        const uint32_t end = write_end < address + c->size ? (uint32_t)write_end : address + c->size;
-+        if (start < end && memcmp(ctx->ls + start, c->bytes + start - address, end - start)) {
-+            return 1;
-+        }
++        if (spu_segment_changed(ctx,&o->code[i],lsa,size,delta)) return 1;
 +    }
 +#else
 +    (void)ctx; (void)o; (void)lsa; (void)size; (void)delta;
@@ -801,12 +809,8 @@
 +{
 +#ifdef PS3_NATIVE_STRICT
 +    if (!ctx || !size) return;
-+    if (ctx->active_code) {
-+        spu_overlay_code_segment active = *ctx->active_code;
-+        active.lsa = (uint32_t)((int64_t)active.lsa + ctx->active_code_delta);
-+        const spu_ovl_src current = {.code = &active, .code_count = 1};
-+        if (spu_code_region_changed(ctx, &current, lsa, size, 0)) spu_code_changed_stop(ctx, ctx->image_id, lsa);
-+    }
++    if (ctx->active_code && spu_segment_changed(ctx,ctx->active_code,lsa,size,ctx->active_code_delta))
++        spu_code_changed_stop(ctx, ctx->image_id, lsa);
 +    if (!ctx->active_code && ctx->initial_code_index && spu_code_region_changed(ctx, &s_ovl_src[ctx->initial_code_index - 1], lsa, size, 0))
 +        spu_code_changed_stop(ctx, s_ovl_src[ctx->initial_code_index - 1].image_id, lsa);
 +    for (unsigned slot = 0, mask = spu_code_write_slots(ctx); mask; ++slot, mask >>= 1) {
@@ -1123,7 +1127,7 @@
  
  /* Register one-way runtime entries that replace the guest call stack.
   * Matching the resolved function, not just its LS address, avoids affecting
-@@ -2216,11 +2904,26 @@
+@@ -2216,11 +2908,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -1151,14 +1155,19 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2934,34 @@
+@@ -2231,6 +2938,39 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
 +#ifdef PS3_NATIVE_STRICT
 +    int candidate = 0;
-+    for (int i = 0; i < nsrc; ++i)
-+        if (s_ovl_src[i].initial && s_ovl_src[i].load_lsa == lsa && s_ovl_src[i].span <= size) candidate = 1;
++    if (lsa < SPU_LS_SIZE && atomic_load_explicit(&s_initial_load_page[lsa >> 8],memory_order_acquire)) {
++        for (int i = 0; i < nsrc; ++i)
++            if (s_ovl_src[i].initial && s_ovl_src[i].load_lsa == lsa && s_ovl_src[i].span <= size) {
++                candidate = 1;
++                break;
++            }
++    }
 +    if (candidate) {
 +        int image = 0;
 +        if (spu_workload_find_img(spu_workload_fingerprint(ls, size), &image) && image > 0) {
@@ -1186,7 +1195,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2970,19 @@
+@@ -2239,19 +2979,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -1213,7 +1222,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +2990,7 @@
+@@ -2259,7 +2999,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -1222,7 +1231,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3425,52 @@
+@@ -2694,6 +3434,52 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1275,7 +1284,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,6 +3507,10 @@
+@@ -2730,6 +3516,10 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1286,7 +1295,7 @@
              /* cellSpursModulePoll: report "no contention — keep running".
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
-@@ -2866,6 +3647,25 @@
+@@ -2866,6 +3656,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1312,7 +1321,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3414,4 +4214,4 @@
+@@ -3414,4 +4223,4 @@
  
  #ifdef __cplusplus
  }

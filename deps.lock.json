@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "53bdfad679d8f3f92ae048db0552f97f6b6bd461b1197cf0de663519ede3526e",
+        "sha256": "88aecf87d1f649139bff839862ba44bb49a1b7c44339dc96953413fdb0419238",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "ea5d0e41d7bc1ece24fdeb36a1aa38c89cb910cc0da6e2f63ffec1665a6f5aa4"
+            "after": "159ea46cfcbcda58ceff3974757439db1d16b8ce57058e290d8720c981456759"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -267,7 +267,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "af51ba4f7a5d58c57dda67d29c5a0441f451c163f2e0169781f9ea224e8c08e5",
+        "sha256": "378d0883a444645c605b3c425520421ba885a1a700a426a0e387071996ceb2ba",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -284,15 +284,15 @@
           },
           "libs/video/rsx_commands.h": {
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
-            "after": "8b7ceb00d492c1956510a5a09d560cddf175b9f7e215f0ee7e1b0c2585d05f80"
+            "after": "234285e5ef96a89622f27196f2ccf11024184fc605c231d7ed88c443e871f6aa"
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "a97f3bc701ef2926ffb1cf97415aec0c4be419d4d5defc7c3a7f49d318202aac"
+            "after": "b355a8b49a9e3e83045e0ff6cb773891080e44999605dfdf4884fc61e9789465"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
-            "after": "37b854119ee5d35ca3e7888772c3ec4322d857712c18e39d605d162a6c8ebfa4"
+            "after": "057a8c3e567823e2c32c3a91599f345210c5da2f0870eec514e4f3da66ef81fd"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",

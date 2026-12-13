@@ -737,6 +737,13 @@ int main(int argc, char** argv) {
     spu_workload_register_img(spu_workload_fingerprint(own_spu_bytes, sizeof own_spu_bytes), spu_func_00000000, 124, "own streamed image");
     static spu_context split;
     spu_context_init(&split, 1); split.image_id = 123;
+    /* Neither an unrelated page nor a different address on a registered
+     * page may acquire residency from identical bytes. */
+    for (uint32_t dst=0x2FF0;dst<=0x3010;dst+=0x20) {
+        memcpy(split.ls+dst,own_spu_bytes,sizeof own_spu_bytes);
+        spu_overlay_note_get(&split,0x20000,split.ls+dst,sizeof own_spu_bytes);
+        if (split.resident_code[0].image_id) return 21;
+    }
     const size_t half = sizeof own_spu_bytes / 2;
     memcpy(split.ls, own_spu_bytes, half);
     spu_overlay_note_get(&split, 0x20000, split.ls, (uint32_t)half);
@@ -753,6 +760,7 @@ int main(int argc, char** argv) {
     if (spu_lifted_lookup(&ctx, 0)) return 11;
     ctx.ls[4] ^= 1;
     spu_overlay_note_get(&ctx, 0x20000, ctx.ls, sizeof own_spu_bytes);
+    if (ctx.resident_code[0].image_id!=124) return 22;
     if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000) return 12;
     if (argc > 1 && !strcmp(argv[1], "overlay_mutation")) {
         ctx.image_id = 124;

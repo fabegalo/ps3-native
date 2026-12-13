@@ -736,8 +736,29 @@ static int tiled_main_probe(const char* mode)
     method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
     const u32 sample=rsx_tile_address(&tile,tile.offset+24*tile.pitch+25*4)-tile.offset;
     const u8 old_color[]={0x12,0x34,0x56,255},green[]={0,255,0,255};u8 sampled[4];
+    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 51;
+    const u32 first=s_d3d.vp_parity;
     draw();
     /* END must submit before the subsequent CPU rewrite, without presenting. */
+    word(ea+sample,0xFF00FF00);
+    const u64 oldest=s_d3d.batches[first].fence;
+    if(!oldest || s_d3d.draw_count || s_d3d.batches[first].samples!=1) return 52;
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1C0000);
+    draw();
+    const u64 second=s_d3d.batches[first^1].fence;
+    if(second<=oldest || s_d3d.batches[first].fence!=oldest) return 53;
+    word(ea+sample,0xFFFF0000);
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1B0000);
+    draw();
+    if(s_d3d.batches[first].fence<=second || s_d3d.batches[first^1].fence!=second ||
+       s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<oldest || s_d3d.report_value!=4096) return 54;
+    word(ea+sample,0xFF123456);
+    if(!report(&stamp,&count) || count!=3*4096 || s_d3d.batches[0].fence || s_d3d.batches[1].fence) return 55;
+    const u8 red[]={255,0,0,255};
+    if(!texture_pixel(0x1C0000,sampled) || memcmp(sampled,green,4) ||
+       !texture_pixel(0x1B0000,sampled) || memcmp(sampled,red,4)) return 56;
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1E0000);
+    draw();
     word(ea+sample,0xFF00FF00);
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,old_color,4)) return 45;
     int cached=-1;
@@ -754,6 +775,17 @@ static int tiled_main_probe(const char* mode)
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes[pixel+2]!=255) return 49;
     u8* unchanged=source->source_bytes;draw();
     if(source->source_bytes!=unchanged || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 50;
+    /* A bound but unused main texture must not split a local command group. */
+    rsx_test_fp_mov_r0_col0(vm_base+0xC0030000u,RSX_TEST_FP_SWZ_IDENT);
+    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 57;
+    const u32 group=s_d3d.vp_parity;
+    draw();draw();
+    if(s_d3d.draw_count!=2 || !report(&stamp,&count) || count!=8192) return 58;
+    if(!(s_d3d.null_srvs[group][0]&1)) return 59;
+    rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+    draw();draw();
+    if((s_d3d.null_srvs[group][0]&1) || !d3d12_report(NULL,0x17C8,1,NULL,NULL) ||
+       !report(&stamp,&count) || count || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 60;
     free(expected);
     for(u32 i=0;i<16;++i) if(vm_base[ea-16+i]!=0xA5 || vm_base[ea+tile.size+i]!=0xA5) return 42;
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 43;
