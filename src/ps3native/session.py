@@ -300,6 +300,9 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     env = os.environ.copy()
     # Diagnostic overrides in the upstream must not silently change guest behavior.
     env = {k: v for k, v in env.items() if not k.upper().startswith(('YDKJ_', 'PPU_', 'SPU_', 'SPURS_', 'PS3_', 'PAD_', 'D3D12_', 'LBP_', 'GH3_', 'FS_', 'RSX_', 'GCM_', 'PSNR_', 'A2O_', 'SYS_HEAP_', 'TTY_'))}
+    # Redirected logs otherwise enable per-event tracing on every guest thread.
+    # Keep the diagnostic size limit available for failures and session evidence.
+    env['PS3_VERBOSE'] = '0'
     if enter_button is not None: env['PS3_ENTER_BUTTON'] = enter_button
     if not vsync: env['D3D12_VSYNC'] = '0'
     if audio_buffer_ms is not None: env['PS3_AUDIO_BUF_MS'] = str(audio_buffer_ms)

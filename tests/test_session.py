@@ -240,6 +240,7 @@ class SessionTests(unittest.TestCase):
                         run(root, original, build, enter_button=button)
                         env = launch.call_args.kwargs['env']
                         self.assertEqual(env.get('PS3_ENTER_BUTTON'), button)
+                        self.assertEqual(env['PS3_VERBOSE'], '0')
                         self.assertEqual(env['PS3_USB_DEVICES'],'none')
                         self.assertEqual(env['PS3_BLUETOOTH_DEVICES'],'none')
                         self.assertEqual(env['PS3_VFS_DISC'],'none')
