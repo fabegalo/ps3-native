@@ -11,8 +11,13 @@
 namespace native_savedata {
 struct FileRecord { std::string name;uint32_t type;uint64_t size;std::array<uint8_t,32> digest; };
 struct FileStat { FileRecord record;std::array<uint64_t,3> times{}; };
+struct Generation {
+    std::array<uint8_t,32> state{},index{};
+    bool operator==(const Generation&) const = default;
+};
 struct Snapshot {
     bool exists=false;
+    Generation generation;
     std::array<uint8_t,1552> metadata{};
     std::array<uint64_t,3> times{};
     std::vector<FileStat> files;
@@ -26,9 +31,10 @@ struct Transaction {
     std::array<uint8_t,1636> state{};
     std::vector<FileRecord> records;
     bool replace=false;
-    std::array<uint8_t,32> previous_state{},previous_index{};
+    Generation original;
 };
-std::unique_ptr<Transaction> begin(uint32_t user, const std::string& name, const uint8_t* metadata,uint32_t recreate=1);
+std::unique_ptr<Transaction> begin(uint32_t user, const std::string& name, const uint8_t* metadata,uint32_t recreate=1,
+                                   const Generation* expected=nullptr);
 void commit(Transaction& transaction);
 struct ReadResult { uint32_t status=0;std::vector<uint8_t> bytes; };
 ReadResult read(uint32_t user,const std::string& save,const std::string& name,uint32_t type,

@@ -67,7 +67,7 @@ bool started;
 bool np_manager_subscribed;
 struct LookupSession { uint32_t user; };
 std::unique_ptr<LookupSession> lookup_session;
-struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false,indicator=false; };
+struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false,indicator=false;native_savedata::Generation generation; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
@@ -275,7 +275,7 @@ bool request(const std::vector<uint8_t>& bytes,Request& result) {
                 result.id=4;return true;
             }
             if((seen!=63 && seen!=127) || bool(indicator_pointer)!=result.save_indicator ||
-               !result.set || result.handle<1 || result.handle>3) return false;
+               !result.set || result.handle>3) return false;
             for(const auto& field: {std::pair{0u,128u},std::pair{128u,128u},std::pair{256u,1024u},std::pair{1288u,8u}})
                 if(!std::memchr(result.save_metadata.data()+field.first,0,field.second)) return false;
             // listParam is a separate bounded string, not reserved padding.
@@ -774,6 +774,7 @@ std::vector<uint8_t> save_stat(const Request& call,std::deque<Output>& next) {
     write32(blob.data()+52,1712);write32(blob.data()+92,19);write32(blob.data()+96,6);write32(blob.data()+104,1704);
     std::memcpy(blob.data()+144,stat.data(),stat.size());next.push_back(std::move(blob));
     save_lease.store->directory=call.directory;
+    save_lease.store->generation=native.generation;
     std::fprintf(stderr,"[sysutil-server] SAVE %s directory verified, stat callback queued freeKB=%u\n",native.exists?"native":"absent",read32(stat.data()));return reply;
 }
 std::vector<uint8_t> save_write_result(uint32_t count) {
@@ -865,7 +866,8 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
                 std::fputs("[native-blocked] SAVE load target changed after stat\n",stderr);ps3_native_stop();
             }
             save_lease.store->reading=true;
-        } else save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data(),call.handle);
+        } else save_lease.store->transaction=native_savedata::begin(current_user(),call.directory,call.save_metadata.data(),
+                                                                  call.handle,&save_lease.store->generation);
         save_lease.store->indicator=call.save_indicator;
         auto reply=np_result("SAVE",0);reply.resize(144);
         write32(reply.data()+28,26);std::memcpy(reply.data()+112,"resOpenSaveData\0elmResult",26);

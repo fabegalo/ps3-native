@@ -160,6 +160,11 @@ if os.name=='nt':
             result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native'],capture_output=True,timeout=5,env=env)
             if result.returncode!=86 or path.read_bytes()!=altered:raise AssertionError(('Native SAVE corruption preservation',filename,result.returncode))
             path.write_bytes(original)
+        result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat_native_open_indicator_pending'],capture_output=True,timeout=5,env=env)
+        if result.returncode:raise AssertionError(('SAVE update with original indicator',result.returncode,result.stderr[-1800:]))
+        staged=target.parent/'.pending-OWN00002'/'data/file-DATA.BIN'
+        if staged.samefile(target/'data/file-DATA.BIN') or staged.read_bytes()!=data or (target/'state.bin').read_bytes()!=state:
+            raise AssertionError('SAVE update must stage independent bytes and preserve the published generation')
         (root/'home/00000002').mkdir()
         result=subprocess.run([sys.argv[1],'sysutil_service','save_owner_stat'],capture_output=True,timeout=5,env={**env,'PS3_CURRENT_USER_ID':'00000002'})
         if result.returncode or (target/'data/file-DATA.BIN').read_bytes()!=data:raise AssertionError('Native SAVE local user isolation failed')

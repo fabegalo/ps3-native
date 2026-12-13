@@ -82,11 +82,12 @@ std::array<uint8_t,32> digest(std::span<const uint8_t> bytes) {
     BCryptCloseAlgorithmProvider(algorithm,0);if(status<0) blocked("digest failed");return result;
 }
 std::vector<uint8_t> read_file(const std::filesystem::path& path,size_t limit=64*1024*1024+56,
-                               std::array<uint64_t,3>* times=nullptr) {
+                               std::array<uint64_t,3>* times=nullptr,BY_HANDLE_FILE_INFORMATION* original=nullptr) {
     HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE) blocked("cannot inspect pending file");
     const auto information=check_handle(file,path);LARGE_INTEGER length{};
     if(times) *times=timestamps(information);
+    if(original) *original=information;
     if(!GetFileSizeEx(file,&length) || length.QuadPart<0 || uint64_t(length.QuadPart)>limit) {
         CloseHandle(file);blocked("pending file exceeds native validation budget");
     }
@@ -94,12 +95,15 @@ std::vector<uint8_t> read_file(const std::filesystem::path& path,size_t limit=64
     const bool read=bytes.empty() || (ReadFile(file,bytes.data(),DWORD(bytes.size()),&count,nullptr) && count==bytes.size());
     const bool closed=CloseHandle(file)!=0;if(!read || !closed) blocked("pending file read/close failed");return bytes;
 }
-void write_new(const std::filesystem::path& path,std::span<const uint8_t> bytes) {
+void write_new(const std::filesystem::path& path,std::span<const uint8_t> bytes,
+               const BY_HANDLE_FILE_INFORMATION* original=nullptr) {
     HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE) blocked("cannot create exclusive transaction metadata");
     check_handle(file,path);DWORD count=0;
-    const bool written=WriteFile(file,bytes.data(),DWORD(bytes.size()),&count,nullptr) && count==bytes.size() && FlushFileBuffers(file);
+    const bool written=WriteFile(file,bytes.data(),DWORD(bytes.size()),&count,nullptr) && count==bytes.size() &&
+        (!original || SetFileTime(file,&original->ftCreationTime,&original->ftLastAccessTime,&original->ftLastWriteTime)) &&
+        FlushFileBuffers(file);
     const bool closed=CloseHandle(file)!=0;if(!written || !closed) blocked("transaction write/flush failed; pending data preserved");
 }
 #endif
@@ -187,6 +191,7 @@ static Snapshot inspect_directory(const std::filesystem::path& root,const std::f
         }
         if(!cleaning && actual_count!=snapshot.files.size()) blocked("native save data catalog is incomplete");
     } else if(count && !cleaning) blocked("native save data directory is missing");
+    snapshot.generation={digest(state),digest(index)};
     snapshot.exists=true;return snapshot;
 #else
     blocked("native save inspection is not implemented on this platform");
@@ -321,7 +326,8 @@ std::vector<std::string> names(uint32_t user,const std::string& prefix) try {
     std::erase_if(result,[&](const auto& name) { return !inspect(user,name).exists; });
     return result;
 } catch(...) { blocked("host failure while enumerating saves; files preserved"); }
-std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const uint8_t* metadata,uint32_t recreate) try {
+std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const uint8_t* metadata,uint32_t recreate,
+                                   const Generation* expected) try {
     if(!user || !metadata || name.empty() || name.size()>=32 || name=="." || name==".." ||
        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=name.npos)
         blocked("invalid transaction identity");
@@ -336,14 +342,11 @@ std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const u
     // RESET_OWNER has no previous owner for an absent save. Existing ownership
     // must remain intact until the original transfer policy is implemented.
     if(previous.exists && recreate==3) blocked("existing native save owner reset requires verified ownership");
-    if(previous.exists && recreate!=2) blocked("existing native save requires verified load/update handling");
+    if(expected && previous.generation!=*expected) blocked("save changed since stat; original preserved");
+    if(!recreate && !previous.exists) blocked("update requires an existing native save");
+    if(previous.exists && recreate==1) blocked("existing native save requires verified load/update handling");
     transaction->replace=previous.exists;
-#ifdef _WIN32
-    if(transaction->replace) {
-        transaction->previous_state=digest(read_file(transaction->target/"state.bin",1636));
-        transaction->previous_index=digest(read_file(transaction->target/"files.bin",12+128*60+32));
-    }
-#endif
+    transaction->original=previous.generation;
     std::filesystem::create_directories(parent);
     check_path(root,transaction->pending);
     if(!std::filesystem::create_directory(transaction->pending)) blocked("pending transaction needs recovery; files preserved");
@@ -367,6 +370,22 @@ std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const u
         count==state.size() && FlushFileBuffers(file);
     const bool closed=CloseHandle(file)!=0;
     if(!written || !closed) blocked("transaction metadata write/flush failed; pending files preserved");
+    if(!recreate && !previous.files.empty()) {
+        const auto data=transaction->pending/"data";
+        if(!std::filesystem::create_directory(data)) blocked("update staging directory already exists");
+        Directory source(transaction->target/"data"),destination(data);
+        for(const auto& file:previous.files) {
+            const auto& record=file.record;
+            const auto leaf=(record.type?"file-":"secure-")+record.name;
+            BY_HANDLE_FILE_INFORMATION original{};
+            const auto bytes=read_file(transaction->target/"data"/leaf,
+                native_save_crypto::max_plaintext_size+native_save_crypto::header_size,nullptr,&original);
+            if(digest(bytes)!=record.digest) blocked("save file changed during update");
+            // Keep sealed bytes intact. Only a guest write supplies the ID needed to reopen them.
+            write_new(data/leaf,bytes,&original);
+            transaction->records.push_back(record);
+        }
+    }
 #else
     blocked("durable native save transactions are not implemented on this platform");
 #endif
@@ -385,9 +404,8 @@ void commit(Transaction& transaction) try {
     check_path(transaction.root,original);
     if(std::filesystem::exists(original)) blocked("original save appeared before commit; preserved");
     if(transaction.replace) {
-        if(!inspect_directory(transaction.root,transaction.target,transaction.user,transaction.name).exists ||
-           digest(read_file(transaction.target/"state.bin",1636))!=transaction.previous_state ||
-           digest(read_file(transaction.target/"files.bin",12+128*60+32))!=transaction.previous_index)
+        const auto current=inspect_directory(transaction.root,transaction.target,transaction.user,transaction.name);
+        if(!current.exists || current.generation!=transaction.original)
             blocked("previous native generation changed before replacement; preserved");
     } else if(std::filesystem::exists(transaction.target)) blocked("save destination appeared before commit; preserved");
     std::vector<std::filesystem::path> files;
@@ -424,7 +442,7 @@ void commit(Transaction& transaction) try {
             blocked("native replacement has an unresolved previous generation");
         const auto old_state=read_file(transaction.target/"state.bin",1636);
         const auto old_index=read_file(transaction.target/"files.bin",12+128*60+32);
-        if(digest(old_state)!=transaction.previous_state || digest(old_index)!=transaction.previous_index)
+        if(digest(old_state)!=transaction.original.state || digest(old_index)!=transaction.original.index)
             blocked("previous native metadata changed before replacement; preserved");
         std::vector<uint8_t> record(12);std::memcpy(record.data(),"PS3NREC1",8);put32(record.data()+8,uint32_t(old_index.size()));
         record.insert(record.end(),old_state.begin(),old_state.end());record.insert(record.end(),old_index.begin(),old_index.end());

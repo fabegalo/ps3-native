@@ -72,6 +72,7 @@ extern "C" int64_t ps3_native_fs_dispatch(uint32_t,ppu_context*);
 #include <filesystem>
 #include <set>
 static bool own_ui_pending=false;
+static bool own_ui_default=false;
 static std::atomic<unsigned> own_ui_calls{0};
 static std::atomic<bool> own_ui_ready{false};
 extern "C" [[noreturn]] void ps3_native_stop();
@@ -79,7 +80,7 @@ extern "C" int ps3_native_ui_show_save(uint32_t position,uint32_t mode) {
     if(!own_ui_pending) {
         std::fputs("[native-blocked] original UI service is not prepared\n",stderr);ps3_native_stop();
     }
-    if(position!=1 || mode!=2) std::abort();
+    if(position!=(own_ui_default?0u:1u) || mode!=(own_ui_default?0u:2u)) std::abort();
     own_ui_calls.fetch_add(1,std::memory_order_relaxed);
     return own_ui_ready.load(std::memory_order_acquire);
 }
@@ -511,7 +512,8 @@ int test_event_flag_wait(bool);
 int native_isolated_dma_contract(const char*);
 int native_bluetooth_settings_contract(const char*);
 int main(int argc, char** argv) {
-    own_ui_pending=argc==3 && !strcmp(argv[1],"sysutil_service") && !strcmp(argv[2],"save_owner_stat_open_indicator_pending");
+    own_ui_default=argc==3 && !strcmp(argv[1],"sysutil_service") && !strcmp(argv[2],"save_owner_stat_native_open_indicator_pending");
+    own_ui_pending=own_ui_default || (argc==3 && !strcmp(argv[1],"sysutil_service") && !strcmp(argv[2],"save_owner_stat_open_indicator_pending"));
     if(argc==3 && !strcmp(argv[1],"isolated_dma")) return native_isolated_dma_contract(argv[2]);
     if(argc==3 && !strcmp(argv[1],"bluetooth_settings")) return native_bluetooth_settings_contract(argv[2]);
     if(argc==2 && !strcmp(argv[1],"event_flag_wait")) return test_event_flag_wait(false);
@@ -1776,7 +1778,7 @@ int main(int argc, char** argv) {
                             if(vm_read32(mapped+16) || vm_read32(mapped+24)) return 175;
                             puts("SAVE list: actual match counts, maximum respected and no empty raw stream");return 0;
                         }
-                        if(save_native && np_step==4) {
+                        if(save_native && np_step==4 && !save_open) {
                             if(size!=1856 || word(tree+32)!=6 || word(tree+40)!=1704 || word(file+4) ||
                                strcmp((char*)response+file+32,"OWN00002") || strcmp((char*)response+file+64,"Own Save") ||
                                word(file+0x650) || word(file+0x654)!=35+(save_bytes+2+1023)/1024 || word(file+0x658)!=35 ||
@@ -1892,7 +1894,8 @@ int main(int argc, char** argv) {
                             c.gpr[3]=condition;if(sys_cond_signal(&c)) return 110;
                             c.gpr[3]=mutex;if(sys_mutex_unlock(&c)) return 111;continue;
                         }
-                        if(save_stat && np_step==4) {
+                        const bool update_stat=save_native && save_open && np_step==4;
+                        if(save_stat && np_step==(save_native && save_open ? 5 : 4)) {
                             if(save_open) {
                                 if(own_ui_pending && (!own_ui_ready.load() || own_ui_calls.load()<2)) return 183;
                                 if(size!=144 || memcmp(response,"SAVE",4) || word(tree+4)!=1 || word(tree+28)!=16 || word(tree+32)!=1 || word(tree+36) ||
@@ -1942,9 +1945,11 @@ int main(int argc, char** argv) {
                             }
                             if(size!=1856 || word(tree+4)!=1 || word(52)!=1712 || word(tree+28)!=19 || word(tree+32)!=6 || word(tree+36) ||
                                word(tree+40)!=1704 || strcmp((char*)response+strings+19,"elmDataStat") ||
-                               !word(file) || word(file+4)!=1 || strcmp((char*)response+file+32,"OWN00002") ||
-                               word(file+0x654) || word(file+0x658)!=35) return 90;
-                            for(u32 i=8;i<1712;++i) if((i<32 || i>=41) && (i<0x654 || i>=0x65C) && response[file+i]) return 91;
+                               !word(file) || word(file+4)!=unsigned(!update_stat) || strcmp((char*)response+file+32,"OWN00002") ||
+                               word(file+0x654)!=(update_stat?35+(save_bytes+2+1023)/1024:0) || word(file+0x658)!=35) return 90;
+                            if(update_stat && (word(file+0x65C)!=1 || word(file+0x660)!=1 ||
+                               strcmp((char*)response+file+64,"Own Save"))) return 184;
+                            if(!update_stat) for(u32 i=8;i<1712;++i) if((i<32 || i>=41) && (i<0x654 || i>=0x65C) && response[file+i]) return 91;
                             if(save_open) {
                                 memset(packet,0,sizeof packet);memcpy(packet,"SAVE",4);put(4,0x110);put(8,64);put(12,156);
                                 put(16,224);put(24,224);put(28,95);put(32,320);put(40,320);put(48,320);put(52,1568);put(68,8);
@@ -1964,6 +1969,12 @@ int main(int argc, char** argv) {
                                     memcpy(packet+319,"elmIndicator",13);
                                     put(188,95);put(192,6);put(196,1568);put(200,24);
                                     put(360,0x23450);put(1920,1);put(1924,2);packet_size=1952;
+                                    if(update_stat) {
+                                        put(356,0);
+                                        memmove(packet+400,packet+368,1552);
+                                        memset(packet+368,0,32);
+                                        put(164,48);put(196,16);
+                                    }
                                     if(std::strstr(argv[2],"_indicator_default")) { put(1920,0);put(1924,0); }
                                     if(std::strstr(argv[2],"_missing_pointer")) put(360,0);
                                     if(std::strstr(argv[2],"_badsize")) put(200,20);

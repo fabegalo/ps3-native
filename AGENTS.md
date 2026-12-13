@@ -34,6 +34,8 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 The maintainer approved supervisor-managed original VSH/PAF AOT per session for titles requiring it, with verified firmware and explicit virtual device configuration. PAF remains resident until session exit. Persistent VSH and return to XMB remain separate work.
 
+The maintainer approved transactional updates to existing native saves in the shared Sysutil HLE. Preserve ownership, untouched files, secure records and recovery, with original callbacks and indicator presentation.
+
 The maintainer approved partitioning reservation exclusion by physical 128-byte line in the shared runtime. Resolve aliases, acquire multi-line DMA locks in fixed order and serialize mapping changes through a global barrier.
 
 The maintainer approved coordinating RSX reports and original SPURS tasks in the shared runtime through observed RSX and SPU events. Preserve AOT execution, real GPU results and event order across both graphics paths. Keep title addresses out of this coordination.
