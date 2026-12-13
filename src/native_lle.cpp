@@ -208,8 +208,14 @@ static int report_pending() {
         spu_lockline_lock();
         const auto line=guest_process_base()+set.address;
         bool busy=false;
-        if(!be32(line+CSTS_SPURS) && be32(line+CSTS_SPURS+4)==set.spurs)
-            for(unsigned i=0;i<4;++i) busy|=(pending_tasks(line+i*4)&set.recipients[i])!=0;
+        if(!be32(line+CSTS_SPURS) && be32(line+CSTS_SPURS+4)==set.spurs) {
+            // Recipients need not return to waiting simultaneously. Only a
+            // newly observed signal can associate later work with this report.
+            for(unsigned i=0;i<4;++i) {
+                set.recipients[i]&=pending_tasks(line+i*4);
+                busy|=set.recipients[i]!=0;
+            }
+        }
         spu_lockline_unlock();
         // Yield one drain pass at a time. Bound the scheduling opportunity
         // in case a recipient needs this FIFO to progress. Never acknowledge

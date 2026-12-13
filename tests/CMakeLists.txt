@@ -387,6 +387,12 @@ add_test(NAME spu.aot.store_loops COMMAND ps3-native-spu store_loops)
 add_test(NAME spu.aot.store_ranges COMMAND ps3-native-spu store_ranges)
 add_test(NAME spu.aot.store_poll COMMAND ps3-native-spu store_poll)
 add_test(NAME spu.aot.reservation_poll COMMAND ps3-native-spu reservation_poll)
+if(PS3_NATIVE_JOB_REPLAY)
+    target_compile_definitions(ps3-native-spu PRIVATE PS3_NATIVE_JOB_REPLAY)
+    add_test(NAME spu.aot.job_replay COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/spu_replay.py" "$<TARGET_FILE:ps3-native-spu>")
+    set_tests_properties(spu.aot.job_replay PROPERTIES TIMEOUT 30)
+endif()
 add_test(NAME spu.aot.tls COMMAND ps3-native-contracts spu_tls)
 add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_store_diagnostics.py" $<TARGET_FILE:ps3-native-spu>)

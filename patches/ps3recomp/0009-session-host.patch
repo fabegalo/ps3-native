@@ -175,20 +175,33 @@
      AddVectoredExceptionHandler(1, vm_commit_veh);
      vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
      ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
-@@ -439,9 +487,9 @@
+@@ -426,8 +474,14 @@ static void port_extension_stop_once(void)
+     if (auto stop = port_extension()->stop) stop();
+ }
+ 
++#ifdef PS3_NATIVE_JOB_REPLAY
++extern "C" int ps3_job_replay(const char*);
++#endif
+ int main(int argc, char** argv)
+ {
++#ifdef PS3_NATIVE_JOB_REPLAY
++    if (argc == 3 && !strcmp(argv[1], "--replay-spu")) return ps3_job_replay(argv[2]);
++#endif
+     if (argc < 2) {
+         printf("usage: %s <PPU ELF>\n", argv[0]);
+         return 2;
+@@ -439,9 +493,9 @@
       * inflates every shorter wait the title makes and throttles the whole
       * thing. POSIX timers are already fine-grained. */
      timeBeginPeriod(1);
 -    setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
--#endif
--
-+#endif
-+
+ #endif
+ 
 +    setvbuf(stdout, NULL, _IONBF, 0);
      printf("=== ps3recomp game runner ===\n");
  
      /* Build extensions (port_extension.h): null unless one is registered. */
-@@ -457,6 +505,45 @@
+@@ -457,6 +511,45 @@
          fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
          return 1;
      }
@@ -234,7 +247,7 @@
  
      derive_vfs_root(argv[1]);
      printf("[boot] VFS root: %s\n", ppu_vfs_root);
-@@ -476,15 +563,20 @@
+@@ -476,15 +569,20 @@
      if (port_extension()->stop) std::atexit(port_extension_stop_once);
      CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
  
@@ -250,11 +263,10 @@
       * below the top, say) gets the stack it really runs on. */
      g_ppu_main_stack_addr = STACK_TOP - STACK_SIZE;
      g_ppu_main_stack_size = STACK_SIZE;
--
--    int rc = run_guest(entry, STACK_TOP);
 +#endif
 +    printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n", entry, main_stack_top);
-+
+ 
+-    int rc = run_guest(entry, STACK_TOP);
 +    int rc = run_guest(entry, main_stack_top);
      printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
  

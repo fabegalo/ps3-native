@@ -6252,8 +6252,9 @@ int main(int argc, char** argv) {
                 const bool failed=strstr(argv[1],"failed")!=nullptr;
                 const bool recreated=strstr(argv[1],"recreated")!=nullptr;
                 const bool expired=strstr(argv[1],"expired")!=nullptr;
+                const bool staggered=strstr(argv[1],"staggered")!=nullptr;
                 vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0xC0000000);
-                vm_write32(taskset+0x50,0x80000000); // An unrelated task stays busy.
+                vm_write32(taskset+0x50,staggered?0xC0000000:0x80000000);
                 ps3_native_spurs_observe_taskset(taskset,spurs,1);
                 rsx_backend backend{};backend.report=synthetic_report;rsx_set_backend(&backend);
                 const u32 words[]={0x401A8,0xBAD68000,0x41800,0x01002010,0x41800,0x01002300};
@@ -6264,17 +6265,26 @@ int main(int argc, char** argv) {
                 static spu_context c{};spu_context_init(&c,7);
                 auto read=[&](u32 offset) {
                     c.mfc_lsa=0x8000;c.mfc_eal=mapped+offset;c.mfc_size=16;
-                    spu_wrch(&c,MFC_Cmd,spu_splat_u32(0x40));
+                    if(strstr(argv[1],"getl")) {
+                        spu_ls_write32(&c,0x7000,16);
+                        spu_ls_write32(&c,0x7004,c.mfc_eal);
+                        c.mfc_eal=0x7000;c.mfc_size=8;
+                        spu_wrch(&c,MFC_Cmd,spu_splat_u32(MFC_GETL_CMD));
+                        return;
+                    }
+                    const u32 command=strstr(argv[1],"getb") ? MFC_GETB_CMD :
+                        strstr(argv[1],"getf") ? MFC_GETF_CMD : MFC_GET_CMD;
+                    spu_wrch(&c,MFC_Cmd,spu_splat_u32(command));
                 };
                 if(stale) vm_write32(mapped+0x201C,1);
                 read(0x2010);
                 if(stale) vm_write32(mapped+0x201C,0);
                 c.mfc_lsa=0x9000;c.mfc_eal=taskset;c.mfc_size=128;
                 spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
-                c.ls[0x9040]=0x80;
+                c.ls[0x9040]=staggered?0xC0:0x80;
                 if(failed) c.resv_valid=0;
                 spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
-                if(bool(c.atomic_stat)!=failed || vm_read32(taskset+0x40)!=(failed?0:0x80000000)) return 165;
+                if(bool(c.atomic_stat)!=failed || vm_read32(taskset+0x40)!=(failed?0:staggered?0xC0000000:0x80000000)) return 165;
                 if(recreated) {
                     ps3_native_spurs_observe_taskset(taskset,spurs,0);
                     ps3_native_spurs_observe_taskset(taskset,spurs,1);
@@ -6282,6 +6292,14 @@ int main(int argc, char** argv) {
                 vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1018);
                 cellGcm_rsx_process_fifo();
                 if(!stale && !failed && !recreated) {
+                    if(staggered) {
+                        // The second recipient finishes, then takes unrelated work
+                        // before the first recipient finishes its report.
+                        vm_write32(taskset+0x40,0x80000000);
+                        cellGcm_rsx_process_fifo();
+                        if(synthetic_report_calls!=1) return 169;
+                        vm_write32(taskset+0x50,0x80000000);
+                    }
                     read(0x2010); // Even the signalling SPU must remain runnable.
                     cellGcm_rsx_process_fifo();
                     if(synthetic_report_calls!=1 || vm_read32(taskset+0x40)!=0x80000000 ||

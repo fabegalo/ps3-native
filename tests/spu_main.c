@@ -311,7 +311,51 @@ static int verified_overlap(void)
     puts("Verified SPU overlap: newest pending/complete load wins, old code survives, data DMA preserves priority, exact reload is unique");
     return 0;
 }
+#ifdef PS3_NATIVE_JOB_REPLAY
+extern int ps3_job_replay(const char *);
+static int change_byte;
+static void replay_leaf(spu_context *c) {
+    spu_wrch(c, SPU_WrEventMask, spu_make_preferred_u32(SPU_EVENT_LR));
+    spu_wrch(c, MFC_LSA, spu_make_preferred_u32(0x2000));
+    spu_wrch(c, MFC_EAL, spu_make_preferred_u32(0x10000));
+    spu_wrch(c, MFC_Size, spu_make_preferred_u32(128));
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_GET_CMD));
+    c->ls[0x2007] ^= 1 + change_byte;
+    spu_wrch(c, MFC_EAL, spu_make_preferred_u32(0x11000));
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_PUT_CMD));
+    c->gpr[3] = spu_make_preferred_u32(c->ls[0x2007]);
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_GETLLAR_CMD));
+    c->ls[0x2008] = 77;
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_PUTLLC_CMD));
+    c->gpr[4] = spu_rdch(c, MFC_RdAtomicStat);
+    c->ls[0x2009] = 88;
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_PUTLLUC_CMD));
+    spu_ls_write32(c, 0x3000, 16);
+    spu_ls_write32(c, 0x3004, 0x11000);
+    spu_wrch(c, MFC_EAL, spu_make_preferred_u32(0x3000));
+    spu_wrch(c, MFC_Size, spu_make_preferred_u32(8));
+    spu_wrch(c, MFC_Cmd, spu_make_preferred_u32(MFC_GETL_CMD));
+    c->pc = c->gpr[0]._u32[0];
+}
+#endif
 int main(int argc, char** argv) {
+#ifdef PS3_NATIVE_JOB_REPLAY
+    if (argc == 3 && !strncmp(argv[1], "job_", 4)) {
+        spu_begin_image(157); spu_register_function(0x800, replay_leaf); spu_begin_image(0);
+        change_byte = !strcmp(argv[1], "job_changed");
+        if (strcmp(argv[1], "job_record")) return ps3_job_replay(argv[2]);
+        vm_base = calloc(1, 0x20000);
+        if (!vm_base) return 2;
+        vm_base[0x10007] = 42;
+        spu_context_init(&ctx, 0);
+        ctx.image_id = 157; ctx.pc = 0x800; ctx.drain_ret_pc = 0x400;
+        ctx.gpr[0] = spu_make_preferred_u32(ctx.drain_ret_pc);
+        spu_indirect_branch(&ctx);
+        spu_drain_call(&ctx, 0x400);
+        return vm_base[0x11007] != 43 || vm_base[0x11008] != 77 ||
+            vm_base[0x11009] != 88 || ctx.gpr[4]._u32[0] != 0;
+    }
+#endif
     if(argc>1 && !strncmp(argv[1],"copy",4)) return verified_copy(argv[1]);
     if(argc>1 && !strcmp(argv[1],"target_diagnostic")) {
         spu_context_init(&ctx,112);ctx.pc=SPU_LS_SIZE-16;

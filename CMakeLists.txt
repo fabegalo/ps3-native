@@ -35,6 +35,14 @@ if(NOT rc EQUAL 0)
 endif()
 add_subdirectory(external/ps3recomp EXCLUDE_FROM_ALL)
 target_compile_definitions(ps3recomp_runtime PRIVATE PS3_NATIVE_STRICT)
+option(PS3_NATIVE_JOB_REPLAY "Instrument SPU calls for local capture and offline replay" OFF)
+if(PS3_NATIVE_JOB_REPLAY)
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_channels.c"
+        "${PS3RECOMP_DIR}/runtime/spu/spu_drain.c" TARGET_DIRECTORY ps3recomp_runtime
+        APPEND PROPERTY COMPILE_DEFINITIONS PS3_NATIVE_JOB_REPLAY)
+    set_property(SOURCE "${PS3RECOMP_DIR}/templates/project/main.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS PS3_NATIVE_JOB_REPLAY)
+endif()
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # PPU TLS is constant-initialized POD; avoid Clang's per-access DLL guards.
     target_compile_definitions(ps3recomp_runtime PUBLIC PPU_THREAD_LOCAL=__thread)
