@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -93,6 +94,19 @@ class CatalogTests(unittest.TestCase):
         self.assertNotEqual(saved['id'], inventory(source)['id'])
         self.assertEqual(self.call(*args), 0)
         self.assertEqual(len(list(catalog.glob('*.json'))), 2)
+
+    def test_directory_inventory_preserves_order_and_errors_across_batches(self):
+        expected = []
+        for i in reversed(range(65)):
+            name = f'{i:02}.bin'
+            data = bytes([i]) * (i + 1)
+            self.write(name, data)
+            expected.append({'path': name, 'size': len(data), 'kind': 'data',
+                             'sha256': hashlib.sha256(data).hexdigest()})
+        self.assertEqual(inventory(self.root)['files'], expected[::-1])
+        self.write('64.bin', b'\0PSF')
+        with self.assertRaisesRegex(ValueError, 'Truncated PARAM.SFO'):
+            inventory(self.root)
 
     def test_catalog_cannot_modify_original_tree(self):
         source = self.write('game/data', b'own').parent

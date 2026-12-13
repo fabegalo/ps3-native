@@ -91,6 +91,19 @@ def linked(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _ordered_files(paths, inspect_file):
+    if len(paths) == 1:
+        yield inspect_file(paths[0])
+        return
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    # map preserves catalog order but eagerly submits the whole input on Python 3.11.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0, len(paths), 64):
+            yield from pool.map(inspect_file, paths[start:start + 64])
+
+
 def inventory(source):
     source = Path(source).absolute()
     # Canonicalize parent aliases (macOS /var -> /private/var); reject the
@@ -99,7 +112,8 @@ def inventory(source):
         raise ValueError(f'Links/reparse points are not imported: {source}')
     source = source.resolve(strict=True)
     paths = []
-    if source.is_dir():
+    directory = source.is_dir()
+    if directory:
         for parent, dirs, files in os.walk(source, followlinks=False):
             for name in dirs + files:
                 if linked(Path(parent) / name):
@@ -112,8 +126,8 @@ def inventory(source):
         paths = [source]
     if not paths:
         raise ValueError('Empty content directory')
-    records, metadata = [], {}
-    for path in sorted(paths):
+
+    def inspect_file(path):
         before = path.stat()
         if not stat.S_ISREG(before.st_mode):
             raise ValueError('Only regular files are supported')
@@ -124,16 +138,23 @@ def inventory(source):
                 'elf-readable' if magic[:4] == b'\x7fELF' else
                 'pkg-container' if magic[:4] == b'\x7fPKG' else
                 'sfo' if magic[:4] == b'\0PSF' else 'data')
-        relative = path.relative_to(source).as_posix() if source.is_dir() else path.name
+        relative = path.relative_to(source).as_posix() if directory else path.name
         file_hash = digest(path)
+        details = None
         if kind == 'sfo':
-            metadata[relative] = sfo(path)
+            details = sfo(path)
         elif kind == 'pup':
-            metadata[relative] = pup(path)
+            details = pup(path)
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
             raise ValueError('Content changed during inventory')
-        records.append({'path': relative, 'size': before.st_size, 'sha256': file_hash, 'kind': kind})
+        return {'path': relative, 'size': before.st_size, 'sha256': file_hash, 'kind': kind}, details
+
+    records, metadata = [], {}
+    for record, details in _ordered_files(sorted(paths), inspect_file):
+        records.append(record)
+        if details is not None:
+            metadata[record['path']] = details
     identity = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {'schema': 1, 'id': identity, 'source': str(source), 'files': records, 'metadata': metadata,
             'state': 'inventoried', 'runnable': False}
