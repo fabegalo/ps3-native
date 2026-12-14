@@ -1429,7 +1429,8 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
-    if (argc==2 && !strcmp(argv[1],"viewport_transform")) {
+    if (argc==2 && (!strcmp(argv[1],"viewport_transform") || !strcmp(argv[1],"viewport_split"))) {
+        const int split = !strcmp(argv[1],"viewport_split");
         zcull_probe_scene(probe_emit,local_word,0x80000);
         probe_emit(0x17cc,1);
         method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xffffff00);
@@ -1439,12 +1440,17 @@ int main(int argc, char** argv)
         scalar(0xa20,24); scalar(0xa24,48);
         scalar(0xa30,16); scalar(0xa34,-8);
         draw();
+        u64 stamp=0; u32 samples=0;
+        if (split) {
+            if (!report(&stamp,&samples) || samples!=512) return 3;
+            probe_emit(0x17c8,1);
+        }
         scalar(0xa20,56); scalar(0xa24,8);
         scalar(0xa30,8); scalar(0xa34,-8);
         draw();
-        u64 stamp=0; u32 samples=0;
-        if (!report(&stamp,&samples) || samples!=768) {
-            fprintf(stderr,"RSX viewport coverage %u, expected 768\n",samples);
+        const u32 expected = split ? 256 : 768;
+        if (!report(&stamp,&samples) || samples!=expected) {
+            fprintf(stderr,"RSX viewport coverage %u, expected %u\n",samples,expected);
             return 1;
         }
         u8 pixel[4];

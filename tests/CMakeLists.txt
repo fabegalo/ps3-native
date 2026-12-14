@@ -227,6 +227,8 @@ if(WIN32)
     add_test(NAME rsx.d3d12.contexts COMMAND ps3-native-rsx-reports contexts)
     add_test(NAME rsx.shared.geometry COMMAND ps3-native-rsx-reports geometry)
     add_test(NAME rsx.d3d12.viewport_transform COMMAND ps3-native-rsx-reports viewport_transform)
+    add_test(NAME rsx.d3d12.post_vs COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rsx_post_vs.py" $<TARGET_FILE:ps3-native-rsx-reports>)
     add_test(NAME rsx.d3d12.contexts_partial COMMAND ps3-native-rsx-reports contexts_partial)
     add_test(NAME rsx.d3d12.contexts_partial.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> contexts_partial_wrong_oracle)

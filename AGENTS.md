@@ -44,6 +44,8 @@ The maintainer approved a bounded asynchronous GPU queue in the shared RSX runti
 
 The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
 
+The maintainer approved bounded diagnostic D3D12 Stream Output of selected original vertex shader draws. Keep capture, additional fencing and readback off the normal path.
+
 For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions. Keep one logical RSX surface and convert matching single-sample and four-sample layouts on the GPU, preserving colour, depth and stencil in both directions.
 
 ## 3. Repository implementation map (ps3-native)
