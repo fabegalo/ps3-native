@@ -42,6 +42,8 @@ The maintainer approved coordinating RSX reports and original SPURS tasks in the
 
 The maintainer approved a bounded asynchronous GPU queue in the shared RSX runtime, initially two batches in flight. Group compatible commands, fence memory reuse and synchronize on demand. Both graphics paths must preserve PPU, SPU and RSX visibility, original event order and every effect.
 
+The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
+
 For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions. Keep one logical RSX surface and convert matching single-sample and four-sample layouts on the GPU, preserving colour, depth and stencil in both directions.
 
 ## 3. Repository implementation map (ps3-native)

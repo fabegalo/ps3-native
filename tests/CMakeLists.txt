@@ -225,6 +225,8 @@ if(WIN32)
         gdi32 user32 ole32 ws2_32 xinput bcrypt winmm shlwapi synchronization psapi dbghelp)
     set_target_properties(ps3-native-rsx-reports PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME rsx.d3d12.contexts COMMAND ps3-native-rsx-reports contexts)
+    add_test(NAME rsx.shared.geometry COMMAND ps3-native-rsx-reports geometry)
+    add_test(NAME rsx.d3d12.viewport_transform COMMAND ps3-native-rsx-reports viewport_transform)
     add_test(NAME rsx.d3d12.contexts_partial COMMAND ps3-native-rsx-reports contexts_partial)
     add_test(NAME rsx.d3d12.contexts_partial.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
         $<TARGET_FILE:ps3-native-rsx-reports> contexts_partial_wrong_oracle)

@@ -1289,6 +1289,73 @@ static int inspect_fragment_program(int argc, char** argv)
 #include "rsx_color_local.h"
 #include "rsx_depth_storage.h"
 
+static unsigned geometry_runs, geometry_errors;
+static void geometry_run(void* user, u32 primitive, u32 first, u32 count)
+{
+    const rsx_state* st = user;
+    const unsigned run = geometry_runs++;
+    if (run > 1 || primitive != RSX_PRIMITIVE_TRIANGLES || count != 3 || first != 2 + run*4) {
+        ++geometry_errors;
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        float v[4];
+        const u32 ix = rsx_guest_index(st,first+i);
+        rsx_fetch_attrib(st,0,ix,v);
+        if (ix != run*3+i || v[0] != 10.f+ix || v[1] != -5.f || v[2] != 0 || v[3] != 1)
+            ++geometry_errors;
+    }
+}
+
+static int geometry_probe(void)
+{
+    rsx_backend sink = {0};
+    sink.userdata = &state;
+    sink.draw_indexed = geometry_run;
+    rsx_set_backend(&sink);
+    rsx_state_init(&state);
+    method(0x1738,0x0fffff00);
+    method(0x173c,2);
+    method(0x1dac,1);
+    method(0x1db0,0xffff);
+    method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,0x80000300);
+    method(NV4097_SET_VERTEX_DATA_ARRAY_FORMAT,0x00010c22);
+    method(NV4097_SET_INDEX_ARRAY_ADDRESS,0x400);
+    method(NV4097_SET_INDEX_ARRAY_DMA,0x10);
+    const u8 indices[] = {0,0, 0,1, 0,2, 255,255, 0,3, 0,4, 0,5};
+    memcpy(vm_base+0xc0000404,indices,sizeof indices);
+    for (u32 i=0; i<6; ++i) {
+        const u8 xy[] = {0x41,(u8)(0x20+16*i),0,0, 0xc0,0xa0,0,0};
+        memcpy(vm_base+0x10000200+(i+2)*12,xy,sizeof xy);
+    }
+    method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLES);
+    method(NV4097_DRAW_INDEX_ARRAY,0x06000002);
+    method(NV4097_SET_BEGIN_END,0);
+    if (geometry_errors || geometry_runs!=2 || state.index_count) return 1;
+    if (vm_commit(0x11000000,0x100000) ||
+        cellGcmMapEaIoAddress(0x11000000,0x100000,0x100000)) return 2;
+    /* One 32-bit index packet, split across non-contiguous guest pages. */
+    for (u32 i=0; i<3; ++i) word(0x100ffff4+i*4,i);
+    word(0x11000000,0xffffffff);
+    for (u32 i=0; i<3; ++i) word(0x11000004+i*4,i+3);
+    geometry_runs=0;
+    method(0x1db0,0xffffffff);
+    method(NV4097_SET_INDEX_ARRAY_ADDRESS,0xfffec);
+    method(NV4097_SET_INDEX_ARRAY_DMA,1);
+    method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLES);
+    method(NV4097_DRAW_INDEX_ARRAY,0x06000002);
+    method(NV4097_SET_BEGIN_END,0);
+    word(0x100ffffc,0x3fc00000);
+    word(0x11000000,0xc0000000);
+    method(0x1738,0);
+    method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,0x800ffffc);
+    float xy[4];
+    rsx_fetch_attrib(&state,0,0,xy);
+    if (xy[0]!=1.5f || xy[1]!=-2.f || xy[2]!=0 || xy[3]!=1) return 3;
+    rsx_set_backend(NULL);
+    return geometry_errors || geometry_runs!=2 || state.index_count;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
@@ -1319,6 +1386,7 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
+    if (argc == 2 && !strcmp(argv[1], "geometry")) return geometry_probe();
     if (argc == 2 && !strcmp(argv[1], "spu_put_unlocked")) return spu_put_unlocked_probe();
     if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle") ||
         !strcmp(argv[1],"contexts_partial") || !strcmp(argv[1],"contexts_partial_wrong_oracle")))
@@ -1361,6 +1429,30 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
+    if (argc==2 && !strcmp(argv[1],"viewport_transform")) {
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        probe_emit(0x17cc,1);
+        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xffffff00);
+        method(NV4097_CLEAR_SURFACE,0xf3);
+        /* Map the full-screen quad to x=[8,40), y=[40,56) while the clip
+         * remains 64x64. The second draw must not reuse the first transform. */
+        scalar(0xa20,24); scalar(0xa24,48);
+        scalar(0xa30,16); scalar(0xa34,-8);
+        draw();
+        scalar(0xa20,56); scalar(0xa24,8);
+        scalar(0xa30,8); scalar(0xa34,-8);
+        draw();
+        u64 stamp=0; u32 samples=0;
+        if (!report(&stamp,&samples) || samples!=768) {
+            fprintf(stderr,"RSX viewport coverage %u, expected 768\n",samples);
+            return 1;
+        }
+        u8 pixel[4];
+        if (!texture_pixel_at(0x80000,8,40,pixel) || !pixel[0] ||
+            !texture_pixel_at(0x80000,55,7,pixel) || !pixel[0] ||
+            !texture_pixel_at(0x80000,40,40,pixel) || pixel[0]) return 2;
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "depth_copy") || !strcmp(argv[1], "depth_copy_wrong_oracle"))) {
         const int wrong = !strcmp(argv[1], "depth_copy_wrong_oracle");
         const int result = depth_copy_probe(wrong);
