@@ -1479,6 +1479,34 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
+    if (argc==2 && !strcmp(argv[1],"fragment_window")) {
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        /* MUL r0, WPOS, 0.5. The first row at the guest origin maps
+         * to 0.25 or zero, avoiding a UNORM rounding tie at 0.5. */
+        u8* fp=vm_base+0xC00B0000u;
+        rsx_test_fp_instr(fp,
+            RSX_TEST_FP_OPC(0x02)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_END,
+            RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);
+        rsx_test_fp_put_word(fp+8,2u|RSX_TEST_FP_SWZ_IDENT);
+        for(u32 c=0;c<4;++c) rsx_test_fp_put_word(fp+16+4*c,0x3f000000u);
+        int pipelines=0;
+        for(u32 phase=0;phase<4;++phase) {
+            const u32 bottom=phase&1,integer=phase>>1;
+            method(0x1D88,64u|(bottom<<12)|(integer<<16));
+            draw();
+            u64 stamp;u32 count;u8 top[4],last[4];
+            if(!report(&stamp,&count) || !texture_pixel_at(0x80000,0,0,top) ||
+               !texture_pixel_at(0x80000,0,63,last)) return 3;
+            fprintf(stderr,"window %u top=%u,%u bottom=%u,%u\n",phase,top[0],top[1],last[0],last[1]);
+            const u8 center=integer?0:64;
+            if(top[0]!=center || last[0]!=center || top[1]!=(bottom?255:center) ||
+               last[1]!=(bottom?center:255)) return 4;
+            if(phase && pipelines!=s_d3d.vp_fp_n) return 5;
+            pipelines=s_d3d.vp_fp_n;
+        }
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"fragment_constants")) {
         zcull_probe_scene(probe_emit,local_word,0x80000);
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);
