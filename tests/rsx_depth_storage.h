@@ -44,6 +44,54 @@ static int depth_storage_probe(const char* mode)
     if(!report(&timestamp,&count) || count) return 3;
     const int slot=off_ds_find(0x100000);if(slot<0) return 4;
     ID3D12Resource* storage=s_d3d.off_ds[slot].res;
+    if (!strcmp(mode,"depth_storage_texture")) {
+        u8 vp[32];
+        rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
+        rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
+        method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
+        for(u32 i=0;i<32;i+=4)
+            method(NV4097_SET_TRANSFORM_PROGRAM+i,(u32)vp[i]|(u32)vp[i+1]<<8|
+                   (u32)vp[i+2]<<16|(u32)vp[i+3]<<24);
+        rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,64u<<16);
+        method(NV4097_SET_SURFACE_CLIP_VERTICAL,64u<<16);
+        method(NV4097_SET_TEXTURE_OFFSET,0x100000);
+        method(NV4097_SET_TEXTURE_FORMAT,0x0001A529);
+        method(NV4097_SET_TEXTURE_IMAGE_RECT,64u<<16|64u);
+        method(NV4097_SET_TEXTURE_CONTROL3,1u<<20|6144);
+        method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);
+        method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
+        method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);
+        method(NV4097_SET_TEXTURE_FILTER,0x01010000);
+        const u8 expected[][4]={{0x34,0x56,0x5a,0x12},{0xcd,0xef,0xc3,0xab}};
+        for (u32 i=0;i<2;++i) {
+            if (i) {
+                method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,second<<8|second_stencil);
+                method(NV4097_CLEAR_SURFACE,3);
+            }
+            draw();
+            if(!report(&timestamp,&count) || !texture_pixel(0xA00000,pixel) ||
+               memcmp(pixel,expected[i],4)) return 22+i;
+        }
+        /* Same D24S8 generation, first as normalized depth, then as a
+         * shadow map. Change only the comparison and finally the filter. */
+        for(u32 v=0;v<4;++v) for(u32 c=0;c<3;++c) local_word(0x20010+32*v+4*c,0x3F000000);
+        method(NV4097_SET_TEXTURE_FORMAT,0x0001B029);
+        const u8 values[]={171,0,255,255};
+        for(u32 i=0;i<4;++i) {
+            const u32 func=i==0?0:i==1?1:4;
+            method(NV4097_SET_TEXTURE_ADDRESS,0x30303u|(func<<28));
+            if(i==3) method(NV4097_SET_TEXTURE_FILTER,0x02020000);
+            draw();
+            if(!report(&timestamp,&count) || !texture_pixel(0xA00000,pixel)) return 24;
+            for(u32 c=0;c<4;++c) if(pixel[c]!=values[i]) {
+                fprintf(stderr,"D24 phase %u component %u got %u expected %u\n",i,c,pixel[c],values[i]);
+                return 25;
+            }
+        }
+        return 0;
+    }
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0xC00000);
     method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,514u<<16);
     method(NV4097_SET_SURFACE_CLIP_VERTICAL,252u<<16);
