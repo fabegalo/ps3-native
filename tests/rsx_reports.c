@@ -1659,8 +1659,10 @@ int main(int argc, char** argv)
             method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
             for(u32 i=0;i<sizeof vp;i+=4) method(NV4097_SET_TRANSFORM_PROGRAM+i,(u32)vp[i]|(u32)vp[i+1]<<8|(u32)vp[i+2]<<16|(u32)vp[i+3]<<24);
             rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
-            for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,0x3F000000);local_word(0x20014+i*32,0x3F000000);}
-            method(NV4097_SET_TEXTURE_FORMAT,1u|(2u<<4)|(0xA5u<<8)|(1u<<16));
+            const int unnormalized=!strcmp(argv[1],"msaa_export_square_pixels");
+            const u32 coord=unnormalized?0x42800000u:0x3F000000u;
+            for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,coord);local_word(0x20014+i*32,coord);}
+            method(NV4097_SET_TEXTURE_FORMAT,unnormalized?0x1E529u:0x1A529u);
             const u32 view_h=square && strcmp(argv[1],"msaa_export_square_short")?128u:64u;
             method(NV4097_SET_TEXTURE_IMAGE_RECT,128u<<16|view_h);method(NV4097_SET_TEXTURE_CONTROL3,512);
             method(NV4097_SET_TEXTURE_CONTROL0,0x80000000);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
