@@ -559,9 +559,10 @@ static int square_roundtrip(void)
         method(NV4097_SET_STENCIL_TEST_ENABLE,0);
         OffDS* src=&s_d3d.off_ds[one_z];
         const u32 stencil=src->valid_stride*src->allocation_h;
-        src->valid_bits[stencil]&=~1u;
+        const u32 prefix_w=src->valid_w[1];
+        src->valid_bits[stencil]&=~1u;src->valid_w[1]=0; /* a hole is outside the known prefix */
         if(native_sample_pass(one_z,four_z,SAMPLE_EXPAND_ZS)) return 49;
-        src->valid_bits[stencil]|=1u;
+        src->valid_bits[stencil]|=1u;src->valid_w[1]=prefix_w;
         if(native_sample_pass(one_z,four_z,SAMPLE_COLLAPSE_ZS)) return 50;
         for(int plane=0;plane<2;++plane) {
             const int slot=plane?off_ds_find(0x100000):off_rt_find(0x180000);
