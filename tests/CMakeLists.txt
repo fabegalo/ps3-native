@@ -231,6 +231,7 @@ if(WIN32)
     add_test(NAME rsx.d3d12.depth_bounds COMMAND ps3-native-rsx-reports depth_bounds)
     add_test(NAME rsx.d3d12.fragment_constants COMMAND ps3-native-rsx-reports fragment_constants)
     add_test(NAME rsx.d3d12.fragment_window COMMAND ps3-native-rsx-reports fragment_window)
+    add_test(NAME rsx.d3d12.fragment_main_batch COMMAND ps3-native-rsx-reports fragment_main_batch)
     add_test(NAME rsx.d3d12.inline_array COMMAND ps3-native-rsx-reports inline_array)
     add_test(NAME rsx.d3d12.post_vs COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/rsx_post_vs.py" $<TARGET_FILE:ps3-native-rsx-reports>)

@@ -42,6 +42,8 @@ The maintainer approved coordinating RSX reports and original SPURS tasks in the
 
 The maintainer approved a bounded asynchronous GPU queue in the shared RSX runtime, initially two batches in flight. Group compatible commands, fence memory reuse and synchronize on demand. Both graphics paths must preserve PPU, SPU and RSX visibility, original event order and every effect.
 
+The existing batch may retain original main-memory fragment program bytes at RSX consumption for up to 32 draws of 64 KiB each. Use that same version for program analysis, constants and pipeline selection. This requires no surface copy or GPU readback.
+
 The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
 
 The maintainer approved using the shared RSX buffered fragment shader contract in D3D12. Capture constants per draw and specialize the pipeline for active depth comparisons and alpha tests.

@@ -139,6 +139,8 @@ static int spu_put_unlocked_probe(void)
 }
 static int texture_pixel_at(u32 offset, u32 x, u32 y, u8 rgba[4])
 {
+    /* Like a guest observer, finish the batch before reading its pixels. */
+    if (s_d3d.draw_count && !s_d3d12_backend.submit(s_d3d12_backend.userdata)) return 0;
     const int rt = off_rt_find(offset);
     if (rt < 0) return 0;
     ID3D12Resource* readback = NULL;
@@ -847,7 +849,7 @@ static int tiled_main_probe(const char* mode)
     draw();
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes[pixel+2]!=255) return 49;
     u8* unchanged=source->source_bytes;draw();
-    if(source->source_bytes!=unchanged || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 50;
+    if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes!=unchanged) return 50;
     /* A bound but unused main texture must not split a local command group. */
     rsx_test_fp_mov_r0_col0(vm_base+0xC0030000u,RSX_TEST_FP_SWZ_IDENT);
     if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 57;
@@ -857,16 +859,31 @@ static int tiled_main_probe(const char* mode)
     if(!(s_d3d.null_srvs[group][0]&1)) return 59;
     rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
     draw();draw();
-    if((s_d3d.null_srvs[group][0]&1) || !d3d12_report(NULL,0x17C8,1,NULL,NULL) ||
+    /* Captured main reads keep both draws in the next group as well. */
+    if(s_d3d.draw_count!=2 || !d3d12_report(NULL,0x17C8,1,NULL,NULL) || (s_d3d.null_srvs[group^1][0]&1) ||
        !report(&stamp,&count) || count || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 60;
     /* A backend exposing only the original completion contract must receive
      * the same draws and produce identical pixels and query totals. */
-    rsx_backend* backend=rsx_get_backend();
-    int (*capture)(void*)=backend->capture_reads;
-    backend->capture_reads=NULL;
     const u32 colors[]={0xFF123456,0xFF00FF00,0xFFFF0000};
     const u32 targets[]={0x1E0000,0x1C0000,0x1B0000};
     const u8* pixels[]={old_color,green,red};
+    /* END captures main texture bytes: without a boundary the draws share one
+     * submission, and each keeps the bytes it fetched at its own END. */
+    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 71;
+    for(u32 i=0;i<3;++i) {
+        word(ea+sample,colors[i]);
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,targets[i]);
+        draw();
+        if(s_d3d.draw_count!=i+1) return 72;
+    }
+    word(ea+sample,0xFF0000FF);
+    if(!report(&stamp,&count) || count!=3*4096) return 73;
+    for(u32 i=0;i<3;++i)
+        if(!texture_pixel(targets[i],sampled) || memcmp(sampled,pixels[i],4)) return 74;
+    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 75;
+    rsx_backend* backend=rsx_get_backend();
+    int (*capture)(void*)=backend->capture_reads;
+    backend->capture_reads=NULL;
     for(u32 i=0;i<3;++i) {
         word(ea+sample,colors[i]);
         method(NV4097_SET_SURFACE_COLOR_AOFFSET,targets[i]);
@@ -1173,7 +1190,7 @@ static int mrt_probe(const char* mode)
             wait_for_gpu();const u32 fi=s_d3d.frame_index;
             if(FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
                FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list,s_d3d.cmd_allocators[fi],NULL))) return 23;
-            const int cached=vp_upload_tex_slot(ea,64,64,0xA5,0,1,pitch,0x80000);if(cached<0) return 24;
+            const int cached=vp_upload_tex_slot(ea,64,64,0xA5,0,1,pitch,0x80000,NULL);if(cached<0) return 24;
             if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 25;
             ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
             queue_execute(lists[0]);wait_for_gpu();
@@ -1479,6 +1496,28 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
+    if (argc==2 && !strcmp(argv[1],"fragment_main_batch")) {
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        method(NV4097_SET_SHADER_PROGRAM,0x90002);
+        u8* fp=vm_base+0x10090000;
+        const u64 initial=s_d3d.frame_count;
+        const u32 mov=RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_END;
+        for(u32 i=0;i<32;++i) {
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET,i&1?0x90000:0x80000);
+            rsx_test_fp_instr(fp,mov,((i&1)?RSX_TEST_FP_SRC_INPUT:2u)|RSX_TEST_FP_SWZ_IDENT);
+            for(u32 c=0;c<4;++c) rsx_test_fp_put_word(fp+16+4*c,c==0 || c==3?0x3f800000u:0);
+            draw();
+            memset(fp,0,32);
+            if(i<31 && (s_d3d.draw_count!=i+1 || s_d3d.frame_count!=initial)) return 3;
+        }
+        if(s_d3d.draw_count || s_d3d.frame_count!=initial+1) return 4;
+        u64 stamp;u32 count;u8 a[4],b[4];
+        if(!report(&stamp,&count) || !texture_pixel(0x80000,a) || !texture_pixel(0x90000,b)) return 5;
+        fprintf(stderr,"main FP batch red=%u,%u WPOS=%u,%u\n",a[0],a[1],b[0],b[1]);
+        if(a[0]!=255 || a[1]!=0 || b[0]!=255 || b[1]!=255) return 6;
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"fragment_window")) {
         zcull_probe_scene(probe_emit,local_word,0x80000);
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);
