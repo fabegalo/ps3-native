@@ -520,6 +520,41 @@ static int square_roundtrip(void)
         if(!d3d12_submit(NULL)) return 44;
         const int four_z=off_ds_find(0x100000);
         if(four_z<0) return 48;
+        /* Preserve four distinct Z24S8 words across both directions
+         * and ensure repeated draws reuse the two physical allocations. */
+        ID3D12Resource* standard=s_d3d.off_ds[four_z].res;
+        ID3D12Resource* central=NULL;
+        const u64 baseline=s_d3d.depth_pattern_changes;
+        method(NV4097_SET_SURFACE_COLOR_TARGET,0);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,1);
+        method(NV4097_SET_DEPTH_FUNC,0x200);
+        method(NV4097_SET_DEPTH_MASK,1);
+        method(NV4097_SET_STENCIL_TEST_ENABLE,1);
+        method(NV4097_SET_STENCIL_FUNC,0x207);
+        method(NV4097_SET_STENCIL_MASK,0);
+        for(u32 phase=0;phase<6;++phase) {
+            const int center=phase<2 || phase==4;
+            const u32 changes[]={1,1,2,2,3,4};
+            method(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0000u|!center);
+            draw();
+            if(!d3d12_submit(NULL) || off_ds_find(0x100000)!=four_z ||
+               s_d3d.depth_pattern_changes!=baseline+changes[phase]) return 51;
+            if(!phase) central=s_d3d.off_ds[four_z].res;
+            if(central==standard || s_d3d.off_ds[four_z].res!=(center?central:standard) ||
+               !native_sample_snapshot(four_z,1,pixels)) return 52;
+            for(u32 sample=0;sample<4;++sample) {
+                const u32 value=depths[sample];
+                const u8 expected[]={(u8)(value>>16),(u8)(value>>8),(u8)value,(u8)(value>>24)};
+                const u8* got=pixels+4*((sample>>1)*128+(sample&1));
+                if(memcmp(got,expected,4)) {
+                    fprintf(stderr,"pattern phase %u sample %u got %02x%02x%02x%02x expected %08x\n",
+                        phase,sample,got[3],got[0],got[1],got[2],value);
+                    return 53;
+                }
+            }
+        }
+        method(NV4097_SET_SURFACE_COLOR_TARGET,1);
+        method(NV4097_SET_STENCIL_TEST_ENABLE,0);
         OffDS* src=&s_d3d.off_ds[one_z];
         const u32 stencil=src->valid_stride*src->allocation_h;
         src->valid_bits[stencil]&=~1u;
@@ -1769,6 +1804,39 @@ int main(int argc, char** argv)
         const int result = texture_identity_probe(wrong);
         rsx_d3d12_backend_shutdown(); vm_shutdown();
         return wrong ? (result == 7 ? 1 : 2) : result;
+    }
+    if(argc==2 && !strcmp(argv[1],"center_coverage")) {
+        if(cellGcmSetTile(2,0,0x190000,0x10000,512,7,0,0)) return 200;
+        static u8 rgba[128*128*4];
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x190000);
+        method(NV4097_SET_SURFACE_FORMAT,0x4148);
+        method(NV4097_SET_SURFACE_PITCH_A,512);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        method(NV4097_SET_STENCIL_TEST_ENABLE,0);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF000000);
+        /* Move the right edge to x=32.25, then 32.75. Check all four
+         * samples individually and bracket them with standard coverage. */
+        const u32 expected[4]={1,0,4,3};
+        for(int i=0;i<4;++i) {
+            method(NV4097_SET_ANTI_ALIASING_CONTROL,0xffff0001u);
+            method(NV4097_CLEAR_SURFACE,0xf0);
+            method(NV4097_SET_ANTI_ALIASING_CONTROL,i==1||i==2?0xffff0000u:0xffff0001u);
+            const float edge=(i<2?0.25f:0.75f)/32.f;
+            u32 bits;memcpy(&bits,&edge,4);
+            local_word(0x20020,bits);local_word(0x20040,bits);
+            if(!d3d12_report(NULL,0x17CC,1,NULL,NULL) || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 201;
+            draw();u64 stamp;u32 n;
+            if(!report(&stamp,&n) || !native_sample_snapshot(off_rt_find(0x190000),0,rgba)) return 202;
+            unsigned covered=0;
+            for(unsigned j=0;j<4;++j) {
+                const u8* v=rgba+4*((64+j/2)*128+64+j%2);
+                if((v[0]!=0 && v[0]!=255) || v[0]!=v[1] || v[1]!=v[2] || v[3]!=255) return 203;
+                covered+=v[0]!=0;
+            }
+            fprintf(stderr,"edge %d covered=%u ZPASS=%u\n",i,covered,n);
+            if(covered!=expected[i] || n!=64u*(128+expected[i])) return 204;
+        }
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "depth_bounds")) {
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);

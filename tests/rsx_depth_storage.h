@@ -90,6 +90,24 @@ static int depth_storage_probe(const char* mode)
                 return 25;
             }
         }
+        /* More distinct shadow extents than the entire colour heap.
+         * Only the derived views may turn over, never their Z24S8 source. */
+        method(NV4097_SET_TEXTURE_ADDRESS,0x30303u);
+        for(u32 i=0;i<MAX_OFF_RTS+2;++i) {
+            method(NV4097_SET_TEXTURE_IMAGE_RECT,(65u+i)<<16|64u);
+            draw();
+            if(!report(&timestamp,&count) || s_d3d.off_ds[slot].res!=storage) return 26;
+            if(!(i%32) || i==MAX_OFF_RTS+1) {
+                if(!texture_pixel(0xA00000,pixel)) return 27;
+                /* u=0.5 crosses the 64-wide second clear at width 129. */
+                const u32 z=65u+i<129?second:first;
+                const u8 wanted=(u8)(((u64)z*255+0x7fffff)/0xffffff);
+                for(u32 c=0;c<4;++c) if(pixel[c]!=wanted) {
+                    fprintf(stderr,"shadow width %u component %u got %u expected %u\n",65+i,c,pixel[c],wanted);
+                    return 28;
+                }
+            }
+        }
         return 0;
     }
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0xC00000);

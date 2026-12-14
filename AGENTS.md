@@ -50,6 +50,8 @@ The maintainer approved bounded diagnostic D3D12 Stream Output of selected origi
 
 The maintainer also approved selected colour and depth pass captures between flips. Use shared RSX state for surface identity and draw order. Keep diagnostic copies and readbacks opt-in. For confirmed colour feedback only, the maintainer approved retaining the preceding surface contents with a local GPU copy in queue order, without CPU readback.
 
+The maintainer approved testing replicated center coverage independently of four-sample storage when raster AA is disabled. Require per-sample validation and preserve the positions associated with retained depth. On a pattern change, transfer each Z24S8 sample on the GPU between reusable, fence-protected physical allocations of one logical surface.
+
 For RSX square-centered 4× MSAA the maintainer approved standard host GPU sample positions with verified 2×2 colour and depth export. This does not establish exact physical PS3 sample positions. Keep one logical RSX surface and convert matching single-sample and four-sample layouts on the GPU, preserving colour, depth and stencil in both directions.
 
 ## 3. Repository implementation map (ps3-native)
