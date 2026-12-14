@@ -45,6 +45,7 @@ The maintainer approved a bounded asynchronous GPU queue in the shared RSX runti
 The existing batch may retain original main-memory fragment program bytes at RSX consumption for up to 32 draws of 64 KiB each. Use that same version for program analysis, constants and pipeline selection. This requires no surface copy or GPU readback.
 
 The maintainer approved carrying up to 32 FIFO texture-read releases per batch in original order, published only after that batch's fence completes. Observers of a pending release end its batch early; a FIFO walk ends by submitting outstanding releases without waiting, and their fence wakes the walker host. GPU-written labels remain a later option only if this shows relevant limits.
+The maintainer approved queueing ZPASS reports (0x1800), counter resets (0x17C8) and counting switches (0x17CC) in the same ordered list: each report ends its occlusion prefix and samples the GPU clock at its own command, and its value is folded only after the batch's fence. A primitive's main-memory reads wait only for overlapping queued writes; a primitive that reads main vertex or index arrays first submits a batch holding them, since one primitive never spans batches. Reports whose SPU reads have signalled SPURS tasks, and the first report at each address, stay blocking so the report hold keeps its order.
 
 The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
 

@@ -267,12 +267,12 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "029861f4fcadca6ab4e47fa74d0afb2ac3b558806aa9329a8177aaf24072b0f9",
+        "sha256": "b689f82e862f3c75523a8277937e3331bf09b9a8ab2fe0e74918ef0ec010601f",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "c7891b1b6c3a26da43a7154c8ee82dba8aef074dbac69cd39b535842c5678503"
+            "after": "93b3f900d84e307c35e44a4a2ae6a450d71ccaeba63653f031f8c0ef1315e769"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -284,15 +284,15 @@
           },
           "libs/video/rsx_commands.h": {
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
-            "after": "eeb9e9c08229dbab1f3d0171647a0ee606450fc87ebf42046b2eb98cffe74026"
+            "after": "db563d866c804b7b4fd3854a83c5f48e31dc6895654ca101beeabc6a084f3ecd"
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "41c0919b51bd195bad4542799f8c64239be44e2cbf120c7e79480f343e2e5b98"
+            "after": "6aacc28c01b9419e00c003a97d4f22e20b67c2e9534364df2f6312da5e84c690"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
-            "after": "0039016c9065a0c6574c16fdd5338446bf9a4e162325de42a2cc8435c89948be"
+            "after": "934130cf8fc153beebfd5fc0a9af698ebf291b262775a3429d37ac6f7151feb8"
           },
           "libs/video/sys_rsx.c": {
             "before": "5dc411a5420494b05e3108e3ebccb58b03ebeeebe5b4e8bb5af0c4f1835e8979",
@@ -316,7 +316,7 @@
           },
           "libs/video/rsx_vertex_fetch.c": {
             "before": "888102288a598901018ac526898791987d41edbd7452815cc494be1dd3f3148d",
-            "after": "7a2f1be1c91a8dc1c6a90ae4e23bfd5be7f30eff9b0bf95a37f1d97d57b79d9f"
+            "after": "bfdcf751c64aa34cf07b3aa26fa67c3825346c4a655f30191e4343d98ca1be1b"
           },
           "libs/video/rsx_fp_decompiler.c": {
             "before": "2009ffb28a4570be2aeed27563234bc50c15f1a37327db4bf2d7e6ab27e491cb",

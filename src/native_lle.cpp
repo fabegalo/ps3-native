@@ -14,6 +14,7 @@
 #include <chrono>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <algorithm>
 #include "spu_coherency.h"
 #include "ps3emu/error_codes.h"
@@ -36,6 +37,7 @@ extern "C" int ps3_native_input_automation_ldd_mode();
 extern "C" uint64_t ps3_native_input_automation_ldd_sample();
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
 extern "C" void cellGcm_set_original_round_observer(int (*)(uint32_t*,uint32_t*),void (*)(uint32_t,const uint8_t*),int (*)(void));
+extern "C" void cellGcm_set_report_deferrable(int (*)(uint32_t));
 extern "C" void spu_set_report_observer(void (*)(const spu_context*,uint32_t,const uint8_t*,const uint8_t*));
 
 struct Resident {
@@ -81,6 +83,9 @@ struct LleProcessState {
     struct Report { uint32_t address; uint8_t bytes[16]; };
     std::array<Report,64> reports{};
     uint64_t published=0;
+    // Report addresses already published, and those whose SPU reads signalled
+    // waiting tasks: a later report there may need the report hold.
+    std::unordered_set<uint32_t> report_addresses,signalling_reports;
     struct Taskset {
         uint32_t address,spurs;
         uint64_t created;
@@ -177,6 +182,7 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
                     set.report=read.report;
                     set.recipients={};
                 }
+                state.signalling_reports.insert(state.reports[(read.report-1)%state.reports.size()].address);
                 set.recipients[i]|=raised;
                 if(trace && logs++<48) std::fprintf(stderr,"[report-signal] spu=%u seq=%llu set=%08X lane=%u bits=%08X\n",
                     ctx->spu_id,(unsigned long long)read.report,ea,i,raised);
@@ -232,10 +238,15 @@ static int report_pending() {
     }
     return 0;
 }
+static int report_deferrable(uint32_t target) {
+    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    return state.report_addresses.count(target) && !state.signalling_reports.count(target);
+}
 static void publish_report(uint32_t target,const uint8_t* bytes) {
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
     // A reader of the completed DMA must also see its publication record.
     ppu_write_coherent(target,bytes,16);
+    state.report_addresses.insert(target);
     auto& slot=state.reports[state.published++ % state.reports.size()];
     slot.address=target;
     std::memcpy(slot.bytes,bytes,sizeof slot.bytes);
@@ -297,6 +308,7 @@ extern "C" void ps3_native_spurs_observe_taskset(uint32_t address,uint32_t spurs
         if(it->spurs!=spurs || it->destroying) { std::fputs("[native-blocked] original SPURS taskset owner changed\n",stderr);ps3_native_stop(); }
     } else objects.push_back({address,spurs,state.published});
     cellGcm_set_original_round_observer(ps3_native_spurs_round_busy,publish_report,report_pending);
+    cellGcm_set_report_deferrable(report_deferrable);
     spu_set_report_observer(observe_report_dma);
 }
 static const NativeLleExport* find_export(const NativeLleModule* m, uint32_t nid) {

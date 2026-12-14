@@ -36,6 +36,19 @@ extern u64 ppu_timebase_now(void);
 extern u32 cellGcm_syscall_bringup(u32);
 extern void cellGcm_rsx_process_fifo(void);
 extern void* cellGcm_fifo_kick_event(void);
+static int queued_completions(void)
+{
+    return s_d3d.open_releases || s_d3d.batches[0].releases || s_d3d.batches[1].releases;
+}
+/* Queued completions publish once their fence wakes the walker host. Poll
+ * like a guest would: wait for the kick, then let the host drain again. */
+static void await_queued_completions(void)
+{
+    const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
+    for(int n=0;n<50 && queued_completions();++n) {
+        WaitForSingleObject(kick,100);cellGcm_rsx_process_fifo();
+    }
+}
 extern void cellGcm_syscall_set_fifo(u32, u32);
 extern u32 cellGcmResolveIO(u32);
 static rsx_state state;
@@ -1551,6 +1564,124 @@ static int release_batches(int wrong)
     return 0;
 }
 
+/* One FIFO pass of ZPASS work into main-memory reports at IO `io`: repeated
+ * reports, a reset between draws, uncounted and zero-sample draws, a reused
+ * address, a report and a reset with no draw between, then 4x MSAA. */
+#define QUEUE_REPORTS 8u
+extern void cellGcm_set_report_deferrable(int (*)(uint32_t));
+static int report_signals_tasks(uint32_t address) { (void)address; return 0; }
+static void report_queue_pass(u32 io)
+{
+    const u32 r=0x01000000u|io;
+    fifo_emit(0x210,0);fifo_emit(0x214,0x100000);
+    fifo_emit(NV4097_SET_SURFACE_FORMAT,0x148);fifo_emit(NV4097_SET_SURFACE_PITCH_A,256);
+    fifo_emit(NV4097_SET_SURFACE_PITCH_Z,256);fifo_emit(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0000u);
+    fifo_emit(0xA74,1);fifo_emit(0xA70,0);fifo_emit(0xA6C,0x201);fifo_emit(0x1D8C,0xFFFFFF00);fifo_emit(0x1D94,0xF3);
+    fifo_emit(0x1A8,0xFEED0001u);fifo_emit(0x17C8,1);fifo_emit(0x17CC,1);
+    probe_draw(fifo_emit);fifo_emit(0x1800,r);                                  /* 0: 4096, later reused */
+    probe_draw(fifo_emit);fifo_emit(0x1800,r+16);                               /* 1: 8192 */
+    probe_draw(fifo_emit);fifo_emit(0x17C8,1);probe_draw(fifo_emit);fifo_emit(0x1800,r+32); /* 2: 4096 */
+    fifo_emit(0x17CC,0);probe_draw(fifo_emit);fifo_emit(0x1800,r+48);fifo_emit(0x17CC,1); /* 3: 4096 */
+    fifo_emit(0xA6C,0x200);probe_draw(fifo_emit);fifo_emit(0x1800,r+64);fifo_emit(0xA6C,0x201); /* 4: 4096 */
+    probe_draw(fifo_emit);fifo_emit(0x1800,r);                                  /* 0: 8192 */
+    fifo_emit(0x1800,r+80);                                                     /* 5: 8192 */
+    fifo_emit(0x17C8,1);fifo_emit(0x1800,r+96);                                 /* 6: 0 */
+    fifo_emit(0x210,0x40000);fifo_emit(0x214,0x140000);
+    fifo_emit(NV4097_SET_SURFACE_FORMAT,0x4148);fifo_emit(NV4097_SET_SURFACE_PITCH_A,512);
+    fifo_emit(NV4097_SET_SURFACE_PITCH_Z,512);fifo_emit(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0001u);
+    fifo_emit(0xA74,0);probe_draw(fifo_emit);fifo_emit(0x1800,r+112);           /* 7: 16384 */
+    word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+}
+
+/* Queued reports against the blocking method on the same FIFO pass. */
+static int report_queue_matches_blocking(int wrong)
+{
+    if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 3;
+    if (vm_commit(0x10100000, 0x100000)) return 4;
+    cellGcm_syscall_iomap(0x10100000,0x100000,0x100000);
+    memset(vm_base+0x10100000,0xA5,0x200);
+    zcull_probe_scene(fifo_emit,local_word,0);
+    const u64 queued_start=s_d3d.frame_count;
+    report_queue_pass(0x100000);
+    const u64 queued_frames=s_d3d.frame_count-queued_start;
+    await_queued_completions();
+    if(queued_completions()) return 6;
+    rsx_backend* backend=rsx_get_backend();
+    int (*queue)(void*,u32,u32,u32,int)=backend->queue_report;
+    backend->queue_report=NULL;
+    const u64 blocking_start=s_d3d.frame_count;
+    report_queue_pass(0x100100);
+    const u64 blocking_frames=s_d3d.frame_count-blocking_start;
+    backend->queue_report=queue;
+    static const u32 expected[QUEUE_REPORTS]={8192,8192,4096,4096,4096,8192,0,16384};
+    static const u32 order[QUEUE_REPORTS-1]={1,2,3,4,0,5,6};
+    for(u32 run=0;run<2;++run) {
+        u64 previous=0;
+        for(u32 n=0;n<QUEUE_REPORTS;++n) {
+            const u32 i=n<QUEUE_REPORTS-1?order[n]:7,at=0x10100000+run*0x100+i*16;
+            const u64 stamp=(u64)guest_word(at)<<32|guest_word(at+4);
+            /* The wrong oracle compares each report with its successor. */
+            const u32 value=guest_word(at+8),blocking=guest_word(0x10100100+(wrong?(i+1)%QUEUE_REPORTS:i)*16+8);
+            if(!stamp || stamp<previous || guest_word(at+12) || value!=blocking) {
+                fprintf(stderr,"report %u run %u value=%u blocking=%u stamp=%llu previous=%llu\n",
+                    i,run,value,blocking,(unsigned long long)stamp,(unsigned long long)previous);
+                return 1;
+            }
+            if(value!=expected[i]) return 7;
+            previous=stamp;
+        }
+    }
+    /* Reports that SPURS may answer with signals stay on the blocking path. */
+    cellGcm_set_report_deferrable(report_signals_tasks);
+    const u64 coordinated_start=s_d3d.frame_count;
+    report_queue_pass(0x100000);
+    await_queued_completions();
+    const u64 coordinated_frames=s_d3d.frame_count-coordinated_start;
+    cellGcm_set_report_deferrable(NULL);
+    for(u32 i=0;i<QUEUE_REPORTS;++i) if(guest_word(0x10100008+i*16)!=guest_word(0x10100108+i*16)) return 9;
+    fprintf(stderr,"[report-queue] submissions queued=%llu blocking=%llu coordinated=%llu\n",
+        (unsigned long long)queued_frames,(unsigned long long)blocking_frames,(unsigned long long)coordinated_frames);
+    if(queued_frames>2 || blocking_frames<QUEUE_REPORTS || coordinated_frames<QUEUE_REPORTS-2) return 8; /* two follow no draw */
+    puts("ZPASS reports: queued values, resets, switches, reuse and 4x MSAA match the blocking method in fewer submissions");
+    return 0;
+}
+
+/* A queued report ends its batch only for a primitive whose main-memory
+ * vertex array reads it; another main array keeps the batch open. */
+static int report_vertex_reads(int wrong)
+{
+    if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 3;
+    if (vm_commit(0x10100000, 0x100000)) return 4;
+    cellGcm_syscall_iomap(0x10100000,0x100000,0x100000);
+    zcull_probe_scene(probe_emit,local_word,0x80000);
+    method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+    memcpy(vm_base+0x10100400,vm_base+fixture_local+0xA0000,128);
+    memcpy(vm_base+0x101001E0,vm_base+fixture_local+0xA0000,128);
+    memset(vm_base+0x10100200,0xA5,16); /* the report's bytes, read as vertex data */
+    if(!s_d3d12_backend.queue_report(NULL,0x17CC,1,0,0) || !s_d3d12_backend.queue_report(NULL,0x17C8,1,0,0) &&
+       s_d3d.report_value) return 5;
+    s_d3d12_backend.finish_releases(NULL,0,0,0);
+    draw();
+    if(!s_d3d12_backend.queue_report(NULL,0x1800,0x01100200,0x10100200,1) || s_d3d.open_releases!=1) return 6;
+    method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+12,0x80100410);       /* [0x10100410, 0x10100480) */
+    draw();
+    if(s_d3d.open_releases!=1 || s_d3d.draw_count!=2 || guest_word(0x10100208)!=0xA5A5A5A5) return 7;
+    method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+12,0x801001F0);       /* covers the report */
+    draw();
+    const int published=guest_word(0x10100208)==4096 && !guest_word(0x1010020C) && guest_word(0x10100200);
+    if(wrong?published:!published) {
+        fprintf(stderr,"report value=%08X pad=%08X open=%u draws=%u\n",guest_word(0x10100208),
+            guest_word(0x1010020C),s_d3d.open_releases,s_d3d.draw_count);
+        return 1;
+    }
+    if(s_d3d.open_releases || s_d3d.draw_count!=1) return 8;
+    s_d3d12_backend.finish_releases(NULL,0,0,0);
+    puts("main vertex arrays: only a read of the queued report ends its batch before the primitive");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
@@ -1629,6 +1760,18 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
+    if (argc==2 && !strncmp(argv[1],"report_vertex_reads",19)) {
+        const int wrong=!strcmp(argv[1],"report_vertex_reads_wrong_oracle");
+        const int rc=report_vertex_reads(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && !strncmp(argv[1],"report_queue",12)) {
+        const int wrong=!strcmp(argv[1],"report_queue_wrong_oracle");
+        const int rc=report_queue_matches_blocking(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
     if (argc==2 && !strncmp(argv[1],"release_batches",15)) {
         const int wrong=!strcmp(argv[1],"release_batches_wrong_oracle");
         const int rc=release_batches(wrong);
@@ -2819,6 +2962,7 @@ int main(int argc, char** argv)
     const u64 publication_fence = s_d3d.report_completed_fence;
     cellGcm_syscall_set_fifo(fifo_size, 0);
     cellGcm_rsx_process_fifo();
+    await_queued_completions();
     const u32 expected_counts[5] = {4096,8192,0,0,4096};
     u64 previous_timestamp = 0;
     for (u32 i = 0; i < 5; ++i) {
