@@ -35,6 +35,7 @@ extern void cellGcmVideoTick(u64);
 extern u64 ppu_timebase_now(void);
 extern u32 cellGcm_syscall_bringup(u32);
 extern void cellGcm_rsx_process_fifo(void);
+extern void* cellGcm_fifo_kick_event(void);
 extern void cellGcm_syscall_set_fifo(u32, u32);
 extern u32 cellGcmResolveIO(u32);
 static rsx_state state;
@@ -807,23 +808,21 @@ static int tiled_main_probe(const char* mode)
     method(0x1A4,0x66606660);method(0x1D6C,0x90);
     draw();
     if(!rsx_queue_texture_release(&state,1) || guest_word(label)) return 64;
-    /* END must submit before the subsequent CPU rewrite, without presenting. */
+    /* The release follows its draw into one batch. END already captured the
+     * main texture, so the subsequent CPU rewrite cannot reach the draw. */
     word(ea+sample,0xFF00FF00);
-    const u64 oldest=s_d3d.batches[first].fence;
-    if(!oldest || s_d3d.draw_count || s_d3d.batches[first].samples!=1) return 52;
+    if(s_d3d.batches[first].fence || s_d3d.draw_count!=1 || s_d3d.open_releases!=1) return 52;
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1C0000);
     draw();
     if(!rsx_queue_texture_release(&state,2) || guest_word(label)) return 65;
     s_d3d12_backend.finish_releases(NULL,0,(label&~127u)+128,128);
     if(guest_word(label)) return 68;
-    const u64 second=s_d3d.batches[first^1].fence;
-    if(second<=oldest || s_d3d.batches[first].fence!=oldest) return 53;
+    if(s_d3d.batches[0].fence || s_d3d.batches[1].fence || s_d3d.draw_count!=2 || s_d3d.open_releases!=2) return 53;
     word(ea+sample,0xFFFF0000);
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1B0000);
     draw();
-    if(guest_word(label)!=1 || !rsx_queue_texture_release(&state,3)) return 66;
-    if(s_d3d.batches[first].fence<=second || s_d3d.batches[first^1].fence!=second ||
-       s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<oldest || s_d3d.report_value!=4096) return 54;
+    if(guest_word(label) || !rsx_queue_texture_release(&state,3)) return 66;
+    if(s_d3d.draw_count!=3 || s_d3d.open_releases!=3 || s_d3d.vp_parity!=first) return 54;
     word(ea+sample,0xFF123456);
     if(!report(&stamp,&count) || count!=3*4096 || s_d3d.batches[0].fence || s_d3d.batches[1].fence) return 55;
     if(guest_word(label)!=3) return 67;
@@ -848,7 +847,12 @@ static int tiled_main_probe(const char* mode)
     if(tex_csum(changed,source->source_size)!=old_hash) return 48;
     free(changed);
     draw();
-    if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes[pixel+2]!=255) return 49;
+    /* Equal checksums still refresh the bytes; batching may place them in another slot. */
+    int fresh=-1;
+    for(u32 i=0;i<VP_TEX_SLOTS;++i) if(s_d3d.vp_tex[i].source_bytes && s_d3d.vp_tex[i].source_io==tile.offset &&
+        s_d3d.vp_tex[i].source_size>pixel+2 && s_d3d.vp_tex[i].source_bytes[pixel+2]==255) fresh=(int)i;
+    if(fresh<0 || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 49;
+    source=&s_d3d.vp_tex[fresh];
     u8* unchanged=source->source_bytes;draw();
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes!=unchanged) return 50;
     /* A bound but unused main texture must not split a local command group. */
@@ -1424,6 +1428,129 @@ static int geometry_probe(void)
     return geometry_errors || geometry_runs!=2 || state.index_count;
 }
 
+/* The bitmap is the authority; the cleared prefix only answers early.
+ * Compare both after nested and holed clears, slot reuse and recreation. */
+static int depth_bits_cover(const OffDS* z,u32 plane,u32 l,u32 t,u32 r,u32 b)
+{
+    if(l==r || t==b) return 1;
+    for(u32 y=t;y<b;++y) for(u32 x=l;x<r;++x)
+        if(!(z->valid_bits[((size_t)plane*z->allocation_h+y)*z->valid_stride+x/32]&(1u<<(x&31)))) return 0;
+    return 1;
+}
+static int depth_prefix_agrees(int i,u32* checked)
+{
+    const OffDS* z=&s_d3d.off_ds[i];
+    static const u32 edges[]={0,1,31,32,33,63,64,65,95,127,128};
+    for(u32 plane=0;plane<2;++plane)
+        for(u32 a=0;a<11;++a) for(u32 b=a;b<11;++b) for(u32 c=0;c<11;++c) for(u32 d=c;d<11;++d) {
+            const u32 l=edges[a],r=edges[b],t=edges[c],bo=edges[d];
+            if(r>z->allocation_w || bo>z->allocation_h) continue;
+            ++*checked;
+            if(off_ds_initialized(z,plane,l,t,r,bo)!=depth_bits_cover(z,plane,l,t,r,bo)) {
+                fprintf(stderr,"prefix disagrees plane=%u rect=%u,%u-%u,%u prefix=%ux%u\n",
+                    plane,l,t,r,bo,z->valid_w[plane],z->valid_h[plane]);
+                return 0;
+            }
+        }
+    return 1;
+}
+static int depth_prefix_invariant(int wrong)
+{
+    u32 checked=0;
+    int z=off_ds_get(0x100000,96,96,1,1024);
+    if(z<0 || s_d3d.off_ds[z].valid_w[0] || s_d3d.off_ds[z].valid_h[1]) return 2;
+    const u32 aw=s_d3d.off_ds[z].allocation_w,ah=s_d3d.off_ds[z].allocation_h;
+    if(aw<96 || ah<96 || !depth_prefix_agrees(z,&checked)) return 3;
+    const D3D12_RECT top={0,0,64,32},holed={0,40,96,64},nested={0,0,33,65},grow={0,0,96,96};
+    off_ds_mark_clear(&s_d3d.off_ds[z],&top,1);       /* depth prefix 64x32 */
+    off_ds_mark_clear(&s_d3d.off_ds[z],&holed,3);     /* rows 32..39 stay unset */
+    if(s_d3d.off_ds[z].valid_w[0]!=64 || s_d3d.off_ds[z].valid_h[0]!=32 || s_d3d.off_ds[z].valid_w[1]) return 4;
+    if(!depth_prefix_agrees(z,&checked)) return 5;
+    off_ds_mark_clear(&s_d3d.off_ds[z],&nested,1);    /* not a superset: prefix unchanged */
+    if(s_d3d.off_ds[z].valid_w[0]!=64 || s_d3d.off_ds[z].valid_h[0]!=32 || !depth_prefix_agrees(z,&checked)) return 6;
+    /* Reuse within the allocation keeps storage, bits and prefix together. */
+    if(off_ds_get(0x100000,48,48,1,1024)!=z || off_ds_get(0x100000,96,96,1,1024)!=z ||
+       s_d3d.off_ds[z].allocation_w!=aw || s_d3d.off_ds[z].valid_w[0]!=64 || !depth_prefix_agrees(z,&checked)) return 7;
+    off_ds_mark_clear(&s_d3d.off_ds[z],&grow,2);
+    if(s_d3d.off_ds[z].valid_w[1]!=96 || s_d3d.off_ds[z].valid_h[1]!=96 || !depth_prefix_agrees(z,&checked)) return 8;
+    if(wrong) {
+        s_d3d.off_ds[z].valid_w[0]=96;s_d3d.off_ds[z].valid_h[0]=64; /* claims the unset rows */
+        return depth_prefix_agrees(z,&checked)?9:1;
+    }
+    /* Recreation (a layout change before any write) starts with no prefix. */
+    if(off_ds_get(0x100000,96,96,2,1024)!=z || s_d3d.off_ds[z].samples!=2 ||
+       s_d3d.off_ds[z].valid_w[0] || s_d3d.off_ds[z].valid_w[1] || !depth_prefix_agrees(z,&checked) ||
+       off_ds_initialized(&s_d3d.off_ds[z],0,0,0,1,1)) return 10;
+    release_depth(z);release_depth(z+MAX_OFF_DS);
+    if(off_ds_find(0x100000)>=0 || s_d3d.off_ds[z].valid_bits || s_d3d.off_ds[z].valid_w[0]) return 11;
+    printf("depth prefix: %u rectangles agree with the bitmap across holes, reuse and recreation\n",checked);
+    return 0;
+}
+
+/* Up to 32 texture-read releases share a batch and publish in FIFO order,
+ * repeated stores to one label included, only after the batch fence. */
+static int release_batches(int wrong)
+{
+    zcull_probe_scene(probe_emit,local_word,0x80000);
+    method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+    const u32 label=(u32)(uintptr_t)cellGcmGetLabelAddress(9),other=label+16;
+    word(label,0);word(other,0);
+    method(0x1A4,0x66606660);
+    const u64 frames=s_d3d.frame_count;
+    for(u32 i=1;i<=31;++i) {
+        draw();
+        method(0x1D6C,i&1?0x90:0xA0);
+        if(!rsx_queue_texture_release(&state,i)) return 3;
+    }
+    if(s_d3d.frame_count!=frames || s_d3d.draw_count!=31 || s_d3d.open_releases!=31 ||
+       guest_word(label) || guest_word(other)) return 4;
+    /* A release that observes no new draw still follows the earlier ones;
+     * the 32nd ends the batch: one submission, nothing visible yet. */
+    method(0x1D6C,0xA0);
+    if(!rsx_queue_texture_release(&state,32)) return 5;
+    const u32 slot=s_d3d.vp_parity^1u;
+    if(s_d3d.frame_count!=frames+1 || s_d3d.draw_count || s_d3d.open_releases ||
+       s_d3d.batches[slot].releases!=32 || guest_word(label) || guest_word(other)) return 6;
+    if(wrong) { /* publishing in reverse leaves the first stores last */
+        QueuedRelease* q=s_d3d.batches[slot].release;
+        for(u32 i=0;i<16;++i) { const QueuedRelease t=q[i];q[i]=q[31-i];q[31-i]=t; }
+    }
+    /* Never waits: the fence signals the event, then the completed batch
+     * publishes on the next call. */
+    const HANDLE wake=CreateEventA(NULL,FALSE,FALSE,NULL);
+    if(!wake) return 7;
+    int pending=s_d3d12_backend.publish_releases(NULL,wake);
+    if(pending && WaitForSingleObject(wake,5000)!=WAIT_OBJECT_0) return 8;
+    if(pending) pending=s_d3d12_backend.publish_releases(NULL,wake);
+    CloseHandle(wake);
+    if(pending || s_d3d.batches[slot].releases || s_d3d.batches[slot].fence) return 9;
+    if(guest_word(label)!=31 || guest_word(other)!=32) {
+        fprintf(stderr,"release order label=%u other=%u\n",guest_word(label),guest_word(other));
+        return 1;
+    }
+    /* An observer of one label retires only through the batch holding it:
+     * the later, still unencoded release stays pending. */
+    draw();method(0x1D6C,0x90);
+    if(!rsx_queue_texture_release(&state,100)) return 10;
+    if(!s_d3d12_backend.publish_releases(NULL,NULL) && guest_word(label)!=100) return 11;
+    draw();method(0x1D6C,0xA0);
+    if(!rsx_queue_texture_release(&state,200)) return 12;
+    s_d3d12_backend.finish_releases(NULL,0,label,4);
+    if(guest_word(label)!=100 || guest_word(other)!=32 || s_d3d.open_releases!=1 || s_d3d.draw_count!=1) return 13;
+    s_d3d12_backend.finish_releases(NULL,0,other,4);
+    if(guest_word(other)!=200 || s_d3d.open_releases || s_d3d.draw_count ||
+       s_d3d12_backend.releases_outstanding(NULL)) return 14;
+    /* Without new draws a release joins the newest batch, or is refused
+     * for the caller's synchronous store once that batch has retired. */
+    draw();method(0x1D6C,0x90);
+    if(!rsx_queue_texture_release(&state,300) || !s_d3d12_backend.publish_releases(NULL,NULL) &&
+       guest_word(label)!=300) return 15;
+    s_d3d12_backend.finish_releases(NULL,0,0,0);
+    if(guest_word(label)!=300 || rsx_queue_texture_release(&state,301)) return 16;
+    puts("texture releases: 32 per batch, published in FIFO order after the fence, ranged observers split only their batch");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
@@ -1454,6 +1581,11 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
+    if (argc==2 && !strncmp(argv[1],"depth_prefix_invariant",22)) {
+        const int wrong=!strcmp(argv[1],"depth_prefix_invariant_wrong_oracle");
+        const int rc=depth_prefix_invariant(wrong);
+        return wrong?(rc==1?0:2):rc;
+    }
     if (argc == 2 && !strcmp(argv[1], "geometry")) return geometry_probe();
     if (argc == 2 && !strcmp(argv[1], "spu_put_unlocked")) return spu_put_unlocked_probe();
     if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle") ||
@@ -1497,6 +1629,12 @@ int main(int argc, char** argv)
     if (state.depth_bounds_test_enable) return 112;
     rsx_state_init(&state);
     if (state.depth_bounds_test_enable || state.depth_bounds_min != 0.0f || state.depth_bounds_max != 1.0f) return 113;
+    if (argc==2 && !strncmp(argv[1],"release_batches",15)) {
+        const int wrong=!strcmp(argv[1],"release_batches_wrong_oracle");
+        const int rc=release_batches(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
     if (argc==2 && !strcmp(argv[1],"fragment_main_batch")) {
         zcull_probe_scene(probe_emit,local_word,0x80000);
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);
@@ -1861,11 +1999,17 @@ int main(int argc, char** argv)
         fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
         fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
         fifo_emit(0x1D74,0x1234ABCD);
+        const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
         word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
-        if(guest_word(label)!=8 || guest_word(label+16)!=11 || guest_word(0x10280000)!=0x1234ABCD ||
-           guest_word(cellGcm_control_guest_addr()+4)!=fifo_size || s_d3d.batches[0].fence ||
-           s_d3d.batches[1].fence || s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)<
-           s_d3d.fence_values[s_d3d.frame_index]) return 128;
+        if(!kick || guest_word(label)!=8 || guest_word(label+16)!=11 || s_d3d.open_releases || s_d3d.draw_count ||
+           guest_word(cellGcm_control_guest_addr()+4)!=fifo_size) return 128;
+        /* PUT submitted the final release without waiting. Its fence wakes the
+         * host, whose empty drain publishes it without another submission. */
+        for(int n=0;n<50 && guest_word(0x10280000)!=0x1234ABCD;++n) {
+            WaitForSingleObject(kick,100);cellGcm_rsx_process_fifo();
+        }
+        if(guest_word(0x10280000)!=0x1234ABCD || s_d3d.batches[0].releases || s_d3d.batches[1].releases ||
+           guest_word(cellGcm_control_guest_addr()+4)!=fifo_size) return 129;
         puts("Verified real GPU IO unmap completion, preserved pending FIFO and semaphore order, remapped bindings, ZPASS 4096 then 0, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }

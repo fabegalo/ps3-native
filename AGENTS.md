@@ -44,6 +44,8 @@ The maintainer approved a bounded asynchronous GPU queue in the shared RSX runti
 
 The existing batch may retain original main-memory fragment program bytes at RSX consumption for up to 32 draws of 64 KiB each. Use that same version for program analysis, constants and pipeline selection. This requires no surface copy or GPU readback.
 
+The maintainer approved carrying up to 32 FIFO texture-read releases per batch in original order, published only after that batch's fence completes. Observers of a pending release end its batch early; a FIFO walk ends by submitting outstanding releases without waiting, and their fence wakes the walker host. GPU-written labels remain a later option only if this shows relevant limits.
+
 The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
 
 The maintainer approved using the shared RSX buffered fragment shader contract in D3D12. Capture constants per draw and specialize the pipeline for active depth comparisons and alpha tests.
