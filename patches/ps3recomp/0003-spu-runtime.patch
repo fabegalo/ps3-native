@@ -658,7 +658,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,18 +2230,611 @@ int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
+@@ -2024,18 +2230,521 @@ int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      return 1;
  }
  
@@ -860,100 +860,10 @@
 +    return mask;
 +}
 +#endif
-+/* Every LS byte any checked owner may claim as code (initial image, verified
-+ * resident slots), at 16-byte granularity. It is a superset of the segments the
-+ * full guard compares, so a write outside it cannot change compiled code. The
-+ * key is the dispatch cache's lifetime/residency contract plus the initial
-+ * owner, which is the same key spu_code_write_slots and the store cache use. */
-+enum { SPU_CODE_MAP_WORDS = SPU_LS_SIZE / 16u / 64u };
-+static int spu_code_map_mark(uint64_t* bits, int64_t begin, uint32_t size)
-+{
-+    if (begin < 0 || !size || begin + size > SPU_LS_SIZE) return 0;
-+    uint32_t first = (uint32_t)begin >> 4;
-+    const uint32_t last = (uint32_t)(begin + size - 1) >> 4;
-+    while (first <= last) {
-+        const uint32_t word = first >> 6, bit = first & 63u;
-+        const uint32_t count = last - first + 1 < 64u - bit ? last - first + 1 : 64u - bit;
-+        bits[word] |= (count == 64 ? UINT64_MAX : ((UINT64_C(1) << count) - 1)) << bit;
-+        first += count;
-+    }
-+    return 1;
-+}
-+static const uint64_t* spu_code_write_map(const spu_context* ctx)
-+{
-+    static SPU_TLS struct {
-+        const spu_context* context; uint32_t id, residency, initial; int valid;
-+        uint64_t bits[SPU_CODE_MAP_WORDS];
-+    } map;
-+    if (!ctx->dcache_id || ctx->dcache_residency == UINT32_MAX) return NULL;
-+    if (map.valid && map.context == ctx && map.id == ctx->dcache_id &&
-+        map.residency == ctx->dcache_residency && map.initial == (uint32_t)ctx->initial_code_index)
-+        return map.bits;
-+    map.valid = 0;
-+    memset(map.bits, 0, sizeof map.bits);
-+    if (ctx->initial_code_index) {
-+        const spu_ovl_src* o = &s_ovl_src[ctx->initial_code_index - 1];
-+        for (unsigned i = 0; i < o->code_count; ++i)
-+            if (!spu_code_map_mark(map.bits, o->code[i].lsa, o->code[i].size)) return NULL;
-+    }
-+    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_CAPACITY; ++slot) {
-+        if (!ctx->resident_code[slot].image_id || !ctx->resident_code[slot].verify_state) continue;
-+        const spu_ovl_src* o = &s_ovl_src[ctx->resident_code[slot].source_index];
-+        const int32_t delta = o->canon ? (int32_t)ctx->resident_code[slot].lsa - (int32_t)o->canon : 0;
-+        for (unsigned i = 0; i < o->code_count; ++i)
-+            if (!spu_code_map_mark(map.bits, (int64_t)o->code[i].lsa + delta, o->code[i].size)) return NULL;
-+    }
-+    map.context = ctx; map.id = ctx->dcache_id; map.residency = ctx->dcache_residency;
-+    map.initial = (uint32_t)ctx->initial_code_index; map.valid = 1;
-+    return map.bits;
-+}
-+static int spu_code_map_touches(const uint64_t* bits, uint32_t lsa, uint32_t size)
-+{
-+    uint32_t first = lsa >> 4;
-+    const uint32_t last = (uint32_t)(((uint64_t)lsa + size - 1) >> 4);
-+    while (first <= last) {
-+        const uint32_t word = first >> 6, bit = first & 63u;
-+        const uint32_t count = last - first + 1 < 64u - bit ? last - first + 1 : 64u - bit;
-+        if (bits[word] & ((count == 64 ? UINT64_MAX : ((UINT64_C(1) << count) - 1)) << bit)) return 1;
-+        first += count;
-+    }
-+    return 0;
-+}
-+/* The store cache's code-free interval, from the same owners as
-+ * spu_code_store_cache_prime, rounded inward to whole 16-byte units. */
-+static void spu_code_store_cache_gap(const spu_context* ctx, const uint64_t* bits, uint32_t lsa, uint32_t size)
-+{
-+    if (!ctx->active_code || ctx->ls != ctx->ls_store || !ctx->dcache_id || !size || size > 16) return;
-+    uint32_t first = 0, end = SPU_LS_SIZE;
-+    const uint32_t low = lsa >> 4, high = (uint32_t)(((uint64_t)lsa + size - 1) >> 4) + 1;
-+    for (uint32_t unit = low; unit;) {
-+        const uint32_t word = (unit - 1) >> 6, top = (unit - 1) & 63u;
-+        const uint64_t below = bits[word] & (top == 63 ? UINT64_MAX : ((UINT64_C(1) << (top + 1)) - 1));
-+        if (below) { first = (word * 64u + 63u - (uint32_t)__builtin_clzll(below) + 1u) << 4; break; }
-+        unit = word * 64u;
-+    }
-+    for (uint32_t unit = high; unit < SPU_LS_SIZE / 16u;) {
-+        const uint32_t word = unit >> 6, bit = unit & 63u;
-+        const uint64_t above = bits[word] & (UINT64_MAX << bit);
-+        if (above) { end = (word * 64u + (uint32_t)__builtin_ctzll(above)) << 4; break; }
-+        unit = (word + 1) * 64u;
-+    }
-+    if (lsa < first || (uint64_t)lsa + size > end) return;
-+    g_spu_code_store_cache = (spu_code_store_cache){ctx,ctx->dcache_id,ctx->dcache_residency,
-+        (uint32_t)ctx->initial_code_index,first,end,0};
-+}
 +void spu_code_write_check(spu_context* ctx, uint32_t lsa, uint32_t size)
 +{
 +#ifdef PS3_NATIVE_STRICT
 +    if (!ctx || !size) return;
-+    if (lsa < SPU_LS_SIZE && size <= SPU_LS_SIZE - lsa &&
-+        !(ctx->active_code && lsa < ctx->active_code_end && ctx->active_code_first < (uint64_t)lsa + size)) {
-+        const uint64_t* map = spu_code_write_map(ctx);
-+        if (map && !spu_code_map_touches(map, lsa, size)) {
-+            spu_code_store_cache_gap(ctx, map, lsa, size);
-+            return;
-+        }
-+    }
 +    if (ctx->active_code && spu_segment_changed(ctx,ctx->active_code,lsa,size,ctx->active_code_delta))
 +        spu_code_changed_stop(ctx, ctx->image_id, lsa);
 +    if (!ctx->active_code && ctx->initial_code_index && spu_code_region_changed(ctx, &s_ovl_src[ctx->initial_code_index - 1], lsa, size, 0))
@@ -1272,7 +1182,7 @@
  
  /* Register one-way runtime entries that replace the guest call stack.
   * Matching the resolved function, not just its LS address, avoids affecting
-@@ -2216,11 +3015,26 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,11 +2925,26 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -1300,7 +1210,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +3045,39 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2231,6 +2955,39 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -1340,7 +1250,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +3086,19 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2239,19 +2996,19 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -1367,7 +1277,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +3106,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2259,7 +3016,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -1376,7 +1286,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3541,55 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2694,6 +3451,55 @@ static int spu_smc_microstep(spu_context* ctx)
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1432,7 +1342,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +3626,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2730,7 +3536,11 @@ void spu_indirect_branch(spu_context* ctx)
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1445,7 +1355,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +3766,25 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2866,6 +3676,25 @@ void spu_indirect_branch(spu_context* ctx)
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1471,7 +1381,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4235,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3316,7 +4145,7 @@ void spu_indirect_branch(spu_context* ctx)
  }
  
  /* ===========================================================================
@@ -1480,7 +1390,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4333,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3414,4 +4243,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }
