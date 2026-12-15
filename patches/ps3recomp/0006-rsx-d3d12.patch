@@ -5349,6 +5349,15 @@
              fprintf(f, "/* fp_addr=0x%08X vmoff=0x%08X raw:", fp_addr, off);
              for (int _b = 0; _b < 32; _b++) fprintf(f, " %02X", uc[_b]);
              fprintf(f, " */\n%s\n", hlsl); fclose(f);
+@@ -2513,7 +3025,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+      * Separates "the texture is wrong" from "the shading tints it" in one run,
+      * without having to identify which program draws which surface first. */
+     /* FP_SHOW=<hlsl expr>: replace a program's colour output with an arbitrary
+-     * expression (e.g. FP_SHOW=h[1]) so an intermediate register can be looked
++     * expression (e.g. FP_SHOW=h_1) so an intermediate register can be looked
+      * at directly. Restrict with FP_TEX_FP=<hex>. Reading a 69-instruction
+      * shader to guess which term carries a bad value is slower and less certain
+      * than displaying the terms. */
 @@ -2550,28 +3062,6 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
                  }
              } }
@@ -12192,7 +12201,60 @@
  }
 --- a/libs/video/rsx_fp_decompiler.c
 +++ b/libs/video/rsx_fp_decompiler.c
-@@ -493,24 +493,59 @@ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
+@@ -13,6 +13,7 @@
+ #include "rsx_fp_decompiler.h"
+ #include <stdio.h>
+ #include <string.h>
++#include <ctype.h>
+ #include "ps3emu/log_first.h"
+ #include "ps3emu/ps3_env_once.h"
+ 
+@@ -309,6 +310,44 @@ static void out_puts(Out* o, const char* s)
+     o->p[o->len] = '\0';
+ }
+ 
++/* FXC scalarizes register arrays slowly: with the r[48]/h[48] files declared
++ * as arrays a typical program took about 61 ms to compile, as named variables
++ * about 42 ms, for the same instructions. Every index the decoder emits is a
++ * literal, so rename r[N]/h[N] to r_N/h_N and declare and zero only the
++ * registers the body names. Any other index keeps the arrays unchanged. */
++static int fp_name_registers(char* body, char* decl, u32 decl_cap)
++{
++    u64 used[2] = { 0, 0 };
++    for (const char* s = body; (s = strpbrk(s, "rh")) != NULL; ++s) {
++        if (s[1] != '[' || (s > body && (isalnum((unsigned char)s[-1]) || s[-1] == '_'))) continue;
++        u32 n = 0, digits = 0;
++        while (isdigit((unsigned char)s[2 + digits]) && digits < 3) n = n * 10 + (u32)(s[2 + digits++] - '0');
++        if (!digits || s[2 + digits] != ']' || n >= 48) return 0;
++        used[*s == 'h'] |= 1ull << n;
++    }
++    Out d = { decl, decl_cap, 0, 1 };
++    decl[0] = '\0';
++    for (int file = 0; file < 2; ++file)
++        for (u32 n = 0; n < 48; ++n)
++            if (used[file] >> n & 1u) {
++                char one[40];
++                snprintf(one, sizeof one, "    float4 %c_%u = (float4)0;\n", file ? 'h' : 'r', n);
++                out_puts(&d, one);
++            }
++    if (!d.ok) return 0;
++    /* r[N] is never shorter than r_N, so the rename is done in place. */
++    char* w = body;
++    for (const char* s = body; *s;) {
++        if ((*s == 'r' || *s == 'h') && s[1] == '[' && !(s > body && (isalnum((unsigned char)s[-1]) || s[-1] == '_'))) {
++            *w++ = *s; *w++ = '_';
++            for (s += 2; *s != ']'; ) *w++ = *s++;
++            ++s;
++        } else *w++ = *s++;
++    }
++    *w = '\0';
++    return 1;
++}
++
+ /* Decoded view of one source word. */
+ typedef struct {
+     u32 type;       /* FP_REG_TYPE_* */
+@@ -493,24 +532,59 @@ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
  
  u32 rsx_fp_texture_units(const u8* ucode, u32 max_bytes)
  {
@@ -12243,7 +12305,8 @@
 +            if((otherwise[i]>start && otherwise[i]<off) || (end[i]>start && end[i]<off))
 +                return 0xFFFFu;
 +        if(w0&FP_END) return depth?0xFFFFu:units;
-+    }
+     }
+-    return units;
 +    return 0xFFFFu;
 +}
 +
@@ -12263,12 +12326,46 @@
 +        if((w1&3u)==2 || (w2&3u)==2 || (w3&3u)==2) off+=16;
 +        if(off>max_bytes) return 15;
 +        if(w0&FP_END) return result;
-     }
--    return units;
++    }
 +    return 15;
  }
  
  static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+@@ -702,12 +776,9 @@ static int rsx_fp_decompile_internal(
+     Out o = { out, out_size, 0, 1 };
+     out[0] = '\0';
+     int uses_pack = 0;   /* a pack or unpack opcode was decoded: the preamble gets its helpers */
++    /* The register files are declared once the body is known (see
++     * fp_name_registers), in front of it. */
+     out_puts(&o,
+-        "    float4 r[48]; float4 h[48];\n"
+-        /* Fully initialise both register files: RSX programs routinely read a
+-         * register lane before writing it (the hardware reads undefined), but
+-         * HLSL rejects use-before-init (error X4000). Zero everything. */
+-        "    [unroll] for (int _i = 0; _i < 48; _i++) { r[_i] = (float4)0; h[_i] = (float4)0; }\n"
+         /* Condition-code registers for exec_if predication / set_cond. Reset
+          * to 0 (NV40 CC power-up state). Dead in non-predicated programs. */
+         "    float4 cc0 = (float4)0; float4 cc1 = (float4)0;\n");
+@@ -1446,6 +1517,19 @@ static int rsx_fp_decompile_internal(
+                      "PSOutput main(PSInput input) {\n");
+     }
+ 
++    /* Fully initialise both register files: RSX programs routinely read a
++     * register lane before writing it (the hardware reads undefined), but
++     * HLSL rejects use-before-init (error X4000). Zero everything. */
++    if (o.ok) {
++        char registers[48 * 2 * 40];
++        if (fp_name_registers(out, registers, sizeof registers)) {
++            o.len = (u32)strlen(out);
++            out_puts(&p, registers);
++        } else
++            out_puts(&p,
++                "    float4 r[48]; float4 h[48];\n"
++                "    [unroll] for (int _i = 0; _i < 48; _i++) { r[_i] = (float4)0; h[_i] = (float4)0; }\n");
++    }
+     if (!o.ok || !p.ok) return -1;
+     if (o.len + p.len + 1 > out_size) return -1;
+     memmove(out + p.len, out, o.len + 1);
 --- a/libs/video/rsx_fp_decompiler.h
 +++ b/libs/video/rsx_fp_decompiler.h
 @@ -102,10 +102,16 @@ int rsx_fp_apply_unnorm_scale(char* hlsl, u32 hlsl_size, u32 unnorm_mask,
