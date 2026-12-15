@@ -189,6 +189,12 @@ add_executable(ps3-native-spu spu_main.c "${gen}/spu_recomp.c" "${gen}/reloc/spu
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c")
 target_compile_definitions(ps3-native-spu PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-spu PRIVATE fixture_ppu)
+# The vector SPU float estimate/conversion helpers, built for the runtime's ISA, against
+# their scalar references.
+add_executable(ps3-native-spu-float-est "${PS3RECOMP_DIR}/runtime/spu/tests/test_spu_float_est.c")
+target_include_directories(ps3-native-spu-float-est PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
+target_compile_options(ps3-native-spu-float-est PRIVATE $<TARGET_PROPERTY:ps3recomp_runtime,INTERFACE_COMPILE_OPTIONS>)
+add_test(NAME spu.float_est COMMAND ps3-native-spu-float-est)
 add_executable(ps3-native-lle lle_main.cpp "${gen}/lle_bridge.cpp" "${gen}/lle_recomp.cpp")
 target_link_libraries(ps3-native-lle PRIVATE fixture_ppu)
 target_compile_definitions(ps3-native-lle PRIVATE PS3_NATIVE_STRICT)
