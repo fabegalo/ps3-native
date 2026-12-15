@@ -12,7 +12,7 @@
  #include <string.h>
  #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
  
-@@ -30,18 +32,52 @@
+@@ -30,40 +32,277 @@ uint32_t g_sys_mem_bump_ptr = 0;
  #define SYS_MAPPER_BASE     0x40000000u
  #define SYS_MAPPER_END      0xC0000000u
  static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;
@@ -66,10 +66,39 @@
 +    return query ? query(address,end) : address;
  }
  
- /* Guest threads are real host threads; serialize the bump allocator. */
-@@ -56,14 +92,200 @@
- static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
+-/* Guest threads are real host threads; serialize the bump allocator. */
++/* Guest threads are real host threads; serialize the bump allocator.
++ * Every exclusive section advances the backing generation on entry and exit,
++ * so it is odd while the tables may change. Range queries only read them. */
++static uint64_t s_backing_generation;
+ #ifdef _WIN32
+ static SRWLOCK s_bump_lock = SRWLOCK_INIT;
+-static void bump_lock(void)   { AcquireSRWLockExclusive(&s_bump_lock); }
+-static void bump_unlock(void) { ReleaseSRWLockExclusive(&s_bump_lock); }
++static void bump_lock_raw(void)   { AcquireSRWLockExclusive(&s_bump_lock); }
++static void bump_unlock_raw(void) { ReleaseSRWLockExclusive(&s_bump_lock); }
++static void bump_lock_shared(void)   { AcquireSRWLockShared(&s_bump_lock); }
++static void bump_unlock_shared(void) { ReleaseSRWLockShared(&s_bump_lock); }
+ #else
+ #include <pthread.h>
+ static pthread_mutex_t s_bump_mtx = PTHREAD_MUTEX_INITIALIZER;
+-static void bump_lock(void)   { pthread_mutex_lock(&s_bump_mtx); }
+-static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
++static void bump_lock_raw(void)   { pthread_mutex_lock(&s_bump_mtx); }
++static void bump_unlock_raw(void) { pthread_mutex_unlock(&s_bump_mtx); }
++#define bump_lock_shared bump_lock_raw
++#define bump_unlock_shared bump_unlock_raw
  #endif
++static void bump_lock(void)
++{
++    bump_lock_raw();
++    __atomic_fetch_add(&s_backing_generation, 1, __ATOMIC_SEQ_CST);
++}
++static void bump_unlock(void)
++{
++    __atomic_fetch_add(&s_backing_generation, 1, __ATOMIC_RELEASE);
++    bump_unlock_raw();
++}
  
 +#ifdef PS3_NATIVE_STRICT
 +extern uint64_t guest_process_current(void);
@@ -134,8 +163,6 @@
 -#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
 -    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
 -          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
--#endif
--    *p = val;
 +    uint8_t bytes[4] = {(uint8_t)(val >> 24), (uint8_t)(val >> 16), (uint8_t)(val >> 8), (uint8_t)val};
 +#ifdef PS3_NATIVE_STRICT
 +    ppu_write_coherent(addr, bytes, 4);
@@ -199,7 +226,8 @@
 +#ifdef PS3_NATIVE_STRICT
 +    for (unsigned i=0;i<SYS_MMAPPER_SHARED_MAX;++i)
 +        if(s_mapper_imports[i].handle && s_mapper_imports[i].process==process) { bump_unlock();return 0; }
-+#endif
+ #endif
+-    *p = val;
 +    for (unsigned i=0; i<64; ++i) if (s_process_memory[i].process == process) {
 +        if (s_process_memory[i].spu_reserved) { bump_unlock(); return 0; }
 +        sys_mem_container_info* ct = s_process_memory[i].container ?
@@ -274,7 +302,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -83,7 +305,7 @@
+@@ -83,7 +322,7 @@ static uint32_t user_address(uint32_t size, uint32_t alignment)
      for (;;) {
          candidate = (candidate + alignment - 1u) & ~(uint64_t)(alignment - 1u);
          if (candidate + size > SYS_MEM_ALLOC_END) return 0;
@@ -283,7 +311,7 @@
          uint64_t injected = VM_HLE_INJECT_BASE;
          if (candidate < injected + VM_HLE_INJECT_SIZE && injected < candidate + size &&
              injected + VM_HLE_INJECT_SIZE > next)
-@@ -94,7 +316,7 @@
+@@ -94,7 +333,7 @@ static uint32_t user_address(uint32_t size, uint32_t alignment)
          for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
              const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
              uint64_t end = (uint64_t)a->addr + a->size;
@@ -292,24 +320,18 @@
                  next = end;
          }
          if (next == candidate) return (uint32_t)candidate;
-@@ -106,42 +328,46 @@
+@@ -106,42 +345,46 @@ static uint32_t user_address(uint32_t size, uint32_t alignment)
   * is the process's main pool. A container's memory already came out of that
   * pool when it was created, so its allocations are charged to the container
   * alone (its used_size), checked against its total. */
 -static int64_t memory_allocate(uint64_t requested, uint32_t flags, uint32_t cid, uint32_t addr_out)
--{
++static int64_t memory_allocate(uint64_t requested, uint64_t flags, uint32_t cid, uint64_t addr_out)
+ {
 -    uint32_t alignment = (flags & SYS_MEMORY_PAGE_SIZE_1M) ? 0x100000u : 0x10000u;
 -    uint64_t rounded = (requested + alignment - 1u) & ~(uint64_t)(alignment - 1u);
 -    if (!requested || requested > UINT32_MAX || !rounded || rounded > UINT32_MAX)
 -        return (int64_t)(int32_t)CELL_EINVAL;
 -    uint32_t size = (uint32_t)rounded;
--    bump_lock();
--    sys_mem_container_info* ct = cid ? &g_sys_mem_containers[cid - 1] : NULL;
--    if (ct ? size > ct->total_size - ct->used_size
--           : size > SYS_MEM_USER_TOTAL - s_total_allocated) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
-+static int64_t memory_allocate(uint64_t requested, uint64_t flags, uint32_t cid, uint64_t addr_out)
-+{
 +    uint32_t alignment = flags == SYS_MEMORY_PAGE_SIZE_1M || flags == 0 ? 0x100000u :
 +                         flags == SYS_MEMORY_PAGE_SIZE_64K ? 0x10000u : 0;
 +    if (!alignment) return (int64_t)(int32_t)CELL_EINVAL;
@@ -317,7 +339,11 @@
 +    if (requested > UINT32_MAX) return (int64_t)(int32_t)CELL_ENOMEM;
 +    if (!memory_output_valid(addr_out, 4)) return (int64_t)(int32_t)CELL_EFAULT;
 +    uint32_t size = (uint32_t)requested;
-+    bump_lock();
+     bump_lock();
+-    sys_mem_container_info* ct = cid ? &g_sys_mem_containers[cid - 1] : NULL;
+-    if (ct ? size > ct->total_size - ct->used_size
+-           : size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
 +    (void)default_budget_locked();
 +    sys_mem_container_info* ct = cid ? container_find_locked(cid) : default_budget_locked();
 +    if (!ct) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
@@ -358,7 +384,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -158,10 +384,9 @@
+@@ -158,10 +401,9 @@ int64_t sys_memory_allocate_from_container(ppu_context* ctx)
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -372,7 +398,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -174,14 +399,18 @@
+@@ -174,14 +416,18 @@ int64_t sys_memory_free(ppu_context* ctx)
      uint32_t addr = LV2_ARG_U32(ctx, 0);
      bump_lock();
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -396,7 +422,7 @@
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -197,16 +426,13 @@
+@@ -197,16 +443,13 @@ int64_t sys_memory_free(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -420,7 +446,7 @@
      return CELL_OK;
  }
  
-@@ -226,15 +452,45 @@
+@@ -226,15 +469,45 @@ int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
   * construct a sub-object when page_size == 0x100000; the stub made it take the
   * failure path, leaving that sub-object NULL -> later null-deref crash.
   * -----------------------------------------------------------------------*/
@@ -467,7 +493,7 @@
              addr >= g_sys_mem_allocs[i].addr &&
              addr <  g_sys_mem_allocs[i].addr + g_sys_mem_allocs[i].size) {
              page_size = g_sys_mem_allocs[i].page_size ? g_sys_mem_allocs[i].page_size : 0x10000;
-@@ -251,6 +507,7 @@
+@@ -251,6 +524,7 @@ int64_t sys_memory_get_page_attribute(ppu_context* ctx)
          write_be32(attr_out + 0x14, 0);          /* pad */
      }
      return CELL_OK;
@@ -475,20 +501,22 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -265,106 +522,76 @@
+@@ -265,106 +539,76 @@ int64_t sys_memory_get_page_attribute(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
 -    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
 -    uint32_t size        = LV2_ARG_U32(ctx, 1);
 -
--    bump_lock();
 +    const uint64_t out = LV2_ARG_U64(ctx, 0);
 +    /* Original LV2 rounds container reservations down to complete 1 MiB units. */
 +    const uint64_t size = LV2_ARG_U64(ctx, 1) & ~UINT64_C(0xFFFFF);
 +    if (!size || size > UINT32_MAX) return (int64_t)(int32_t)CELL_ENOMEM;
 +    if (!memory_output_valid(out, 4)) return (int64_t)(int32_t)CELL_EFAULT;
-+    bump_lock();
+     bump_lock();
+-    int slot = -1;
+-    for (int i = 0; i < SYS_MEMORY_CONTAINER_MAX; i++) {
+-        if (!g_sys_mem_containers[i].active) { slot = i; break; }
 +#ifdef PS3_NATIVE_STRICT
 +    unsigned created = 0;
 +    for (int i=0; i<SYS_MEMORY_CONTAINER_MAX; ++i)
@@ -498,70 +526,28 @@
 +        // 4.93 0x79AB8..0x79B24 consults a privilege policy before its limit of ten.
 +        fprintf(stderr,"[native-blocked] memory-container resource-limit privilege policy requires audit\n");
 +        fflush(stderr); ps3_native_stop();
-+    }
+     }
+-    if (slot < 0) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN;
 +#endif
 +    if (size > default_available_locked()) {
 +        require_known_quota_locked(default_budget_locked()); bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
-+    }
-+    // 4.93 0x272664..0x2727B8 uses slots 1..15 and type 0x3F.
-+    // Slot numbers can be reused after destruction; lookup at 0x270770 has no generation.
-     int slot = -1;
--    for (int i = 0; i < SYS_MEMORY_CONTAINER_MAX; i++) {
--        if (!g_sys_mem_containers[i].active) { slot = i; break; }
--    }
--    if (slot < 0) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN;
--    }
+     }
 -    if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
 -        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
--    }
++    // 4.93 0x272664..0x2727B8 uses slots 1..15 and type 0x3F.
++    // Slot numbers can be reused after destruction; lookup at 0x270770 has no generation.
++    int slot = -1;
++    for (unsigned i=0; i<15; ++i) {
++        const unsigned candidate = (s_next_container_id-1+i)%15;
++        if (!g_sys_mem_containers[candidate].active) { slot = (int)candidate; break; }
+     }
 -
 -    sys_mem_container_info* c = &g_sys_mem_containers[slot];
 -    c->active     = 1;
 -    c->total_size = size;
 -    c->used_size  = 0;
 -    s_total_allocated += size;
--    bump_unlock();
--
--    uint32_t container_id = (uint32_t)(slot + 1);
--    if (id_out_addr != 0) {
--        write_be32(id_out_addr, container_id);
--    }
--
--    return CELL_OK;
--}
--
--/* ---------------------------------------------------------------------------
-- * sys_memory_container_destroy
-- *
-- * r3 = container_id
-- *
-- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
-- * reused, and freeing that allocation later would charge the new container.
-- * Otherwise its memory goes back to the default pool.
-- * -----------------------------------------------------------------------*/
--int64_t sys_memory_container_destroy(ppu_context* ctx)
--{
--    uint32_t container_id = LV2_ARG_U32(ctx, 0);
--
--    if (container_id == 0 || container_id > SYS_MEMORY_CONTAINER_MAX)
--        return (int64_t)(int32_t)CELL_ESRCH;
--
--    bump_lock();
--    sys_mem_container_info* c = &g_sys_mem_containers[container_id - 1];
--    if (!c->active) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH;
--    }
--    if (c->used_size) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
--    }
--
--    c->active = 0;
--    s_total_allocated -= c->total_size;
-+    for (unsigned i=0; i<15; ++i) {
-+        const unsigned candidate = (s_next_container_id-1+i)%15;
-+        if (!g_sys_mem_containers[candidate].active) { slot = (int)candidate; break; }
-+    }
 +    if (slot < 0) { bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN; }
 +    sys_mem_container_info* ct = &g_sys_mem_containers[slot];
 +    sys_mem_container_info* parent = default_budget_locked();
@@ -572,6 +558,50 @@
 +    ct->parent_id = parent->id; ct->process = memory_process();
 +    parent->used_size += (uint32_t)size; parent->reserved_size += (uint32_t)size;
 +    write_be32((uint32_t)out, ct->id);
+     bump_unlock();
+-
+-    uint32_t container_id = (uint32_t)(slot + 1);
+-    if (id_out_addr != 0) {
+-        write_be32(id_out_addr, container_id);
+-    }
+-
+     return CELL_OK;
+ }
+ 
+-/* ---------------------------------------------------------------------------
+- * sys_memory_container_destroy
+- *
+- * r3 = container_id
+- *
+- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
+- * reused, and freeing that allocation later would charge the new container.
+- * Otherwise its memory goes back to the default pool.
+- * -----------------------------------------------------------------------*/
+ int64_t sys_memory_container_destroy(ppu_context* ctx)
+ {
+-    uint32_t container_id = LV2_ARG_U32(ctx, 0);
+-
+-    if (container_id == 0 || container_id > SYS_MEMORY_CONTAINER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+     bump_lock();
+-    sys_mem_container_info* c = &g_sys_mem_containers[container_id - 1];
+-    if (!c->active) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH;
+-    }
+-    if (c->used_size) {
++    sys_mem_container_info* ct = container_find_locked(LV2_ARG_U32(ctx, 0));
++    if (!ct) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
++    if (ct->used_size || ct->borrowers) { bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
++    sys_mem_container_info* parent = ct->parent_id ? container_find_locked(ct->parent_id) : &s_root_budget;
++    if (!parent || parent->used_size < ct->total_size || parent->reserved_size < ct->total_size) {
+         bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
+     }
+-
+-    c->active = 0;
+-    s_total_allocated -= c->total_size;
++    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
++    ct->active = 0;
      bump_unlock();
      return CELL_OK;
  }
@@ -588,22 +618,6 @@
 - * title carving a container out of the default one ("get the size, destroy,
 - * recreate smaller, create mine") got ESRCH, then a container id of 0.
 - * -----------------------------------------------------------------------*/
-+int64_t sys_memory_container_destroy(ppu_context* ctx)
-+{
-+    bump_lock();
-+    sys_mem_container_info* ct = container_find_locked(LV2_ARG_U32(ctx, 0));
-+    if (!ct) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
-+    if (ct->used_size || ct->borrowers) { bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
-+    sys_mem_container_info* parent = ct->parent_id ? container_find_locked(ct->parent_id) : &s_root_budget;
-+    if (!parent || parent->used_size < ct->total_size || parent->reserved_size < ct->total_size) {
-+        bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
-+    }
-+    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
-+    ct->active = 0;
-+    bump_unlock();
-+    return CELL_OK;
-+}
-+
  int64_t sys_memory_container_get_size(ppu_context* ctx)
  {
 -    uint32_t out_addr     = LV2_ARG_PTR(ctx, 0);
@@ -645,7 +659,7 @@
      return CELL_OK;
  }
  
-@@ -382,26 +609,36 @@
+@@ -382,26 +626,36 @@ static uint32_t mapper_address(uint64_t requested, uint64_t alignment)
  {
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
@@ -686,7 +700,7 @@
      s_mapper_bump_ptr = (uint32_t)(addr + size);
      return (uint32_t)addr;
  }
-@@ -411,9 +648,14 @@
+@@ -411,9 +665,14 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -704,7 +718,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -422,6 +664,8 @@
+@@ -422,6 +681,8 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
      if (addr) {
          mapper_reservation* r = &s_mapper_reservations[slot];
          r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -713,7 +727,7 @@
      }
      bump_unlock();
      if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
-@@ -439,7 +683,7 @@
+@@ -439,7 +700,7 @@ int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t*
      mapper_reservation* found = NULL;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
          mapper_reservation* r = &s_mapper_reservations[i];
@@ -722,7 +736,7 @@
              found = r; if (start) break;
          }
      }
-@@ -450,7 +694,7 @@
+@@ -450,7 +711,7 @@ int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t*
      if (start > addr) addr = start;
      addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
      uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
@@ -731,7 +745,7 @@
          bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
      }
      found->next = (uint32_t)end;
-@@ -465,10 +709,37 @@
+@@ -465,10 +726,37 @@ int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t*
   * -----------------------------------------------------------------------*/
  int64_t sys_mmapper_free_address(ppu_context* ctx)
  {
@@ -769,14 +783,13 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +750,107 @@
+@@ -479,25 +767,107 @@ int64_t sys_mmapper_free_address(ppu_context* ctx)
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
 -int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
--{
 +static int64_t mapper_allocate_shared(ppu_context* ctx, const sys_mmapper_access* access, uint32_t count, uint32_t container)
-+{
+ {
 +    uint64_t creator_authority = 0;
 +#ifdef PS3_NATIVE_STRICT
 +    if (count) creator_authority = ppu_process_own_authority();
@@ -851,20 +864,18 @@
      int slot = -1;
      for (int i = 0; i < SYS_MMAPPER_SHARED_MAX; i++) {
 -        if (!g_sys_mmapper_shared[i].active) { slot = i; break; }
--    }
--    if (slot < 0)
 +        if (!g_sys_mmapper_shared[i].active
 +#ifdef PS3_NATIVE_STRICT
 +            && !s_mapper_retired[i]
 +#endif
 +        ) { slot = i; break; }
-+    }
+     }
+-    if (slot < 0)
 +    if (slot < 0) {
 +        bump_unlock();
          return (int64_t)(int32_t)CELL_EAGAIN;
--
 +    }
-+
+ 
 +#ifdef PS3_NATIVE_STRICT
 +    const uint64_t backing=service ? 0 : guest_shared_create(size);
 +    if(!service && !backing) { bump_unlock();return (int32_t)CELL_ENOMEM; }
@@ -887,12 +898,10 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +858,143 @@
-     }
- 
+@@ -507,6 +877,164 @@ int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
      return CELL_OK;
-+}
-+
+ }
+ 
 +int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx) { return mapper_allocate_shared(ctx, NULL, 0, 0); }
 +
 +/* Retail 4.93 0x7C3A8: key, size, container ID, page flags, output ID.
@@ -987,19 +996,36 @@
 +}
 +#endif
 +
-+/* Only an index hint: live ownership and bounds are rechecked under bump_lock. */
-+static unsigned s_range_alloc_hint;
++/* One allocation or mapping that held a whole range, per thread. Its
++ * answer stands while no exclusive section has begun since it was read. */
++typedef struct range_backing { uint64_t generation, process, start, end; } range_backing;
++static _Thread_local range_backing s_range_backing;
++static void remember_backing(uint64_t generation, uint64_t process, uint64_t start, uint64_t end)
++{
++    s_range_backing = (range_backing){generation, process, start, end};
++}
++/* Only an index hint, one per thread: live ownership and bounds are
++ * rechecked under bump_lock. The query only reads the tables, so concurrent
++ * queries share the lock; allocation changes still take it exclusively. */
++static _Thread_local unsigned s_range_alloc_hint;
 +int sys_memory_range_backed(uint32_t address, uint32_t size)
 +{
 +    uint64_t cursor = address, end = cursor + size;
 +    if (!size || end > 0x100000000ull) return 0;
++    const uint64_t process = memory_process();
++    const range_backing* known = &s_range_backing;
++    if (known->end && known->process == process && known->start <= cursor && end <= known->end &&
++        __atomic_load_n(&s_backing_generation, __ATOMIC_ACQUIRE) == known->generation) return 1;
 +    uint64_t covered = image_overlap_end(cursor,cursor+1);
 +    if (covered >= end) return 1;
-+    const uint64_t process = memory_process();
-+    bump_lock();
++    bump_lock_shared();
++    const uint64_t generation = __atomic_load_n(&s_backing_generation, __ATOMIC_ACQUIRE);
 +    const sys_mem_alloc_info* hint = &g_sys_mem_allocs[s_range_alloc_hint];
 +    if (hint->active && hint->process == process && hint->addr <= cursor &&
-+        end <= (uint64_t)hint->addr + hint->size) { bump_unlock(); return 1; }
++        end <= (uint64_t)hint->addr + hint->size) {
++        remember_backing(generation, process, hint->addr, (uint64_t)hint->addr + hint->size);
++        bump_unlock_shared(); return 1;
++    }
 +    while (cursor < end) {
 +        for (int i = 0; i < s_alloc_end && covered < end; ++i) {
 +            const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
@@ -1007,6 +1033,7 @@
 +            if (a->active && a->process == process && a->addr <= cursor && cursor < limit && limit > covered) {
 +                covered = limit;
 +                s_range_alloc_hint = (unsigned)i;
++                if (cursor == address && limit >= end) remember_backing(generation, process, a->addr, limit);
 +            }
 +        }
 +#ifdef PS3_NATIVE_STRICT
@@ -1014,7 +1041,10 @@
 +            const mapper_mapping* map=&s_mapper_mappings[i];
 +            if(!map->object || map->process!=process) continue;
 +            const uint64_t limit=(uint64_t)map->address+g_sys_mmapper_shared[map->object-1].size;
-+            if(map->address<=cursor && cursor<limit && limit>covered) covered=limit;
++            if(map->address<=cursor && cursor<limit && limit>covered) {
++                covered=limit;
++                if(cursor==address && limit>=end) remember_backing(generation,process,map->address,limit);
++            }
 +        }
 +#else
 +        for (int i = 0; i < SYS_MMAPPER_SHARED_MAX && covered < end; ++i) {
@@ -1023,15 +1053,17 @@
 +            if (a->active && a->process == process && a->addr && a->addr <= cursor && cursor < limit && limit > covered) covered = limit;
 +        }
 +#endif
-+        if (covered <= cursor) { bump_unlock(); return 0; }
++        if (covered <= cursor) { bump_unlock_shared(); return 0; }
 +        cursor = covered;
 +        if (cursor < end) covered = image_overlap_end(cursor,cursor+1);
 +    }
-+    bump_unlock(); return 1;
- }
- 
++    bump_unlock_shared(); return 1;
++}
++
  /* ---------------------------------------------------------------------------
-@@ -572,28 +1062,240 @@
+  * sys_mmapper_allocate_memory (lv2 341)
+  *
+@@ -572,41 +1100,301 @@ int64_t sys_mmapper_allocate_memory_from_container(ppu_context* ctx)
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1043,17 +1075,16 @@
 +    const uint64_t output = LV2_ARG_U64(ctx, 3);
 +    if (search && !memory_output_valid(output, 4)) return (int32_t)CELL_EFAULT;
      /* uint32_t flags = LV2_ARG_U32(ctx, 2); */
--
--    if (shm_id == 0 || shm_id > SYS_MMAPPER_SHARED_MAX)
--        return (int64_t)(int32_t)CELL_ESRCH;
--
 +#ifdef PS3_NATIVE_STRICT
 +    uint64_t access = LV2_ARG_U64(ctx, 2);
 +    if (access != 0 && access != 0xF && access != 0x40000 && access != 0x4000F) {
 +        fprintf(stderr, "[native-blocked] unsupported mapped-memory protection\n"); fflush(stderr); ps3_native_stop();
 +    }
 +#endif
-+
+ 
+-    if (shm_id == 0 || shm_id > SYS_MMAPPER_SHARED_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
 +    bump_lock();
 +#ifdef PS3_NATIVE_STRICT
 +    shm_id=mapper_object(shm_id);
@@ -1163,11 +1194,10 @@
 +    if (rc != CELL_OK) {
 +        bump_unlock();
          return (int64_t)(int32_t)rc;
--
++    }
+ 
 -    s->addr = addr;
 -    memset(vm_to_host(addr), 0, s->size);
-+    }
-+
 +    const sys_mmapper_service* service=s_mapper_services[shm_id-1];
 +#ifdef PS3_NATIVE_STRICT
 +    if(!s_mapper_backing[shm_id-1]) memset(memory_base()+addr,0,s->size);
@@ -1189,8 +1219,8 @@
 +    if (search) write_be32((uint32_t)output, addr);
  
      return CELL_OK;
-+}
-+
+ }
+ 
 +int64_t sys_mmapper_map_shared_memory(ppu_context* ctx) { return mapper_map_shared(ctx, 0); }
 +int64_t sys_mmapper_search_and_map(ppu_context* ctx) { return mapper_map_shared(ctx, 1); }
 +
@@ -1281,19 +1311,18 @@
 +#else
 +    (void)ctx;return (int32_t)CELL_ENOSYS;
 +#endif
- }
- 
++}
++
  /* ---------------------------------------------------------------------------
-@@ -601,12 +1303,60 @@
+  * Registration
   * -----------------------------------------------------------------------*/
  void sys_memory_init(lv2_syscall_table* tbl)
  {
--    bump_lock();
 +    if (memory_process()) {
 +        fprintf(stderr, "[native-blocked] a child process cannot reset session memory accounting\n");
 +        fflush(stderr); ps3_native_stop();
 +    }
-+    bump_lock();
+     bump_lock();
 +#ifdef PS3_NATIVE_STRICT
 +    int live = s_root_spu_reserved != 0;
 +    for (int i=0; i<SYS_MEMORY_ALLOC_MAX; ++i) live |= s_image_charges[i].size != 0;
@@ -1347,7 +1376,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1373,11 @@
+@@ -623,6 +1411,11 @@ void sys_memory_init(lv2_syscall_table* tbl)
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
