@@ -396,8 +396,8 @@ if(WIN32)
     set_tests_properties(rsx.d3d12.zcull_probe PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME rsx.d3d12.zcull.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_zcull.py" $<TARGET_FILE:ps3-native-rsx-reports>)
     set_tests_properties(rsx.d3d12.zcull.negative PROPERTIES TIMEOUT 240)
-    # Known failing before batched releases; kept active until fixed.
-    set_tests_properties(rsx.d3d12.zcull_views rsx.d3d12.zcull.negative PROPERTIES LABELS pending-regression)
+    # msaa_export_no_source predates the measured-zero colour import (bd08eec).
+    set_tests_properties(rsx.d3d12.zcull.negative PROPERTIES LABELS pending-regression)
     set_tests_properties(rsx.d3d12.reports PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 add_test(NAME ppu.aot COMMAND ps3-native-ppu "${gen}/ppu.elf")

@@ -2221,7 +2221,11 @@ int main(int argc, char** argv)
         method(NV4097_SET_SURFACE_ZETA_OFFSET,0);
         draw(); return 114;
     }
-    if(argc==2 && (!strcmp(argv[1],"zcull_views") || !strcmp(argv[1],"zcull_views_ambiguous"))) {
+    if(argc==2 && (!strcmp(argv[1],"zcull_views") || !strcmp(argv[1],"zcull_views_ambiguous") ||
+                   !strcmp(argv[1],"zcull_views_aa4_consumer"))) {
+        const int consumer=!strcmp(argv[1],"zcull_views_aa4_consumer");
+        // Pitches fit four samples, so only the written AA0 contents can refuse AA4.
+        if(consumer) {method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_Z,512);}
         CellGcmZcullInfo plain={0x100000,128,128,0,2,0,0,1,5,128,255,1};
         CellGcmZcullInfo aa4=plain;aa4.width=aa4.height=64;aa4.aaFormat=4;aa4.cullStart=0x10000;
         local_word(0x100000,0x12345678);
@@ -2248,6 +2252,12 @@ int main(int argc, char** argv)
            s_d3d.off_ds[depth].res!=preserved || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 156;
         draw();if(!report(&stamp,&samples) || samples ||
            FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&after)) || before!=after) return 157;
+        if(consumer) {
+            // Depth-only: the written AA0 depth is the AA4 consumer's only source.
+            method(NV4097_SET_SURFACE_COLOR_TARGET,0);
+            method(NV4097_SET_SURFACE_FORMAT,0x4148);method(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0001);
+            draw();d3d12_submit(NULL);return 158;
+        }
         puts("GPU ZCULL views: AA0/AA4 metadata share depth address without allocating samples; real AA0 ZPASS 4096/0 survives inactive rebind, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
