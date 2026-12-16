@@ -2198,16 +2198,23 @@ int main(int argc, char** argv)
     if (argc == 2 && !strcmp(argv[1], "depth_bounds")) {
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);
         method(NV4097_SET_STENCIL_TEST_ENABLE,0);
-        method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0x4000005A);
-        method(NV4097_CLEAR_SURFACE,3);
         method(NV4097_SET_DEPTH_BOUNDS_TEST_ENABLE,1);
-        for(u32 i=0;i<3;++i) {
-            scalar(NV4097_SET_DEPTH_BOUNDS_MIN,i==1?0.4f:0.1f);
-            scalar(NV4097_SET_DEPTH_BOUNDS_MAX,i==1?0.7f:0.3f);
+        // Stored depth 0x400000 is about 0.25. Inverted intervals and intervals
+        // outside [0,1] pass exactly the stored values inside them.
+        static const struct { float min,max; u32 clear,expected; } phases[]={
+            {0.1f,0.3f,0x4000005A,4096},{0.4f,0.7f,0x4000005A,0},{0.1f,0.3f,0x4000005A,4096},
+            {0.3f,0.1f,0x4000005A,0},{-1.0f,2.0f,0x4000005A,4096},
+            {1.5f,2.0f,0xFFFFFF5A,0},{0.5f,2.0f,0xFFFFFF5A,4096},
+            {-2.0f,-1.0f,0x0000005A,0},{-1.0f,0.0f,0x0000005A,4096}};
+        for(u32 i=0;i<sizeof phases/sizeof phases[0];++i) {
+            method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,phases[i].clear);
+            method(NV4097_CLEAR_SURFACE,3);
+            scalar(NV4097_SET_DEPTH_BOUNDS_MIN,phases[i].min);
+            scalar(NV4097_SET_DEPTH_BOUNDS_MAX,phases[i].max);
             if(!d3d12_report(NULL,0x17CC,1,NULL,NULL) || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 120;
             draw();
             u64 stamp;u32 n=0;
-            if(!report(&stamp,&n) || n!=(i==1?0u:4096u)) {
+            if(!report(&stamp,&n) || n!=phases[i].expected) {
                 fprintf(stderr,"depth bounds phase %u samples %u\n",i,n);
                 return 121;
             }
