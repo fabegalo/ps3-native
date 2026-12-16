@@ -8792,6 +8792,27 @@ int main(int argc, char** argv) {
         spu_lockline_lock();spu_coh_watch_remove(&covered_watch);spu_coh_watch_remove(&outside_watch);spu_lockline_unlock();
         for (auto holder:holders) spu_coh_unregister(holder);
     }
+    // Lines no SPU has reserved skip the lock-line lock but still break PPU
+    // reservations; one reserved line inside the range restores the locked path.
+    u32 plain_bulk=0;
+    for (u32 line=0x34000; !plain_bulk && line<0x3C000; line+=128)
+        if (!spu_coh_line_notified(line) && !spu_coh_line_notified(line+128) && !spu_coh_line_notified(line+256))
+            plain_bulk=line+0x10;
+    if (!plain_bulk) return 214;
+    const u32 plain_size=300, plain_last=(plain_bulk+plain_size-1)&~127u;
+    reserved_ppu.reserve_addr=plain_last+8;
+    ctx.gpr[4]=0x3C;ctx.gpr[5]=plain_size;call(ctx,"_sys_memset",plain_bulk);
+    if (ctx.gpr[3]!=plain_bulk || reserved_ppu.reserve_addr<=UINT32_MAX) return 215;
+    for (u32 i=0;i<plain_size;++i) if (vm_read8(plain_bulk+i)!=0x3C) return 216;
+    if (spu_coh_line_notified(plain_bulk&~127u)) return 217;
+    static spu_context middle_holder{};
+    const u32 middle_line=(plain_bulk&~127u)+128;
+    middle_holder.resv_ea=middle_line;middle_holder.resv_valid=1;middle_holder.event_status=0;
+    spu_lockline_lock();spu_coh_reserve(&middle_holder,middle_line);spu_lockline_unlock();
+    ctx.gpr[4]=0x4B;ctx.gpr[5]=plain_size;call(ctx,"_sys_memset",plain_bulk);
+    if (middle_holder.resv_valid || !(middle_holder.event_status&SPU_EVENT_LR) ||
+        vm_read8(plain_bulk)!=0x4B || vm_read8(plain_bulk+plain_size-1)!=0x4B) return 218;
+    spu_coh_unregister(&middle_holder);
     vm_shutdown();
     std::puts("Verified first-callback retention, real mutual exclusion and monotonic clock");
     return 0;
