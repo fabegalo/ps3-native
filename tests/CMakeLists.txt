@@ -590,6 +590,7 @@ add_test(NAME rsx.lv2.context.flip_selector COMMAND "${Python3_EXECUTABLE}" -c
 set_tests_properties(rsx.lv2.context.flip_pending rsx.lv2.context.flip_selector PROPERTIES TIMEOUT 15)
 set_tests_properties(rsx.lv2.context.flip_crossline PROPERTIES TIMEOUT 15)
 add_test(NAME rsx.lv2.context.strict_order COMMAND ps3-native-contracts rsx_context_iomap_strict)
+add_test(NAME rsx.lv2.context.iomap_coherence COMMAND ps3-native-contracts rsx_context_iomap_coherence)
 add_test(NAME rsx.lv2.context.zcull_views COMMAND ps3-native-contracts rsx_context_zcull_views)
 add_test(NAME rsx.lv2.device_payload COMMAND ps3-native-contracts rsx_context_device_payload)
 add_test(NAME rsx.lv2.context.masked COMMAND ps3-native-contracts rsx_context_masked)

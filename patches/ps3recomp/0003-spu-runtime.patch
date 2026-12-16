@@ -2902,7 +2902,7 @@
  
  #ifdef __cplusplus
  extern "C" {
-@@ -29,46 +36,26 @@
+@@ -29,46 +36,26 @@ extern "C" {
   * Moved here from spu_channels.c, where it was a file-static and so could
   * serialize SPU against SPU but not SPU against PPU -- which left the PPU free
   * to write a line in the middle of a PUTLLC's compare-and-commit. Same
@@ -3042,7 +3042,15 @@
  /* ===========================================================================
   * The reserved-line bitmap
   *
-@@ -149,19 +207,21 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
+@@ -133,6 +191,7 @@ void spu_lockline_unlock(void) { if (pthread_mutex_unlock(&g_lockline)) abort();
+ #define SPU_COH_BITMAP_SZ   (SPU_COH_LINES / 8)                 /* 4 MiB */
+ 
+ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
++static unsigned char s_coh_notify_bitmap[SPU_COH_BITMAP_SZ]; /* spu_coh_line_notified */
+ 
+ /* g_spu_coh_bits (spu_coh_bitmap.h) stays NULL until the first GETLLAR
+  * anywhere. That keeps the PPU fast path off the bitmap entirely for a title
+@@ -149,19 +208,21 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
   * the line held, and a list's scattered nodes were a cache miss per holder on
   * top of the one on each holder's resv_valid, which the walk now prefetches a
   * few entries ahead. */
@@ -3067,7 +3075,7 @@
   *
   * Marks are sticky, so once any SPU has reserved a line every later write to
   * it -- PPU stores and store-conditionals, MFC puts, PUTLLC commits -- walks
-@@ -202,7 +262,11 @@ int spu_coh_live_enabled(void)
+@@ -202,7 +263,11 @@ int spu_coh_live_enabled(void)
      int on = __atomic_load_n(&s_coh_live_on, __ATOMIC_RELAXED);
      if (__builtin_expect(on < 0, 0)) {
          const char* e = getenv("PS3RECOMP_SPU_LIVE_HOLDERS");
@@ -3079,7 +3087,7 @@
          __atomic_store_n(&s_coh_live_on, on, __ATOMIC_RELAXED);
          if (on) { fprintf(stderr, "[spu-coh] live reservation holder counts on\n"); fflush(stderr); }
      }
-@@ -225,7 +289,7 @@
+@@ -225,7 +290,7 @@ void spu_coh_live_end(spu_context* c)
  static void spu_coh_live_begin(spu_context* c, uint32_t ea)
  {
      if (!c || spu_coh_live_enabled() <= 0) return;
@@ -3088,12 +3096,12 @@
      if (c->coh_live_counted && c->coh_live_line == line) return;
      spu_coh_live_end(c);
      __atomic_fetch_add(spu_coh_live_slot(line), 1u, __ATOMIC_SEQ_CST);
-@@ -242,26 +306,36 @@
+@@ -242,26 +307,47 @@ static inline int spu_coh_live_idle(uint32_t line)
      return 1;
  }
  
 -void spu_coh_reserve(spu_context* ctx, uint32_t ea)
-+static void spu_coh_mark_key(uint32_t key)
++static void spu_coh_mark_bit(unsigned char* bitmap, const unsigned char** published, uint32_t key)
  {
      /* Read before writing. The kernel reserves the same few lines over and
       * over, and a store of the same value still takes the cache line away
@@ -3102,10 +3110,25 @@
 -    uint32_t line = ea >> SPU_COH_LINE_SHIFT;
 +    uint32_t line = key >> SPU_COH_LINE_SHIFT;
      const unsigned char bit = (unsigned char)(1u << (line & 7));
-     if (!(s_coh_bitmap[line >> 3] & bit))
-         s_coh_bitmap[line >> 3] |= bit;
-     if (!g_spu_coh_bits)
-         g_spu_coh_bits = s_coh_bitmap;
+-    if (!(s_coh_bitmap[line >> 3] & bit))
+-        s_coh_bitmap[line >> 3] |= bit;
+-    if (!g_spu_coh_bits)
+-        g_spu_coh_bits = s_coh_bitmap;
++    if (!(bitmap[line >> 3] & bit))
++        bitmap[line >> 3] |= bit;
++    if (!*published)
++        *published = bitmap;
++}
++static void spu_coh_mark_key(uint32_t key)
++{
++    /* Notified lines are a subset of marked ones: set the mark first. */
++    spu_coh_mark_bit(s_coh_bitmap, &g_spu_coh_bits, key);
++    spu_coh_mark_bit(s_coh_notify_bitmap, &g_spu_coh_notify_bits, key);
++}
++void spu_coh_mark_device_locked(uint32_t ea, uint64_t size)
++{
++    for (uint64_t address = ea & ~127ull; address < (uint64_t)ea + size && address < 0x100000000ull; address += 128)
++        spu_coh_mark_bit(s_coh_bitmap, &g_spu_coh_bits, COH_KEY((uint32_t)address));
 +}
 +void spu_coh_mark_shared_range_locked(uint32_t key,uint64_t size)
 +{
@@ -3129,7 +3152,7 @@
          if (!grown) {
              fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
              fflush(stderr);
-@@ -270,7 +344,7 @@
+@@ -270,7 +356,7 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
          s_coh_ctxs = grown;
          s_coh_cap = cap;
      }
@@ -3138,7 +3161,7 @@
      __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
  }
  
-@@ -281,6 +355,7 @@
+@@ -281,6 +367,7 @@ void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
       * the same serialized commit/notify path as SPU reservations. */
      spu_coh_reserve(NULL, ea);
      watch->line = ea & ~127u;
@@ -3146,7 +3169,7 @@
      watch->wake = wake;
      watch->opaque = opaque;
      watch->next = s_coh_watches;
-@@ -297,10 +372,14 @@
+@@ -297,10 +384,14 @@ void spu_coh_watch_remove(spu_coh_watch* watch)
      }
  }
  
@@ -3163,7 +3186,7 @@
  }
  
  /* Drop a context from the reserving set.
-@@ -323,7 +402,7 @@
+@@ -323,7 +414,7 @@ void spu_coh_unregister(spu_context* ctx)
       * spu_coh_notify_write, reading a freed thread stack. */
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n; i++) {
@@ -3172,7 +3195,7 @@
          s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* order does not matter */
          break;
      }
-@@ -342,12 +421,12 @@
+@@ -342,12 +433,12 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
  {
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n;) {
@@ -3187,7 +3210,7 @@
              s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
          } else {
              i++;
-@@ -385,6 +464,22 @@
+@@ -385,6 +476,22 @@ void ppu_resv_break_line_absent(uint32_t ea) { (void)ea; }
  __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
  #endif
  
@@ -3210,7 +3233,19 @@
  /* ===========================================================================
   * GETLLAR without the lock-line lock
   *
-@@ -429,10 +524,78 @@
+@@ -414,8 +521,9 @@ __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
+  * always followed by that writer's notify, so the reservation is ended.
+  *
+  * Two preconditions keep every writer of the line on that right-hand side:
+- *  - the line is already marked. Marks are never cleared, so every store path
+- *    that checks spu_coh_is_reserved takes the notifier for this line.
++ *  - the line is already marked for notification (spu_coh_line_notified, a
++ *    subset of spu_coh_is_reserved). Marks are never cleared, so every store
++ *    path takes the notifier for this line.
+  *  - ctx is already in s_coh_ctxs (coh_listed). The entry was added under the
+  *    lock by an earlier GETLLAR of this same thread, so any writer whose
+  *    critical section could overlap this read walks past it.
+@@ -429,16 +537,84 @@ __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
   * ===========================================================================*/
  static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
  
@@ -3271,7 +3306,7 @@
 +    if (!ctx) return 0;
 +    uint64_t mask = spu_lockline_pair(ea, ctx->resv_ea, 1);
 +    unsigned i = 0;
-+    if (ctx && ctx->coh_listed && spu_coh_is_reserved(ea)) {
++    if (ctx && ctx->coh_listed && spu_coh_line_notified(ea)) {
 +        for (; i < s_coh_n; ++i)
 +            if (s_coh_ctxs[i].context == ctx) break;
 +        if (i < s_coh_n && s_coh_ctxs[i].process == COH_PROCESS()) {
@@ -3292,7 +3327,14 @@
  }
  
  int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
-@@ -453,20 +616,20 @@ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
+ {
+     if (!ctx || !__atomic_load_n(&ctx->coh_listed, __ATOMIC_RELAXED) ||
+-        !spu_coh_is_reserved(ea))
++        !spu_coh_line_notified(ea))
+         return 0;
+     /* Retire any older reservation before retargeting it. The fence is what
+      * the argument above rests on, and what orders the live count (raised
+@@ -453,20 +629,20 @@ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
  
  void spu_coh_notify_write_except(uint32_t ea, const void* self)
  {
@@ -3318,7 +3360,7 @@
              spu_ch_wake(c);
          }
      }
-@@ -474,17 +637,17 @@
+@@ -474,17 +650,17 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
  
  void spu_coh_notify_write(uint32_t ea)
  {
@@ -3340,7 +3382,7 @@
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);   /* reservation lost, PUTLLC must fail */
              /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
-@@ -496,7 +659,7 @@ void spu_coh_notify_write(uint32_t ea)
+@@ -496,7 +672,7 @@ void spu_coh_notify_write(uint32_t ea)
                    if ((++n % 200000) == 1)
                        fprintf(stderr, "[resv-lost] %llu: line 0x%08X taken from img=%d ctx=%p\n",
                                n, line, c->image_id, (void*)c); } }
@@ -3367,16 +3409,20 @@
  void spu_lockline_lock(void);
  void spu_lockline_unlock(void);
  
-@@ -50,6 +51,8 @@
+@@ -50,6 +51,12 @@ void spu_lockline_unlock(void);
   * reserved again microseconds later, so unmarking would buy nothing; a stale
   * mark costs one locked PPU store to a line the kernel owns anyway. */
  void spu_coh_reserve(spu_context* ctx, uint32_t ea);
 +/* Shared views use the serialized path even before their first reservation. */
 +void spu_coh_mark_shared_range_locked(uint32_t key, uint64_t size);
++/* RSX-visible lines: SPU line commits there take the lock-line lock so the
++ * RSX reads whole lines, but PPU stores notify only once a reservation or
++ * watch marks the line too. Lock held. */
++void spu_coh_mark_device_locked(uint32_t ea, uint64_t size);
  
  /* GETLLAR fast path: publish ctx's reservation of ea WITHOUT the lock-line
   * lock, when ctx is already a registered holder and ea's line already marked.
-@@ -78,6 +81,9 @@
+@@ -78,6 +85,9 @@ extern unsigned long g_spu_coh_live_skips;   /* notifies that skipped the walk *
   * Expects the lock-line lock held, so that the store this is reporting and the
   * reservation state it clears are seen by an SPU's PUTLLC as one transaction. */
  void spu_coh_notify_write(uint32_t ea);
@@ -3386,7 +3432,7 @@
  /* Remove a context from the reserving set. MUST be called before a
   * transient (stack-allocated) spu_context goes out of scope. */
  void spu_coh_unregister(spu_context* ctx);
-@@ -95,6 +101,7 @@
+@@ -95,6 +105,7 @@ typedef struct spu_coh_watch {
      void (*wake)(void* opaque);
      void* opaque;
      struct spu_coh_watch* next;
@@ -3406,10 +3452,28 @@
  
  /* selectany (a COMDAT "any": one definition kept, every object sees the same
   * variable) under MSVC and MinGW. MinGW's weak definition is a PE weak external
-@@ -42,6 +45,9 @@
+@@ -42,6 +45,27 @@ static inline int spu_coh_line_reserved(uint32_t addr)
  {
      const unsigned char* bits = g_spu_coh_bits;
      if (!bits) return 0;
++#ifdef PS3_NATIVE_STRICT
++    addr=guest_process_current_memory_key(addr);
++#endif
++    const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
++    return (bits[line >> 3] >> (line & 7)) & 1;
++}
++
++/* The subset of marked lines whose writers must notify: lines an SPU has
++ * reserved, watched lines and shared views. RSX IO mappings are marked only in
++ * g_spu_coh_bits, so SPU line commits stay serialized against the RSX's line
++ * snapshots, while a PPU store there (at most 16 bytes, single-copy atomic as
++ * on the hardware) needs no lock until a reservation or watch covers it. */
++SPU_COH_SHARED const unsigned char* g_spu_coh_notify_bits = 0;
++
++static inline int spu_coh_line_notified(uint32_t addr)
++{
++    const unsigned char* bits = g_spu_coh_notify_bits;
++    if (!bits) return 0;
 +#ifdef PS3_NATIVE_STRICT
 +    addr=guest_process_current_memory_key(addr);
 +#endif

@@ -28,6 +28,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "spu_interp.h"
 #include "spu_workload.h"
 #include "spu_coherency.h"
+#include "spu_coh_bitmap.h"
 #include "spu_helpers.h"
 #include "spu_lifted_thread.h"
 #include "spu_overlay_residency.h"
@@ -6227,6 +6228,28 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[1], "rsx_context_iomap_flags")) { iomap(id, 0, mapped, 0x100000, 1); return 2; }
             if (iomap(id, 0, mapped, 0x100000, attributes) || gcm_io_offset_to_ea(0xFFFFC) != mapped + 0xFFFFC ||
                 gcm_io_offset_to_ea(0x100000) || vm_read64(reports + 0x1000) != UINT64_MAX) return 16;
+            if (!strcmp(argv[1],"rsx_context_iomap_coherence")) {
+                /* IO-mapped lines stay ordered for SPU line commits; a PPU
+                 * store there notifies only reservations and watches. */
+                const u32 line=mapped+0x2000,held=mapped+0x2080,watched=mapped+0x2100;
+                if(!spu_coh_is_reserved(line) || !spu_coh_is_reserved(held) || spu_coh_line_notified(line)) return 150;
+                static spu_context peer{};spu_context_init(&peer,0xF00E);
+                peer.resv_ea=held;peer.resv_valid=1;
+                spu_lockline_lock();spu_coh_reserve(&peer,held);spu_lockline_unlock();
+                if(!spu_coh_line_notified(held) || spu_coh_line_notified(line) || spu_coh_reserve_fast(&peer,line)) return 151;
+                const auto losses=g_spu_lr_raise;
+                vm_write32(line,0x1234);
+                if(!peer.resv_valid || peer.event_status || g_spu_lr_raise!=losses || vm_read32(line)!=0x1234) return 152;
+                vm_write32(held+4,0x5678);
+                if(peer.resv_valid || !(peer.event_status & SPU_EVENT_LR) || g_spu_lr_raise!=losses+1) return 153;
+                unsigned wakes=0;spu_coh_watch watch{};
+                spu_lockline_lock();spu_coh_watch_add(&watch,watched,[](void* p){++*static_cast<unsigned*>(p);},&wakes);spu_lockline_unlock();
+                vm_write32(watched+4,1);
+                if(wakes!=1 || !spu_coh_line_notified(watched)) return 154;
+                spu_lockline_lock();spu_coh_watch_remove(&watch);spu_lockline_unlock();spu_coh_unregister(&peer);
+                vm_shutdown();
+                puts("PPU stores to RSX IO lines notify only reservations and watches");return 0;
+            }
             if (!strncmp(argv[1],"rsx_context_prefetch",20)) {
                 rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
                 memset(vm_base+mapped+0x1000,0,128);
