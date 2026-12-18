@@ -1961,7 +1961,11 @@ int main(int argc, char** argv)
         const int square=!strncmp(argv[1],"msaa_export_square",18);
         if(cellGcmSetTile(2,0,0x180000,0x10000,512,7,0,0) ||
            cellGcmSetTile(3,0,0x100000,0x10000,512,square?10:11,0,0)) return 3;
-        if(!strcmp(argv[1],"msaa_export_no_source") && cellGcmSetTile(4,0,0x1A0000,0x10000,512,7,0,0)) return 11;
+        /* A compressed tile with no GPU source: zero-backed bytes are a proven
+         * mode-7 zero block (bd08eec); any other pattern stays unconvertible. */
+        const int no_source=!strcmp(argv[1],"msaa_export_no_source"),zero_source=!strcmp(argv[1],"msaa_export_zero_source");
+        if(no_source) local_word(0x1A0000+0x80,0x01000000);
+        if((no_source || zero_source) && cellGcmSetTile(4,0,0x1A0000,0x10000,512,7,0,0)) return 11;
         method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x180000);
         method(NV4097_SET_SURFACE_FORMAT,square?0x4148:0x3148);
         method(NV4097_SET_SURFACE_PITCH_A,512);method(NV4097_SET_SURFACE_PITCH_Z,512);
@@ -2028,11 +2032,11 @@ int main(int argc, char** argv)
                     u8* code=vm_base+0xC0030000u;
                     rsx_test_fp_put_word(code,rsx_fp_read_word(code)&~(4u<<9));
                 }
-                method(NV4097_SET_TEXTURE_OFFSET,!strcmp(argv[1],"msaa_export_no_source")?0x1A0000:plane?0x100000:0x180000);
+                method(NV4097_SET_TEXTURE_OFFSET,no_source || zero_source?0x1A0000:plane?0x100000:0x180000);
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 8;
                 draw();u8 pixel[4]={0};
-                const u8 depth_pixel[]={0,0,0x33,0x80};
-                const u8* golden=plane && depth_only?depth_pixel:expected[plane];
+                const u8 depth_pixel[]={0,0,0x33,0x80},zero_pixel[4]={0};
+                const u8* golden=zero_source?zero_pixel:plane && depth_only?depth_pixel:expected[plane];
                 if(!report(&stamp,&count) || count!=4096 || !texture_pixel(0x1E0000,pixel) || memcmp(pixel,golden,4)) {
                     fprintf(stderr,"native sample consumer plane=%u ZPASS=%u pixel=%02X%02X%02X%02X\n",plane,count,pixel[0],pixel[1],pixel[2],pixel[3]);return 9;
                 }
