@@ -184,7 +184,40 @@ jobs:
       # Hosted runners have no certified D3D12 adapter; the mandatory real-pixel RSX
       # tests run on a GPU host before a release: ctest --test-dir build -R rsx.d3d12
       - name: Run every registered test
+        id: ctest
         run: ctest --test-dir build --output-on-failure -E rsx.d3d12
+
+      # Bounded evidence for failed tests: the CTest log (at most 4 MiB) and the
+      # first three failures rerun once with the unwinding SPU longjmp, which
+      # separates a host unwind fault from a guest-visible failure. On Windows the
+      # reruns leave at most three minidumps of the test fixtures themselves.
+      - name: Collect the failed test logs
+        if: failure() && steps.ctest.outcome == 'failure'
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/ctest-logs"; mkdir -p "$out"
+          head -c 4194304 build/Testing/Temporary/LastTest.log > "$out/LastTest.log" || true
+          cp build/Testing/Temporary/LastTestsFailed.log "$out/" || true
+          if [ "$RUNNER_OS" = Windows ]; then  # minidumps name the faulting instruction
+            key='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+            reg add "$key" //v DumpFolder //t REG_EXPAND_SZ //d "$(cygpath -w "$out")" //f || true
+            reg add "$key" //v DumpType //t REG_DWORD //d 1 //f || true
+            reg add "$key" //v DumpCount //t REG_DWORD //d 3 //f || true
+          fi
+          for name in $(cut -d: -f2 build/Testing/Temporary/LastTestsFailed.log 2>/dev/null | head -n 3); do
+            SPU_LONGJMP_UNWIND=1 ctest --test-dir build --output-on-failure -R "^${name//./[.]}\$" > "$out/$name.unwind.txt" 2>&1 \
+              && echo "$name passed with SPU_LONGJMP_UNWIND=1" || echo "$name failed with SPU_LONGJMP_UNWIND=1"
+            head -c 65536 "$out/$name.unwind.txt" > "$out/$name.unwind.tmp" && mv "$out/$name.unwind.tmp" "$out/$name.unwind.txt"
+          done
+
+      - name: Keep the failed test logs
+        if: failure() && steps.ctest.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ctest-logs-${{ matrix.platform }}
+          path: ${{ runner.temp }}/ctest-logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Stage, archive and verify the package
         shell: bash
