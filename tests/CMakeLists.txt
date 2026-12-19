@@ -443,7 +443,7 @@ add_test(NAME spu.aot.dma.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURR
     $<TARGET_FILE:ps3-native-spu> corrupt-input)
 set_tests_properties(ppu.aot spu.aot.dma spu.aot.segmented_reload spu.aot.variants PROPERTIES TIMEOUT 30)
 set_tests_properties(ppu.aot.negative spu.aot.dma.negative PROPERTIES TIMEOUT 35)
-add_executable(ps3-native-contracts native_contracts.cpp resource_contracts.cpp event_flag_wait.cpp isolated_dma.cpp bluetooth_settings.cpp "${gen}/thread/spu_recomp.c" "${gen}/isolated/spu_recomp.c" "${gen}/memory_recomp.cpp")
+add_executable(ps3-native-contracts native_contracts.cpp resource_contracts.cpp event_flag_wait.cpp isolated_dma.cpp spu_channel_word.c bluetooth_settings.cpp "${gen}/thread/spu_recomp.c" "${gen}/isolated/spu_recomp.c" "${gen}/memory_recomp.cpp")
 add_test(NAME sysutil.resources.ledger COMMAND ps3-native-contracts sysutil_resources normal)
 add_test(NAME sysutil.resources.config_scope COMMAND ps3-native-contracts sysutil_resources scope)
 add_test(NAME sysutil.resources.guards COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_resources.py" $<TARGET_FILE:ps3-native-contracts>)

@@ -28,6 +28,7 @@ extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "spu_interp.h"
 #include "spu_workload.h"
 #include "spu_coherency.h"
+#include "spu_channel_word.h"
 #include "spu_coh_bitmap.h"
 #include "spu_helpers.h"
 #include "spu_lifted_thread.h"
@@ -2520,7 +2521,7 @@ int main(int argc, char** argv) {
             if(!strcmp(argv[2],"registration")) spu_begin_image(711);
             if(!strcmp(argv[2],"lifecycle")) spu_lifted_thread_run(isolated,nullptr);
             if(!strcmp(argv[2],"dma")) { u128 command{};command._u32[0]=0x40;spu_wrch(isolated,21,command); }
-            if(!strcmp(argv[2],"read")) spu_rdch(isolated,13);
+            if(!strcmp(argv[2],"read")) spu_channel_word(isolated,13);
             if(!strcmp(argv[2],"count")) spu_rchcnt(isolated,29);
             if(!strcmp(argv[2],"stop-domain")) { isolated->execution_domain=99;spu_stop(isolated); }
             if(!strcmp(argv[2],"domain")) { isolated->execution_domain=99;spu_lifted_lookup(isolated,address); }
@@ -4718,7 +4719,7 @@ int main(int argc, char** argv) {
         spu_context_init(&owner,1);
         owner.mfc_lsa=0x8000;owner.mfc_eal=0x30080;
         spu_wrch(&owner,MFC_Cmd,spu_splat_u32(0xD0));
-        if(spu_rdch(&owner,MFC_RdAtomicStat)._u32[0]!=4 || !owner.resv_valid) return 3;
+        if(spu_channel_word(&owner,MFC_RdAtomicStat)!=4 || !owner.resv_valid) return 3;
         vm_write64(0x3007c,0);
         if(owner.resv_valid || !(owner.event_status & SPU_EVENT_LR)) return 4;
         spu_coh_unregister(&owner);
@@ -4732,7 +4733,7 @@ int main(int argc, char** argv) {
         memset(vm_base+0x30000,0x11,128);
         auto read_line=[](spu_context& c) {
             spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
-            return spu_rdch(&c,MFC_RdAtomicStat)._u32[0]==4;
+            return spu_channel_word(&c,MFC_RdAtomicStat)==4;
         };
         for(auto& c:readers) {
             spu_context_init(&c,0);c.mfc_lsa=0x8000;c.mfc_eal=0x30000;
@@ -4792,7 +4793,7 @@ int main(int argc, char** argv) {
         reader.mfc_lsa=0x8000;reader.mfc_eal=0x30000;
         auto read_line=[&] {
             spu_wrch(&reader,MFC_Cmd,spu_splat_u32(0xD0));
-            return spu_rdch(&reader,MFC_RdAtomicStat)._u32[0]==4;
+            return spu_channel_word(&reader,MFC_RdAtomicStat)==4;
         };
         if(!read_line()) return 2;
         // A writer may be preempted halfway through its locked 128-byte
