@@ -461,6 +461,17 @@
             "after": "4cb4d90c087282f04533870c39a0e96b8a92ba5669ca2028987393f7784cd5c5"
           }
         }
+      },
+      {
+        "path": "patches/ps3recomp/0012-atrac-clang-neon.patch",
+        "sha256": "ac6ffe3c58a9e63e89f3293e6e1e1dad32522c3dd63dba0a1a7085a7bf554ddb",
+        "source_hash_normalization": "LF",
+        "files": {
+          "third_party/at3_standalone/atrac3plusdsp.cpp": {
+            "before": "5039568a93ab4f3769a79d8295bc8554c8b2577de03d0621f678393af1860c27",
+            "after": "90205bb29af421a3a9cbeae4ba8846e33052cd4f9da9a99a3af77482399d6cad"
+          }
+        }
       }
     ]
   },
