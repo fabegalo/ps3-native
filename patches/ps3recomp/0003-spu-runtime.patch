@@ -76,6 +76,19 @@
  
  /* ---------------------------------------------------------------------------
   * Clean SPU job abort (longjmp). The `br .` halt idiom and other terminal
+@@ -139,10 +159,10 @@
+  * a halt back to spu_run_with_halt, an iret back to the drain loop that took
+  * the interrupt -- only cross C frames of this runtime and of lifted code,
+  * which have no destructors or __finally blocks to run. SPU_LONGJMP_UNWIND=1
+- * keeps the unwinding jump. */
++ * keeps unwinding. ARM64 and ARM64EC need an intact CRT frame (0xC00000FF). */
+ void spu_jmp_no_unwind(void* env)
+ {
+-#if defined(_WIN64) && defined(_MSC_VER)
++#if defined(_WIN64) && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+     static int s_unwind = -1;
+     if (s_unwind < 0) s_unwind = getenv("SPU_LONGJMP_UNWIND") ? 1 : 0;
+     if (!s_unwind) ((_JUMP_BUFFER*)env)->Frame = 0;
 @@ -192,9 +212,20 @@ void spu_halt(spu_context* ctx)
              fprintf(stderr, " r%d=%08X", r, ctx->gpr[r]._u32[0]);
          fprintf(stderr, " r80=%08X r85=%08X\n",

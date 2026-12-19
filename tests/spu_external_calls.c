@@ -4,6 +4,7 @@
 #include "spu_overlay_residency.h"
 #include "external_calls/meta.h"
 #include <stdio.h>
+#include <setjmp.h>
 #include <string.h>
 
 uint8_t* vm_base;
@@ -11,6 +12,20 @@ extern int spu_run_with_halt(void (*)(spu_context*),spu_context*);
 static spu_context context;
 int main(int argc,char** argv) {
     if(argc!=2)return 1;
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+    // The SPU halt and IRQ paths share this hook. Detect a clobbered jump
+    // buffer even when the particular CRT happens to survive the return.
+    extern void spu_jmp_no_unwind(void*);
+    jmp_buf probe;
+    unsigned char original[sizeof(probe)];
+    memset(probe,0xA5,sizeof(probe));
+    memcpy(original,probe,sizeof(probe));
+    spu_jmp_no_unwind(probe);
+    if(memcmp(original,probe,sizeof(probe))) {
+        fputs("SPU modified the ARM64 jump buffer\n",stderr);
+        return 6;
+    }
+#endif
     spu_context_init(&context,1);
     context.image_id=OWN_EXTERNAL_CALLER_ID;
     memcpy(context.ls+0x1000,own_external_caller,sizeof own_external_caller);
