@@ -19,6 +19,7 @@ uint32_t downmixer=0;
 std::atomic<uint64_t> clock_value{5000};
 std::atomic<bool> realtime_clock{false};
 std::chrono::steady_clock::time_point clock_origin;
+std::condition_variable refill;
 std::thread::id output_thread;
 bool output_owned=false, output_open=false;
 std::array<float,256> last_pcm{};
@@ -144,7 +145,9 @@ int ps3_audio_output_original_submit128(const float* pcm) {
     assert(output_open && output_thread==std::this_thread::get_id() && fixture_process==1);
     ++attempts;
     if(accept.load()!=1) return accept.load();
-    std::copy_n(pcm,256,last_pcm.begin());++submitted;return 1;
+    std::copy_n(pcm,256,last_pcm.begin());++submitted;
+    refill.notify_one();
+    return 1;
 }
 }
 int main() {
@@ -235,16 +238,16 @@ int main() {
     // Two ready DMA buffers must sustain 48 kHz even at the default Windows timer resolution.
     clock_origin=std::chrono::steady_clock::now();realtime_clock=true;
     make_device(2);
-    std::atomic<bool> producer_done{false};
+    // The worker releases the ring lock after publishing completion. Polling
+    // this same lock in a busy loop can starve the worker on a shared CPU.
+    bool producer_done=false;
     std::thread producer([&] {
         uint64_t tag=100;
-        while(!producer_done.load()) {
-            {
-                std::lock_guard lock(mutex);
-                for(unsigned i=0;i<2;++i)
-                    if(!(vm_read32(ring+0x30+i*0x20)&1)) fill(i,tag++);
-            }
-            std::this_thread::yield();
+        std::unique_lock lock(mutex);
+        while(!producer_done) {
+            for(unsigned i=0;i<2;++i)
+                if(!(vm_read32(ring+0x30+i*0x20)&1)) fill(i,tag++);
+            refill.wait(lock);
         }
     });
     const unsigned pace_begin=submitted;
@@ -252,7 +255,8 @@ int main() {
     std::this_thread::sleep_for(std::chrono::seconds(1));
     const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-pace_start).count();
     const double rate=double(submitted.load()-pace_begin)*128/seconds;
-    producer_done=true;producer.join();retire_device();realtime_clock=false;
+    { std::lock_guard lock(mutex);producer_done=true; }
+    refill.notify_one();producer.join();retire_device();realtime_clock=false;
     std::fprintf(stderr,"[fixture] real-time DMA rate %.1f frames/s\n",rate);
     assert(rate>=40000 && rate<=52000);
     ps3_native_rsxaudio_shutdown();
