@@ -46,8 +46,7 @@ def dependency(root, apply=False):
         path = root / patch['path']
         if source_hash(path) != patch['sha256']:
             raise ValueError('Locked patch hash mismatch')
-        hashes = {name: source_hash(sdk / name) for name in patch['files']}
-        if apply and all(hashes[n] == states['before'] for n, states in patch['files'].items()):
+        if apply and all(source_hash(sdk / n) == states['before'] for n, states in patch['files'].items()):
             git('apply', '--ignore-space-change', '--check', str(path.resolve()))
             git('apply', '--ignore-space-change', str(path.resolve()))
         for name, states in patch['files'].items():
