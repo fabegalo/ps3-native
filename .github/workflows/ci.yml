@@ -204,11 +204,14 @@ jobs:
             reg add "$key" //v DumpType //t REG_DWORD //d 1 //f || true
             reg add "$key" //v DumpCount //t REG_DWORD //d 3 //f || true
           fi
-          for name in $(cut -d: -f2 build/Testing/Temporary/LastTestsFailed.log 2>/dev/null | head -n 3); do
-            SPU_LONGJMP_UNWIND=1 ctest --test-dir build --output-on-failure -R "^${name//./[.]}\$" > "$out/$name.unwind.txt" 2>&1 \
+          # CTest on Windows writes CRLF. Read the saved list because each rerun
+          # can replace the live file. A missing match is not a passing test.
+          while IFS=: read -r number name || [[ -n "$name" ]]; do
+            name=${name%$'\r'}
+            SPU_LONGJMP_UNWIND=1 ctest --test-dir build --output-on-failure --no-tests=error -R "^${name//./[.]}\$" > "$out/$name.unwind.txt" 2>&1 \
               && echo "$name passed with SPU_LONGJMP_UNWIND=1" || echo "$name failed with SPU_LONGJMP_UNWIND=1"
             head -c 65536 "$out/$name.unwind.txt" > "$out/$name.unwind.tmp" && mv "$out/$name.unwind.tmp" "$out/$name.unwind.txt"
-          done
+          done < <(head -n 3 "$out/LastTestsFailed.log" 2>/dev/null)
 
       - name: Keep the failed test logs
         if: failure() && steps.ctest.outcome == 'failure'
