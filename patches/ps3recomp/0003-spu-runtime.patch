@@ -453,7 +453,16 @@
          spu_ch_wait(ctx, channel, "rdch");
  
      uint32_t v = 0;
-@@ -1340,7 +1471,7 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1294,3 +1425,7 @@
+     if (channel_is_mfc(channel)) {
+-        v = mfc_channel_read(mfc_for(ctx), ctx, channel);
++        /* Status and mask reads use only the owning context. Keep the
++         * diagnostic slot registration for SPUs that only do atomics. */
++        static SPU_TLS int sample = -1;
++        if (sample < 0) sample = getenv("SPU_PCSAMPLE") != NULL;
++        v = mfc_channel_read(sample ? mfc_for(ctx) : NULL, ctx, channel);
+         return spu_make_preferred_u32(v);
+@@ -1340,7 +1475,7 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
       * not unmasked (an Lr left by a lost reservation, an Sn) must not show up
       * in a read that is waiting on a different set; this is the condition
       * spu_ch_ready and rchcnt already use. */
@@ -462,7 +471,7 @@
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1355,8 +1486,15 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1355,8 +1490,15 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
  /* ===========================================================================
   * Channel count (rchcnt) -- how many entries can be read/written right now
   * ===========================================================================*/
@@ -478,7 +487,7 @@
      spu_honour_stop_request(ctx);
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
-@@ -1507,7 +1645,7 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
+@@ -1507,7 +1649,7 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
              extern void spu_halt(spu_context*);
              spu_halt(ctx);
          }
@@ -487,7 +496,7 @@
      /* Free slots, CLAMPED. The queue behind each channel is SPU_CHANNEL_CAP
       * deep -- deeper than the hardware depth reported here -- so `count` can
       * exceed the depth and a bare subtraction underflows, telling the SPU it
-@@ -1515,13 +1653,13 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
+@@ -1515,13 +1657,13 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
       * into an unbounded one for any title that polls before writing, which is
       * every SPU-heavy one. */
      case SPU_WrOutMbox:
@@ -507,7 +516,7 @@
      case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
      /* An enabled event pending, or 0 -- NOT the `default: 1` this used to fall
       * through to. The SPU idiom is `rchcnt SPU_RdEventStat; brnz -> rdch`: it
-@@ -1537,7 +1675,7 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
+@@ -1537,7 +1679,7 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
       * lost-reservation poll, so the two now agree by construction. */
      case SPU_RdEventStat:
          spu_resv_lost_poll(ctx);
@@ -516,7 +525,7 @@
      case MFC_RdTagStat:      return 1;  /* synchronous: status always ready */
      /* Stall-and-notify status is a single-value channel: count is 1 while a
       * newly-stalled tag is pending to be read, else 0. The wwsjob interrupt
-@@ -1558,6 +1696,7 @@ typedef struct {
+@@ -1558,6 +1700,7 @@ typedef struct {
      uint32_t addr;
      spu_fn   fn;
      int      image_id;   /* which recompiled image this function belongs to */
@@ -524,7 +533,7 @@
  } spu_reg_entry;
  
  /* One entry per lifted SPU function across EVERY registered image, and a game
-@@ -1612,7 +1751,26 @@ static inline uint32_t spu_fn_hash(uint32_t addr)
+@@ -1612,7 +1755,26 @@ static inline uint32_t spu_fn_hash(uint32_t addr)
   * LS, so each registers under a distinct id via spu_begin_image() before calling
   * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
  static int s_reg_image = 0;
@@ -552,7 +561,7 @@
  
  void spu_register_function(uint32_t addr, spu_fn fn)
  {
-@@ -1638,6 +1796,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
+@@ -1638,6 +1800,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
      s_registry[i].addr = addr;
      s_registry[i].fn = fn;
      s_registry[i].image_id = s_reg_image;
@@ -560,7 +569,7 @@
      uint32_t h = spu_fn_hash(addr);
      s_hash_next[i] = 0;
      if (s_hash_head[h] == 0)
-@@ -1695,8 +1854,12 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
+@@ -1695,8 +1858,12 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
       * any, for back-compat with single-image contexts. */
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -575,7 +584,7 @@
              /* One compare on the return path; the report itself is rare. */
              if (e->image_id != image_id)
                  spu_report_cross_image(addr, image_id, e->image_id);
-@@ -1740,7 +1903,7 @@ int spu_image_of_function(uint32_t addr)
+@@ -1740,7 +1907,7 @@ int spu_image_of_function(uint32_t addr)
  {
      for (uint32_t n = s_hash_head[spu_fn_hash(addr)]; n; n = s_hash_next[n - 1]) {
          const spu_reg_entry* e = &s_registry[n - 1];
@@ -584,7 +593,7 @@
      }
      return -1;
  }
-@@ -1757,6 +1920,11 @@ int spu_have_function(uint32_t addr)
+@@ -1757,6 +1924,11 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -596,7 +605,7 @@
  static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa, int* reloc)
  {
      /* Every probe below goes through #436's per-thread memo rather than
-@@ -1764,14 +1932,23 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1764,14 +1936,23 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
       * resolution and the first two usually miss, which is exactly the case a
       * generation-keyed memo answers without walking the hash chain again. */
      if (!ctx) return (spu_lifted_fn)spu_lookup_memoized(lsa, 0);
@@ -622,7 +631,7 @@
              const uint32_t canon = ctx->resident_code[slot].canon;
              if (!canon)
                  return (spu_lifted_fn)spu_lookup_memoized(lsa, ctx->resident_code[slot].image_id);
-@@ -1785,10 +1962,14 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1785,10 +1966,14 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
              }
              return (spu_lifted_fn)f;
          }
@@ -639,7 +648,7 @@
      return (spu_lifted_fn)fn;
  }
  
-@@ -1835,7 +2016,9 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,7 +2020,9 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -650,7 +659,7 @@
  static void spu_dcache_shadow_stats(void)
  {
      const unsigned long long n = __atomic_load_n(&s_dcache_hits, __ATOMIC_RELAXED) +
-@@ -1848,6 +2031,18 @@ static void spu_dcache_shadow_stats(void)
+@@ -1848,6 +2035,18 @@ static void spu_dcache_shadow_stats(void)
  }
  spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
  {
@@ -669,7 +678,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1903,12 +2098,22 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1903,12 +2102,22 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
   * primary-image miss against the resident overlay's registry. */
  typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; uint32_t span;
                   uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
@@ -693,7 +702,7 @@
  /* Monotonic: published before any signature entry becomes visible through
   * s_ovl_src_count. A reader that acquired that count cannot miss the flag.
   * This lets EA-only registries reject unrelated GETs of every size. */
-@@ -1994,8 +2199,8 @@ void spu_overlay_register_region_reloc(uint32_t content_ea, uint32_t span, uint3
+@@ -1994,8 +2203,8 @@ void spu_overlay_register_region_reloc(uint32_t content_ea, uint32_t span, uint3
   * once per load, at the first dispatch into the span, instead of at every
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
@@ -704,7 +713,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2024,18 +2229,521 @@ int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
+@@ -2024,18 +2233,521 @@ int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      return 1;
  }
  
@@ -1228,7 +1237,7 @@
  
  /* Register one-way runtime entries that replace the guest call stack.
   * Matching the resolved function, not just its LS address, avoids affecting
-@@ -2216,11 +2924,26 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,11 +2928,26 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -1256,7 +1265,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +2954,39 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2231,6 +2958,39 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -1296,7 +1305,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +2995,19 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2239,19 +2999,19 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -1323,7 +1332,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +3015,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2259,7 +3019,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -1332,7 +1341,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3450,55 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2694,6 +3454,55 @@ static int spu_smc_microstep(spu_context* ctx)
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1388,7 +1397,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +3535,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2730,7 +3539,11 @@ void spu_indirect_branch(spu_context* ctx)
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1401,7 +1410,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +3675,25 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2866,6 +3679,25 @@ void spu_indirect_branch(spu_context* ctx)
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1427,7 +1436,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4144,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3316,7 +4148,7 @@ void spu_indirect_branch(spu_context* ctx)
  }
  
  /* ===========================================================================
@@ -1436,7 +1445,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4242,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3414,4 +4246,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }

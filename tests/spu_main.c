@@ -478,6 +478,29 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (vm_init() != 0) return 1;
+    if (argc > 1 && !strcmp(argv[1], "mfc_status")) {
+        static spu_context other;
+        spu_context_init(&ctx, 0);
+        spu_context_init(&other, 1);
+        ctx.atomic_stat = 4;
+        ctx.list_stall_stat = 0x80000021;
+        other.list_stall_stat = 0x04;
+        spu_wrch(&ctx, MFC_WrTagMask, spu_splat_u32(0x82));
+        if (spu_rdch(&ctx, MFC_RdAtomicStat)._u32[0] != 4 ||
+            spu_rdch(&ctx, MFC_RdTagMask)._u32[0] != 0x82 ||
+            spu_rdch(&ctx, MFC_RdTagStat)._u32[0] != 0 ||
+            spu_rdch(&ctx, MFC_RdListStallStat)._u32[0] != 0x80000021 ||
+            spu_rdch(&ctx, MFC_RdListStallStat)._u32[0] != 0 ||
+            spu_rdch(&other, MFC_RdListStallStat)._u32[0] != 0x04) return 1;
+        // First engine operation must still publish completion on this context.
+        spu_wrch(&ctx, MFC_WrTagUpdate, spu_splat_u32(2));
+        if (spu_rdch(&ctx, MFC_RdTagStat)._u32[0] != 0x82 ||
+            spu_rdch(&other, MFC_RdTagStat)._u32[0] != 0) return 2;
+        spu_mfc_release(&ctx);
+        spu_mfc_release(&other);
+        vm_shutdown();
+        return 0;
+    }
     if (argc > 1 && !strncmp(argv[1], "merged_", 7)) {
         static spu_context plain, joined;
         const spu_overlay_code_segment parts[] = {
