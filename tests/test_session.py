@@ -29,6 +29,26 @@ def own_self():
 
 
 class SessionTests(unittest.TestCase):
+    def test_receipt_checks_cross_batches_and_keep_first_failure_in_order(self):
+        from ps3native.catalog import digest, verify_prepared_artifacts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / f'unit-{i}' for i in range(130)]
+            for i, path in enumerate(files):
+                path.write_bytes(bytes([i]))
+            checks = {str(path): digest(path) for path in files}
+            verify_prepared_artifacts(checks)
+            files[-1].write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'artifact changed: .*unit-129$'):
+                verify_prepared_artifacts(checks)
+            files[64].write_bytes(b'changed')
+            files[65].unlink()
+            with self.assertRaisesRegex(ValueError, 'artifact changed: .*unit-64$'):
+                verify_prepared_artifacts(checks)
+            files[64].write_bytes(bytes([64]))
+            with self.assertRaises(FileNotFoundError):
+                verify_prepared_artifacts(checks)
+
     def test_mapped_audio_reuses_verified_dma_without_a_service_bootstrap(self):
         import json
         from ps3native.audio_service import generate_mapped

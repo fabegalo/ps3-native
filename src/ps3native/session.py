@@ -9,7 +9,7 @@ import time
 import re
 import struct
 
-from ps3native.catalog import digest, inventory, linked
+from ps3native.catalog import digest, inventory, linked, verify_prepared_artifacts
 from ps3native.dependency import dependency
 from ps3native.boot_subset import pointer_table_seeds, select_boot
 from ps3native.preparation import spu_artifacts
@@ -267,9 +267,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
               str(build / 'CMakeCache.txt'): receipt['cmake_cache_sha256'],
               str(root / 'src/native_guard.cpp'): receipt['guard_sha256'], **receipt['generation'],
               **{str(root / p): expected for p, expected in receipt['own_sources'].items()}}
-    for name, expected in checks.items():
-        if digest(Path(name)) != expected:
-            raise ValueError(f'Prepared native artifact changed: {name}')
+    verify_prepared_artifacts(checks)
     self_input = receipt.get('self_input')
     if self_input is not None and (digest(Path(self_input['path'])) != self_input['sha256'] or
             _self_metadata(Path(self_input['path']), Path(receipt['elf'])) !=

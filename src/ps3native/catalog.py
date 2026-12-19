@@ -104,6 +104,14 @@ def _ordered_files(paths, inspect_file):
             yield from pool.map(inspect_file, paths[start:start + 64])
 
 
+def verify_prepared_artifacts(checks):
+    """Verify all receipt inputs in bounded batches, reporting errors in receipt order."""
+    paths = [Path(name) for name in checks]
+    for name, actual in zip(checks, _ordered_files(paths, digest), strict=True):
+        if actual != checks[name]:
+            raise ValueError(f'Prepared native artifact changed: {name}')
+
+
 def inventory(source):
     source = Path(source).absolute()
     # Canonicalize parent aliases (macOS /var -> /private/var); reject the
