@@ -8765,7 +8765,9 @@ int main(int argc, char** argv) {
     ppu_resv_register(&untouched_ppu);
     const u32 shard_bulk=reserved_a+0xB3F8;
     static spu_context bulk_first{}, bulk_last{}, bulk_outside{};
-    for (const u32 size : {1u,127u,128u,129u,1025u,16385u}) {
+    // Eight bytes remain before the next line. Exercise both sides of the
+    // one-line cutoff and wrap the 1024 physical-line shards on a large copy.
+    for (const u32 size : {1u,8u,9u,127u,128u,129u,1025u,16385u,131073u}) {
         const u32 last_line=(shard_bulk+size-1)&~127u;
         vm_write8(shard_bulk-1,0x12);vm_write8(shard_bulk+size,0x34);
         reserved_ppu.reserve_addr=last_line+80;
