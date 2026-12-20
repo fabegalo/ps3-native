@@ -771,6 +771,13 @@ static int tiled_line_probe(const rsx_tile* tile,u32 ea,int block)
     spu_lockline_lock();spu_coh_reserve(&spu,line);spu.resv_ea=line;spu.resv_valid=1;spu_lockline_unlock();
     const int ok=main_rt_publish_lines(&rt,source,512);
     spu_coh_unregister(&spu);
+    /* Upload must invert the guest permutation without touching the row
+     * padding or the four rows left to the generic importer. */
+    u8 upload[sizeof source];memset(upload,0xDA,sizeof upload);
+    const u32 rows=main_rt_blocks(&rt,upload,NULL,512);
+    if(rows!=(block?8u:0u)) return 0;
+    for(u32 i=0;i<sizeof upload;++i)
+        if(upload[i]!=(i/512<rows && i%512<rt.w*4?source[i]:0xDA)) return 0;
     return ok && !memcmp(vm_base+ea,expected,sizeof expected) &&
            !spu.resv_valid && (spu.event_status&SPU_EVENT_LR);
 }
@@ -798,7 +805,10 @@ static int tiled_main_probe(const char* mode)
            main_surface_tile(tile.offset,256,64,1024,&live)!=-1 ||
            cellGcmUnbindTile(13)) return 32;
     }
-    if(!tiled_line_probe(&tile,ea,0) || !tiled_line_probe(&tile,ea,1)) return 45;
+    for(u8 bank=0;bank<4;++bank) {
+        rsx_tile probe=tile;probe.bank=bank;
+        if(!tiled_line_probe(&probe,ea,0) || !tiled_line_probe(&probe,ea,1)) return 45;
+    }
     memset(vm_base+ea-16,0xA5,tile.size+32);
     if(cellGcmSetTile(12,1,tile.offset,tile.size,tile.pitch,0,0,tile.bank)) return 33;
     method(NV4097_SET_SURFACE_COLOR_TARGET,1);method(NV4097_CLEAR_SURFACE,0xF0);
