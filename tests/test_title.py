@@ -324,10 +324,11 @@ class Release(unittest.TestCase):
         self.assertIn('compute_version.current()', (ROOT / 'scripts/package.py').read_text(encoding='utf-8'))
 
     def test_packages_keep_user_data_outside_themselves(self):
+        import os
         from unittest import mock
         from ps3native.paths import data_dir
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict('os.environ', {}, clear=False):
-            import os
+        # Restoring the process environment can drop empty Git config values on Windows.
+        with tempfile.TemporaryDirectory() as directory, mock.patch('os.environ', dict(os.environ)):
             os.environ.pop('PS3_NATIVE_DATA_DIR', None)
             root = Path(directory)
             self.assertEqual(data_dir(root), root / '.local')
