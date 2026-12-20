@@ -372,6 +372,23 @@ int main(int argc, char** argv) {
         if(spu_rchcnt(&ctx,0) || !ctx.resv_valid || ctx.event_status) return 109;
         vm_base[0x10000]=1;
         if(!spu_rchcnt(&ctx,0) || ctx.resv_valid || !(ctx.event_status&SPU_EVENT_LR)) return 110;
+        // A successful command consumes the reservation. A second attempt
+        // must fail without changing memory, with or without flow tracing.
+        extern volatile unsigned g_spu_putllc_count;
+        const unsigned attempts = g_spu_putllc_count;
+        spu_wrch(&ctx,MFC_LSA,spu_make_preferred_u32(0x2000));
+        spu_wrch(&ctx,MFC_EAL,spu_make_preferred_u32(0x10000));
+        spu_wrch(&ctx,MFC_Size,spu_make_preferred_u32(128));
+        spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_GETLLAR_CMD));
+        if (!ctx.resv_valid || ctx.ls[0x2000]!=1 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]!=4) return 111;
+        ctx.ls[0x2000]=2;
+        spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
+        if (ctx.resv_valid || vm_base[0x10000]!=2 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]) return 112;
+        ctx.ls[0x2000]=3;
+        spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
+        if (vm_base[0x10000]!=2 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]!=1) return 113;
+        if (g_spu_putllc_count-attempts != (getenv("SPURS_PM_FLOW") ? 2u : 0u)) return 114;
+        spu_coh_unregister(&ctx);
         free(vm_base);vm_base=NULL;
         puts("SPU reservation poll detects an unannounced changed line and ignores unchanged bytes");return 0;
     }
@@ -485,6 +502,16 @@ int main(int argc, char** argv) {
         ctx.atomic_stat = 4;
         ctx.list_stall_stat = 0x80000021;
         other.list_stall_stat = 0x04;
+        // Parameter writes latch only the preferred word in this SPU. The
+        // queue and completion status must remain untouched until a command.
+        spu_wrch(&ctx, MFC_LSA, spu_make_preferred_u32(0x120));
+        spu_wrch(&ctx, MFC_EAH, spu_make_preferred_u32(3));
+        spu_wrch(&ctx, MFC_EAL, spu_make_preferred_u32(0xABCDEFF0));
+        spu_wrch(&ctx, MFC_Size, spu_make_preferred_u32(16));
+        spu_wrch(&ctx, MFC_TagID, spu_make_preferred_u32(0x65));
+        if (ctx.mfc_lsa != 0x120 || ctx.mfc_eah != 3 || ctx.mfc_eal != 0xABCDEFF0 ||
+            ctx.mfc_size != 16 || ctx.mfc_tag != 5 || ctx.atomic_stat != 4 ||
+            other.mfc_lsa || other.mfc_eah || other.mfc_eal || other.mfc_size || other.mfc_tag) return 3;
         spu_wrch(&ctx, MFC_WrTagMask, spu_splat_u32(0x82));
         if (spu_rdch(&ctx, MFC_RdAtomicStat)._u32[0] != 4 ||
             spu_rdch(&ctx, MFC_RdTagMask)._u32[0] != 0x82 ||
