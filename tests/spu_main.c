@@ -688,6 +688,31 @@ int main(int argc, char** argv) {
             if (spu_lifted_lookup(&ctx, placements[copy]) != own_reloc_spu_func_00010000) return 54;
         for (unsigned image = 0; image < 5; ++image)
             if (spu_lifted_lookup(&ctx, 0x1000 + image * 0x200) != own_reloc_spu_func_00010000) return 58;
+        /* Fill all slots, then let unrelated DMA reclaim every copy but
+         * the oldest. The high mask bit alone must still bound a cached
+         * data gap and revoke the next instruction when overwritten. */
+        const uint32_t base = 0x20000;
+        spu_context_init(&ctx, 0); ctx.image_id = 123;
+        for (unsigned i = 0; i < SPU_RESIDENT_CODE_CAPACITY; ++i) {
+            const uint32_t address = base + i * 0x100;
+            memcpy(ctx.ls + address, own_reloc_bytes, sizeof own_reloc_bytes);
+            spu_overlay_note_get(&ctx, source, ctx.ls + address, sizeof own_reloc_bytes);
+        }
+        if (ctx.resident_code[SPU_RESIDENT_CODE_CAPACITY - 1].lsa != base ||
+            spu_lifted_lookup(&ctx, base + 0x20) != own_reloc_spu_func_00010020) return 78;
+        spu_code_write_check(&ctx, base + 0x14, 4);
+        const uint32_t span = (SPU_RESIDENT_CODE_CAPACITY - 1) * 0x100;
+        memset(ctx.ls + base + 0x100, 0, span);
+        spu_overlay_note_get(&ctx, 0x90000, ctx.ls + base + 0x100, span);
+        for (unsigned i = 0; i + 1 < SPU_RESIDENT_CODE_CAPACITY; ++i)
+            if (ctx.resident_code[i].image_id) return 79;
+        if (spu_lifted_lookup(&ctx, base + 0x20) != own_reloc_spu_func_00010020) return 80;
+        spu_code_enter(&ctx, &segments[0], (int32_t)base - (int32_t)canon);
+        spu_ls_write32(&ctx, base + 0x14, 0);
+        if (!spu_code_write_needs_check(&ctx, base + 0x20, 4)) return 81;
+        spu_ls_write32(&ctx, base + 0x20, 0);
+        if (spu_lifted_lookup(&ctx, base + 0x20) ||
+            spu_lifted_lookup(&ctx, base) != own_reloc_spu_func_00010000) return 82;
         const int overlap = verified_overlap();
         if (overlap) return overlap;
         vm_shutdown(); puts("Verified relocatable SPU AOT: eleven coexisting regions/six image identities, split DMA, linked calls, literals and overlap/tamper rejection");
