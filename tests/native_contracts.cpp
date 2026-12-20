@@ -5899,6 +5899,17 @@ int main(int argc, char** argv) {
         static ppu_context reservation{};
         const auto saved=g_active_ctx;g_active_ctx=nullptr;
         ppu_resv_register(&reservation);
+        // A private write invalidates its entire line, even with unchanged
+        // bytes, but neither the neighbouring line nor the same VA elsewhere.
+        const uint32_t same_line_value=0;
+        reservation.reserve_addr=0x2017C;
+        ppu_write_coherent(0x20180,&same_line_value,sizeof same_line_value);
+        if(reservation.reserve_addr!=0x2017C || !guest_process_bind(other) ||
+           !guest_process_map_private(0x20000,0x10000)) return 12;
+        ppu_write_coherent(0x20100,&same_line_value,sizeof same_line_value);
+        if(reservation.reserve_addr!=0x2017C || !guest_process_bind(owner)) return 13;
+        ppu_write_coherent(0x20100,&same_line_value,sizeof same_line_value);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000)) return 14;
         spu_lockline_lock();spu_coh_reserve(nullptr,0x40);spu_coh_reserve(nullptr,0x20040);spu_lockline_unlock();
         // Device notifications may cover low VA; the PPU adapter rejects low-EA instructions.
         auto device_write=[&](uint32_t address,uint32_t value) {
