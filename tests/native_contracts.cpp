@@ -4390,11 +4390,35 @@ int main(int argc, char** argv) {
             waiter.join();
             if (__atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(93, pending) != (u32)CELL_EBUSY) return 8;
             c.thread_id = 1;
-            const auto before = std::chrono::steady_clock::now();
-            if (call(92, pending, 30) != (u32)CELL_ETIMEDOUT ||
-                std::chrono::steady_clock::now() - before < std::chrono::microseconds(30) ||
-                __atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(94, pending, 1) ||
-                call(93, pending)) return 9;
+            for (const unsigned usec : {30u, 500u, 1000u, 1001u}) {
+                const auto before = std::chrono::steady_clock::now();
+                if (call(92, pending, usec) != (u32)CELL_ETIMEDOUT ||
+                    std::chrono::steady_clock::now() - before < std::chrono::microseconds(usec) ||
+                    __atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(94, pending, 1) ||
+                    call(93, pending)) return 9;
+            }
+            // A grant racing a short deadline must be consumed exactly once.
+            std::thread grant([&] {
+                if (isolated && !guest_process_bind(process)) std::abort();
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (!__atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST)) {
+                    if (std::chrono::steady_clock::now() >= deadline) std::abort();
+                    std::this_thread::yield();
+                }
+                ppu_context post{};
+                post.gpr[3] = pending; post.gpr[4] = 1;
+                if (sys_semaphore_post(&post)) std::abort();
+            });
+            c.thread_id = 2;
+            const auto grant_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            for (;;) {
+                const auto result = call(92, pending, 1000);
+                if (!result) break;
+                if (result != (u32)CELL_ETIMEDOUT || std::chrono::steady_clock::now() >= grant_deadline) std::abort();
+            }
+            c.thread_id = 1;
+            grant.join();
+            if (__atomic_load_n(&sem.waiters, __ATOMIC_SEQ_CST) || call(93, pending) != (u32)CELL_EBUSY) return 17;
             for (unsigned i = 0; i < 4; ++i) {
                 g_ppu_threads[i].state = PPU_THREAD_STATE_RUNNING;
                 g_ppu_threads[i].ctx.thread_id = i + 1;

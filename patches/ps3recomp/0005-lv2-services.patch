@@ -5155,7 +5155,7 @@
  #include "ps3emu/log_first.h"
  #ifdef PS3_SYNC_TEST_HOOKS
  extern int ps3_sync_test_hook(const char* point, uint32_t id);
-@@ -23,10 +39,22 @@
+@@ -23,10 +39,22 @@ extern int ps3_sync_test_hook(const char* point, uint32_t id);
  sys_semaphore_info g_sys_semaphores[SYS_SEMAPHORE_MAX];
  /* Active syscall operations pin a slot across lock-free gaps and return paths. */
  static uint32_t s_sem_operations[SYS_SEMAPHORE_MAX];
@@ -5179,7 +5179,7 @@
  #else
  static pthread_mutex_t  s_sem_table_lock = PTHREAD_MUTEX_INITIALIZER;
  #endif
-@@ -34,10 +62,7 @@
+@@ -34,10 +62,7 @@ static pthread_mutex_t  s_sem_table_lock = PTHREAD_MUTEX_INITIALIZER;
  static void sem_table_lock(void)
  {
  #ifdef _WIN32
@@ -5191,7 +5191,7 @@
      EnterCriticalSection(&s_sem_table_lock);
  #else
      pthread_mutex_lock(&s_sem_table_lock);
-@@ -58,7 +83,7 @@
+@@ -58,7 +83,7 @@ static sys_semaphore_info* sem_operation_begin(uint32_t sem_id)
          return NULL;
      sem_table_lock();
      sys_semaphore_info* s = &g_sys_semaphores[sem_id - 1];
@@ -5200,7 +5200,7 @@
          sem_table_unlock();
          return NULL;
      }
-@@ -81,11 +106,18 @@
+@@ -81,11 +106,18 @@ static void write_be32(uint32_t addr, uint32_t val)
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
  #endif
@@ -5219,7 +5219,7 @@
      uint32_t v; uint32_t* p = (uint32_t*)vm_to_host(addr);
      v = *p;
  #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-@@ -93,7 +125,120 @@
+@@ -93,7 +125,122 @@ static uint32_t read_be32(uint32_t addr)
          ((v <<  8) & 0xFF0000) | ((v << 24) & 0xFF000000u);
  #endif
      return v;
@@ -5241,7 +5241,9 @@
 +{
 +    ppu_scheduler_block_current();
 +#ifdef _WIN32
-+    if (timed && remaining < PS3_TIMEBASE_FREQ / 1000) {
++    /* The first clock sample can still equal the start value. Do not send
++     * that exact 1 ms deadline to the coarse Windows condition timer. */
++    if (timed && remaining <= PS3_TIMEBASE_FREQ / 1000) {
 +        sem_table_unlock(); SwitchToThread(); sem_table_lock();
 +    } else {
 +        uint64_t ms = timed ? (remaining / PS3_TIMEBASE_FREQ) * 1000 +
@@ -5340,7 +5342,7 @@
  
  /* ---------------------------------------------------------------------------
   * lbp_hang_census (diagnostic; called from the hang watchdog)
-@@ -251,8 +396,21 @@
+@@ -251,8 +398,21 @@ int64_t sys_semaphore_create(ppu_context* ctx)
      int32_t  initial      = LV2_ARG_S32(ctx, 2);
      int32_t  max_val      = LV2_ARG_S32(ctx, 3);
  
@@ -5362,7 +5364,7 @@
  
      sem_table_lock();
  
-@@ -272,6 +430,10 @@
+@@ -272,6 +432,10 @@ int64_t sys_semaphore_create(ppu_context* ctx)
      s->max_value = max_val;
  
      if (attr_addr != 0) {
@@ -5373,7 +5375,7 @@
          uint8_t* attr_raw = (uint8_t*)vm_to_host(attr_addr);
          uint32_t proto_be;
          memcpy(&proto_be, attr_raw, 4);
-@@ -284,6 +446,7 @@
+@@ -284,6 +448,7 @@ int64_t sys_semaphore_create(ppu_context* ctx)
           * ipc_key u64 @0x08, flags @0x10, pad @0x14, name[8] @0x18. Offset 8
           * logged the ipc_key as the name. */
          memcpy(s->name, attr_raw + 0x18, 8);
@@ -5381,7 +5383,7 @@
      }
  
  #ifdef _WIN32
-@@ -301,6 +464,10 @@
+@@ -301,6 +466,10 @@ int64_t sys_semaphore_create(ppu_context* ctx)
  #endif
  
      uint32_t sem_id = (uint32_t)(slot + 1);
@@ -5392,7 +5394,7 @@
      if (id_out_addr != 0) {
          write_be32(id_out_addr, sem_id);
      }
-@@ -332,7 +499,7 @@
+@@ -332,7 +501,7 @@ int64_t sys_semaphore_destroy(ppu_context* ctx)
      sem_table_lock();
  
      sys_semaphore_info* s = &g_sys_semaphores[sem_id - 1];
@@ -5401,7 +5403,7 @@
          sem_table_unlock();
          return (int64_t)(int32_t)CELL_ESRCH;
      }
-@@ -369,6 +536,9 @@
+@@ -369,6 +538,9 @@ int64_t sys_semaphore_destroy(ppu_context* ctx)
  #endif
  
      s->active = 0;
@@ -5411,7 +5413,7 @@
      sem_table_unlock();
      return CELL_OK;
  }
-@@ -392,6 +562,9 @@
+@@ -392,6 +564,9 @@ void* ppu_gcm_wait_pump_absent(void (**pump)(void)) { *pump = NULL; return NULL;
  #endif
  int64_t sys_semaphore_wait(ppu_context* ctx)
  {
@@ -5421,7 +5423,7 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
      int64_t r = sys_semaphore_wait_impl(ctx);
      static int d = -1; if (d < 0) d = getenv("SEM_ERRDBG") ? 1 : 0;
-@@ -537,6 +710,9 @@
+@@ -537,6 +712,9 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  int64_t sys_semaphore_trywait(ppu_context* ctx)
  {
@@ -5431,7 +5433,7 @@
      uint32_t sem_id = LV2_ARG_U32(ctx, 0);
      { extern void ps3_spu_job_complete_pending(void); ps3_spu_job_complete_pending(); }
  
-@@ -585,6 +761,9 @@
+@@ -585,6 +763,9 @@ int64_t sys_semaphore_trywait(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  int64_t sys_semaphore_post(ppu_context* ctx)
  {
@@ -5441,7 +5443,7 @@
      uint32_t sem_id = LV2_ARG_U32(ctx, 0);
      int32_t  count  = LV2_ARG_S32(ctx, 1);
  
-@@ -614,16 +793,17 @@
+@@ -614,16 +795,17 @@ int64_t sys_semaphore_post(ppu_context* ctx)
          return (int64_t)(int32_t)CELL_ESRCH;
      }
  
@@ -5463,7 +5465,7 @@
          if (getenv("PS3_SEMTRACE")) { static int _n=0; if(PS3_LOG_FIRST(_n, 6))
              fprintf(stderr, "[SEMTRACE] post OVERFLOW id=%u value=%d+%d > max=%d\n",
                      sem_id, s->value, count, s->max_value); }
-@@ -643,7 +823,7 @@
+@@ -643,7 +825,7 @@ int64_t sys_semaphore_post(ppu_context* ctx)
          ReleaseSemaphore(s->sem_handle, wake, NULL);
  #else
      pthread_mutex_lock(&s->mtx);
@@ -5472,7 +5474,7 @@
          pthread_mutex_unlock(&s->mtx);
          sem_operation_end(sem_id);
          return (int64_t)(int32_t)CELL_EBUSY;
-@@ -668,6 +848,17 @@
+@@ -668,6 +850,17 @@ int64_t sys_semaphore_post(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  int64_t sys_semaphore_get_value(ppu_context* ctx)
  {
@@ -5490,7 +5492,7 @@
      uint32_t sem_id   = LV2_ARG_U32(ctx, 0);
      uint32_t out_addr = LV2_ARG_PTR(ctx, 1);
  
-@@ -702,15 +893,7 @@
+@@ -702,15 +895,7 @@ int64_t sys_semaphore_get_value(ppu_context* ctx)
   * -----------------------------------------------------------------------*/
  void sys_semaphore_init(lv2_syscall_table* tbl)
  {
