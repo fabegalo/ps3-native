@@ -2,6 +2,7 @@
  * the swap chain's real present count without adding a diagnostic product API. */
 #include "../external/ps3recomp/libs/video/rsx_d3d12_backend.c"
 #include "rsx_test_programs.h"
+#include "spu/spu_coherency.h"
 #include "rsx_fp_units.h"
 #include "cellGcmSys.h"
 #include "rsx_context.h"
@@ -741,6 +742,37 @@ static int native_msaa_probe(int wrong,u32 sample_count)
     printf("GPU native %u-sample pipelines: distinct/reused cache entries, per-sample masks, actual coverage counts, colour, independent depth/stencil, fences and no present; RSX mapping not certified\n",sample_count);
     return 0;
 }
+/* Two groups of padded rows straddle a 64-row band boundary. Check every
+ * byte against scalar address translation, including the untouched area. */
+static int tiled_line_probe(const rsx_tile* tile,u32 ea)
+{
+    static spu_context spu;
+    static u8 expected[0x10000];
+    u8 source[8*512];
+    OffRT rt={0};
+    rt.main_tile=*tile;rt.main_pitch=tile->pitch;rt.w=80;rt.h=8;
+    const u32 delta=60*tile->pitch+64;
+    rt.off=MAIN_RT_KEY|(tile->offset+delta);rt.main_ea=ea+delta;
+    for(u32 y=0;y<8;++y) for(u32 x=0;x<512;++x) source[y*512+x]=(u8)(y*37+x*11+(x>>8));
+    memset(vm_base+ea,0xA5,sizeof expected);memset(expected,0xA5,sizeof expected);
+    rt.h=7;if(main_rt_publish_lines(&rt,source,512)) return 0;
+    rt.h=8;rt.w=79;if(main_rt_publish_lines(&rt,source,512)) return 0;
+    rt.w=80;
+    if(memcmp(vm_base+ea,expected,sizeof expected)) return 0;
+    for(u32 y=0;y<8;++y) for(u32 x=0;x<rt.w*4;++x) {
+        const u32 at=rsx_tile_address(tile,tile->offset+delta+y*tile->pitch+x);
+        if(at-tile->offset>=sizeof expected) return 0;
+        expected[at-tile->offset]=source[y*512+((x&~3u)|((x+3)&3u))];
+    }
+    const u32 first=ea+(rsx_tile_address(tile,tile->offset+delta)-tile->offset);
+    spu_context_init(&spu,0);
+    spu_lockline_lock();spu_coh_reserve(&spu,first);spu.resv_ea=first;spu.resv_valid=1;spu_lockline_unlock();
+    const int ok=main_rt_publish_lines(&rt,source,512);
+    spu_coh_unregister(&spu);
+    return ok && !memcmp(vm_base+ea,expected,sizeof expected) &&
+           !spu.resv_valid && (spu.event_status&SPU_EVENT_LR);
+}
+
 static int tiled_main_probe(const char* mode)
 {
     if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
@@ -764,6 +796,7 @@ static int tiled_main_probe(const char* mode)
            main_surface_tile(tile.offset,256,64,1024,&live)!=-1 ||
            cellGcmUnbindTile(13)) return 32;
     }
+    if(!tiled_line_probe(&tile,ea)) return 45;
     memset(vm_base+ea-16,0xA5,tile.size+32);
     if(cellGcmSetTile(12,1,tile.offset,tile.size,tile.pitch,0,0,tile.bank)) return 33;
     method(NV4097_SET_SURFACE_COLOR_TARGET,1);method(NV4097_CLEAR_SURFACE,0xF0);

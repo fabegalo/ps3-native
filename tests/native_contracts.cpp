@@ -5906,6 +5906,18 @@ int main(int argc, char** argv) {
         static ppu_context reservation{};
         const auto saved=g_active_ctx;g_active_ctx=nullptr;
         ppu_resv_register(&reservation);
+        // The graphics backend publishes complete 128-byte lines. A full
+        // store must invalidate both reservations even for identical bytes.
+        static spu_context reader;
+        spu_context_init(&reader,0);
+        spu_lockline_lock();spu_coh_reserve(&reader,0x20200);
+        reader.resv_ea=0x20200;reader.resv_valid=1;spu_lockline_unlock();
+        const uint8_t line[128]{};
+        reservation.reserve_addr=0x2027C;
+        ppu_write_coherent(0x20200,line,sizeof line);
+        spu_coh_unregister(&reader);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000) || reader.resv_valid ||
+           !(reader.event_status&SPU_EVENT_LR)) return 21;
         // A private write invalidates its entire line, even with unchanged
         // bytes, but neither the neighbouring line nor the same VA elsewhere.
         const uint32_t same_line_value=0;
