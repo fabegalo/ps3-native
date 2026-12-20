@@ -308,6 +308,13 @@ for base,xo,vector in [(0x31000,519,True),(0x31010,551,True),
     own_memory.lift_function([decode(word,base),decode(0x4E800020,base+4)],base,base+8)
 for base,word in ((0x31070,(32<<26)|(4<<21)|(3<<16)),(0x31080,(36<<26)|(4<<21)|(3<<16))):
     own_memory.lift_function([decode(word,base),decode(0x4E800020,base+4)],base,base+8)
+# Single-precision loads and stores, with and without base register update.
+for base,load,store in ((0x31090,48,52),(0x310A0,49,53),(0x310B0,535,663),(0x310C0,567,695)):
+    def transfer(op,ra):
+        address = (op<<26)|4 if op<64 else (31<<26)|(5<<11)|(op<<1)
+        return address|(1<<21)|(ra<<16)
+    words=[transfer(load,3),transfer(store,4),0x4E800020]
+    own_memory.lift_function([decode(w,base+i*4) for i,w in enumerate(words)],base,base+12)
 with (out/'memory_recomp.h').open('w') as header:
     header.write('#pragma once\n#include "ppu_recomp.h"\nextern "C" {\n')
     for function in own_memory.functions: header.write(f'void {function.name}(ppu_context*);\n')

@@ -2968,6 +2968,22 @@ int main(int argc, char** argv) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         lv2_init_syscalls();ppu_install_thread_trampoline();ppu_thread_register_main();
         if(ppu_mm_take().ld_span<=0 || ppu_mm_take().st_span<=0) return 21;
+        // A single-precision transfer must not quiet signaling NaNs in packed data.
+        for(u32 word:{0x7f800001u,0xff812345u,0x7fc12345u,0xff800000u,0x80000000u,1u,0x3fc00000u}) {
+            bool update=false;
+            for(auto transfer:{own_memory_func_00031090,own_memory_func_000310A0,
+                               own_memory_func_000310B0,own_memory_func_000310C0}) {
+                ppu_context fp{};fp.thread_id=1;
+                fp.gpr[3]=0x36200;fp.gpr[4]=0x36300;fp.gpr[5]=4;
+                vm_write32(0x36204,word);vm_write32(0x36304,~word);
+                transfer(&fp);
+                if(vm_read32(0x36304)!=word || fp.gpr[3]!=(update?0x36204:0x36200) ||
+                   fp.gpr[4]!=(update?0x36304:0x36300)) return 40;
+                u64 wide;memcpy(&wide,&fp.fpr[1],sizeof wide);
+                if(word==0x7f800001u && wide!=UINT64_C(0x7ff0000020000000)) return 41;
+                update=!update;
+            }
+        }
         ppu_context root_memory{};root_memory.thread_id=1;root_memory.gpr[3]=0x36000;
         vm_write32(0x36000,0x87654321);own_memory_func_00031070(&root_memory);
         if(root_memory.gpr[4]!=0x87654321) return 22;

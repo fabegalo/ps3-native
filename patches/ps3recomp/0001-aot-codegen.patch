@@ -1273,7 +1273,7 @@
  
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -109,6 +109,47 @@
+@@ -109,6 +109,47 @@ typedef struct ppu_context {
      uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
  } ppu_context;
  
@@ -1321,7 +1321,7 @@
  /* Memory access helpers (provided by runtime) */
  #ifdef __cplusplus
  extern "C" {
-@@ -148,12 +189,22 @@
+@@ -148,12 +189,22 @@ extern uint8_t* vm_base;
  /* Raw (guest byte order) accesses for the byte-reversed and vector forms:
   * aligned ones single-copy atomic, as on Cell -- the same rule as
   * runtime/memory/guest_mem_atomic.h, which the generated code cannot include. */
@@ -1344,7 +1344,7 @@
  static inline void vm_raw_ld16(void* dst, uint64_t ea) {   /* quadword-aligned */
      uint64_t lo = VM_RAW_LD(uint64_t, ea), hi = VM_RAW_LD(uint64_t, ea + 8);
      memcpy(dst, &lo, 8); memcpy((uint8_t*)dst + 8, &hi, 8); }
-@@ -206,6 +257,14 @@
+@@ -206,6 +257,14 @@ static inline ppu_mm ppu_mm_take(void)
      m.st_span = (vm_inline_ok && vm_inline_st_ok) ? span : 0;
      m.poll = ppu_hle_inject_base + 0x2008u;   /* the gcm ref-poll word: vm_read32 */
      m.put  = ppu_hle_inject_base + 0x2000u;   /* the gcm put word: vm_write32 */
@@ -1359,7 +1359,45 @@
      return m;
  }
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
-@@ -1124,6 +1183,34 @@
+@@ -383,6 +442,37 @@ static inline uint64_t ppu_f2i64(double v, int rn)
+     return (uint64_t)(int64_t)r;
+ }
+ 
++/* Power ISA Book I: single-precision transfers preserve the signaling
++ * bit. A host FP conversion would quiet an sNaN even without arithmetic.
++ * Map NaNs by field, retaining the normal numeric path for finite values. */
++static inline double ppu_lfs_bits(uint32_t word)
++{
++    if ((word & 0x7FFFFFFFu) > 0x7F800000u) {
++        uint64_t bits = ((uint64_t)(word & 0x80000000u) << 32) |
++                        0x7FF0000000000000ULL | ((uint64_t)(word & 0x007FFFFFu) << 29);
++        double value;
++        memcpy(&value, &bits, 8);
++        return value;
++    }
++    float single;
++    memcpy(&single, &word, 4);
++    return single;
++}
++
++static inline uint32_t ppu_stfs_bits(double value)
++{
++    uint64_t bits;
++    memcpy(&bits, &value, 8);
++    /* For NaNs representable in single precision, undo the exact widening. */
++    if ((bits & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL && !(bits & 0x1FFFFFFFULL))
++        return ((uint32_t)(bits >> 32) & 0x80000000u) | 0x7F800000u |
++               ((uint32_t)(bits >> 29) & 0x007FFFFFu);
++    float single = (float)value;
++    uint32_t word;
++    memcpy(&word, &single, 4);
++    return word;
++}
++
+ /* PPC FP NaN semantics (Book I 4.6.5.2): a propagated input NaN keeps its
+  * sign and payload and is QUIETED, selected in operand order; an invalid
+  * operation with no NaN inputs produces the DEFAULT QNaN
+@@ -1124,6 +1214,34 @@ class PPULifter:
          # Instructions in [start, end), located via a cached sorted index so
          # this is O(log N + span) rather than a full O(N) scan per call.
          range_insns = self._range_insns(instructions, start, end)
@@ -1394,7 +1432,41 @@
  
          # Collect branch targets within the function for labels
          internal_targets: set[int] = set()
-@@ -2093,7 +2180,8 @@
+@@ -1985,14 +2103,14 @@ class PPULifter:
+             frd, ra_i, rb_i = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
+             single = mn in ("lfsx", "lfsux")
+             if mn.endswith("ux") and ra_i != "0":
+-                body = (f"uint32_t tmp = vm_read32(ea); float ftmp; memcpy(&ftmp, &tmp, 4); ctx->fpr[{frd}] = ftmp;"
++                body = (f"ctx->fpr[{frd}] = ppu_lfs_bits(vm_read32(ea));"
+                         if single else
+                         f"uint64_t tmp = vm_read64(ea); memcpy(&ctx->fpr[{frd}], &tmp, 8);")
+                 return (f"{{ uint64_t ea = ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}]; "
+                         f"{body} ctx->gpr[{ra_i}] = ea; }}")
+             ea = f"(ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}])" if ra_i != "0" else f"ctx->gpr[{rb_i}]"
+             if single:
+-                return f"{{ uint32_t tmp = vm_read32({ea}); float ftmp; memcpy(&ftmp, &tmp, 4); ctx->fpr[{frd}] = ftmp; }}"
++                return f"{{ ctx->fpr[{frd}] = ppu_lfs_bits(vm_read32({ea})); }}"
+             else:
+                 return f"{{ uint64_t tmp = vm_read64({ea}); memcpy(&ctx->fpr[{frd}], &tmp, 8); }}"
+ 
+@@ -2001,14 +2119,14 @@ class PPULifter:
+             # stfdx also contains 's' -- match single explicitly [fork eb5451b3]
+             single = mn in ("stfsx", "stfsux")
+             if mn.endswith("ux") and ra_i != "0":
+-                body = (f"float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(ea, tmp);"
++                body = (f"vm_write32(ea, ppu_stfs_bits(ctx->fpr[{frs}]));"
+                         if single else
+                         f"uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); vm_write64(ea, tmp);")
+                 return (f"{{ uint64_t ea = ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}]; "
+                         f"{body} ctx->gpr[{ra_i}] = ea; }}")
+             ea = f"(ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}])" if ra_i != "0" else f"ctx->gpr[{rb_i}]"
+             if single:
+-                return f"{{ float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32({ea}, tmp); }}"
++                return f"{{ vm_write32({ea}, ppu_stfs_bits(ctx->fpr[{frs}])); }}"
+             else:
+                 return f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); vm_write64({ea}, tmp); }}"
+ 
+@@ -2093,7 +2211,8 @@ class PPULifter:
          # stack). LR holds the target (set by the preceding mtlr); dispatch like
          # bctrl, then CONTINUE (link = call).
          if mn == "blrl":
@@ -1404,7 +1476,27 @@
  
          if mn == "b":
              target = ops[0]
-@@ -2777,11 +2865,15 @@
+@@ -2367,8 +2486,7 @@ class PPULifter:
+             disp, base = _disp_base(ops[1])
+             if disp is not None:
+                 if mn in ("lfs", "lfsu"):
+-                    line = (f"{{ uint32_t tmp = vm_read32(ctx->gpr[{base}] + {disp}); "
+-                            f"float ftmp; memcpy(&ftmp, &tmp, 4); ctx->fpr[{frd}] = ftmp; }}")
++                    line = f"ctx->fpr[{frd}] = ppu_lfs_bits(vm_read32(ctx->gpr[{base}] + {disp}));"
+                 else:
+                     line = (f"{{ uint64_t tmp = vm_read64(ctx->gpr[{base}] + {disp}); "
+                             f"memcpy(&ctx->fpr[{frd}], &tmp, 8); }}")
+@@ -2386,8 +2504,7 @@ class PPULifter:
+                 # store, corrupting the double (breaks fctidz+stfd+ld float->GPR
+                 # idioms and any stored double). [ps3recomp fork JonathanDC64 eb5451b3]
+                 if mn in ("stfs", "stfsu"):
+-                    line = (f"{{ float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; "
+-                            f"memcpy(&tmp, &ftmp, 4); vm_write32(ctx->gpr[{base}] + {disp}, tmp); }}")
++                    line = f"vm_write32(ctx->gpr[{base}] + {disp}, ppu_stfs_bits(ctx->fpr[{frs}]));"
+                 else:
+                     line = (f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); "
+                             f"vm_write64(ctx->gpr[{base}] + {disp}, tmp); }}")
+@@ -2777,11 +2894,15 @@ class PPULifter:
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -1422,7 +1514,7 @@
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2885,8 +2977,9 @@
+@@ -2885,8 +3006,9 @@ class PPULifter:
          if mn == "dcbz":
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
@@ -1434,7 +1526,7 @@
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -2995,21 +3088,27 @@
+@@ -2995,21 +3117,27 @@ class PPULifter:
              vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
              ra = _reg_idx(ops[1])
              rb = _reg_idx(ops[2])
@@ -1466,7 +1558,7 @@
  
          if mn == "lvebx" or mn == "lvehx" or mn == "lvewx":
              vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
-@@ -4196,9 +4295,36 @@
+@@ -4196,9 +4324,36 @@ class PPULifter:
              lines += ["#ifdef __cplusplus", f'extern "C" int {g};', "#else",
                        f"extern int {g};", "#endif"]
          lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
@@ -1504,7 +1596,7 @@
  
          # If a function doesn't end with blr/b/bctr (a return or unconditional
          # branch), PPC execution falls through to the next address. The lifter
-@@ -4232,6 +4358,13 @@
+@@ -4232,6 +4387,13 @@ class PPULifter:
                        f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
                  lines.append(f"        /* missing continuation 0x{func.fallthrough_to:08X}: halt */ return;")
  
@@ -1518,7 +1610,7 @@
          lines.append("}")
          lines.append("")
          return lines
-@@ -4621,6 +4754,7 @@
+@@ -4621,6 +4783,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
          # dispatcher only changes when the old pick validated strictly fewer
          # targets.
          _bases = []         # [(r_base, disp, base_is_ld, disp2, disp2_is_ld)]
@@ -1526,7 +1618,7 @@
          # Prefer the lwzx operand that the `add ..., base` feeding mtctr combines
          # with the loaded offset. Both operands are often TOC-loaded, so "first
          # candidate with a TOC-load definition" can pick an unrelated index reg
-@@ -4685,6 +4819,22 @@
+@@ -4685,6 +4848,22 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  if w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r2)' in a[1]:
                      disp = mem_disp(a[1]); r_base = cand
                      base_is_ld = (w.mnemonic == 'ld')
@@ -1549,7 +1641,7 @@
                  elif w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r1)' in a[1]:
                      # SPILLED base: the table address was TOC-loaded earlier,
                      # stored to a stack slot, and reloaded at the dispatch
-@@ -4753,9 +4903,9 @@
+@@ -4753,9 +4932,9 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
          _dbg(all_insns[i].addr, f"bases={_bases} toc={toc}")
@@ -1561,7 +1653,7 @@
          best = []
          best_key = (0, 0)
          for r_base, disp, base_is_ld, disp2, disp2_is_ld in _bases:
-@@ -4841,7 +4991,7 @@
+@@ -4841,7 +5020,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
              # and keep the one whose table decodes to the most in-text case
              # targets (a wrong TOC reads unrelated data and validates 0 targets).
              for cand in toc_candidates:
@@ -1570,7 +1662,7 @@
                      continue
                  def _read_ptr(_ea, _is_ld):
                      # ELFv1 TOC entries are 64-bit; a table address always fits the
-@@ -4852,7 +5002,7 @@
+@@ -4852,7 +5031,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                      if read_u32(_ea):
                          return None
                      return read_u32((_ea + 4) & 0xFFFFFFFF)
