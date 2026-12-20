@@ -818,11 +818,16 @@ static int tiled_main_probe(const char* mode)
         expected[at]=255;expected[at+1]=0;expected[at+2]=0;expected[at+3]=255;
         word(ea+at,0xFF102030);
     }
+    const OffRT retired=s_d3d.spare_main;
+    if(!retired.res || !retired.up || !retired.main_readback ||
+       retired.st!=D3D12_RESOURCE_STATE_COPY_SOURCE) return 46;
     /* CPU edits must be re-imported through the same permutation. */
     method(NV4097_SET_COLOR_MASK_MRT,0x80);
     method(NV4097_SET_SCISSOR_HORIZONTAL,16u|(16u<<16));method(NV4097_SET_SCISSOR_VERTICAL,16u|(16u<<16));
     if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 38;
     draw();if(!report(&stamp,&count) || count!=256) return 39;
+    if(s_d3d.spare_main.res!=retired.res || s_d3d.spare_main.up!=retired.up ||
+       s_d3d.spare_main.main_readback!=retired.main_readback) return 47;
     memset(expected,0xA5,tile.size);
     for(u32 y=0;y<64;++y) for(u32 x=0;x<64;++x) {
         const u32 at=rsx_tile_address(&tile,tile.offset+y*tile.pitch+x*4)-tile.offset;
