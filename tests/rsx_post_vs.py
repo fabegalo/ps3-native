@@ -27,12 +27,20 @@ def draws(path):
             raise ValueError('Unexpected trailing data')
 
 
-def viewport_probe(executable, mode):
+def viewport_probe(executable, mode, selected=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'probe.bin'
         env = dict(os.environ, PS3_NATIVE_POST_VS=str(path), PS3_NATIVE_POST_RANGE='0:2')
+        if selected:
+            env['PS3_NATIVE_POST_RANGE'] += f':{selected}'
         env.pop('RSX_CAP_TRIGGER', None)
         subprocess.run([executable, mode], env=env, check=True, timeout=60)
+        if selected and selected != 6:
+            # No draw matched. A short stream must never be mistaken for a
+            # completed capture, and filtering must not affect viewport output.
+            if path.stat().st_size != 16:
+                raise ValueError('Unexpected vertices in filtered capture')
+            return
         records = list(draws(path))
         if len(records) != 2:
             raise ValueError('Expected two viewport draws')
@@ -51,3 +59,5 @@ def viewport_probe(executable, mode):
 if __name__ == '__main__':
     for mode in ('viewport_transform', 'viewport_split'):
         viewport_probe(sys.argv[1], mode)
+    viewport_probe(sys.argv[1], 'viewport_split', 6)
+    viewport_probe(sys.argv[1], 'viewport_split', 3)
