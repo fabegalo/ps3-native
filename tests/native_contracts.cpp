@@ -127,6 +127,7 @@ extern ps3_guest_caller_fn g_ps3_guest_caller;
 void cellGcmTickVBlank(void);
 int cellGcmVideoNext(u64, u64*);
 void cellGcmVideoTick(u64);
+unsigned gcm_video_wait_ms(u64, unsigned);
 u64 ppu_timebase_now(void);
 u32 cellGcm_original_frames_presented(void);
 void ppu_gcm_pump(void);
@@ -5185,13 +5186,19 @@ int main(int argc, char** argv) {
         u64 edge = UINT64_MAX;
         const u64 epoch = 50000000, period = 1331330, end = epoch + period * 60000u;
         if (!strcmp(argv[1], "video_clock_edge")) { cellGcmVideoTick(epoch); return 5; }
-        if (cellGcmVideoNext(epoch, &edge) || edge != UINT64_MAX ||
+        if (gcm_video_wait_ms(epoch, 4) != 4 ||
+            cellGcmVideoNext(epoch, &edge) || edge != UINT64_MAX ||
+            gcm_video_wait_ms(epoch, 4) != 4 || gcm_video_wait_ms(epoch, 0) ||
+            gcm_video_wait_ms(epoch + period - 79801, 4) != 2 ||
+            gcm_video_wait_ms(epoch + period - 79800, 4) != 1 ||
+            gcm_video_wait_ms(epoch + period - 1, 4) != 1 ||
+            gcm_video_wait_ms(epoch + period, 4) || gcm_video_wait_ms(end, 4) ||
             cellGcmVideoNext(epoch + period - 1, &edge) || !cellGcmVideoNext(epoch + period, &edge) ||
             edge != epoch + period || cellGcmVideoNext(edge, &edge)) return 1;
         if (!strcmp(argv[1], "video_clock_reverse")) { cellGcmVideoNext(edge - 1, &edge); return 2; }
         for (u64 i = 2; i <= 60000; ++i)
             if (!cellGcmVideoNext(end, &edge) || edge != epoch + i * period) return 3;
-        if (edge != end || cellGcmVideoNext(edge, &edge)) return 4;
+        if (edge != end || cellGcmVideoNext(edge, &edge) || gcm_video_wait_ms(end, 4) != 4) return 4;
         puts("Verified RSX 60000/1001 video phase, sub-millisecond edges and lossless catch-up"); return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "process_sfo") || !strcmp(argv[1], "strncmp_invalid"))) {
