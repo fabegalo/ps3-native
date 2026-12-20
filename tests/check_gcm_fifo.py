@@ -2,6 +2,8 @@
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 for slow in (False, True):
     env = dict(os.environ)
@@ -15,4 +17,16 @@ for slow in (False, True):
         expected = 86 if reason else 0
         if result.returncode != expected or (reason and reason not in result.stderr):
             raise AssertionError((slow, mode, result.returncode, result.stderr[-2000:]))
-print('Twenty fast/slow FIFO snapshot, shader upload, pending acquire, prefetch, remap, branch and reset controls passed')
+    # Production pumps contexts directly. Both paths must emit one drain
+    # per pass, ending twice on ACQUIRE and once on successful completion.
+    with tempfile.TemporaryDirectory() as folder:
+        for mode in ('rsx_context_acquire_resume', 'rsx_context_acquire_host'):
+            trace = Path(folder) / (mode + '.txt')
+            traced = dict(env, PS3_FTRACE=f'0:30:{trace}', PS3_FTRACE_MIN_US='0', PS3_FTRACE_CAP='2000')
+            subprocess.run([sys.argv[1], mode], env=traced, capture_output=True, timeout=30, check=True)
+            header, *events = trace.read_text().splitlines()
+            drains = [line.split()[2] for line in events if line.startswith('7 ')]
+            waits = [line.split()[2:4] for line in events if line.startswith('5 ')]
+            if 'dropped=0' not in header or drains != ['1', '1', '0'] or waits != [['50', '1'], ['50', '2']]:
+                raise AssertionError((slow, mode, header, drains, waits))
+print('Fast/slow FIFO snapshots, uploads, acquires, prefetch, remap, branch, reset and host timing passed')

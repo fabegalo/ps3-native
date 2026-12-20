@@ -161,6 +161,8 @@ void own_iso_spu_recomp_register(void);
 void own_iso_spu_func_00000200(spu_context*);
 extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
 void cellGcm_rsx_process_fifo(void);
+void cellGcm_register_rsx_host(void);
+void cellGcm_host_process_fifo(void);
 void rsx_raise_user_cmd(u32);
 u32 gcm_io_offset_to_ea(u32);
 u32 cellGcmResolveLocated(int,u32);
@@ -6366,18 +6368,21 @@ int main(int argc, char** argv) {
             }
             if (!strncmp(argv[1],"rsx_context_acquire",19)) {
                 rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
+                const bool host=!strcmp(argv[1],"rsx_context_acquire_host");
+                if(host) cellGcm_register_rsx_host();
+                auto pump=host ? cellGcm_host_process_fifo : cellGcm_rsx_process_fifo;
                 const u32 commands[]={0x40060,0x66616661,0x40064,0x50,
                     0x40000000u|(2u<<18)|0x68,1,2,0x40064,0x60,0x4006C,7};
                 for (unsigned i=0;i<11;++i) vm_write32(mapped+0x1000+i*4,commands[i]);
                 vm_write32(reports+0x50,0);vm_write32(reports+0x60,0);
-                cellGcm_syscall_set_fifo(0x102C,0x1000);cellGcm_rsx_process_fifo();
+                cellGcm_syscall_set_fifo(0x102C,0x1000);pump();
                 if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)<0x1018 ||
                     vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x102C) return 147;
-                vm_write32(reports+0x50,1);cellGcm_rsx_process_fifo();
+                vm_write32(reports+0x50,1);pump();
                 if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)<0x101C ||
                     vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x102C) return 147;
                 if (!strcmp(argv[1],"rsx_context_acquire_replace")) vm_write32(mapped+0x1018,3);
-                vm_write32(reports+0x50,2);cellGcm_rsx_process_fifo();
+                vm_write32(reports+0x50,2);pump();
                 if (vm_read32(reports+0x60)!=7 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x102C) {
                     fprintf(stderr,"Pending acquire did not resume: GET=%08X label=%u result=%u\n",
                         vm_read32(VM_RSX_CONTEXT_BASE+0x44),vm_read32(reports+0x50),vm_read32(reports+0x60));
