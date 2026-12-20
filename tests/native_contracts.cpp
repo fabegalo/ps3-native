@@ -5916,6 +5916,27 @@ int main(int argc, char** argv) {
             memcpy(guest_process_base()+address,&value,sizeof value);
             spu_lockline_lock();spu_coh_notify_write(address);spu_lockline_unlock();
         };
+        // A device has no local PPU to spare. Private reservations in another
+        // process and the adjacent granule survive, even at the same VA.
+        reservation.reserve_addr=0x2017C;
+        if(!guest_process_bind(other)) return 15;
+        device_write(0x20104,0);
+        if(reservation.reserve_addr!=0x2017C || !guest_process_bind(owner)) return 16;
+        device_write(0x20180,0);
+        if(reservation.reserve_addr!=0x2017C) return 17;
+        device_write(0x20104,0);
+        if(reservation.reserve_addr!=UINT64_C(0x100000000)) return 18;
+        // A PPU notification must still spare the issuing context only.
+        static ppu_context issuer{};
+        ppu_resv_register(&issuer);
+        issuer.reserve_addr=0x20140;
+        reservation.reserve_addr=0x2017C;
+        g_active_ctx=&issuer;
+        device_write(0x20104,0);
+        g_active_ctx=nullptr;
+        if(issuer.reserve_addr!=0x20140 || reservation.reserve_addr!=UINT64_C(0x100000000)) return 19;
+        device_write(0x20104,0);
+        if(issuer.reserve_addr!=UINT64_C(0x100000000)) return 20;
         reservation.reserve_addr=0;
         device_write(0x20040,1);
         if(reservation.reserve_addr!=0) return 3;
