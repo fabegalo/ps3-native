@@ -4117,7 +4117,7 @@
  } rsx_state;
  
  /* ---------------------------------------------------------------------------
-@@ -457,8 +495,108 @@ typedef struct rsx_backend {
+@@ -457,8 +495,114 @@ typedef struct rsx_backend {
  
      /* Texture */
      void (*bind_texture)(void* userdata, u32 unit, const rsx_texture_state* tex);
@@ -4185,12 +4185,18 @@
 +
 +/* Valid only for one synchronous vertex upload. Never retain guest pointers
 + * across a draw or reuse the descriptor list after an RSX state change. */
++typedef struct rsx_vertex_stream {
++    u32 offset, stride, type;
++    u8 slot, components, bytes, main_memory;
++} rsx_vertex_stream;
++
 +typedef struct rsx_vertex_source {
 +    const rsx_state* state;
 +    const u8* base;
 +    u32 local_address;
 +    u32 count;
-+    u8 active[RSX_MAX_VERTEX_ATTRIBS];
++    u32 base_index;
++    rsx_vertex_stream active[RSX_MAX_VERTEX_ATTRIBS];
 +} rsx_vertex_source;
 +void rsx_vertex_source_init(rsx_vertex_source* src, const rsx_state* state);
 +void rsx_fetch_vertex(const rsx_vertex_source* src, u32 vi, float out[RSX_MAX_VERTEX_ATTRIBS][4]);
@@ -12367,7 +12373,101 @@
  
 --- a/libs/video/rsx_vertex_compact.c
 +++ b/libs/video/rsx_vertex_compact.c
-@@ -151,19 +151,33 @@ void rsx_vertex_fetch_plan_init(
+@@ -40,52 +40,48 @@ int rsx_vertex_decode_element(
+         return 0;
+     out[0] = out[1] = out[2] = 0.0f;
+     out[3] = 1.0f;
+-    for (u32 component = 0; component < size && component < 4;
+-         component++) {
+-        switch (type) {
+-        case RSX_VTX_TYPE_FLOAT:
+-            out[component] = rsx_compact_be_f32(source + component * 4);
+-            break;
+-        case RSX_VTX_TYPE_HALF:
+-            out[component] = rsx_compact_be_f16(source + component * 2);
+-            break;
+-        case RSX_VTX_TYPE_UNORM8:
+-            out[component] = source[component] / 255.0f;
+-            break;
+-        case RSX_VTX_TYPE_UINT8:
+-            out[component] = (float)source[component];
+-            break;
+-        case RSX_VTX_TYPE_SNORM16: {
+-            const s16 value = (s16)(
+-                (source[component * 2] << 8) | source[component * 2 + 1]);
+-            out[component] = value / 32767.0f;
+-            break;
+-        }
+-        case RSX_VTX_TYPE_SINT16: {
+-            const s16 value = (s16)(
+-                (source[component * 2] << 8) | source[component * 2 + 1]);
+-            out[component] = (float)value;
+-            break;
+-        }
+-        case RSX_VTX_TYPE_CMP32: {
+-            const u32 word =
+-                ((u32)source[0] << 24) | ((u32)source[1] << 16) |
+-                ((u32)source[2] << 8) | (u32)source[3];
+-            s32 x = (s32)(word & 0x7FF);
+-            s32 y = (s32)((word >> 11) & 0x7FF);
+-            s32 z = (s32)((word >> 22) & 0x3FF);
+-            if (x & 0x400) x -= 0x800;
+-            if (y & 0x400) y -= 0x800;
+-            if (z & 0x200) z -= 0x400;
+-            out[0] = (float)x / 1023.0f;
+-            out[1] = (float)y / 1023.0f;
+-            out[2] = (float)z / 511.0f;
+-            out[3] = 1.0f;
+-            return 1;
+-        }
+-        default:
+-            return 0;
++    if (!size) return 1;
++    if (size > 4) size = 4;
++    /* One dispatch for the whole attribute. Do not read a fourth
++     * component from a short array, even at the end of an IO page. */
++    switch (type) {
++    case RSX_VTX_TYPE_FLOAT:
++        for (u32 i = 0; i < size; ++i) out[i] = rsx_compact_be_f32(source + i * 4);
++        break;
++    case RSX_VTX_TYPE_HALF:
++        for (u32 i = 0; i < size; ++i) out[i] = rsx_compact_be_f16(source + i * 2);
++        break;
++    case RSX_VTX_TYPE_UNORM8:
++        for (u32 i = 0; i < size; ++i) out[i] = source[i] / 255.0f;
++        break;
++    case RSX_VTX_TYPE_UINT8:
++        for (u32 i = 0; i < size; ++i) out[i] = (float)source[i];
++        break;
++    case RSX_VTX_TYPE_SNORM16:
++    case RSX_VTX_TYPE_SINT16:
++        for (u32 i = 0; i < size; ++i) {
++            const s16 value = (s16)((source[i*2] << 8) | source[i*2+1]);
++            out[i] = type == RSX_VTX_TYPE_SNORM16 ? value / 32767.0f : (float)value;
+         }
++        break;
++    case RSX_VTX_TYPE_CMP32: {
++        const u32 word =
++            ((u32)source[0] << 24) | ((u32)source[1] << 16) |
++            ((u32)source[2] << 8) | (u32)source[3];
++        s32 x = (s32)(word & 0x7FF);
++        s32 y = (s32)((word >> 11) & 0x7FF);
++        s32 z = (s32)((word >> 22) & 0x3FF);
++        if (x & 0x400) x -= 0x800;
++        if (y & 0x400) y -= 0x800;
++        if (z & 0x200) z -= 0x400;
++        out[0] = (float)x / 1023.0f;
++        out[1] = (float)y / 1023.0f;
++        out[2] = (float)z / 511.0f;
++        out[3] = 1.0f;
++        return 1;
++    }
++    default:
++        return 0;
+     }
+     return 1;
+ }
+@@ -151,19 +147,33 @@ void rsx_vertex_fetch_plan_init(
  
  u32 rsx_vertex_inline_layout(
      const rsx_dispatch* rsx, u32 offsets[RSX_DSP_NUM_VERTEX_ATTR])
@@ -12421,7 +12521,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +31,217 @@ float rsx_rd_half_be(const u8* p)
+@@ -26,113 +31,247 @@ float rsx_rd_half_be(const u8* p)
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -12483,6 +12583,17 @@
 +    return a->enabled && (st->inline_stride || a->stride);
 +}
 +
++static inline void decode_array(u32 type, u32 n, const u8* p, float out[4], int idx)
++{
++    if (!rsx_vertex_decode_element(type,n,p,out)) {
++#ifdef PS3_NATIVE_STRICT
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] unhandled vertex format %u on attribute %d\n",type,idx);
++        ps3_native_stop();
++#endif
++    }
++}
++
 +static inline void fetch_array(const rsx_state* st, int idx, u32 vi, float out[4],
 +                               const u8* base, u32 local_address)
 +{
@@ -12524,13 +12635,47 @@
 +        p = (a->offset >> 31) ? vertex_range(base, 0, off, bytes, split)
 +                              : base + (u32)(local_address + off);
 +    }
-+    if (!rsx_vertex_decode_element(a->type,n,p,out)) {
-+#ifdef PS3_NATIVE_STRICT
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] unhandled vertex format %u on attribute %d\n",a->type,idx);
-+        ps3_native_stop();
-+#endif
++    decode_array(a->type, n, p, out, idx);
++}
++
++void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
++{
++    memcpy(out, st->vertex_data4f[idx], sizeof(st->vertex_data4f[idx]));
++    if (!array_enabled(st, idx)) return;
++    const u8* base = st->inline_stride ? NULL : vertex_memory();
++    const u32 local = base && !(st->vertex_attribs[idx].offset >> 31)
++                    ? cellGcmResolveLocated(1, 0) : 0;
++    fetch_array(st, idx, vi, out, base, local);
++}
++
++void rsx_vertex_source_init(rsx_vertex_source* src, const rsx_state* st)
++{
++    src->state = st;
++    src->base = st->inline_stride ? NULL : vertex_memory();
++    src->count = 0;
++    src->base_index = st->index_count ? st->vertex_base_index : 0;
++    int local = 0;
++    for (int i = 0; i < RSX_MAX_VERTEX_ATTRIBS; ++i) {
++        if (!array_enabled(st, i)) continue;
++        const rsx_vertex_attrib* a = &st->vertex_attribs[i];
++        rsx_vertex_stream* stream = &src->active[src->count++];
++        stream->slot = (u8)i;
++        local |= !(a->offset >> 31);
++        /* Ordinary arrays share one element index. Keep inline and
++         * frequency-divided attributes on the general fetch path. */
++        stream->stride = 0;
++        if (!src->base || !rsx_vertex_freq_plain(a->frequency, (st->frequency_divider_op >> i) & 1u))
++            continue;
++        stream->stride = a->stride;
++        stream->offset = rsx_dsp_resolve_vertex_offset(st->vertex_base_offset, a->offset);
++        stream->type = a->type;
++        stream->components = (u8)(a->size && a->size < 4 ? a->size : 4);
++        stream->bytes = (u8)rsx_vertex_attrib_size(a->type, stream->components);
++        stream->main_memory = (u8)(a->offset >> 31);
      }
++    /* LOCAL is one linear allocation. MAIN still resolves every IO page,
++     * including attributes split between discontiguous mappings. */
++    src->local_address = src->base && local ? cellGcmResolveLocated(1, 0) : 0;
 +}
  
 -    /* Bit 31 of the vertex-array OFFSET selects the context DMA: 0 = LOCAL
@@ -12562,7 +12707,19 @@
 -        for (u32 k = 0; k < n; k++) {
 -            s16 s = (s16)((p[k*2] << 8) | p[k*2+1]);
 -            out[k] = (float)s / 32767.0f;
--        }
++void rsx_fetch_vertex(const rsx_vertex_source* src, u32 vi, float out[RSX_MAX_VERTEX_ATTRIBS][4])
++{
++    const rsx_state* st = src->state;
++    /* Disabled slots are current NV4097 registers, including explicit zeros. */
++    memcpy(out, st->vertex_data4f, sizeof(st->vertex_data4f));
++    const u32 element = rsx_vertex_element_index(vi, src->base_index, 0, 0);
++    for (u32 k = 0; k < src->count; ++k) {
++        const rsx_vertex_stream* stream = &src->active[k];
++        const int i = stream->slot;
++        if (!stream->stride) {
++            fetch_array(st, i, vi, out[i], src->base, src->local_address);
++            continue;
+         }
 -        break;
 -    case 5: /* S32K: s16 integer */
 -        for (u32 k = 0; k < n; k++)
@@ -12582,40 +12739,12 @@
 -            out[2] = (float)z / 511.0f;
 -            out[3] = 1.0f;
 -            n = 4;
-+void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
-+{
-+    memcpy(out, st->vertex_data4f[idx], sizeof(st->vertex_data4f[idx]));
-+    if (!array_enabled(st, idx)) return;
-+    const u8* base = st->inline_stride ? NULL : vertex_memory();
-+    const u32 local = base && !(st->vertex_attribs[idx].offset >> 31)
-+                    ? cellGcmResolveLocated(1, 0) : 0;
-+    fetch_array(st, idx, vi, out, base, local);
-+}
-+
-+void rsx_vertex_source_init(rsx_vertex_source* src, const rsx_state* st)
-+{
-+    src->state = st;
-+    src->base = st->inline_stride ? NULL : vertex_memory();
-+    src->count = 0;
-+    int local = 0;
-+    for (int i = 0; i < RSX_MAX_VERTEX_ATTRIBS; ++i) {
-+        if (!array_enabled(st, i)) continue;
-+        src->active[src->count++] = (u8)i;
-+        local |= !(st->vertex_attribs[i].offset >> 31);
-+    }
-+    /* LOCAL is one linear allocation. MAIN still resolves every IO page,
-+     * including attributes split between discontiguous mappings. */
-+    src->local_address = src->base && local ? cellGcmResolveLocated(1, 0) : 0;
-+}
-+
-+void rsx_fetch_vertex(const rsx_vertex_source* src, u32 vi, float out[RSX_MAX_VERTEX_ATTRIBS][4])
-+{
-+    const rsx_state* st = src->state;
-+    /* Disabled slots are current NV4097 registers, including explicit zeros. */
-+    memcpy(out, st->vertex_data4f, sizeof(st->vertex_data4f));
-+    for (u32 k = 0; k < src->count; ++k) {
-+        const int i = src->active[k];
-+        fetch_array(st, i, vi, out[i], src->base, src->local_address);
++        /* Cache only layout, never the current IO mapping or vertex data. */
++        const u32 off = stream->offset + element * stream->stride;
++        u8 split[16];
++        const u8* p = stream->main_memory ? vertex_range(src->base, 0, off, stream->bytes, split)
++                                          : src->base + (u32)(src->local_address + off);
++        decode_array(stream->type, stream->components, p, out[i], i);
 +    }
 +}
 +

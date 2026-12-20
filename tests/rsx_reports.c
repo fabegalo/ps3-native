@@ -1527,6 +1527,32 @@ static int geometry_probe(void)
     rsx_fetch_vertex(&source, 0, all);
     if (all[0][0]!=1.5f || all[0][1]!=-2.f || all[1][0]!=33.f ||
         all[2][3]!=-3.f || all[7][2]!=17.f) return 5;
+    /* An indexed base wraps at 20 bits. Read an ordinary local array,
+     * a divided array and a split MAIN attribute from the same source.
+     * A second fetch must see guest writes without rebuilding the layout. */
+    state.index_count=1;
+    state.vertex_base_index=0xfffff;
+    state.vertex_attribs[3]=state.vertex_attribs[0];
+    state.vertex_attribs[3].offset=0x500;
+    state.vertex_attribs[3].frequency=1;
+    state.vertex_attribs[4]=state.vertex_attribs[3];
+    state.vertex_attribs[4].frequency=2;
+    state.frequency_divider_op=0;
+    word(0xc0000500,0x3f800000);
+    rsx_vertex_source_init(&source, &state);
+    for (u32 vi=1; vi<=3; ++vi) {
+        rsx_fetch_vertex(&source, vi, all);
+        for (int k=0; k<RSX_MAX_VERTEX_ATTRIBS; ++k) {
+            rsx_fetch_attrib(&state, k, vi, single);
+            if (memcmp(all[k], single, sizeof single)) return 6;
+        }
+        if (vi==1 && (all[0][0]!=1.5f || all[0][1]!=-2.f || all[3][0]!=1.f)) return 7;
+    }
+    word(0xc0000500,0x40400000);
+    word(0x11000000,0x40800000);
+    rsx_fetch_vertex(&source,1,all);
+    if(all[3][0]!=3.f || all[0][1]!=4.f) return 8;
+    state.index_count=0;
     rsx_set_backend(NULL);
     return geometry_errors || geometry_runs!=2 || state.index_count;
 }
