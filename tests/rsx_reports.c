@@ -750,6 +750,20 @@ static int tiled_main_probe(const char* mode)
     const rsx_tile reference={0x10000,0x40000,512,3};
     if(rsx_tile_address(&reference,0x4EC1B)!=0x4B2DB ||
        rsx_tile_address(&reference,0x3838C)!=0x3862C) return 32;
+    /* At pitch 1280 each 64-row band needs five 16 KiB blocks. A
+     * 64 KiB tile holds four, even though all five fit on a linear row. */
+    for(u8 bank=0;bank<4;++bank) {
+        rsx_tile live;
+        if(cellGcmSetTile(12,1,tile.offset,tile.size,1280,0,0,bank) ||
+           main_surface_tile(tile.offset,256,1,1280,&live)!=1 ||
+           main_surface_tile(tile.offset,257,1,1280,&live)!=-1 ||
+           cellGcmSetTile(12,1,tile.offset,tile.size,1024,0,0,bank) ||
+           main_surface_tile(tile.offset,256,64,1024,&live)!=1 ||
+           main_surface_tile(tile.offset+64,256,64,1024,&live)!=-1 ||
+           cellGcmSetTile(13,1,tile.offset,tile.size,1024,0,0,bank) ||
+           main_surface_tile(tile.offset,256,64,1024,&live)!=-1 ||
+           cellGcmUnbindTile(13)) return 32;
+    }
     memset(vm_base+ea-16,0xA5,tile.size+32);
     if(cellGcmSetTile(12,1,tile.offset,tile.size,tile.pitch,0,0,tile.bank)) return 33;
     method(NV4097_SET_SURFACE_COLOR_TARGET,1);method(NV4097_CLEAR_SURFACE,0xF0);
