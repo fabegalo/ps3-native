@@ -3,6 +3,9 @@
 Select the same scene in each capture. Indices count host Present calls from
 the start of each trace, independently of guest flip requests and pad reads.
 A Present call is not proof of a unique frame displayed by the monitor.
+Check workload before comparing cadence. Encoded records count queued D3D12
+draws or Metal records, including offscreen batches. The count is null if no
+batch completed in the interval. Compare traces from the same backend.
 """
 import argparse
 import json
@@ -12,7 +15,7 @@ import re
 import statistics
 
 # ps3emu/ps3_ftrace.h
-FLIP_FIFO, FLIP_REQ, PRESENT = 8, 9, 10
+FLIP_FIFO, FLIP_REQ, PRESENT, GPU_ENCODE = 8, 9, 10, 11
 
 
 def measure(lines, skip=0, count=None):
@@ -23,20 +26,26 @@ def measure(lines, skip=0, count=None):
         raise ValueError('Invalid header or dropped trace events')
     rows = 0
     calls = []
+    batches = []
     flips = {FLIP_FIFO: [], FLIP_REQ: []}
     for line in lines:
         if line.startswith('T '):
             continue
-        kind, _, _, _, start, end = line.split()
+        kind, _, _, records_hex, start, end = line.split()
         rows += 1
         kind = int(kind)
-        if kind != PRESENT and kind not in flips:
+        if kind not in (PRESENT, GPU_ENCODE) and kind not in flips:
             continue
         start, end = float(start), float(end)
         if not 0 <= start <= end or not math.isfinite(end):
             raise ValueError('Invalid frame timestamps')
         if kind == PRESENT:
             calls.append((end, start))
+        elif kind == GPU_ENCODE:
+            records = int(records_hex, 16)
+            if not 0 <= records <= 0xFFFFFFFF:
+                raise ValueError('Invalid GPU record count')
+            batches.append((end, records))
         else:
             flips[kind].append(end)
     if rows != int(header[1]):
@@ -51,6 +60,7 @@ def measure(lines, skip=0, count=None):
     if intervals[0] <= 0:
         raise ValueError('Indistinguishable Present timestamps')
     # Count events over exactly the measured intervals (first, last].
+    encoded = [n for t, n in batches if first < t <= last]
     return {
         'present_calls': count,
         'frame_intervals': count - 1,
@@ -59,6 +69,8 @@ def measure(lines, skip=0, count=None):
         'frame_median_ms': statistics.median(intervals),
         'frame_p95_ms': intervals[math.ceil(0.95 * len(intervals)) - 1],
         'present_mean_ms': statistics.mean(end - start for end, start in calls) / 1000,
+        'encode_batches': len(encoded),
+        'encoded_records': sum(encoded) if encoded else None,
         'flip_requests': sum(first < t <= last for t in flips[FLIP_REQ]),
         'fifo_flips': sum(first < t <= last for t in flips[FLIP_FIFO]),
     }

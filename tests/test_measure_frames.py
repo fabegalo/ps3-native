@@ -42,6 +42,26 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(result['flip_requests'], 0)
         self.assertEqual(result['fifo_flips'], 0)
 
+    def test_workload_counts_completed_batches_between_present_boundaries(self):
+        trace = TRACE.replace('spans=8', 'spans=12') + (
+            '11 0 0 ff 2000 5000\n'      # At the first completion, excluded.
+            '11 0 1 10 60000 65000\n'    # At the last completion, included.
+            '11 0 0 b 4000 9000\n'       # Offscreen, recorded out of order.
+            '11 0 1 31 64000 66000\n')   # Still encoding at the last completion.
+        result = frames.measure(StringIO(trace), skip=1, count=3)
+        self.assertEqual(result['encode_batches'], 2)
+        self.assertEqual(result['encoded_records'], 27)
+        self.assertEqual(result['present_calls'], 3)
+        self.assertEqual(result['elapsed_ms'], 60)
+
+    def test_missing_workload_is_distinct_from_an_empty_batch(self):
+        self.assertIsNone(frames.measure(StringIO(TRACE))['encoded_records'])
+        empty = TRACE.replace('15 1 abc f', '11 0 0 0')
+        self.assertEqual(frames.measure(StringIO(empty))['encoded_records'], 0)
+        for count in ('-1', '100000000', 'xyz'):
+            with self.assertRaises(ValueError):
+                frames.measure(StringIO(TRACE.replace('15 1 abc f', '11 0 0 ' + count)))
+
     def test_rejects_incomplete_samples(self):
         for trace in (TRACE.replace('dropped=0', 'dropped=2'), TRACE.replace('spans=8', 'spans=9'),
                       TRACE.replace('64000 65000', '66000 65000')):
