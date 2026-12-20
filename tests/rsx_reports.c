@@ -1571,6 +1571,33 @@ static int geometry_probe(void)
     word(0x11000000,0x40800000);
     rsx_fetch_vertex(&source,1,all);
     if(all[3][0]!=3.f || all[0][1]!=4.f) return 8;
+    /* Reordered and repeated indices, a partial group, base-index wrap,
+     * discontiguous IO pages, a divided attribute and all disabled slots. */
+    u32 ids[69];
+    float packet[69][RSX_MAX_VERTEX_ATTRIBS][4];
+    for(u32 j=0;j<69;++j) ids[j]=1+(j*7)%3;
+    rsx_fetch_packet(&source,ids,69,packet);
+    for(u32 j=0;j<69;++j) {
+        rsx_fetch_vertex(&source,ids[j],all);
+        if(memcmp(all,packet[j],sizeof all)) return 9;
+    }
+    /* Common packed formats must preserve exact bits on a single page. */
+    const u32 types[]={2,3,3,6,7}, widths[]={4,2,4,1,4};
+    for(u32 i=0;i<5;++i) {
+        state.vertex_attribs[i]=state.vertex_attribs[3];
+        state.vertex_attribs[i].offset=0x80000000u+i*16;
+        state.vertex_attribs[i].stride=80;
+        state.vertex_attribs[i].type=types[i];
+        state.vertex_attribs[i].size=widths[i];
+    }
+    for(u32 i=0;i<69;++i) ids[i]=1+(i*17)%64;
+    for(u32 i=0;i<64*80;++i) vm_base[0x10000000u+i]=(u8)(i*197u^(i>>3));
+    rsx_vertex_source_init(&source,&state);
+    rsx_fetch_packet(&source,ids,69,packet);
+    for(u32 j=0;j<69;++j) {
+        rsx_fetch_vertex(&source,ids[j],all);
+        if(memcmp(all,packet[j],sizeof all)) return 10;
+    }
     state.index_count=0;
     rsx_set_backend(NULL);
     return geometry_errors || geometry_runs!=2 || state.index_count;
@@ -1650,6 +1677,9 @@ static int release_batches(int wrong)
         method(0x1D6C,i&1?0x90:0xA0);
         if(!rsx_queue_texture_release(&state,i)) return 3;
     }
+    if(s_d3d.open_bounds.first!=label || s_d3d.open_bounds.end!=(u64)other+4 ||
+       !may_observe_release(&s_d3d.open_bounds,other+3,1) ||
+       !may_observe_release(&s_d3d.open_bounds,0,0)) return 63;
     if(s_d3d.frame_count!=frames || s_d3d.draw_count!=31 || s_d3d.open_releases!=31 ||
        guest_word(label) || guest_word(other)) return 4;
     /* A release that observes no new draw still follows the earlier ones;
