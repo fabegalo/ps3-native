@@ -861,6 +861,18 @@ static int tiled_main_probe(const char* mode)
         expected[at]=255;expected[at+1]=0x12;expected[at+2]=0x34;expected[at+3]=0x56;
     }
     if(memcmp(vm_base+ea,expected,tile.size)) return 44;
+    /* Packed snapshots keep guest order, omit row padding and include a short tail. */
+    u8 packed[61*256];
+    if(main_texture_blocks(tile.offset,64,61,tile.pitch,packed)!=56 ||
+       main_texture_blocks(tile.offset,63,61,tile.pitch,packed)!=0) return 73;
+    MainTextureSource snap;
+    main_texture_snapshot(64,61,0xA5,0,1,tile.pitch,tile.offset,&snap);
+    if(snap.size!=sizeof packed || memcmp(snap.bytes,packed,56*256)) return 74;
+    for(u32 y=0;y<61;++y) for(u32 x=0;x<256;++x) {
+        const u32 at=rsx_tile_address(&tile,tile.offset+y*tile.pitch+x)-tile.offset;
+        if(snap.bytes[y*256+x]!=expected[at]) return 75;
+    }
+    free(snap.bytes);
     /* Sample the physical tile through the original main-memory texture path. */
     u8 vp[32];rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
     rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
@@ -917,6 +929,9 @@ static int tiled_main_probe(const char* mode)
     for(u32 i=0;i<VP_TEX_SLOTS;++i) if(s_d3d.vp_tex[i].source_bytes && s_d3d.vp_tex[i].source_io==tile.offset) cached=(int)i;
     if(cached<0) return 46;
     VPTexSlot* source=&s_d3d.vp_tex[cached];
+    ID3D12Resource* storage=source->res;
+    main_texture_invalidate(ea,tile.size);
+    if(!storage || source->res!=storage || !source->source_bytes) return 71;
     const u32 old_hash=tex_csum(source->source_bytes,source->source_size);
     u8* changed=malloc(source->source_size);if(!changed) return 47;
     memcpy(changed,source->source_bytes,source->source_size);
@@ -930,7 +945,9 @@ static int tiled_main_probe(const char* mode)
         s_d3d.vp_tex[i].source_size>pixel+2 && s_d3d.vp_tex[i].source_bytes[pixel+2]==255) fresh=(int)i;
     if(fresh<0 || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 49;
     source=&s_d3d.vp_tex[fresh];
-    u8* unchanged=source->source_bytes;draw();
+    u8* unchanged=source->source_bytes;
+    main_texture_invalidate(ea,tile.size);
+    draw();
     if(!texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4) || source->source_bytes!=unchanged) return 50;
     /* A bound but unused main texture must not split a local command group. */
     rsx_test_fp_mov_r0_col0(vm_base+0xC0030000u,RSX_TEST_FP_SWZ_IDENT);
@@ -1279,7 +1296,9 @@ static int mrt_probe(const char* mode)
             rsx_test_fp_mrt_col0(vm_base+0xC0030000u,RSX_TEST_FP_SWZ_IDENT,RSX_TEST_FP_SWZ(1,0,2,3));
             method(NV4097_SET_COLOR_MASK_MRT,0xF0);
             method(NV4097_SET_SCISSOR_HORIZONTAL,24u|(1u<<16));method(NV4097_SET_SCISSOR_VERTICAL,24u|(1u<<16));
-            draw();if(guest_word(ea+24*pitch+24*4)!=0xFF00FF00 || s_d3d.vp_tex[cached].res) return 26;
+            ID3D12Resource* storage=s_d3d.vp_tex[cached].res;
+            draw();
+            if(guest_word(ea+24*pitch+24*4)!=0xFF00FF00 || !storage || s_d3d.vp_tex[cached].res!=storage) return 26;
             u8 vp[32];rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
             rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
             method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
@@ -3044,7 +3063,11 @@ int main(int argc, char** argv)
     for (u32 i = 0; i < 5; ++i) {
         if (i == 4) for (u32 pixel = 0; pixel < 64 * 64; ++pixel) word(0xC0040000u + pixel * 4, 0xFFFFFF00);
         s_d3d.dump_frames_left = 1;
+        const u32 presented_frame = s_d3d.frame_index;
         if (d3d12_scanout(NULL, i >= 3 ? 0x40000 : i == 1 ? 0x10000 : 0, 256, 64, 64, (i&1) && s_d3d.tearing ? CELL_GCM_DISPLAY_HSYNC : CELL_GCM_DISPLAY_VSYNC) != 1) return 22;
+        const u64 presented_fence = s_d3d.fence_values[presented_frame];
+        if (s_d3d.queue_dirty || !presented_fence || presented_fence != s_d3d.fence_values[s_d3d.frame_index] ||
+            s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < presented_fence) return 72;
         void* mapped = NULL; D3D12_RANGE read = {0, (SIZE_T)s_d3d.readback_pitch * 64};
         if (FAILED(s_d3d.readback_buf->lpVtbl->Map(s_d3d.readback_buf, 0, &read, &mapped)) || !mapped) return 23;
         const u8* pixel = (const u8*)mapped + 32 * s_d3d.readback_pitch + 32 * 4;
