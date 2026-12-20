@@ -722,12 +722,15 @@ int main(int argc, char** argv) {
     memcpy(vm_base + 0x20000, input, 16);
     if (argc > 1 && !strcmp(argv[1], "segmented_reload")) {
         const uint8_t disposable[] = {0x40,0x80,0x03,0x83};
-        const spu_overlay_code_segment parts[] = {
-            {0, sizeof own_spu_bytes, own_spu_bytes}, {0x400, sizeof disposable, disposable}};
+        spu_overlay_code_segment parts[34] = {{0, sizeof own_spu_bytes, own_spu_bytes}};
         spu_context_init(&ctx, 0); ctx.image_id = 123;
         memcpy(ctx.ls, own_spu_bytes, sizeof own_spu_bytes);
-        memcpy(ctx.ls + 0x400, disposable, sizeof disposable);
-        if (!spu_overlay_register_initial_image(125, parts, 2) ||
+        for (unsigned i = 1; i < 34; ++i) {
+            const uint32_t address = 0x300 + (i - 1) * 8;
+            parts[i] = (spu_overlay_code_segment){address, sizeof disposable, disposable};
+            memcpy(ctx.ls + address, disposable, sizeof disposable);
+        }
+        if (!spu_overlay_register_initial_image(125, parts, 34) ||
             !spu_overlay_register_initial_payload(125, 0, 0x404, spu_workload_fingerprint(ctx.ls, 0x404))) return 30;
         spu_begin_image(125); spu_recomp_register();
         spu_register_function(0x400, terminal_leaf); spu_begin_image(0);
@@ -740,6 +743,11 @@ int main(int argc, char** argv) {
         if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000 ||
             spu_lifted_lookup(&ctx, 0x400) != terminal_leaf) return 31;
         spu_code_enter(&ctx, &parts[0], 0);
+        /* A store in an interior data gap must not cache either neighbour as writable. */
+        spu_ls_write32(&ctx, 0x344, 73);
+        if (spu_code_write_needs_check(&ctx, 0x344, 4) ||
+            !spu_code_write_needs_check(&ctx, 0x340, 4) ||
+            !spu_code_write_needs_check(&ctx, 0x348, 4)) return 37;
         spu_ls_write32(&ctx, 0x400, 0);
         if (spu_lifted_lookup(&ctx, 0x400)) return 32;
         if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000) {

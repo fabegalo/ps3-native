@@ -1437,6 +1437,32 @@ static int geometry_probe(void)
     float xy[4];
     rsx_fetch_attrib(&state,0,0,xy);
     if (xy[0]!=1.5f || xy[1]!=-2.f || xy[2]!=0 || xy[3]!=1) return 3;
+    /* Compare all slots, including the split IO read above, a local
+     * modulo array, zero stride and a disabled nonzero current register. */
+    rsx_vertex_source source;
+    float all[RSX_MAX_VERTEX_ATTRIBS][4], single[4];
+    state.vertex_data4f[7][2] = 17.f;
+    state.vertex_attribs[1] = state.vertex_attribs[0];
+    state.vertex_attribs[1].offset = 0x400;
+    state.vertex_attribs[1].frequency = 2;
+    state.frequency_divider_op |= 2;
+    state.vertex_attribs[2] = state.vertex_attribs[1];
+    state.vertex_attribs[2].stride = 0;
+    state.vertex_data4f[2][3] = -3.f;
+    rsx_vertex_source_init(&source, &state);
+    for (u32 vi=0; vi<4; ++vi) {
+        rsx_fetch_vertex(&source, vi, all);
+        for (int k=0; k<RSX_MAX_VERTEX_ATTRIBS; ++k) {
+            rsx_fetch_attrib(&state, k, vi, single);
+            if (memcmp(all[k], single, sizeof single)) return 4;
+        }
+    }
+    state.vertex_attribs[1].enabled = 0;
+    state.vertex_data4f[1][0] = 33.f;
+    rsx_vertex_source_init(&source, &state);
+    rsx_fetch_vertex(&source, 0, all);
+    if (all[0][0]!=1.5f || all[0][1]!=-2.f || all[1][0]!=33.f ||
+        all[2][3]!=-3.f || all[7][2]!=17.f) return 5;
     rsx_set_backend(NULL);
     return geometry_errors || geometry_runs!=2 || state.index_count;
 }
