@@ -456,8 +456,9 @@ int main(int argc, char** argv) {
         if (!child || !guest_process_bind(child) || !guest_process_map_private(0x30000, 0x10000)) return 71;
         vm_write64(0x31000, 0x28); vm_write64(0x31008, 1);
         c.gpr[3]=id; c.gpr[4]=0; c.gpr[5]=0x31000;
-        if (ps3_native_prx_start(&c) != (s32)CELL_ESRCH || ps3_native_lle_library("ownLib")) return 72;
-        if (!ps3_native_prx_prepare(&identity)) return 73;
+        if (ps3_native_prx_start(&c) != (s32)CELL_ESRCH || ps3_native_lle_library("ownLib") ||
+            ps3_native_lle_owns(0xD00DC001) || ps3_native_lle_dispatch(0xD00DC001, &c)) return 72;
+        if (!ps3_native_prx_prepare(&identity) || !ps3_native_lle_owns(0xD00DC001)) return 73;
         memcpy(guest_process_base()+0x30700,"ownPrx",7);c.gpr[3]=0x30700;
         if(ps3_native_prx_get_module_id_by_name(&c)!=(s32)0x8001112Eu) return 106;
         memcpy(guest_process_base() + 0x30100, image + 0x100, sizeof("/dev_flash/sys/external/own.sprx"));
@@ -650,7 +651,7 @@ int main(int argc, char** argv) {
     static const uint8_t extra_image[64] = {9,0,0,32,9,0,128,0,9,0,0,36,9,0,128,0};
     const bool fs_test = argc == 3 && !std::strcmp(argv[2], "fs_bridge");
     const bool libraries_test = argc == 3 && !std::strcmp(argv[2], "libraries");
-    const u32 extra_nid = fs_test ? ps3_compute_nid("cellFsRead") : 0xD00DFA00;
+    const u32 extra_nid = fs_test ? ps3_compute_nid("cellFsRead") : 0xD00DFAED;
     const NativeLleFunction extra_functions[] = {{0x09000020, fs_test ? fs_bridge : extra_export}, {0x09000024, libraries_test ? shared_start : broken_start}};
     const NativeLleExport extra_exports[] = {{extra_nid, 0x09000000}};
     const char* const extra_libraries[] = {"ownExtraAlias"};
@@ -670,7 +671,9 @@ int main(int argc, char** argv) {
     collision = extra; collision.library = "ownSynthetic";
     if (ps3_native_lle_load(&collision) || !ps3_native_lle_load(&extra) ||
         !ps3_native_lle_owns(extra_nid) || !ps3_native_lle_library("ownExtra")) return 16;
-    if (!ps3_native_lle_library("ownExtraAlias")) return 25;
+    // Same hint bucket, distinct modules. A miss must not resolve a colliding NID.
+    if (ps3_native_lle_owns(0xDEADBEED) || !ps3_native_lle_owns(0xD00DFEED) ||
+        !ps3_native_lle_owns(extra_nid) || !ps3_native_lle_library("ownExtraAlias")) return 25;
     collision = extra; collision.name = "ownAliasCollision"; collision.library = "ownExtraAlias";
     const uint8_t other_image[64] = {9,0x20,0,32,9,0x20,0x80,0};
     const NativeLleFunction other_function[] = {{0x09200020, extra_export}};
@@ -708,7 +711,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && !std::strcmp(argv[2], "bad_start_abi")) { ps3_native_lle_start("ownExtra", &ctx); return 18; }
     if (argc == 3 && !std::strcmp(argv[2], "changed_start")) vm_write32(module->start_opd, module->base + 0x80);
-    ctx.gpr[3] = 41; ps3_hle_call(0xD00DFA00, &ctx);
+    ctx.gpr[3] = 41; ps3_hle_call(0xD00DFAED, &ctx);
     if (ctx.gpr[3] != 42 || ctx.gpr[2] != 0x12345678 || g_active_ctx != &ctx) return 17;
     if (argc == 3 && !std::strcmp(argv[2], "not_started")) { ps3_hle_call(0xD00DFEED, &ctx); return 14; }
     if (argc == 3 && !std::strcmp(argv[2], "deferred")) {

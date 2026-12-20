@@ -72,6 +72,8 @@ struct LleProcessState {
     // shortcut: 64 resident prepared modules; expand on measured firmware requirements.
     std::array<Resident, 64> modules;
     std::atomic<size_t> count{0};
+    struct ExportHint { uint32_t slot, symbol; };
+    std::array<std::atomic<ExportHint>, 256> export_hints{};
     ProcessBoot boot;
     std::atomic<const NativeLleElfProvider*> elf_provider{nullptr};
     std::mutex mutex;
@@ -108,8 +110,9 @@ static LleProcessState& lle_state() {
 static bool static_data_ready(const NativeLleModule*, bool, bool);
 NativeLleExecution::NativeLleExecution(uint32_t base) : resident(nullptr),process(guest_process_current()) {
     auto& state=lle_state(); std::lock_guard lock(state.mutex);
-    for (size_t i=0;i<loaded_count.load();++i) if (loaded[i].module->base==base) {
-        auto& module=loaded[i];
+    const size_t count = state.count.load(std::memory_order_acquire);
+    for (size_t i=0;i<count;++i) if (state.modules[i].module->base==base) {
+        auto& module=state.modules[i];
         if (!module.mapped.load() || !module.module->execution_tracked) break;
         const int stage=module.started.load();
         if (!module.filename.empty() && (stage==0 || stage==3 || stage==5 ||
@@ -320,6 +323,33 @@ static const NativeLleExport* find_export(const NativeLleModule* m, uint32_t nid
         else hi = mid;
     }
     return lo < m->export_count && m->exports[lo].nid == nid ? m->exports + lo : nullptr;
+}
+struct ResolvedExport {
+    Resident* owner;
+    const NativeLleExport* entry;
+};
+static ResolvedExport resolve_export(LleProcessState& state, uint32_t nid) {
+    // Registration rejects duplicate NIDs. Cache only coordinates in this process,
+    // never guest descriptors or linkage state. The count publishes the modules.
+    const auto count = state.count.load(std::memory_order_acquire);
+    auto& bucket = state.export_hints[nid % state.export_hints.size()];
+    const auto hint = bucket.load(std::memory_order_relaxed);
+    if (hint.slot < count) {
+        auto& owner = state.modules[hint.slot];
+        const auto* m = owner.module;
+        if (m && hint.symbol < m->export_count && m->exports[hint.symbol].nid == nid)
+            return {&owner, m->exports + hint.symbol};
+    }
+    for (size_t i = 0; i < count; ++i) {
+        auto& owner = state.modules[i];
+        if (const auto* entry = find_export(owner.module, nid)) {
+            const auto symbol = size_t(entry - owner.module->exports);
+            if (symbol <= UINT32_MAX)
+                bucket.store({uint32_t(i), uint32_t(symbol)}, std::memory_order_relaxed);
+            return {&owner, entry};
+        }
+    }
+    return {};
 }
 [[noreturn]] static void input_aot_blocked(const char* reason) {
     std::fprintf(stderr,"[native-blocked] original LDD automation: %s\n",reason);std::fflush(stderr);ps3_native_stop();
@@ -617,9 +647,7 @@ static int activate_module(Resident& resident) {
     return 1;
 }
 extern "C" int ps3_native_lle_owns(uint32_t nid) {
-    for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i)
-        if (find_export(loaded[i].module, nid)) return 1;
-    return 0;
+    return resolve_export(lle_state(), nid).entry != nullptr;
 }
 extern "C" int ps3_native_lle_library(const char* library) {
     for (size_t i = 0; library && i < loaded_count.load(std::memory_order_acquire); ++i)
@@ -685,32 +713,30 @@ extern "C" int ps3_native_lle_defer_start(const char* library) {
     return 0;
 }
 extern "C" int ps3_native_lle_dispatch(uint32_t nid, ppu_context* ctx) {
-    const NativeLleModule* m = nullptr; const NativeLleExport* e = nullptr;
-    for (size_t i = 0; i < loaded_count.load(std::memory_order_acquire); ++i) {
-        if (const auto* found = find_export(loaded[i].module, nid)) {
-            auto& resident = loaded[i];
-            if (process_crt(resident.module) && process_boot.phase.load(std::memory_order_acquire) == 1 &&
-                resident.started.load(std::memory_order_acquire) == 1) {
-                bool registered = true;
-                for (size_t j = 0; j < resident.module->export_count; ++j) {
-                    const auto& e = resident.module->exports[j];
-                    registered &= ppu_prx_registered_export(resident.module->library, e.nid, e.opd, 0) != 0;
-                }
-                for (size_t j = 0; j < resident.module->data_export_count; ++j) {
-                    const auto& e = resident.module->data_exports[j];
-                    registered &= ppu_prx_registered_export(e.library, e.nid, e.address, 1) != 0;
-                }
-                if (registered) resident.started.store(2, std::memory_order_release);
-            }
-            const int stage = resident.started.load(std::memory_order_acquire);
-            if (stage != 2 && !(stage == 1 && resident.linked.load(std::memory_order_acquire))) {
-                std::fprintf(stderr, "[native-blocked] PRX export called before original library linkage library=%s nid=0x%08X state=%d\n",resident.module->library,nid,stage);
-                std::fflush(stderr); ps3_native_stop();
-            }
-            m = loaded[i].module; e = found; break;
+    auto& state = lle_state();
+    const auto resolved = resolve_export(state, nid);
+    if (!resolved.entry) return 0;
+    auto& resident = *resolved.owner;
+    const auto* m = resident.module;
+    if (process_crt(m) && state.boot.phase.load(std::memory_order_acquire) == 1 &&
+        resident.started.load(std::memory_order_acquire) == 1) {
+        bool registered = true;
+        for (size_t j = 0; j < m->export_count; ++j) {
+            const auto& e = m->exports[j];
+            registered &= ppu_prx_registered_export(m->library, e.nid, e.opd, 0) != 0;
         }
+        for (size_t j = 0; j < m->data_export_count; ++j) {
+            const auto& e = m->data_exports[j];
+            registered &= ppu_prx_registered_export(e.library, e.nid, e.address, 1) != 0;
+        }
+        if (registered) resident.started.store(2, std::memory_order_release);
     }
-    if (!e) return 0;
+    const int stage = resident.started.load(std::memory_order_acquire);
+    if (stage != 2 && !(stage == 1 && resident.linked.load(std::memory_order_acquire))) {
+        std::fprintf(stderr, "[native-blocked] PRX export called before original library linkage library=%s nid=0x%08X state=%d\n",m->library,nid,stage);
+        std::fflush(stderr); ps3_native_stop();
+    }
+    const auto* e = resolved.entry;
     const auto code = vm_read32(e->opd), toc = vm_read32(e->opd + 4);
     const auto* original = m->image + e->opd - m->base;
     if (code != be32(original) || toc != be32(original + 4)) {
