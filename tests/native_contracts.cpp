@@ -3328,6 +3328,23 @@ int main(int argc, char** argv) {
            vm_read64(0x31000)!=0x123456789ABCDEF0ull)) return 7;
         vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"hw_config_flag")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto flag=[](u64 out) { ppu_context p{}; p.gpr[11]=561; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write32(0x31000,0xFFFFFFFFu);
+        // 4.93 0xB4378 refuses regular processes before touching the output.
+        if (flag(0x31000)!=(u32)CELL_ENOSYS || vm_read32(0x31000)!=0xFFFFFFFFu) return 3;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (flag(0)!=0x8011A001u || flag(0x100031000ull)!=(u32)CELL_EFAULT) return 4;
+        // The virtual console declares sys.hw.config bit 19 clear.
+        if (flag(0x31000) || vm_read32(0x31000)) return 5;
+        vm_shutdown(); puts("sys.hw.config flag: root admission, null and fault order, declared clear bit"); return 0;
+    }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
