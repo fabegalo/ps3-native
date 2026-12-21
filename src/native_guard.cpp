@@ -434,7 +434,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if((n>=500 && n<=503) || (n>=508 && n<=511) || n==514) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
-        if(n==170 || n==171 || n==172 || n==248 || n==250 || n==253 || n==254) return;
+        if(n==157 || n==170 || n==171 || n==172 || n==248 || n==250 || n==253 || n==254) return;
         if(n==82 || n==83 || n==85 || n==86 || n==87 || n==118) return;
         if(n>=650 && n<=658) return;
         if(n==579 || n==635) return;
@@ -496,6 +496,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 182) return;
     if (number == 190) return;
     if (number == 173) return;
+    // 4.93 0x4B574: kernel-owned SPU image import.
+    if (number == 157) return;
     if (number == 171) return;
     if (number == 248) return;
     if (number == 82 || number == 83 || number == 85 || number == 86 || number == 87 || number == 118) return;
@@ -508,7 +510,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
          vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x20 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0)) return;
     if (number == 172 && guest_backed((uint32_t)ctx->gpr[7], 12) &&
         (vm_read32((uint32_t)ctx->gpr[7] + 8) & ~2u) == 0 && guest_backed((uint32_t)ctx->gpr[6], 16) &&
-        vm_read32((uint32_t)ctx->gpr[6]) == 0) return;
+        vm_read32((uint32_t)ctx->gpr[6]) <= 1) return;
     if (number == 128 && guest_backed((uint32_t)ctx->gpr[3], 4) &&
         guest_backed((uint32_t)ctx->gpr[4], 16)) return;
     if (number == 134 && guest_backed((uint32_t)ctx->gpr[3], 4) &&

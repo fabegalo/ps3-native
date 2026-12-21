@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "1ecfe5f0454153a55be420de2fe452008f8d463598b079d3cb41f075f8ac7a90",
+        "sha256": "98be29e46fd535e3a5cf6e92826f4b5fbc042b5d48fde62fdf20a1e889055761",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -107,7 +107,7 @@
           },
           "runtime/spu/spu_lifted_thread.c": {
             "before": "0f3f9c310a856ff9bd417023fea0e70b826f2f123da6c88e57dd45deb5c68c38",
-            "after": "62ad9f552f8265f401d8f62932cd2b5b5ddf9eaac751fdb8b4538453b3336bc2"
+            "after": "4f2fe43cf4326932927ed2237ca251aea3d9b41e8cbd9aea45962ce23120ea5b"
           },
           "runtime/spu/spu_overlay_residency.h": {
             "before": "044809f94204662cd9ebd5d42836c41f039a1bdbf8dda808ccab8d5424bb9f61",
@@ -135,7 +135,7 @@
           },
           "runtime/spu/spu_lifted_thread.h": {
             "before": "0eb3567c04728a106a7655c412299f792e9df7cfc5bc897fc4c648a03e548da4",
-            "after": "30b94840c6a23ae813c209a018c97bfea43a70fc4bf84c88e8d67cbca2f65d7d"
+            "after": "d580385167f2d080d3dede167d7c6c9f8ec1746a716bebc57980d40e7e297fce"
           },
           "runtime/spu/spu_coherency.c": {
             "before": "ea2346e1007ec0e56fd6395a6970e94b9e0cc82f378e425d2177fd7f0ea385bf",
@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "ab20f0a06ffd073ca64b5074ddfa6ea76c3c2aa4074e439ffd726e8f37440e0d",
+        "sha256": "032c62c4de96c79438967400edeea4448ae1b530091d08048e678c53f1ae09a6",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,7 +213,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "a4edb1ae44c3f173e28cc43831afc1ddff6717524da3406ffac3eba5c5a95445"
+            "after": "55f2e5df48fbb9d3065a889ba12fbd8a406ce22fa9dbcac409701aacae62fbd8"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",

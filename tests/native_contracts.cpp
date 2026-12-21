@@ -5805,6 +5805,49 @@ int main(int argc, char** argv) {
            call(83,vm_read32(0x31000)) || !guest_process_bind(0) || !guest_process_destroy(b)) return 11;
         puts("Event flag processes: private attributes, bounded pointers, named import/create modes, preserved shared bits, owned handles and retained final references");return 0;
     }
+    if(argc==2 && (!strcmp(argv[1],"spu_kernel_image") || !strcmp(argv[1],"spu_kernel_image_layout"))) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        const auto a=guest_process_create();
+        ppu_context c{};const uint8_t control[32]={0x40};
+        if(!a || !guest_process_bind(a) || !guest_process_map_private(0x30000,0x10000) ||
+           !ppu_process_set_control(control,sizeof control)) return 2;
+        auto call=[&](u32 n,u64 p,u64 q=0,u64 r=0,u64 s=0) {
+            c.gpr[11]=n;c.gpr[3]=p;c.gpr[4]=q;c.gpr[5]=r;c.gpr[6]=s;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        const u32 elf=0x32000,image=0x31A00;
+        vm_write32(elf,0x7F454C46);vm_write32(elf+4,0x01020100);
+        vm_write32(elf+16,0x00020017);vm_write32(elf+20,1);vm_write32(elf+24,0x100);vm_write32(elf+28,52);
+        vm_write32(elf+40,0x00340020);vm_write32(elf+44,0x00020000);
+        const u32 loads[2][8]={{1,0x80,0x100,0x100,16,16,5,16},{1,0x90,0x200,0x200,16,0x30,6,16}};
+        for(u32 i=0;i<2;++i) for(u32 j=0;j<8;++j) vm_write32(elf+52+i*32+j*4,loads[i][j]);
+        vm_write32(elf+0x80,0xABCDEF01);vm_write32(elf+0x90,0x11223344);
+        if(!strcmp(argv[1],"spu_kernel_image_layout")) { vm_write32(elf+52+32+20,0x28); call(157,image,elf,0xA0,0); return 2; }
+        for(u32 i=0;i<4;++i) vm_write32(image+i*4,0xA5A5A5A5);
+        if(call(157,image,elf,0xA0,1)!=(u32)CELL_EINVAL || call(157,UINT64_C(0x100031A00),elf,0xA0,0)!=(u32)CELL_EFAULT ||
+           call(157,image,UINT64_C(0x100032000),0xA0,0)!=(u32)CELL_EFAULT || vm_read32(image)!=0xA5A5A5A5) return 3;
+        if(call(157,image,elf,0xA0,0) || vm_read32(image)!=1 || vm_read32(image+4)>>24!=0x22 ||
+           vm_read32(image+8) || vm_read32(image+12)) return 4;
+        vm_write32(elf+0x80,0);  // the kernel keeps its own copy
+        vm_write32(0x31000,9);vm_write32(0x31004,0x31100);vm_write32(0x31008,0x20A);
+        vm_write64(0x31100,0x4B65726E656C0000ull);
+        if(call(170,0x31020,1,6,0x31000)) return 5;
+        const u32 group=vm_read32(0x31020);
+        c.gpr[11]=172;c.gpr[3]=0x31024;c.gpr[4]=group;c.gpr[5]=0;c.gpr[6]=image;c.gpr[7]=0x31900;c.gpr[8]=0x31800;
+        lv2_syscall(&c);
+        const u32 tid=vm_read32(0x31024);
+        if(c.gpr[3] || !tid || spu_thread_get_group_id(tid)!=group) return 6;
+        static spu_context deployed{};
+        static const uint8_t kernel[32]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x12,0x34,0x56,0x78};
+        const u32 segments[][6]={{1,0x100,16,0,16,0},{2,0x110,16,0,0,0}};
+        spu_lifted_thread_desc d{};d.entry=0x100;d.segment_words=&segments[0][0];d.segment_count=2;
+        d.source_memory=kernel;d.source_size=32;spu_lifted_thread_setup(&deployed,&d);
+        if(spu_ls_read32(&deployed,0x100)!=0x12345678 || spu_ls_read32(&deployed,0x110)) return 7;
+        if(!guest_process_bind(0) || guest_process_destroy(a)) return 8;
+        puts("Kernel SPU images: audited import arguments, kernel-owned copy, type-1 initialize and kernel-source deployment");return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"spu_process_groups")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
