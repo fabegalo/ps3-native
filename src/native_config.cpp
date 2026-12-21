@@ -6,6 +6,7 @@
 #include <vector>
 #include <set>
 #include <cstring>
+#include <cstdlib>
 #include "ps3emu/error_codes.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 
@@ -261,7 +262,14 @@ extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, u
     // 4.93 0x9D3E0 builds the 26-byte device filter only for internal
     // services 0x10-0x12; other internal producers are not modeled.
     const bool device=service>=16 && service<=18 && (!size || size==26);
-    if ((!(service >> 63) && !device) || (service >> 63 && size) || mode > 1) {
+    // 4.93 0xFF0E8 (USBBTAUDIO) is the only producer of internal service
+    // 0x20; it runs when a USB/Bluetooth audio device attaches. With both
+    // routes declared empty nothing is produced, and an unfiltered listener
+    // (0x9D3E0 builds a filter only for 2756 bytes) receives no events.
+    const char* usb=std::getenv("PS3_USB_DEVICES");const char* bluetooth=std::getenv("PS3_BLUETOOTH_DEVICES");
+    const bool bt_audio=service==32 && !size && usb && !std::strcmp(usb,"none") &&
+        bluetooth && !std::strcmp(bluetooth,"none");
+    if ((!(service >> 63) && !device && !bt_audio) || (service >> 63 && size) || mode > 1) {
         std::fprintf(stderr, "[native-blocked] config listener requires verified LV2 producer, filter or mode service=0x%016llX\n",
                      (unsigned long long)service);
         std::fflush(stderr); ps3_native_stop();

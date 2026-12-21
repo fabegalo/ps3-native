@@ -533,6 +533,10 @@ for mode in ('config_producer_unverified', 'config_filter_unverified', 'config_m
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'config listener requires verified' not in result.stderr:
         raise AssertionError(('config unknown producer/filter/mode', mode, result.returncode, result.stderr[-2000:]))
+result = subprocess.run([sys.argv[1], 'config_bt_audio_routed'], capture_output=True, timeout=15,
+                        env={**os.environ,'PS3_USB_DEVICES':'physical','PS3_BLUETOOTH_DEVICES':'none'})
+if result.returncode != 86 or b'config listener requires verified' not in result.stderr:
+    raise AssertionError(('USB audio listener with a device route', result.returncode, result.stderr[-2000:]))
 
 for mode, message in (('net_infoctl_missing', b'notification pair names a missing object'),
                       ('net_infoctl_unaudited', b'control command requires audit command=0x34'),

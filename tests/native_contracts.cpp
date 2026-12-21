@@ -4148,11 +4148,19 @@ int main(int argc, char** argv) {
         }
         if (strcmp(argv[1], "config_session")) {
             const bool producer = !strcmp(argv[1], "config_producer_unverified");
-            listen(first, producer ? 0x20 : UINT64_C(0x8000000000000002),
+            if (!strcmp(argv[1], "config_bt_audio_routed")) { listen(first, 0x20); return 7; }
+            listen(first, producer ? 0x30 : UINT64_C(0x8000000000000002),
                    !strcmp(argv[1], "config_filter_unverified") ? 4 : 0,
                    !strcmp(argv[1], "config_mode_unverified") ? 2 : 1);
             return 7;
         }
+        // USB/Bluetooth audio (0x20) has no producer while both routes are empty.
+#ifdef _WIN32
+        _putenv_s("PS3_USB_DEVICES","none");_putenv_s("PS3_BLUETOOTH_DEVICES","none");
+#else
+        setenv("PS3_USB_DEVICES","none",1);setenv("PS3_BLUETOOTH_DEVICES","none",1);
+#endif
+        if (listen(first, 0x20)) return 8;
         if (listen(first, UINT64_C(0x8000000000000002))) return 8;
         const u32 listener = vm_read32(0x31058);
         if (service(0,1)!=(u32)CELL_EINVAL || service(0,service_key)!=(u32)CELL_ESRCH ||
