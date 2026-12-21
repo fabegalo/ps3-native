@@ -226,12 +226,52 @@
      sleep(sec);
  #endif
  
-@@ -429,6 +416,13 @@
+@@ -393,6 +380,26 @@
+ /* LV2 144: r3/r4 point to signed BE32 minute offsets. The first is the
+  * standard UTC offset; the second is the current seasonal adjustment.
+  * Derive the adjustment instead of assuming every DST shift is 60 minutes. */
++extern int ppu_process_control_at_least(uint64_t);
++_Noreturn void ps3_native_stop(void);
++
++/* Zone set through syscall 143: standard offset in the high word, seasonal
++ * adjustment in the low word; s_time_zone_set is published after it. */
++static _Atomic uint64_t s_time_zone;
++static _Atomic int s_time_zone_set;
++
++/* Syscall 143: 4.93 0x22D38 refuses a caller without root control
++ * attributes with ENOSYS, then stores both minute offsets as given. */
++static int64_t sys_time_set_timezone(ppu_context* ctx)
++{
++    if (!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return (int64_t)(int32_t)CELL_ENOSYS;
++    const uint32_t zone = (uint32_t)ctx->gpr[3], dst = (uint32_t)ctx->gpr[4];
++    atomic_store(&s_time_zone, ((uint64_t)zone << 32) | dst);
++    atomic_store(&s_time_zone_set, 1);
++    fprintf(stderr, "[time] LV2 time zone set to %d min, summer time %d min\n", (int32_t)zone, (int32_t)dst);
++    return CELL_OK;
++}
++
+ int64_t sys_time_get_timezone(ppu_context* ctx)
+ {
+     uint32_t zone_addr = LV2_ARG_PTR(ctx, 0);
+@@ -401,6 +408,14 @@
+         return (int32_t)CELL_EFAULT;
+ 
+     int32_t standard_minutes, daylight_minutes;
++    /* Once a root process set the zone through syscall 143, 4.93 0x22C94
++     * copies out the stored pair; before that the host zone stands in. */
++    if (atomic_load(&s_time_zone_set)) {
++        const uint64_t stored = atomic_load(&s_time_zone);
++        write_be32(zone_addr, (uint32_t)(stored >> 32));
++        write_be32(dst_addr, (uint32_t)stored);
++        return CELL_OK;
++    }
+ #ifdef _WIN32
+     /* Ask the system, not the C runtime: _get_timezone and _get_dstbias do not exist in the msvcrt.dll that a
+      * MinGW-w64 toolchain with the msvcrt runtime links against. Bias is minutes west of UTC. */
+@@ -429,6 +444,11 @@
      return CELL_OK;
  }
  
-+extern int ppu_process_control_at_least(uint64_t);
-+_Noreturn void ps3_native_stop(void);
 +/* LV2 time of day: host UTC plus the offset a root process set through
 + * syscall 146. 4.93 keeps it as timebase ticks added to the timebase
 + * (0x22BF4, 0x22E0C); nanoseconds carry the same arithmetic here. */
@@ -240,7 +280,7 @@
  int64_t sys_time_get_current_time(ppu_context* ctx)
  {
      uint32_t sec_addr  = LV2_ARG_PTR(ctx, 0);
-@@ -436,21 +430,18 @@
+@@ -436,21 +456,18 @@
  
      uint64_t sec, nsec;
  
@@ -273,7 +313,7 @@
  
      if (sec_addr != 0) {
          write_be64(sec_addr, sec);
-@@ -459,6 +450,25 @@
+@@ -459,6 +476,25 @@
          write_be64(nsec_addr, nsec);
      }
  
@@ -299,7 +339,7 @@
      return CELL_OK;
  }
  
-@@ -477,318 +487,189 @@
+@@ -477,318 +513,189 @@
   * Periodic timer thread
   * -----------------------------------------------------------------------*/
  
@@ -793,11 +833,12 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -830,4 +711,5 @@
+@@ -830,4 +737,6 @@
      lv2_syscall_register(tbl, SYS_TIMER_USLEEP,            sys_timer_usleep);
      lv2_syscall_register(tbl, SYS_TIMER_SLEEP,             sys_timer_sleep);
      lv2_syscall_register(tbl, SYS_TIME_GET_CURRENT_TIME,   sys_time_get_current_time);
 -}
++    lv2_syscall_register(tbl, 143,                         sys_time_set_timezone);
 +    lv2_syscall_register(tbl, 146,                         sys_time_set_current_time);
 +}
 --- a/runtime/syscalls/sys_ppu_thread.c

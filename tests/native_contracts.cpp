@@ -3431,7 +3431,14 @@ int main(int argc, char** argv) {
         control[0]=0;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (set(0,0)!=(u32)CELL_ENOSYS || now() || vm_read64(0x31010)<1325376000ull || vm_read64(0x31010)>1325376002ull) return 10;
-        vm_shutdown(); puts("Console RTC and LV2 time of day: root admission, copy fault, host UTC RTC, settable clock"); return 0;
+        // Syscall 143 needs root; afterwards 144 returns the stored minute offsets.
+        auto zone=[](u64 number,u64 a,u64 b) { ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (zone(143,(u64)-180,60)!=(u32)CELL_ENOSYS) return 11;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (zone(143,0xFFFFFFFFFFFFFF4Cull,60) || zone(144,0x31020,0x31024)) return 12;
+        if (vm_read32(0x31020)!=0xFFFFFF4Cu || vm_read32(0x31024)!=60u) return 13;
+        vm_shutdown(); puts("Console RTC and LV2 time of day: root admission, copy fault, host UTC RTC, settable clock and zone"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
