@@ -3468,7 +3468,13 @@ int main(int argc, char** argv) {
         control[0]=0;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (pool(55,273,0)!=(u32)CELL_ENOSYS || pool(54,273,0x31050)!=(u32)CELL_ENOSYS) return 23;
-        vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version, PPU pool shares: root admission and errors"); return 0;
+        // Syscall 378: no external system manager event source; polls answer EAGAIN.
+        auto sm_event=[](u64 mode) { ppu_context p{}; p.gpr[11]=378; p.gpr[3]=0x31060; p.gpr[4]=0x31068; p.gpr[5]=0x31070; p.gpr[6]=mode; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (sm_event(1)!=(u32)CELL_ENOSYS) return 24;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (sm_event(1)!=(u32)CELL_EAGAIN || sm_event(2)!=(u32)CELL_EINVAL || sm_event(0x100000001ull)!=(u32)CELL_EAGAIN) return 25;
+        vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version, PPU pool shares, SM external event polls: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;

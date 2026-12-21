@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "6bed346d9b5aaae69e06ac8819fb23007a44eeb72dc2e36097b4fc67a9862205",
+        "sha256": "dc803fd4d7497c1d865c85a7d30d9ca304e7ac56300b62900a6b4649149d817d",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,7 +213,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "8b3bb8610dac693adbf2bb9fd20fc33596bf18f849a56048a3ce3848eb5259a5"
+            "after": "aab356cd82ab1ba86653ca237b63608580b0fe6a711df8b1b862bdc866fcf672"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
