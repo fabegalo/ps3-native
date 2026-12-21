@@ -21,6 +21,7 @@
 extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 #endif
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
+extern "C" int sys_rsx_head_output_blanked(uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
 extern "C" int (*g_spu_gameos_stop_service)(struct spu_context*);
@@ -3486,8 +3487,12 @@ int main(int argc, char** argv) {
             ppu_context p{}; p.gpr[11]=677; p.gpr[3]=1; p.gpr[4]=head; p.gpr[5]=unit;
             lv2_syscall(&p); return (u32)p.gpr[3];
         };
+        auto blank=[](u64 head,u64 mode) {
+            ppu_context p{}; p.gpr[11]=677; p.gpr[3]=0x205; p.gpr[4]=head; p.gpr[5]=mode; p.gpr[6]=p.gpr[7]=~0ull;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
         // LV2 E9BA4: a regular process is refused before LV1 sees the packet.
-        if (route(0,0)!=(u32)CELL_EINVAL) return 3;
+        if (route(0,0)!=(u32)CELL_EINVAL || blank(1,1)!=(u32)CELL_EINVAL) return 3;
         control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         // LV1 223B54 compares the low words (cmplwi) and rejects heads and
@@ -3496,8 +3501,12 @@ int main(int argc, char** argv) {
             route(0x100000002ull,0)!=(u32)CELL_EINVAL) return 4;
         // The identity map from LV1 223DB8 may be restated.
         if (route(0,0) || route(1,1) || route(0x100000000ull,0x100000000ull)) return 5;
+        // LV2 EBBE8: one blank per head, undone once; other heads and modes are EINVAL.
+        if (blank(2,1)!=(u32)CELL_EINVAL || blank(1,3)!=(u32)CELL_EINVAL || blank(1,2)!=(u32)CELL_EINVAL ||
+            blank(1,1) || blank(1,1)!=(u32)CELL_EINVAL || !sys_rsx_head_output_blanked(1) || sys_rsx_head_output_blanked(0) ||
+            blank(1,2) || sys_rsx_head_output_blanked(1) || blank(1,2)!=(u32)CELL_EINVAL) return 7;
         if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
-        vm_shutdown(); puts("RSX head routing: root admission, LV1 bounds and the identity display-unit map"); return 0;
+        vm_shutdown(); puts("RSX head routing and blanking: root admission, LV1 bounds and the identity display-unit map"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"av_manager") || !strcmp(argv[1],"av_manager_ytrap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
