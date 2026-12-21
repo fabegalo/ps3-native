@@ -77,6 +77,15 @@ class StaticBindingTests(unittest.TestCase):
                 with self.subTest(offset=offset), self.assertRaises(ValueError): providers([spec])
             source.write_bytes(original)
             with self.assertRaisesRegex(ValueError, 'Duplicate'): providers([spec, spec])
+            two = bytearray(original); struct.pack_into('>4H', two, 0x104, 1, 0, 2, 0)
+            struct.pack_into('>II', two, 0x160, 0xD00DBEEF, 0xD00DBEF0)
+            struct.pack_into('>II', two, 0x180, 0x09208000, 0x974)
+            struct.pack_into('>2I', two, 0x114, 0x09200060, 0x09200080)
+            source.write_bytes(two); symbols, _, _ = providers([spec])
+            self.assertEqual(list(symbols), [('ownAlias', 0xD00DBEEF)])  # 0x974 stays unbound
+            struct.pack_into('>I', two, 0x164, 0xD00DBEEF); source.write_bytes(two)
+            with self.assertRaisesRegex(ValueError, 'Duplicate'): providers([spec])
+            source.write_bytes(original)
 
     def test_prepared_prx_provider_uses_its_verified_relocated_image(self):
         from ps3native.prx_identity import own_sources
@@ -163,7 +172,12 @@ class StaticBindingTests(unittest.TestCase):
             path.write_text(json.dumps(receipt)); firmware_artifacts(ROOT, out)
             receipt['key']['module_only'] = True; path.write_text(json.dumps(receipt))
             with self.assertRaisesRegex(ValueError, 'adapter changed'): firmware_artifacts(ROOT, out)
-            receipt['key'].pop('module_only'); receipt['key']['adapter_sha256'] = 'b' * 64
+            receipt['key'].pop('module_only')
+            receipt['key']['adapter_sha256'] = 'dbd9bd07f682394a56c8d46eb94651b3fc7d9c6421a95680811b6d8626f80ea1'
+            path.write_text(json.dumps(receipt)); firmware_artifacts(ROOT, out)
+            receipt['static_data_imports'] = 1; path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'adapter changed'): firmware_artifacts(ROOT, out)
+            receipt.pop('static_data_imports'); receipt['key']['adapter_sha256'] = 'b' * 64
             path.write_text(json.dumps(receipt))
             with self.assertRaisesRegex(ValueError, 'adapter changed'): firmware_artifacts(ROOT, out)
 

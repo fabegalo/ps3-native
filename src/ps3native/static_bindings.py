@@ -91,11 +91,19 @@ def providers(specifications):
         digest = hashlib.sha256(data).hexdigest()
         inputs[str(path)] = digest
         writable = [(address, address + memory) for _, address, _, memory, flags in loads if flags & 2]
+        bound, seen = 0, set()
         for i in range(functions, functions + variables):
             nid, address = word(nids + 4 * i), word(targets + 4 * i)
-            if not any(a <= address < b for a, b in writable) or (library, nid) in symbols:
-                raise ValueError('Duplicate or non-writable static data export')
-            symbols[library, nid] = dict(address=address, sha256=digest, writable=writable)
+            if (library, nid) in symbols or nid in seen:
+                raise ValueError('Duplicate static data export')
+            seen.add(nid)
+            # A value outside the writable image (VSH mms_db 0xFA607CF3 = 0x974)
+            # is no data address: it stays unbound, so a reference to it fails.
+            if any(a <= address < b for a, b in writable):
+                symbols[library, nid] = dict(address=address, sha256=digest, writable=writable)
+                bound += 1
+        if not bound:
+            raise ValueError('Static provider has no writable data export')
         record = dict(source=str(path), sha256=digest, exports=table, library=library)
         if prepared:
             record['prepared'] = str(Path(specification['prepared']).resolve())

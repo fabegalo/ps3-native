@@ -524,6 +524,41 @@ extern "C" int ps3_native_lle_admit_initialized_elf(const NativeLleElfProvider* 
     }
     state.elf_provider.store(provider,std::memory_order_release);return 1;
 }
+// An optional reference stays pending while no image of its library is
+// mapped and the booted ELF is not its provider. Its operand is bound at
+// preparation, so the provider's page is kept inaccessible until it maps:
+// an access before linking faults, as the unlinked zero operand does on
+// hardware, instead of reading unmapped data.
+static bool static_ref_pending(const NativeLleStaticDataImport& ref) {
+    if(!ref.optional) return false;
+    for(size_t j=0;j<loaded_count.load(std::memory_order_acquire);++j)
+        if(loaded[j].mapped.load(std::memory_order_acquire) && has_library(loaded[j].module,ref.library)) return false;
+    if(const auto* provider=lle_state().elf_provider.load(std::memory_order_acquire);
+       provider && !std::strcmp(provider->original_sha256,ref.provider_sha256)) return false;
+    return !(main_elf.ready && !std::strcmp(main_elf.hash.c_str(),ref.provider_sha256));
+}
+// Unmapped strict root memory is a reserved placeholder: it already faults.
+static bool host_page_inaccessible(uint32_t address) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION page{};
+    return VirtualQuery(vm_base+address,&page,sizeof page) &&
+        (page.State!=MEM_COMMIT || page.Protect==PAGE_NOACCESS);
+#else
+    (void)address; return false;
+#endif
+}
+static bool guard_pending(const NativeLleModule* module, bool apply) {
+    const uint32_t page=uint32_t(vm_host_page_size());
+    for(size_t i=0;i<module->static_data_import_count;++i) {
+        const auto& ref=module->static_data_imports[i];
+        if(!static_ref_pending(ref)) continue;
+        const uint32_t at=uint32_t((uint64_t(ref.address)+ref.addend)&~uint64_t(page-1));
+        if(guest_process_current() || at<module->base+module->size && module->base<at+page) return false;
+        if(!apply) { if(ps3_native_guest_range_backed(at,page)) return false; continue; }
+        if(vm_protect(at,page,0,0,0) && !host_page_inaccessible(at)) return false;
+    }
+    return true;
+}
 static bool static_data_ready(const NativeLleModule* module, bool check_code, bool require_started) {
     for(size_t i=0;i<module->static_data_import_count;++i) {
         const auto& ref=module->static_data_imports[i];bool found=false;
@@ -551,6 +586,7 @@ static bool static_data_ready(const NativeLleModule* module, bool check_code, bo
             }
         }
         if(!found && main_elf_export(ref)) found=true;
+        if(!found && static_ref_pending(ref)) continue;
         if(!found || (check_code && vm_read32(ref.slot-2)!=be32(module->image+ref.slot-module->base-2))) return false;
     }
     return true;
@@ -560,6 +596,7 @@ static void bind_data(uint32_t slot, uint32_t value) {
     ppu_write_coherent(slot, bytes, sizeof bytes);
 }
 static int activate_module(Resident&);
+[[noreturn]] static void prx_blocked(const char* reason);
 static int register_module(const NativeLleModule* m, bool activate) {
     const size_t count = loaded_count.load(std::memory_order_acquire);
     for (size_t i = 0; i < count; ++i) if (loaded[i].module == m) return !activate || activate_module(loaded[i]);
@@ -653,12 +690,25 @@ extern "C" int ps3_native_lle_load(const NativeLleModule* m) { return register_m
 static int activate_module(Resident& resident) {
     if (resident.mapped.load(std::memory_order_acquire)) return 1;
     const auto* m = resident.module;
-    if(!static_data_ready(m,false,false)) return 0;
+    if(!static_data_ready(m,false,false) || !guard_pending(m,false)) return 0;
+    // A provider that links pending references must be the prepared one.
+    for(size_t j=0;j<loaded_count.load(std::memory_order_acquire);++j) {
+        const auto* consumer=loaded[j].module;
+        if(consumer==m || !loaded[j].mapped.load(std::memory_order_acquire)) continue;
+        for(size_t i=0;i<consumer->static_data_import_count;++i) {
+            const auto& ref=consumer->static_data_imports[i];
+            if(!has_library(m,ref.library)) continue;
+            const auto* symbol=find_data(m,ref.library,ref.nid);
+            if(!symbol || symbol->address!=ref.address || !m->original_sha256 ||
+               std::strcmp(m->original_sha256,ref.provider_sha256)) return 0;
+        }
+    }
     if (!ppu_register_image_region(m->base, m->size)) return 0;
     std::memcpy((guest_process_current() ? guest_process_base() : vm_base) + m->base, m->image, m->size);
     for (size_t i = 0; i < m->function_count; ++i)
         ppu_register_function(m->functions[i].address, m->functions[i].entry);
     resident.mapped.store(true, std::memory_order_release);
+    if(!guard_pending(m,true)) prx_blocked("pending static data provider page cannot be guarded");
     const size_t count = loaded_count.load(std::memory_order_acquire);
     for (size_t i = 0; i < m->data_import_count; ++i) {
         const auto& ref = m->data_imports[i];

@@ -135,7 +135,7 @@ def data_interfaces(source, loads, image, base, static_symbols=None, static_refs
                                                          library, nid, kind, slot, addend, provider)
                                 if any(row[4] == slot for row in static_refs):
                                     raise ValueError('Duplicate static instruction reference')
-                                static_refs.append(binding)
+                                static_refs.append(binding + (attributes == 9,))
                                 if len(static_refs) > 4096:
                                     raise ValueError('Static references exceed the preparation limit')
                                 ref += 12
@@ -178,6 +178,10 @@ def firmware_artifacts(root, directory):
     # stays source-compatible; the changed native header still forces a rebuild.
     legacy = (key['adapter_sha256'] == '54a5b37bffe586ee47ff3d8d05de421a202495c8bd737c07ce1c6c559b34e2ff'
               and not any(name in key for name in ('static_providers', 'static_bindings_sha256', 'module_only')))
+    # The adapter before optional static references generated the same C++ for
+    # every module without static instruction references.
+    legacy = legacy or (key['adapter_sha256'] == 'dbd9bd07f682394a56c8d46eb94651b3fc7d9c6421a95680811b6d8626f80ea1'
+                        and not receipt.get('static_data_imports'))
     if key['upstream_commit'] != lock['commit'] or (key['adapter_sha256'] != digest(Path(__file__)) and not legacy) or key['guards_sha256'] != digest(Path(__file__).with_name('codegen.py')):
         raise ValueError('Original PRX preparation adapter changed')
     if 'static_providers' in key and key.get('static_bindings_sha256') != digest(Path(__file__).with_name('static_bindings.py')):
@@ -370,8 +374,8 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
             bundle += ['static const char* const additional_libraries[] = {' + ','.join(json.dumps(name) for name in additional_libraries) + '};']
         if static_refs:
             bundle += ['static const NativeLleStaticDataImport static_refs[] = {']
-            bundle.extend(f'{{{json.dumps(lib)},0x{nid:08X}u,0x{address:08X}u,{json.dumps(identity)},0x{slot:08X}u,{kind}u,0x{addend:X}u,0x{value:X}u}},'
-                          for lib, nid, address, identity, slot, kind, addend, value in static_refs)
+            bundle.extend(f'{{{json.dumps(lib)},0x{nid:08X}u,0x{address:08X}u,{json.dumps(identity)},0x{slot:08X}u,{kind}u,0x{addend:X}u,0x{value:X}u,{int(optional)}u}},'
+                          for lib, nid, address, identity, slot, kind, addend, value, optional in static_refs)
             bundle += ['};']
         extra = ', additional_libraries, sizeof(additional_libraries)/sizeof(additional_libraries[0])' if additional_libraries else ', nullptr, 0'
         for name, values in [('data_exports', variable_exports), ('data_imports', variable_imports)]:

@@ -38,6 +38,17 @@ extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern u32 g_ppu_main_stack_addr, g_ppu_main_stack_size;
 }
 static void extra_export(ppu_context* ctx) { ctx->gpr[3] += 1; }
+// 1 when the host page of a guest address is inaccessible, 0 when it is not,
+// -1 where the host cannot tell.
+static int guarded(u32 address) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION page{};
+    if(!VirtualQuery(vm_base+address,&page,sizeof page)) return -1;
+    return page.Protect==PAGE_NOACCESS;
+#else
+    (void)address; return -1;
+#endif
+}
 static void static_binding_start(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);
     vm_write32(0x09208008, vm_read32(0x09208008)+1);ctx->gpr[3]=0;
@@ -178,6 +189,18 @@ int main(int argc, char** argv) {
         NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,2,nullptr,0,0x09000000};
         consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=2;consumer.original_sha256=hash;
         if(ps3_native_lle_load(&consumer)) return 170;
+        if(!std::strcmp(argv[2],"static_optional")) {
+            // LV2 links an optional reference when its provider loads after the consumer.
+            for(auto& ref:refs) ref.optional=1;
+            if(!ps3_native_lle_load(&consumer)) return 190;
+            if(!guarded(0x09208000)) return 195;
+            auto other=provider;other.original_sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            if(ps3_native_lle_load(&other)) return 192;
+            if(!ps3_native_lle_load(&provider) || guarded(0x09208000)==1) return 193;
+            ppu_context c{};
+            if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=1) return 194;
+            return 0;
+        }
         const NativeLleRange region{0x09200000,sizeof provider_image};
         const NativeLleElfProvider elf_provider{hash,variables,1,&region,1};
         auto admit_elf=[&] {

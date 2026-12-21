@@ -13,6 +13,9 @@ struct NativeLleStaticDataImport {
     uint32_t nid, address;
     const char* provider_sha256;
     uint32_t slot, kind, addend, immediate;
+    // Nonzero for an optional import (attributes 9): LV2 loads the consumer
+    // while the provider is absent and links it when the provider loads.
+    uint32_t optional;
 };
 struct NativeLleModule {
     const char* name;
