@@ -22,6 +22,9 @@ extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void
 #endif
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int sys_rsx_head_output_blanked(uint32_t);
+extern "C" uint32_t cellGcm_syscall_programmed_sync(uint32_t);
+extern "C" uint32_t cellGcm_syscall_sync_mode(uint32_t);
+extern "C" void cellGcm_syscall_set_sync_mode(uint32_t, uint32_t);
 extern "C" int lv2_syscall_null_493(uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
@@ -3498,6 +3501,7 @@ int main(int argc, char** argv) {
         };
         // LV2 E9BA4: a regular process is refused before LV1 sees the packet.
         if (route(0,0)!=(u32)CELL_EINVAL || blank(1,1)!=(u32)CELL_EINVAL) return 3;
+        { ppu_context p{}; p.gpr[11]=677; p.gpr[3]=3; p.gpr[4]=1; lv2_syscall(&p); if ((u32)p.gpr[3]!=(u32)CELL_EINVAL) return 3; }
         control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         // LV1 223B54 compares the low words (cmplwi) and rejects heads and
@@ -3510,6 +3514,16 @@ int main(int argc, char** argv) {
         if (blank(2,1)!=(u32)CELL_EINVAL || blank(1,3)!=(u32)CELL_EINVAL || blank(1,2)!=(u32)CELL_EINVAL ||
             blank(1,1) || blank(1,1)!=(u32)CELL_EINVAL || !sys_rsx_head_output_blanked(1) || sys_rsx_head_output_blanked(0) ||
             blank(1,2) || sys_rsx_head_output_blanked(1) || blank(1,2)!=(u32)CELL_EINVAL) return 7;
+        // Device attribute 3 links the heads' programmed sync source (LV1 223750/223510).
+        auto link=[](u64 value) {
+            ppu_context p{}; p.gpr[11]=677; p.gpr[3]=3; p.gpr[4]=value; p.gpr[5]=p.gpr[6]=p.gpr[7]=~0ull;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
+        if (link(0x100000000ull) || (cellGcm_syscall_set_sync_mode(0,CELL_GCM_DISPLAY_HSYNC),
+            cellGcm_syscall_programmed_sync(1)!=CELL_GCM_DISPLAY_HSYNC) || cellGcm_syscall_sync_mode(1)!=CELL_GCM_DISPLAY_VSYNC ||
+            link(0) || cellGcm_syscall_programmed_sync(1)!=CELL_GCM_DISPLAY_VSYNC ||
+            cellGcm_syscall_programmed_sync(0)!=CELL_GCM_DISPLAY_HSYNC) return 8;
+        cellGcm_syscall_set_sync_mode(0,CELL_GCM_DISPLAY_VSYNC);
         if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
         vm_shutdown(); puts("RSX head routing and blanking: root admission, LV1 bounds and the identity display-unit map"); return 0;
     }
