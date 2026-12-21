@@ -589,7 +589,7 @@
          unique = {}
          blobs = {}
          layouts = {}
-@@ -135,6 +279,9 @@
+@@ -135,12 +279,17 @@
                           fingerprint=f'{fnv1a64(blob):016X}', status='discovered', occurrences=[occurrence])
                  unique[digest], blobs[digest], layouts[digest] = p, blob, info
                  report['programs'].append(p)
@@ -599,7 +599,15 @@
          # Runtime keys cannot distinguish collisions, including identical text
          # with differing data or one image's text matching another's full ELF.
          owners = {}
-@@ -163,12 +310,55 @@
+         ids = {}
+         for digest, program in sorted(unique.items()):
+             info = layouts[digest]
++            if digest in handled:
++                continue  # never registered here, so it owns no runtime key
+             if len(info['executable']) == 1:
+                 x = info['executable'][0]
+                 program['text_fingerprint'] = f"{fnv1a64(blobs[digest][x['off']:x['off'] + x['filesz']]):016X}"
+@@ -163,12 +312,55 @@
              report['errors'].append('--handled/--image-ids name programs that were not discovered: ' +
                                      ', '.join(sorted(stale)))
          extra = {}
@@ -657,7 +665,7 @@
          from find_spu_functions import detect_functions
          from build_spu_workloads import debase_includes
          for digest, program in sorted(unique.items()):
-@@ -181,7 +371,18 @@
+@@ -181,7 +373,18 @@
              (outdir / 'image.elf').write_bytes(blob)
              try:
                  ranges = code_ranges(info)
@@ -677,7 +685,7 @@
                  bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
                                   if max(s, a) < min(e, b)})
                  for address in extra.get(name, []):
-@@ -195,12 +396,11 @@
+@@ -195,12 +398,11 @@
                             '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
                  if extra.get(name):
                      command += ['--extra-funcs', ','.join(hex(a) for a in extra[name])]
@@ -694,7 +702,7 @@
                  result = subprocess.run(command, capture_output=True, text=True)
                  (outdir / 'lift.log').write_text(result.stdout + result.stderr)
                  if result.returncode:
-@@ -214,7 +414,11 @@
+@@ -214,7 +416,11 @@
                      raise ValueError('lifter did not generate the ELF entry')
                  if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                      raise ValueError('generated function extends beyond executable ranges')
@@ -707,7 +715,7 @@
                      raise ValueError('direct branch/call targets lack generated function entries')
                  for filename in ['spu_recomp.c', 'spu_recomp.h']:
                      if not (outdir / filename).is_file():
-@@ -227,11 +431,73 @@
+@@ -227,11 +433,73 @@
                      raise ValueError('generated header is missing entry symbol')
              except (ValueError, OSError, KeyError, SystemExit) as error:
                  program.update(status='unsupported', reason=str(error))
@@ -781,7 +789,7 @@
          # Default runtime capacity is 256 registrations, including text aliases.
          if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
-@@ -241,10 +507,13 @@
+@@ -241,10 +509,13 @@
          report['complete'] = not report['errors'] and all(p['status'] in ('registered', 'handled')
                                                            for p in report['programs'])
          usable = not report['errors'] and (report['complete'] or args.allow_partial)
@@ -797,7 +805,7 @@
              sources = [destination / name / 'spu_recomp.c' for name, _, _, _ in imgs] + [registry]
              # Bracket arguments preserve spaces and avoid expansion of $ in paths.
              cmake = 'set(SPU_GENERATED_SOURCES\n' + ''.join(f'  [==[{p.as_posix()}]==]\n' for p in sources) + ')\n'
-@@ -257,12 +526,25 @@
+@@ -257,12 +528,25 @@
              if 'name' in program:
                  outdir = stage / program['name']
                  if outdir.exists():
@@ -824,7 +832,7 @@
          print(f"[build_spu_workloads] {len(imgs) if usable else 0}/{len(report['programs'])} candidates registered; "
                f"complete={report['complete']}; report={destination / 'inventory.json'}")
          return 0 if usable else 1
-@@ -272,7 +554,8 @@
+@@ -272,7 +556,8 @@
          for filename in [registry.name, 'sources.cmake']:
              (stage / filename).unlink(missing_ok=True)
          (stage / 'inventory.json').write_text(json.dumps(report, indent=2) + '\n')

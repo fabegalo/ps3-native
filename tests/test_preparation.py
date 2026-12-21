@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,15 @@ class PreparationTests(unittest.TestCase):
             report['provenance']['options']['allow_partial'] = True
             (output / 'inventory.json').write_text(json.dumps(report))
             self.assertIn(str(generated.resolve()), spu_artifacts(ROOT, output, source))
+            report['programs'].append({'status': 'handled', 'reason': 'own loader-relocated copy'})
+            (output / 'inventory.json').write_text(json.dumps(report))
+            self.assertIn(str(generated.resolve()), spu_artifacts(ROOT, output, source))
+            report['programs'][-1]['outputs'] = {program['name'] + '/spu_recomp.c': '0' * 64}
+            (output / 'inventory.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'Handled SPU program'):
+                spu_artifacts(ROOT, output, source)
+            report['programs'].pop()
+            (output / 'inventory.json').write_text(json.dumps(report))
             source.write_bytes(b'changed revision')
             with self.assertRaisesRegex(ValueError, 'another ELF revision'):
                 spu_artifacts(ROOT, output, source)
@@ -55,6 +65,37 @@ class PreparationTests(unittest.TestCase):
             (output / 'inventory.json').write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, 'artifact changed|escaped'):
                 spu_artifacts(ROOT, output)
+
+    def test_handled_spu_program_owns_no_runtime_key(self):
+        tools = ROOT / 'external/ps3recomp/tools'
+        sys.path.insert(0, str(tools))
+        from wrap_spu_elf import wrap
+        fixture_dir = Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR', ROOT / 'build/tests/generated'))
+        code = (fixture_dir / 'spu.bin').read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            original, moved = base / 'original.elf', base / 'moved.elf'
+            original.write_bytes(wrap(code, base=0, entry=0))
+            moved.write_bytes(wrap(code, base=0x100, entry=0x100))  # same text, another load address
+            handled = base / 'handled.json'
+            handled.write_text(json.dumps({hashlib.sha256(original.read_bytes()).hexdigest(): 'loader copy'}))
+
+            def generate(name, *extra):
+                output = base / name
+                result = subprocess.run([sys.executable, str(tools / 'build_spu_workloads.py'), '--input', str(original),
+                                         '--input', str(moved), '--lifted', str(output),
+                                         '--out', str(output / 'spu_workloads.c'), *extra], timeout=30, capture_output=True)
+                report = json.loads((output / 'inventory.json').read_text())
+                return result.returncode, {p['sha256']: p for p in report['programs']}, output
+
+            rc, programs, _ = generate('ambiguous')
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(all('collision' in p['reason'] for p in programs.values()))
+            rc, programs, output = generate('handled', '--handled', str(handled))
+            self.assertEqual(rc, 0)
+            statuses = {p['entry']: p['status'] for p in programs.values()}
+            self.assertEqual(statuses, {0: 'handled', 0x100: 'registered'})
+            spu_artifacts(ROOT, output, moved)
 
     def test_isolated_spu_preparation_has_no_gameos_workload_binding(self):
         tools = ROOT / 'external/ps3recomp/tools'

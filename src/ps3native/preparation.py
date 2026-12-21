@@ -44,6 +44,10 @@ def spu_artifacts(root, directory, elf=None, *, execution_domain="gameos"):
     for program in report['programs']:
         if program['status'] == 'unsupported':
             continue
+        if program['status'] == 'handled':  # covered by another prepared path, never registered
+            if not isinstance(program.get('reason'), str) or not program['reason'] or program.get('outputs'):
+                raise ValueError('Handled SPU program needs a reason and no outputs')
+            continue
         if program['status'] != 'registered' or program['diagnostics']['unsupported']:
             raise ValueError('SPU program has no validated registration')
         if program['diagnostics'].get('execution_domain', 'gameos') != domain:
