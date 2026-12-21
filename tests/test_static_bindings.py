@@ -78,6 +78,40 @@ class StaticBindingTests(unittest.TestCase):
             source.write_bytes(original)
             with self.assertRaisesRegex(ValueError, 'Duplicate'): providers([spec, spec])
 
+    def test_prepared_prx_provider_uses_its_verified_relocated_image(self):
+        from ps3native.prx_identity import own_sources
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp); source = d / 'provider.prx'; prepared = d / 'prepared'
+            (prepared / 'relocated').mkdir(parents=True)
+            elf = bytearray(own_provider()[:0x100])
+            struct.pack_into('>H', elf, 16, 0xFFA4)
+            struct.pack_into('>IIQQQQQQ', elf, 64, 1, 6, 0, 0, 0, 0x100, 0x9000, 0x100)
+            source.write_bytes(elf)
+            image = bytearray(0x9000); image[:0x100] = own_provider()[0x100:]
+            image_path = prepared / 'relocated/provider_image.bin'; image_path.write_bytes(image)
+            def receipt(source_sha=None, image_sha=None):
+                (prepared / 'receipt.json').write_text(json.dumps({
+                    'stage': 'original-prx-aot-generated',
+                    'key': {'source_sha256': source_sha or hashlib.sha256(elf).hexdigest(), 'base': 0x09200000},
+                    'outputs': {'relocated/provider_image.bin': image_sha or hashlib.sha256(image).hexdigest()}}))
+            receipt()
+            spec = dict(source=str(source), exports=0x09200000, prepared=str(prepared))
+            symbols, records, inputs = providers([spec])
+            self.assertEqual(symbols['ownAlias', 0xD00DBEEF]['address'], 0x09208000)
+            self.assertEqual(symbols['ownAlias', 0xD00DBEEF]['sha256'], hashlib.sha256(elf).hexdigest())
+            self.assertEqual(records[0]['prepared'], str(prepared.resolve()))
+            self.assertEqual(inputs[str(image_path.resolve())], hashlib.sha256(image).hexdigest())
+            for bad in (dict(source_sha='0' * 64), dict(image_sha='0' * 64)):
+                receipt(**bad)
+                with self.subTest(**bad), self.assertRaisesRegex(ValueError, 'verified preparation'): providers([spec])
+            receipt()
+            with self.assertRaisesRegex(ValueError, 'executable ELF'):
+                providers([dict(source=str(source), exports=0x09200000)])
+            image_path.write_bytes(image[:0x8000]); receipt(image_sha=hashlib.sha256(image[:0x8000]).hexdigest())
+            with self.assertRaisesRegex(ValueError, 'prepared image'): providers([spec])
+            own = {'key': {'source_sha256': 'a' * 64}, 'inputs': {'own.prx': 'a' * 64, 'provider.prx': 'b' * 64}}
+            self.assertEqual(own_sources(own), [Path('own.prx')])
+
     def test_instruction_binding_and_negative_controls(self):
         provider = dict(address=0x09208000, sha256='a' * 64, writable=[(0x09200000, 0x09209000)])
         for kind, instruction, immediate in ((6, 0x3C600000, 0x921), (4, 0x38630000, 0x8008),

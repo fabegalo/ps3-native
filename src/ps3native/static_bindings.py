@@ -1,4 +1,4 @@
-"""Resolve fixed original ELF data exports before PRX AOT generation."""
+"""Resolve fixed original ELF or prepared PRX data exports before PRX AOT generation."""
 from pathlib import Path
 import hashlib
 import re
@@ -10,13 +10,32 @@ def providers(specifications):
     if not isinstance(specifications, (tuple, list)) or len(specifications) > 32:
         raise ValueError('Static providers must be a bounded sequence')
     for specification in specifications:
-        if not isinstance(specification, dict) or set(specification) != {'source', 'exports'}:
+        if not isinstance(specification, dict) or set(specification) not in ({'source', 'exports'}, {'source', 'exports', 'prepared'}):
             raise ValueError('Static provider needs its original ELF and export table')
         path = Path(specification['source']).resolve()
         data = path.read_bytes()
+        prepared = 'prepared' in specification
+        # A prepared original PRX provides from its relocated image at the base
+        # its own preparation fixed; its identity stays the original PRX bytes.
         if (len(data) < 64 or data[:7] != b'\x7fELF\x02\x02\x01' or
-                struct.unpack_from('>HH', data, 16) != (2, 21)):
-            raise ValueError('Static data provider must be an original PPC64 executable ELF')
+                struct.unpack_from('>HH', data, 16) != ((0xFFA4 if prepared else 2), 21)):
+            raise ValueError('Static data provider must be an original PPC64 executable ELF or prepared PRX')
+        base, image = 0, None
+        if prepared:
+            import json
+            directory = Path(specification['prepared']).resolve()
+            receipt = json.loads((directory / 'receipt.json').read_text())
+            key = receipt.get('key', {})
+            name = f'relocated/{path.stem}_image.bin'
+            image_path = directory / name
+            image = image_path.read_bytes()
+            if (receipt.get('stage') != 'original-prx-aot-generated' or
+                    key.get('source_sha256') != hashlib.sha256(data).hexdigest() or
+                    receipt.get('outputs', {}).get(name) != hashlib.sha256(image).hexdigest() or
+                    type(key.get('base')) is not int):
+                raise ValueError('Static PRX provider must match its verified preparation')
+            base = key['base']
+            inputs[str(image_path)] = hashlib.sha256(image).hexdigest()
         offset = struct.unpack_from('>Q', data, 32)[0]
         width, count = struct.unpack_from('>HH', data, 54)
         if width != 56 or not 0 < count <= 128 or offset + width * count > len(data):
@@ -26,17 +45,23 @@ def providers(specifications):
             kind, flags, file, address, _, size, memory, _ = struct.unpack_from('>IIQQQQQQ', data, offset + i * width)
             if kind != 1:
                 continue
+            address += base
             if size > memory or file + size > len(data) or address + memory > 0x100000000:
                 raise ValueError('Static provider segment exceeds its file or address space')
+            if image is not None:
+                if address - base + memory > len(image):
+                    raise ValueError('Static provider segment exceeds its prepared image')
+                file = address - base
             loads.append((file, address, size, memory, flags))
         ordered = sorted((a, a + m) for _, a, _, m, _ in loads if m)
         if not ordered or any(b > c for (_, b), (c, _) in zip(ordered, ordered[1:])):
             raise ValueError('Invalid or overlapping static provider segments')
+        source_bytes = data if image is None else image
 
         def read(address, length):
-            for file, base, size, _, _ in loads:
-                if base <= address and address + length <= base + size:
-                    return data[file + address - base:file + address - base + length]
+            for file, start, size, _, _ in loads:
+                if start <= address and address + length <= start + size:
+                    return source_bytes[file + address - start:file + address - start + length]
             raise ValueError('Static provider metadata is not file-backed')
 
         def word(address):
@@ -71,7 +96,10 @@ def providers(specifications):
             if not any(a <= address < b for a, b in writable) or (library, nid) in symbols:
                 raise ValueError('Duplicate or non-writable static data export')
             symbols[library, nid] = dict(address=address, sha256=digest, writable=writable)
-        records.append(dict(source=str(path), sha256=digest, exports=table, library=library))
+        record = dict(source=str(path), sha256=digest, exports=table, library=library)
+        if prepared:
+            record['prepared'] = str(Path(specification['prepared']).resolve())
+        records.append(record)
     return symbols, records, inputs
 
 

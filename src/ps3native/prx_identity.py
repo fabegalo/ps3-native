@@ -5,6 +5,12 @@ import re
 import struct
 
 
+def own_sources(receipt):
+    """The prepared PRX itself: prepared PRX static providers are inputs too."""
+    return [Path(p) for p, h in receipt['inputs'].items()
+            if Path(p).suffix == '.prx' and h == receipt['key']['source_sha256']]
+
+
 def attach_self(root, directory, source):
     """Add verified original location metadata without regenerating identical AOT."""
     from ps3native.firmware import firmware_artifacts
@@ -13,7 +19,7 @@ def attach_self(root, directory, source):
     directory,source=Path(directory).resolve(),Path(source).resolve()
     firmware_artifacts(Path(root),directory)
     path=directory/'receipt.json';before=path.read_bytes();receipt=json.loads(before)
-    originals=[Path(p) for p in receipt['inputs'] if Path(p).suffix=='.prx']
+    originals=own_sources(receipt)
     if (len(originals)!=1 or source.name!=originals[0].stem+'.sprx' or
         source.parts[-4:-1] not in (('dev_flash','sys','external'),('dev_flash','sys','internal'),('dev_flash','vsh','module'))):
         raise ValueError('Original SELF location does not match its PRX')
@@ -38,7 +44,7 @@ def attach_self(root, directory, source):
 def identity(directory):
     directory = Path(directory)
     receipt = json.loads((directory / 'receipt.json').read_text(encoding='utf-8'))
-    sources = [Path(p) for p in receipt['inputs'] if Path(p).suffix == '.prx']
+    sources = own_sources(receipt)
     if len(sources) != 1 or not re.fullmatch(r'[A-Za-z0-9_]+', sources[0].stem):
         raise ValueError('Invalid original PRX identity')
     source = sources[0]; filename = source.stem + '.sprx'
