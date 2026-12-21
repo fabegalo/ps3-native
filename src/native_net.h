@@ -7,6 +7,8 @@ extern "C" {
 int32_t ps3_native_net_infoctl(uint64_t command, uint64_t arguments, uint64_t thread);
 /* Eurus wireless command post (syscall 726); the offline console has no device. */
 int32_t ps3_native_net_eurus(uint64_t command, uint64_t buffer, uint64_t size, uint64_t thread);
+/* Socket abort/close control (syscall 721). */
+int32_t ps3_native_net_abort(uint64_t selector, uint64_t first, uint64_t second, uint64_t thread);
 #ifdef __cplusplus
 }
 #endif

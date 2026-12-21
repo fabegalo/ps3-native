@@ -81,3 +81,18 @@ extern "C" int32_t ps3_native_net_eurus(uint64_t command, uint64_t buffer, uint6
     std::fprintf(stderr, "[sys_net] Eurus command=0x%X size=%llu: no wireless device\n", code, (unsigned long long)size);
     return int32_t(0x8001000C);
 }
+
+extern "C" int32_t ps3_native_net_abort(uint64_t selector, uint64_t first, uint64_t second, uint64_t thread) {
+    (void)first; (void)second;
+    // 4.93 0x121D60 dispatches selectors 0..4 (low word) and sets EINVAL otherwise.
+    const uint32_t code = uint32_t(selector);
+    if (code > 4) return fail(thread, 22);
+    if (code == 4) {
+        // 0x123C94 closes every socket the calling process owns among the 1024
+        // descriptors and returns how many it closed. The offline stack creates
+        // no sockets (syscall 713 is not provided), so the count is zero.
+        std::fprintf(stderr, "[sys_net] close all process sockets: none open\n");
+        return 0;
+    }
+    blocked("abort selector requires audit", code);
+}

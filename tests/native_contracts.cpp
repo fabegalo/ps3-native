@@ -3356,7 +3356,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x34,0x31200); return 6; }
         vm_shutdown(); puts("Offline sys_net infoctl: copy-in fault, command table bounds, notification pair binding"); return 0;
     }
-    if (argc==2 && (!strcmp(argv[1],"net_eurus") || !strcmp(argv[1],"net_eurus_link"))) {
+    if (argc==2 && (!strcmp(argv[1],"net_eurus") || !strcmp(argv[1],"net_eurus_link") || !strcmp(argv[1],"net_abort_selector"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();
@@ -3379,7 +3379,13 @@ int main(int argc, char** argv) {
         if (post(UINT64_MAX,0x31000,16)!=0x8001000Cu || post(0x1001,0x31000,16)!=0x8001000Cu) return 5;
         for (u32 i=0;i<16;i+=4) if (vm_read32(0x31000+i)!=0xA5A50000u+i) return 6;
         if (!strcmp(argv[1],"net_eurus_link")) { post(0x1037,0x31000,16); return 7; }
-        vm_shutdown(); puts("Offline Eurus post: admission, null buffer, copy faults, absent wireless device"); return 0;
+        // Syscall 721 selector 4 closes the process's sockets: none exist offline.
+        auto abort_net=[](u64 selector) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=721;c.gpr[3]=selector;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if (abort_net(4) || abort_net(0x100000004ull) || abort_net(5)!=(u32)-22) return 8;
+        if (!strcmp(argv[1],"net_abort_selector")) { abort_net(0); return 9; }
+        vm_shutdown(); puts("Offline Eurus post: admission, null buffer, copy faults, absent wireless device; socket abort"); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"hw_config_flag")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
