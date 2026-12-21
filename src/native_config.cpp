@@ -20,8 +20,8 @@ extern "C" void ps3_native_input_start(void);
 
 namespace {
 struct Session { uint32_t queue; uint64_t generation,process; };
-struct Listener { uint32_t config; uint64_t service, verbosity; uint32_t mode; std::set<uint32_t> delivered; };
-struct Service { uint32_t config; uint64_t key, user, verbosity; std::vector<uint8_t> data; uint64_t pointer_process=UINT64_MAX; };
+struct Listener { uint32_t config; uint64_t service, verbosity; uint32_t mode; std::set<uint32_t> delivered; std::vector<uint8_t> filter; };
+struct Service { uint32_t config; uint64_t key, user, verbosity; std::vector<uint8_t> data; uint64_t pointer_process=UINT64_MAX; const char* unverified=nullptr; };
 struct Event { uint32_t config; std::vector<uint8_t> bytes; };
 std::mutex mutex;
 std::map<uint32_t, Session> sessions;
@@ -42,8 +42,14 @@ bool matches(const Service& service,const Listener& listener) {
     // 4.93 0x9DDC0: user-service identity and minimum verbosity; opaque
     // negative service IDs bypass the device-specific filter comparison.
     const auto owner=sessions.find(listener.config);
-    return service.key==listener.service && service.verbosity>=listener.verbosity &&
-        (service.pointer_process==UINT64_MAX || (owner!=sessions.end() && owner->second.process==service.pointer_process));
+    if (service.key!=listener.service || service.verbosity<listener.verbosity ||
+        (service.pointer_process!=UINT64_MAX && (owner==sessions.end() || owner->second.process!=service.pointer_process)))
+        return false;
+    // 0x9DE30..0x9DE7C: internal services with a descriptor and a filtered
+    // listener call 0x9D05C, which matches the first-byte class masks.
+    if (!(service.key>>63) && !service.data.empty() && !listener.filter.empty())
+        return (service.data[0]&listener.filter[0])!=0;
+    return true;
 }
 uint32_t identity() {
     if (next_id==UINT32_MAX) blocked("handle namespace exhausted");
@@ -54,6 +60,7 @@ void encode(std::vector<uint8_t>& bytes,size_t offset,uint64_t value,unsigned co
 }
 void notify(uint32_t listener_id,Listener& listener,uint32_t service_id,const Service& service,bool registered) {
     if (listener.mode!=1) blocked("matching one-shot listener requires lifecycle audit");
+    if (registered && service.unverified) blocked(service.unverified);
     const auto session=sessions.find(listener.config);
     if (session==sessions.end()) blocked("notification lost its owning session");
     unsigned pending=0;
@@ -100,6 +107,29 @@ extern "C" void ps3_native_config_input_publish(uint32_t port,int registered) {
             notify_all(found->first,found->second,false);services.erase(found);
         }
     } catch (const std::bad_alloc&) { blocked("input device notification allocation failed"); }
+}
+
+extern "C" void ps3_native_config_pad_publish(uint32_t port,const uint8_t* descriptor,const char* unverified,int registered) {
+    if(port>=16) blocked("pad manager port outside 4.93 0x28B7B8 bound");
+    std::lock_guard lock(mutex);
+    // 4.93 0x28B7AC registers internal service 0x11 for an assigned port:
+    // user=port, verbosity 1 and the device's 26-byte descriptor (0x28B8D4).
+    constexpr uint64_t key=17;
+    auto found=services.end();
+    for(auto it=services.begin();it!=services.end();++it)
+        if(!it->second.config && it->second.key==key && it->second.user==port) { found=it;break; }
+    try {
+        if(registered) {
+            if(found!=services.end()) blocked("duplicate pad manager port publication");
+            Service service{0,key,port,1,std::vector<uint8_t>(descriptor,descriptor+26)};
+            service.unverified=unverified;
+            const auto id=identity();services.emplace(id,std::move(service));
+            notify_all(id,services.at(id),true);
+        } else {
+            if(found==services.end()) blocked("missing pad manager port removal");
+            notify_all(found->first,found->second,false);services.erase(found);
+        }
+    } catch(const std::bad_alloc&) { blocked("pad manager notification allocation failed"); }
 }
 
 extern "C" uint32_t ps3_native_config_resources_publish(uint32_t table) {
@@ -217,29 +247,41 @@ extern "C" int32_t ps3_native_config_close(uint32_t id) {
 
 extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, uint64_t verbosity,
                                            uint64_t input, uint64_t size, uint32_t mode, uint64_t output) {
-    if (service==UINT64_C(0x8000000000000001)) {
+    if (service==UINT64_C(0x8000000000000001) || service==17) {
         {
             std::lock_guard lock(mutex);
             if (!owns(config)) return int32_t(CELL_ESRCH);
-            if (size || mode>1) blocked("input listener filter or mode requires audit");
+            if ((service>>63 && size) || mode>1) blocked("input listener filter or mode requires audit");
         }
         // Poll outside Config's mutex; real device publication takes that lock.
         ps3_native_input_start();
     }
     std::lock_guard<std::mutex> lock(mutex);
     if (!owns(config)) return int32_t(CELL_ESRCH);
-    if (!(service >> 63) || size || mode > 1) {
+    // 4.93 0x9D3E0 builds the 26-byte device filter only for internal
+    // services 0x10-0x12; other internal producers are not modeled.
+    const bool device=service>=16 && service<=18 && (!size || size==26);
+    if ((!(service >> 63) && !device) || (service >> 63 && size) || mode > 1) {
         std::fprintf(stderr, "[native-blocked] config listener requires verified LV2 producer, filter or mode service=0x%016llX\n",
                      (unsigned long long)service);
         std::fflush(stderr); ps3_native_stop();
     }
-    (void)input; // No bytes are read for the supported empty-filter ABI.
+    std::vector<uint8_t> filter;
+    if (device && size && input) {
+        // 0xA0B54..0xA0B88 copy the filter in before creating the listener.
+        if (input>UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(input),26)) return int32_t(CELL_EFAULT);
+        const auto* base=guest_process_current() ? guest_process_base() : vm_base;
+        try { filter.assign(base+uint32_t(input),base+uint32_t(input)+26); }
+        catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
+        std::fprintf(stderr,"[config] device listener service=%llu class-mask=0x%02X\n",
+            (unsigned long long)service,filter[0]);
+    }
     if (next_id == UINT32_MAX) {
         std::fprintf(stderr, "[native-blocked] Config handle namespace exhausted\n");
         std::fflush(stderr); ps3_native_stop();
     }
     const uint32_t id = next_id++;
-    try { listeners.emplace(id, Listener{config, service, verbosity, mode}); }
+    try { listeners.emplace(id, Listener{config, service, verbosity, mode, {}, std::move(filter)}); }
     catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
     if (output > UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)output, 4)) {
         listeners.erase(id); return int32_t(CELL_EFAULT);

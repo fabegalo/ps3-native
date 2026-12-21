@@ -31,6 +31,7 @@ extern "C" uint8_t* vm_base;
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" void ps3_native_config_input_publish(uint32_t, int);
+extern "C" void ps3_native_config_pad_publish(uint32_t, const uint8_t*, const char*, int);
 extern "C" int ppu_process_control_at_least(uint64_t);
 extern "C" uint64_t sys_event_queue_owned_generation(uint32_t);
 namespace {
@@ -224,11 +225,33 @@ std::unique_ptr<InputOwnership> ownership;
 
 }
 
+// The kernel pad manager publishes an assigned port twice: internal service
+// 0x11 with the device descriptor (0x28B7AC) and the libpad user service.
+static void input_publish(uint32_t port,const PadDevice& device,bool registered) {
+    uint8_t descriptor[26]{};descriptor[0]=1;
+    const char* unverified=nullptr;
+    if(device.ldd_handle>=0) {
+        // 0x291FF8: class-5 LDD ports carry only their kind.
+        descriptor[1]=5;
+    } else {
+        // 0x28E2D4: kind, USB route, vendor and product, then the 8-byte HID
+        // block at device+0x88 (0x28D800) that no host measurement provides.
+        descriptor[1]=1;std::memcpy(descriptor+2,device.route,8);
+        descriptor[10]=uint8_t(device.vendor>>8);descriptor[11]=uint8_t(device.vendor);
+        descriptor[12]=uint8_t(device.product>>8);descriptor[13]=uint8_t(device.product);
+        unverified="USB pad descriptor bytes 14-21 need measured HID interface data";
+    }
+    if(registered) {
+        ps3_native_config_pad_publish(port,descriptor,unverified,1);ps3_native_config_input_publish(port,1);
+    } else {
+        ps3_native_config_input_publish(port,0);ps3_native_config_pad_publish(port,descriptor,unverified,0);
+    }
+}
 static void input_ldd_retire() {
     for(uint32_t port=0;port<pads.size();++port) {
         auto& device=pads[port];
         if(device.registered && device.ldd_handle>=0 && ps3_native_ldd_epoch(uint32_t(device.ldd_handle))!=device.ldd_epoch) {
-            device.registered=false;ps3_native_config_input_publish(port,0);
+            device.registered=false;input_publish(port,device,false);
         }
     }
 }
@@ -261,7 +284,7 @@ extern "C" int32_t ps3_native_input_ldd_assign(uint32_t handle) {
         auto& device=pads[port];device=PadDevice{};device.registered=true;
         device.ldd_handle=int32_t(handle);device.ldd_epoch=epoch;device.ldd_capabilities=capabilities;
         // This is the native manager's logical-port notification, separate from original raw LDD registration.
-        ps3_native_config_input_publish(port,1);
+        input_publish(port,device,true);
         std::fprintf(stderr,"[input-automation] native manager assigned LDD handle=%u port=%u\n",handle,port);
         return int32_t(port);
     }
@@ -290,7 +313,7 @@ extern "C" void ps3_native_input_poll(void) {
         }
         device.sample=sample;device.generation=generation;device.registered=sample.connected!=0;
         if (changed) {
-            ps3_native_config_input_publish(port,device.registered);
+            input_publish(port,device,device.registered);
             static std::atomic<unsigned> logged{0};
             if (logged.fetch_add(1,std::memory_order_relaxed)<32)
                 std::fprintf(stderr,"[hid] port=%u registered=%u\n",port,unsigned(device.registered));

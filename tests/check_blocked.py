@@ -538,6 +538,10 @@ for mode in ('config_producer_unverified', 'config_filter_unverified', 'config_m
     if result.returncode != 86 or b'config listener requires verified' not in result.stderr:
         raise AssertionError(('config unknown producer/filter/mode', mode, result.returncode, result.stderr[-2000:]))
 
+result = subprocess.run([sys.argv[1], 'config_pad_unverified'], capture_output=True, timeout=15)
+if result.returncode != 86 or b'USB pad descriptor bytes 14-21 need measured HID interface data' not in result.stderr:
+    raise AssertionError(('pad manager descriptor without HID data', result.returncode, result.stderr[-2000:]))
+
 for mode in ('config_once_match',):
     result=subprocess.run([sys.argv[1],mode],capture_output=True,timeout=5)
     if result.returncode!=86 or b'matching one-shot listener requires lifecycle audit' not in result.stderr:

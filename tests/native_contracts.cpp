@@ -78,6 +78,7 @@ static bool own_ui_default=false;
 static std::atomic<unsigned> own_ui_calls{0};
 static std::atomic<bool> own_ui_ready{false};
 extern "C" [[noreturn]] void ps3_native_stop();
+extern "C" void ps3_native_config_pad_publish(uint32_t, const uint8_t*, const char*, int);
 extern "C" int ps3_native_ui_show_save(uint32_t position,uint32_t mode) {
     if(!own_ui_pending) {
         std::fputs("[native-blocked] original UI service is not prepared\n",stderr);ps3_native_stop();
@@ -3850,9 +3851,44 @@ int main(int argc, char** argv) {
                 invoke(518,first,event_ids[1],0x33000,100)!=(u32)CELL_ESRCH) return 19;
             vm_shutdown();puts("Config events: real queue delivery, owned IDs, endian headers, immutable payload, registration/removal, late subscription, consumed size/copy failures");return 0;
         }
+        if (!strcmp(argv[1],"config_pad_manager") || !strcmp(argv[1],"config_pad_unverified")) {
+            // LDD input mode keeps the native pad poll off host devices.
+            const auto commands=(std::filesystem::temp_directory_path()/"ps3native-pad-manager-absent").string();
+#ifdef _WIN32
+            _putenv_s("PS3_NATIVE_INPUT_MODE","ldd");_putenv_s("PS3_NATIVE_INPUT_FILE",commands.c_str());
+#else
+            setenv("PS3_NATIVE_INPUT_MODE","ldd",1);setenv("PS3_NATIVE_INPUT_FILE",commands.c_str(),1);
+#endif
+            const auto device_listen=[&](u32 config,u64 filter,u64 size,u32 out) {
+                c.gpr[7]=size;c.gpr[8]=1;c.gpr[9]=out;return invoke(519,config,17,1,filter);
+            };
+            memset(vm_base+0x32000,0,26);vm_base[0x32000]=1;
+            memset(vm_base+0x32020,0,26);vm_base[0x32020]=2;
+            // 0xA0B88: an unreadable filter fails; mask 1 matches pads, mask 2 does not.
+            if (device_listen(first,UINT64_MAX,26,0x31058)!=(u32)CELL_EFAULT ||
+                device_listen(first,0x32000,26,0x31058) || device_listen(second,0x32020,26,0x3105C)) return 30;
+            const u32 subscription=vm_read32(0x31058);
+            uint8_t descriptor[26]{};descriptor[0]=1;descriptor[1]=5;
+            if (!strcmp(argv[1],"config_pad_unverified")) {
+                descriptor[1]=1;ps3_native_config_pad_publish(3,descriptor,"USB pad descriptor bytes 14-21 need measured HID interface data",1);
+                return 31;
+            }
+            ps3_native_config_pad_publish(3,descriptor,nullptr,1);
+            if (invoke(130,queue,0,1) || c.gpr[5]!=first || c.gpr[6]>>32!=1 || c.gpr[7]!=66) return 32;
+            const u32 event=(u32)c.gpr[6];
+            if (invoke(518,first,event,0x33000,66) || vm_read32(0x33000)!=subscription || vm_read32(0x33004)!=1 ||
+                vm_read64(0x33008)!=17 || vm_read64(0x33010)!=3 || vm_read64(0x33018)!=1 ||
+                vm_read32(0x33020)!=26 || vm_read8(0x33028)!=1 || vm_read8(0x33029)!=5) return 33;
+            for (u32 i=2;i<26;++i) if (vm_read8(0x33028+i)) return 34;
+            // The second session's class mask excluded the pad: nothing else is queued.
+            ps3_native_config_pad_publish(3,descriptor,nullptr,0);
+            if (invoke(130,queue,0,1) || c.gpr[5]!=first || c.gpr[6]>>32 || c.gpr[7]!=24 ||
+                invoke(130,queue,0,1)!=(u32)CELL_ETIMEDOUT) return 35;
+            vm_shutdown();puts("Pad manager service 0x11: filter copy-in, class-mask matching, port descriptor event and removal");return 0;
+        }
         if (strcmp(argv[1], "config_session")) {
             const bool producer = !strcmp(argv[1], "config_producer_unverified");
-            listen(first, producer ? 0x11 : UINT64_C(0x8000000000000002),
+            listen(first, producer ? 0x20 : UINT64_C(0x8000000000000002),
                    !strcmp(argv[1], "config_filter_unverified") ? 4 : 0,
                    !strcmp(argv[1], "config_mode_unverified") ? 2 : 1);
             return 7;
