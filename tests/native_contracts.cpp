@@ -3438,7 +3438,13 @@ int main(int argc, char** argv) {
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (zone(143,0xFFFFFFFFFFFFFF4Cull,60) || zone(144,0x31020,0x31024)) return 12;
         if (vm_read32(0x31020)!=0xFFFFFF4Cu || vm_read32(0x31024)!=60u) return 13;
-        vm_shutdown(); puts("Console RTC and LV2 time of day: root admission, copy fault, host UTC RTC, settable clock and zone"); return 0;
+        // Syscall 375 stores the system software version once (root only).
+        auto version=[](u64 value) { ppu_context p{}; p.gpr[11]=375; p.gpr[3]=value; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (version(UINT64_MAX)!=(u32)CELL_EEXIST || version(49300) || version(49300)!=(u32)CELL_EEXIST) return 14;
+        control[0]=0;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (version(1)!=(u32)CELL_ENOSYS) return 15;
+        vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
