@@ -3877,7 +3877,7 @@
  
  
  
-@@ -2538,6 +4027,12 @@
+@@ -2538,6 +4027,39 @@
      return CELL_OK;
  }
  
@@ -3887,10 +3887,37 @@
 +    return (int32_t)CELL_ENOSYS;
 +}
 +
++#ifdef PS3_NATIVE_STRICT
++/* Retail 4.93 syscall table entries (0x363BE0) that point at the null
++ * handler 0x26D2A0, which only answers ENOSYS (li r3,0x80010003; blr). */
++static const uint16_t s_null_493[][2] = {
++    {0,0}, {6,11}, {15,17}, {20,20}, {32,40}, {42,42}, {59,69}, {77,79}, {149,149}, {162,162},
++    {164,164}, {168,168}, {183,183}, {189,189}, {195,195}, {200,229}, {241,243}, {255,259},
++    {261,299}, {316,323}, {344,344}, {347,347}, {364,366}, {371,371}, {399,399}, {412,412},
++    {416,449}, {459,460}, {462,462}, {468,469}, {477,479}, {491,491}, {515,515}, {526,529},
++    {576,576}, {623,623}, {628,629}, {632,634}, {660,665}, {678,678}, {697,699}, {727,799},
++    {848,859}, {880,899}, {901,901}, {904,905}, {907,908}, {912,913}, {915,932}, {934,934},
++    {936,936}, {938,940}, {942,942}, {946,946}, {948,950}, {952,956}, {958,958}, {960,970},
++    {973,973}, {990,1023},
++};
++static int lv2_syscall_null_493_range(uint32_t n) {
++    for (size_t i = 0; i < sizeof s_null_493 / sizeof s_null_493[0]; ++i)
++        if (n >= s_null_493[i][0] && n <= s_null_493[i][1]) return 1;
++    return 0;
++}
++static int64_t null_syscall_493(ppu_context* ctx) { (void)ctx; return (int32_t)CELL_ENOSYS; }
++/* Admitted by the strict guard only where the null handler serves the call.
++ * A mark, not a handler comparison: identical-code folding may share the
++ * handler's address with other ENOSYS stubs. */
++static uint8_t s_null_served[LV2_SYSCALL_MAX];
++int lv2_syscall_null_493(uint32_t n) {
++    return n < LV2_SYSCALL_MAX && s_null_served[n];
++}
++#endif
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +4040,53 @@
+@@ -2545,6 +4067,53 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -3944,7 +3971,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2578,6 +4120,10 @@
+@@ -2578,6 +4147,10 @@
  
      /* Filesystem */
      sys_fs_init(tbl);
@@ -3955,7 +3982,7 @@
  
      /* RSX (libs/video/sys_rsx.c). Only a guest that talks to RSX through the
       * kernel needs these -- a title that imports cellGcmSys never issues one.
-@@ -2596,11 +4142,19 @@
+@@ -2596,11 +4169,19 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -3975,7 +4002,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +4167,30 @@
+@@ -2613,7 +4194,30 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -4006,7 +4033,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +4201,23 @@
+@@ -2624,6 +4228,23 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -4030,7 +4057,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +4230,10 @@
+@@ -2636,7 +4257,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -4042,7 +4069,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2648,9 +4245,13 @@
+@@ -2648,9 +4272,22 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_SET_SPU_CFG,    sys_spu_thread_set_spu_cfg_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_SPU_CFG,    sys_spu_thread_get_spu_cfg_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_WRITE_SPU_MB,  sys_spu_thread_write_spu_mb_handler);
@@ -4054,10 +4081,19 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_UNBIND_QUEUE,    sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_connect_event_all_threads_handler);
 +    lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DISCONNECT_EVENT_ALL_THREADS, sys_spu_thread_group_disconnect_event_all_threads_handler);
++#ifdef PS3_NATIVE_STRICT
++    /* Retail 4.93 numbers that this runtime does not implement otherwise keep
++     * their original null handler. */
++    for (uint32_t n = 0; n < LV2_SYSCALL_MAX; ++n)
++        if (lv2_syscall_null_493_range(n) && tbl->handlers[n] == lv2_syscall_unimplemented) {
++            lv2_syscall_register(tbl, n, null_syscall_493);
++            if (tbl == &g_lv2_syscalls) s_null_served[n] = 1;
++        }
++#endif
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +4293,11 @@
+@@ -2692,7 +4329,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  

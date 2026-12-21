@@ -22,6 +22,7 @@ extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void
 #endif
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int sys_rsx_head_output_blanked(uint32_t);
+extern "C" int lv2_syscall_null_493(uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
 extern "C" int (*g_spu_gameos_stop_service)(struct spu_context*);
@@ -3475,6 +3476,10 @@ int main(int argc, char** argv) {
         control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (sm_event(1)!=(u32)CELL_EAGAIN || sm_event(2)!=(u32)CELL_EINVAL || sm_event(0x100000001ull)!=(u32)CELL_EAGAIN) return 25;
+        // 4.93 null table entries (0x26D2A0) answer ENOSYS; implemented numbers keep their handlers.
+        auto plain=[](u64 number) { ppu_context p{}; p.gpr[11]=number; p.gpr[3]=0x31060; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (plain(699)!=(u32)CELL_ENOSYS || plain(1023)!=(u32)CELL_ENOSYS || plain(0)!=(u32)CELL_ENOSYS ||
+            !lv2_syscall_null_493(699) || lv2_syscall_null_493(956) || lv2_syscall_null_493(700) || lv2_syscall_null_493(378)) return 26;
         vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version, PPU pool shares, SM external event polls: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
