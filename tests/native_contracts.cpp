@@ -3404,6 +3404,26 @@ int main(int argc, char** argv) {
         if (flag(0x31000) || vm_read32(0x31000)) return 5;
         vm_shutdown(); puts("sys.hw.config flag: root admission, null and fault order, declared clear bit"); return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"time_rtc")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto rtc=[](u64 out) { ppu_context p{}; p.gpr[11]=119; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write64(0x31000,UINT64_MAX);
+        // 4.93 0x22EFC refuses regular processes before reading the RTC.
+        if (rtc(0x31000)!=(u32)CELL_ENOSYS || vm_read64(0x31000)!=UINT64_MAX) return 3;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (rtc(0)!=(u32)CELL_EFAULT || rtc(0x100031000ull)!=(u32)CELL_EFAULT) return 4;
+        // The virtual console's RTC counts host UTC seconds since 1970.
+        const u64 before=(u64)time(nullptr);
+        if (rtc(0x31000)) return 5;
+        const u64 after=(u64)time(nullptr), value=vm_read64(0x31000);
+        if (value<before || value>after) return 6;
+        vm_shutdown(); puts("Console RTC: root admission, copy fault and host UTC seconds"); return 0;
+    }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
