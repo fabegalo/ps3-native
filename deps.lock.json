@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "59062a2dd143e5d67b8fb5d7469ae40c7695957c7482801eb03c893ca23b839f",
+        "sha256": "435bf1671a48ecc8c35f527bbbca7e282a7a0ac8938dc34a283f615d4c8bc4a2",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,7 +213,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "4e107a73af2eba36a5bf922b131cafe15522aa5a8723c5e7cb82d910e40864f3"
+            "after": "2da570742370cd514328f415fe2a177974f2c01cd5a9f2f762768946abdfabd7"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -237,7 +237,7 @@
           },
           "runtime/syscalls/sys_mutex.c": {
             "before": "c3febca125f1c59e5eb6a1afb2cf87e397d9d59e7df6358287818ca6a2992883",
-            "after": "eb7f272b2d00976fbe3094a96e25dd7c30de0ef55eeda86ae137839731b00f5c"
+            "after": "471b04fed2966ba140e3c0a19e56a56fb58856c3db4212a3deee380a16d2ab7f"
           },
           "runtime/syscalls/sys_rwlock.c": {
             "before": "5493438592832dd7b4d9d5fc06e1950bda6027231b4204497e04bad7b9ee50b0",
@@ -245,7 +245,7 @@
           },
           "runtime/syscalls/sys_cond.c": {
             "before": "e4f42e22b4d489a982666d4fe5adac07299040ab6402272e5bd985a12e902100",
-            "after": "bbef8e4a585e4c730e0c3699ef09c749597f7576e7389fbc91ea6998d15d5f1a"
+            "after": "77397f59c082aa9bdb051ec923b830b4d163532ae2b237b60fe3a7971363bfdf"
           },
           "runtime/syscalls/sys_mutex.h": {
             "before": "0735527baef81a4f84bc2c8e9f36918c4883eb41cf603370a665f758d007caee",

@@ -3328,6 +3328,34 @@ int main(int argc, char** argv) {
            vm_read64(0x31000)!=0x123456789ABCDEF0ull)) return 7;
         vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
     }
+    if (argc==2 && (!strcmp(argv[1],"net_infoctl") || !strcmp(argv[1],"net_infoctl_missing") ||
+                    !strcmp(argv[1],"net_infoctl_unaudited"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_thread_register_main();
+        const uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 7;
+        auto invoke=[](u32 n,u64 a,u64 b=0,u64 d=0) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;lv2_syscall(&c);return (s32)(u32)c.gpr[3];
+        };
+        vm_write32(0x31000,1);vm_write32(0x31004,0x10);vm_write32(0x31008,0x200);vm_write32(0x3100C,0x2000);
+        vm_write32(0x31040,0x200);
+        if (invoke(100,0x31100,0x31000)) return 2;
+        const u32 mid=vm_read32(0x31100);
+        if (invoke(105,0x31104,mid,0x31040)) return 3;
+        const u32 cid=vm_read32(0x31104);
+        // 4.93 0x121734: a 32-byte copy-in (EFAULT), then the command table:
+        // slots outside 4..0x64 and unused slots return EINVAL.
+        vm_write32(0x31200,mid);vm_write32(0x31204,cid);
+        if (invoke(722,0x35,0x100031200ull)!=-14 || invoke(722,0x35,0x3FFF0)!=-14 ||
+            invoke(722,3,0x31200)!=-22 || invoke(722,0x65,0x31200)!=-22 ||
+            invoke(722,0x36,0x31200)!=-22 || invoke(722,0xC,0x31200)!=-22) return 4;
+        // Command 0x35 binds the thread's notification pair and may replace it.
+        if (invoke(722,0x35,0x31200) || invoke(722,0x35,0x31200)) return 5;
+        if (!strcmp(argv[1],"net_infoctl_missing")) { vm_write32(0x31204,cid+1); invoke(722,0x35,0x31200); return 6; }
+        if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x34,0x31200); return 6; }
+        vm_shutdown(); puts("Offline sys_net infoctl: copy-in fault, command table bounds, notification pair binding"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"hw_config_flag")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
