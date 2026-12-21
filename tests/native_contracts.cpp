@@ -3566,6 +3566,10 @@ int main(int argc, char** argv) {
             header(0x31000,12,0x20002);vm_write32(0x31008,0x00100000u|mute);
             if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x20002,0)) return 26;
         }
+        // AVB audio parameters for AV MULTI are acknowledged like its mute.
+        header(0x31000,48,0x04000001);vm_write32(0x31008,0);vm_write32(0x3100C,1);
+        header(0x31010,32,0x20001);vm_write32(0x31018,0x00100000u);
+        if (invoke(369,0x31000,48,0)!=48 || !receive(12,0x04000001,0)) return 28;
         if (!strcmp(argv[1],"av_manager_mute")) {
             header(0x31000,12,0x20002);vm_write32(0x31008,0x00100002u);invoke(369,0x31000,12,0);return 27;
         }

@@ -156,7 +156,9 @@ void avb(const uint8_t* p, size_t size) {
         if (!head) head_a = {true, be(q + 16, 4), be(q + 20, 4), be(q + 24, 4), pitch, be(q + 36, 4)};
     }
     for (uint32_t i = 0; i < counts[2]; ++i) av_port(av_video_cs, be(nested(av_video_cs, 24) + 8, 2), {0, 0x10});
-    for (uint32_t i = 0; i < counts[3]; ++i) av_port(av_audio_param, be(nested(av_audio_param, 32) + 8, 2), {0});
+    // Audio parameters of the declared AV MULTI port configure an analog path
+    // that renders no host output (as its mute does).
+    for (uint32_t i = 0; i < counts[3]; ++i) av_port(av_audio_param, be(nested(av_audio_param, 32) + 8, 2), {0, 0x10});
     if (at != size) blocked("AVB parameter packet has trailing bytes");
     if (head_a.set) std::fprintf(stderr, "[avmanager] head A vid=%u %ux%u pitch=%u format=%u\n",
                                  head_a.vid, head_a.width, head_a.height, head_a.pitch, head_a.format);
