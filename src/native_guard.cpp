@@ -507,7 +507,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 186 && (ctx->gpr[4] == 1 || ctx->gpr[4] == 2 || ctx->gpr[4] == 4)) return;
     if (number == 170 && guest_backed((uint32_t)ctx->gpr[6], 12) &&
         (vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x18 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x20A ||
-         vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x20 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0)) return;
+         vm_read32((uint32_t)ctx->gpr[6] + 8) == 0x20 || vm_read32((uint32_t)ctx->gpr[6] + 8) == 0 ||
+         vm_read32((uint32_t)ctx->gpr[6] + 8) == 4)) return;
     if (number == 172 && guest_backed((uint32_t)ctx->gpr[7], 12) &&
         (vm_read32((uint32_t)ctx->gpr[7] + 8) & ~2u) == 0 && guest_backed((uint32_t)ctx->gpr[6], 16) &&
         vm_read32((uint32_t)ctx->gpr[6]) <= 1) return;

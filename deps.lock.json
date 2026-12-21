@@ -169,16 +169,16 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "57cac3cdebf19c7ad1f6d287ebf15524e49e99f44cfa8c921872b5cf6ee39d5b",
+        "sha256": "62b8edc194c2dc741e43af75cf40dc7ee2871f459bfa9e2780f7beed7adfc9e6",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "119776a5bec9ab9cde988e83141dc41e7835dcb9fd217a6c6666836b0e1d8c33"
+            "after": "620d0ae85849e6b6f36af3214768a355d5c70d6a7d0525babc0ffab31fdbc45e"
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",
-            "after": "eb36492d090c690b45ee710a332daf69386b417e3fb7bd1bc9e230aa0c34b2f9"
+            "after": "92bd94d0cb03034bb90cb5c2068d77321bc5be96eaf82aaa700fcd13a2a89f32"
           },
           "runtime/memory/vm.h": {
             "before": "b6b9bc0ad4b5211324ade84a94a51e668aef0b7ce0bb8aea185eef45f38976ae",
@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "032c62c4de96c79438967400edeea4448ae1b530091d08048e678c53f1ae09a6",
+        "sha256": "0712b30b1bae235b75ad595ccce18e7e32f04ad74980bfeaca56312e3269d387",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,7 +213,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "55f2e5df48fbb9d3065a889ba12fbd8a406ce22fa9dbcac409701aacae62fbd8"
+            "after": "56e491037ef0f2a5eccf6b0a26b6c4d2297c38869aef44ce84d154effc0059d2"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",

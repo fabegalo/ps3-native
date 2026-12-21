@@ -5805,6 +5805,25 @@ int main(int argc, char** argv) {
            call(83,vm_read32(0x31000)) || !guest_process_bind(0) || !guest_process_destroy(b)) return 11;
         puts("Event flag processes: private attributes, bounded pointers, named import/create modes, preserved shared bits, owned handles and retained final references");return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"spu_container_group")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        ppu_context c{};
+        auto call=[&](u32 n,u64 p,u64 q=0,u64 r=0,u64 s=0) {
+            c.gpr[11]=n;c.gpr[3]=p;c.gpr[4]=q;c.gpr[5]=r;c.gpr[6]=s;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        if(call(169,6,0) || call(324,0x31014,0x100000)) return 2;
+        const u32 container=vm_read32(0x31014);
+        vm_write32(0x31000,0);vm_write32(0x31004,0);vm_write32(0x31008,4);vm_write32(0x3100C,container+1);
+        if(call(170,0x31020,1,100,0x31000)!=(u32)CELL_ESRCH) return 3;
+        vm_write32(0x3100C,container);
+        if(call(170,0x31020,5,100,0x31000)!=(u32)CELL_ENOMEM || call(170,0x31020,1,15,0x31000)!=(u32)CELL_EINVAL) return 4;
+        if(call(170,0x31020,4,100,0x31000) || !vm_read32(0x31020) || call(343,0x31030,container) || vm_read32(0x31034)) return 5;
+        if(call(170,0x31024,1,100,0x31000)!=(u32)CELL_ENOMEM) return 6;
+        puts("Container SPU groups: saved contexts charged to the named container, ESRCH/ENOMEM/priority bounds");return 0;
+    }
     if(argc==2 && (!strcmp(argv[1],"spu_kernel_image") || !strcmp(argv[1],"spu_kernel_image_layout"))) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;

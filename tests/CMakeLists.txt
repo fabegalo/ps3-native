@@ -562,6 +562,7 @@ endforeach()
 set_tests_properties(spu.admission PROPERTIES TIMEOUT 15)
 add_test(NAME spu.system.process_groups COMMAND ps3-native-contracts spu_process_groups)
 add_test(NAME spu.kernel_image COMMAND ps3-native-contracts spu_kernel_image)
+add_test(NAME spu.container_group COMMAND ps3-native-contracts spu_container_group)
 add_test(NAME spu.kernel_image.layout COMMAND "${Python3_EXECUTABLE}" -c
     "import subprocess,sys; r=subprocess.run([sys.argv[1],'spu_kernel_image_layout'],capture_output=True,timeout=10); assert r.returncode==86 and b'SPU kernel image import outside the audited SPU executable layout' in r.stderr,(r.returncode,r.stdout,r.stderr)"
     $<TARGET_FILE:ps3-native-contracts>)
