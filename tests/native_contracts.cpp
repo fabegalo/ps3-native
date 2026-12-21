@@ -3404,7 +3404,7 @@ int main(int argc, char** argv) {
         if (flag(0x31000) || vm_read32(0x31000)) return 5;
         vm_shutdown(); puts("sys.hw.config flag: root admission, null and fault order, declared clear bit"); return 0;
     }
-    if (argc==2 && !strcmp(argv[1],"time_rtc")) {
+    if (argc==2 && (!strcmp(argv[1],"time_rtc") || !strcmp(argv[1],"time_rtc_eeprom"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();
@@ -3444,6 +3444,15 @@ int main(int argc, char** argv) {
         control[0]=0;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (version(1)!=(u32)CELL_ENOSYS) return 15;
+        // Syscall 863 packet 0x600B: admission, packet range, audited EEPROM offset.
+        auto update=[](u64 packet,u64 offset,u64 out) { ppu_context p{}; p.gpr[11]=863; p.gpr[3]=packet; p.gpr[4]=offset; p.gpr[5]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write8(0x31030,0x00);
+        if (update(0x600B,0x48C42,0x31030)!=(u32)CELL_ENOSYS || vm_read8(0x31030)) return 16;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (update(0x6000,0,0)!=0x8001051Du || update(0x6014,0,0)!=0x8001051Du) return 17;
+        if (update(0x600B,0x48C42,0x100031030ull)!=0x80010509u || update(0x600B,0x48C42,0x31030) || vm_read8(0x31030)!=0xFF) return 18;
+        if (!strcmp(argv[1],"time_rtc_eeprom")) { update(0x600B,0x48C06,0x31030); return 19; }
         vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
