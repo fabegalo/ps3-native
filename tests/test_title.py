@@ -139,6 +139,11 @@ class Recipes(unittest.TestCase):
             run.assert_not_called()
             manage.set_setting(data, 'pad_rumble', 'on')
             manage.set_setting(data, 'magnetometer', 'off')
+            with self.assertRaises(title.Blocked) as blocked:
+                title.play(ROOT, data, data)
+            self.assertEqual([m['name'] for m in blocked.exception.result['missing']], ['user'])
+            run.assert_not_called()
+            manage.create_user(data, 'Player')
             self.assertEqual(title.play(ROOT, data, data), {'exit': 0})
 
     def test_original_ui_session_needs_explicit_offline_configuration(self):
@@ -152,6 +157,7 @@ class Recipes(unittest.TestCase):
             record = dict(build=directory, profile=profile['id'])
             manage.set_setting(data, 'pad_rumble', 'on')
             manage.set_setting(data, 'magnetometer', 'off')
+            manage.create_user(data, 'Player')
             with mock.patch.object(title, 'prepared', return_value=(record, {})):
                 with self.assertRaises(title.Blocked):
                     title.play(ROOT, data, data)

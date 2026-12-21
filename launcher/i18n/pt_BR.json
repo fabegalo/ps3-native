@@ -434,6 +434,7 @@
   "the PS3UPDAT.PUP this profile was verified with": "o PS3UPDAT.PUP com que este perfil foi verificado",
   "v%1 · experimental": "v%1 · experimental",
   "Choose the controller vibration and magnetometer settings (on or off) in Controls before the first session.": "Escolha as configurações de vibração do controle e do magnetômetro (ligado ou desligado) em Controles antes da primeira sessão.",
+  "Create a local user in Saves before the first session.": "Crie um usuário local em Saves antes da primeira sessão.",
   "Connecting a controller": "Conectando um controle",
   "Prepared games read an XInput controller connected over USB, identified by its USB vendor, product and port. The keyboard is not a controller. Connect it before starting the session; physical controllers were not revalidated for this release.": "Os jogos preparados leem um controle XInput conectado por USB, identificado pelo fabricante, produto e porta USB. O teclado não funciona como controle. Conecte-o antes de iniciar a sessão; controles físicos não foram revalidados nesta versão."
 }

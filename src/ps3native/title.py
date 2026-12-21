@@ -450,5 +450,10 @@ def play(root, game, data, **options):
     if unset:
         raise Blocked(dict(blocker='Choose the controller vibration and magnetometer settings (on or off) in Controls '
                                    'before the first session.', missing=[dict(kind='setting', name=n) for n in unset]))
+    # Saves and trophies belong to a selected local user; the runtime never invents one.
+    from ps3native.manage import settings as console_settings
+    if not console_settings(data)['user']:
+        raise Blocked(dict(blocker='Create a local user in Saves before the first session.',
+                           missing=[dict(kind='setting', name='user')]))
     progress('starting', 'Starting the native session')
     return run(root, original, Path(record['build']), interactive=True, **options)
