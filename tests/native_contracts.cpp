@@ -3453,6 +3453,10 @@ int main(int argc, char** argv) {
         if (update(0x6000,0,0)!=0x8001051Du || update(0x6014,0,0)!=0x8001051Du) return 17;
         if (update(0x600B,0x48C42,0x100031030ull)!=0x80010509u || update(0x600B,0x48C42,0x31030) || vm_read8(0x31030)!=0xFF) return 18;
         if (!strcmp(argv[1],"time_rtc_eeprom")) { update(0x600B,0x48C06,0x31030); return 19; }
+        // Syscall 875: the virtual console declares sys.flash.boot 0.
+        auto boot=[](u64 out) { ppu_context p{}; p.gpr[11]=875; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write64(0x31040,UINT64_MAX);
+        if (boot(0)!=(u32)CELL_EINVAL || boot(0x100031040ull)!=(u32)CELL_EFAULT || boot(0x31040) || vm_read64(0x31040)) return 21;
         vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
