@@ -499,6 +499,7 @@ set_tests_properties(runtime.scheduler runtime.scheduler.inheritance PROPERTIES 
 add_test(NAME runtime.usb.empty COMMAND ps3-native-contracts usb_empty)
 add_test(NAME runtime.usb.process COMMAND ps3-native-contracts usb_process)
 add_test(NAME runtime.avmanager COMMAND ps3-native-contracts av_manager)
+add_test(NAME rsx.head_routing COMMAND ps3-native-contracts rsx_head_routing)
 set_tests_properties(runtime.usb.process PROPERTIES TIMEOUT 15 ENVIRONMENT "PS3_USB_DEVICES=none")
 set_tests_properties(runtime.usb.empty PROPERTIES TIMEOUT 15 ENVIRONMENT "PS3_USB_DEVICES=none")
 add_test(NAME runtime.bluetooth.empty COMMAND ps3-native-contracts bluetooth_empty)

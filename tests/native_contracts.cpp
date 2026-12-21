@@ -3328,6 +3328,29 @@ int main(int argc, char** argv) {
            vm_read64(0x31000)!=0x123456789ABCDEF0ull)) return 7;
         vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
     }
+    if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto route=[](u64 head,u64 unit) {
+            ppu_context p{}; p.gpr[11]=677; p.gpr[3]=1; p.gpr[4]=head; p.gpr[5]=unit;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
+        // LV2 E9BA4: a regular process is refused before LV1 sees the packet.
+        if (route(0,0)!=(u32)CELL_EINVAL) return 3;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        // LV1 223B54 compares the low words (cmplwi) and rejects heads and
+        // units above 1; LV2 reports EINVAL.
+        if (route(2,0)!=(u32)CELL_EINVAL || route(0,2)!=(u32)CELL_EINVAL ||
+            route(0x100000002ull,0)!=(u32)CELL_EINVAL) return 4;
+        // The identity map from LV1 223DB8 may be restated.
+        if (route(0,0) || route(1,1) || route(0x100000000ull,0x100000000ull)) return 5;
+        if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
+        vm_shutdown(); puts("RSX head routing: root admission, LV1 bounds and the identity display-unit map"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"av_manager")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
