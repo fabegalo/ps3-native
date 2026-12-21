@@ -3931,6 +3931,10 @@ int main(int argc, char** argv) {
         if (reg(0x100,0,0x31010,4) || reg(0x100,0,0x31010,17)!=0x8001000Cu || reg(0x400,0,0x31010,4)!=(u32)CELL_EINVAL ||
             reg(0x207,1,0x31010,4)!=(u32)CELL_EINVAL || reg(0x201,1,UINT64_MAX,4)!=(u32)CELL_EFAULT || query(2) ||
             reg(0x201,1,0x31010,4) || query(2)!=1 || reg(0x201,0,0x31010,0) || query(2)) return 18;
+        // 514 command 13 carries the same registration in a 12-byte buffer.
+        auto carried=[](u32 word,uint8_t flag,u64 buf) { vm_write32(0x31020,word); vm_write8(0x31024,flag); ppu_context r{}; r.gpr[11]=514; r.gpr[3]=13; r.gpr[4]=buf; r.gpr[5]=12; lv2_syscall(&r); return (u32)r.gpr[3]; };
+        if (carried(0x305,1,0x31020) || query(3)!=1 || carried(0x305,0,0x31020) || query(3) ||
+            carried(0x407,0,0x31020)!=(u32)CELL_EINVAL || carried(0x305,1,UINT64_MAX)!=(u32)CELL_EFAULT) return 19;
         c.gpr[11] = 510; c.gpr[3] = c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 3;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 4;

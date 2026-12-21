@@ -557,7 +557,20 @@ extern "C" int32_t ps3_native_bluetooth_audio_query(uint32_t channel,
     return int32_t(0x80113006u);
 }
 
+static int32_t input_store_registration(uint32_t command, uint32_t flag, const uint8_t* record, uint32_t size);
+
 extern "C" int32_t ps3_native_input_query(uint32_t command, uint64_t buffer, uint64_t size) {
+    // Retail 4.93 0xC3488 command 13 is syscall 513 carried in the buffer:
+    // word 0 is the type/slot command, byte 4 the flag and bytes 6..9 the
+    // four-byte record (0x288464 with size 4). The buffer is copied back
+    // unchanged. Shorter buffers would read past the kernel copy.
+    if (command == 13 && size >= 10 && size <= 64) {
+        if (buffer > UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(buffer), uint32_t(size)))
+            return int32_t(CELL_EFAULT);
+        const uint8_t* data = input_memory() + uint32_t(buffer);
+        const uint32_t word = uint32_t(data[0]) << 24 | uint32_t(data[1]) << 16 | uint32_t(data[2]) << 8 | data[3];
+        return input_store_registration(word, data[4], data + 6, 4);
+    }
     if (command != 14 || size != 1) {
         std::fprintf(stderr, "[native-blocked] input manager query requires audit command=%u size=%llu\n",
                      command, (unsigned long long)size);
@@ -594,6 +607,12 @@ extern "C" int32_t ps3_native_input_register(uint32_t command, uint32_t flag, ui
     if (size && (buffer > UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(buffer), uint32_t(size > 16 ? 16 : size))))
         return int32_t(CELL_EFAULT);
     if (size > 16) return int32_t(0x8001000Cu);
+    uint8_t record[16]{};
+    for (uint32_t i = 0; i < size; ++i) record[i] = input_memory()[uint32_t(buffer) + i];
+    return input_store_registration(command, flag, record, uint32_t(size));
+}
+
+static int32_t input_store_registration(uint32_t command, uint32_t flag, const uint8_t* record, uint32_t size) {
     const uint32_t type = (command >> 8) & 0xFF;
     const int8_t slot = int8_t(command & 0xFF);
     if (type - 1 > 2 || (slot >= 0 && slot > 6)) return int32_t(CELL_EINVAL);
@@ -602,8 +621,6 @@ extern "C" int32_t ps3_native_input_register(uint32_t command, uint32_t flag, ui
         std::fprintf(stderr, "[native-blocked] input device handler notification requires audit type=%u slot=%d\n", type, slot);
         std::fflush(stderr); ps3_native_stop();
     }
-    uint8_t record[16]{};
-    for (uint32_t i = 0; i < size; ++i) record[i] = input_memory()[uint32_t(buffer) + i];
     std::lock_guard<std::mutex> lock(wrapper_mutex);
     try { if (!ownership) ownership = std::make_unique<InputOwnership>(); }
     catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
