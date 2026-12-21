@@ -34,6 +34,8 @@ Selective HLE, original firmware and hybrid approaches remain valid where suppor
 
 The maintainer approved supervisor-managed original VSH/PAF AOT per session for titles requiring it, with verified firmware and explicit virtual device configuration. PAF remains resident until session exit. Persistent VSH and return to XMB remain separate work.
 
+The maintainer approved an HLE AV Manager behind LV2 `sys_uart_*` (syscalls 367-370) in the shared runtime for the original VSH. It answers AV Manager packets for a declared virtual display and audio configuration, with protocol evidence from the Linux `ps3av` driver and the 4.93 LV2 kernel. No lv1 or hypervisor layer is added; unsupported commands stay explicit.
+
 The maintainer approved transactional updates to existing native saves in the shared Sysutil HLE. Preserve ownership, untouched files, secure records and recovery, with original callbacks and indicator presentation.
 
 The maintainer approved partitioning reservation exclusion by physical 128-byte line in the shared runtime. Resolve aliases, acquire multi-line DMA locks in fixed order and serialize mapping changes through a global barrier.

@@ -3327,6 +3327,85 @@ int main(int argc, char** argv) {
            vm_read64(0x31000)!=0x123456789ABCDEF0ull)) return 7;
         vm_shutdown();puts("Absent Bluetooth audio endpoints return the original error without publishing outputs; null-before-channel validation verified");return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"av_manager")) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+#ifdef _WIN32
+        _putenv("PS3_AV_DISPLAY=hdmi-720p-stereo");
+#else
+        setenv("PS3_AV_DISPLAY","hdmi-720p-stereo",1);
+#endif
+        uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        lv2_init_syscalls();
+        auto invoke=[](u32 number,u64 a=0,u64 b=0,u64 c=0) {
+            ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; p.gpr[5]=c;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
+        // 4.93 0x182C8: no root capability is ENOSYS, a second initialize is EPERM.
+        if (invoke(367)!=(u32)CELL_ENOSYS || invoke(369,0x31000,8,0)!=(u32)CELL_ENOSYS) return 3;
+        control[0]=0x40;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (invoke(368,0x32000,16,0)!=(u32)CELL_ESRCH || invoke(369,0x31000,8,0)!=(u32)CELL_ESRCH) return 4;
+        if (invoke(367) || invoke(367)!=(u32)CELL_EPERM) return 5;
+        if (invoke(368,0x32000,0,9) || invoke(368,0x32000,16,2)!=(u32)CELL_EINVAL ||
+            invoke(369,0x31000,0,9) || invoke(369,0x31000,8,4)!=(u32)CELL_EINVAL ||
+            invoke(369,0x100031000ull,8,0)!=(u32)CELL_EFAULT || invoke(368,0x32000,16,0)) return 6;
+        auto header=[](u32 at,u16 size,u32 cid) { vm_write16(at,0x205);vm_write16(at+2,size-4);vm_write32(at+4,cid); };
+        auto receive=[&](u32 expected_size,u32 cid,u32 status) {
+            for (u32 i=0;i<0x400;i+=8) vm_write64(0x32000+i,0);
+            const u32 got=invoke(368,0x32000,expected_size,0);
+            return got==expected_size && vm_read16(0x32000)==0x205 && vm_read16(0x32002)==expected_size-4 &&
+                vm_read32(0x32004)==(cid|0x80000000u) && vm_read32(0x32008)==status;
+        };
+        // A packet split across sends is answered once complete.
+        header(0x31000,8,0x01000001);
+        if (invoke(369,0x31000,4,2)!=4 || invoke(368,0x32000,64,0) ||
+            invoke(369,0x31004,4,0)!=4 || !receive(12,0x01000001,0)) return 7;
+        header(0x31000,12,0x1);vm_write32(0x31008,0x80000000u);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(16,0x1,0) || vm_read32(0x3200C)) return 17;
+        header(0x31000,8,0x01000006);
+        if (invoke(369,0x31000,8,0)!=8 || !receive(16,0x01000006,0) || vm_read32(0x3200C)) return 18;
+        header(0x31000,44,0x20004);vm_write32(0x31008,0x00820000);
+        header(0x3102C,44,0x20004);vm_write32(0x31034,0x01820000);
+        header(0x31058,44,0x20004);vm_write32(0x31060,0x00400000);
+        if (invoke(369,0x31000,132,0)!=132 || !receive(12,0x20004,0) || !receive(12,0x20004,4) ||
+            !receive(12,0x20004,4)) return 19;
+        header(0x31000,8,0x3);
+        if (invoke(369,0x31000,8,1)!=8 || !receive(20,0x3,0) || vm_read16(0x3200C)!=1 ||
+            vm_read16(0x3200E)!=1 || vm_read16(0x32010)!=1) return 8;
+        header(0x31000,12,0x4);vm_write32(0x31008,0);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(216,0x4,0) || vm_read8(0x3200C)!=0 ||
+            vm_read8(0x3200C+11)!=1 || vm_read32(0x3200C+28)!=7 || vm_read32(0x3200C+32)!=4 ||
+            vm_read16(0x3200C+86)!=1 || vm_read8(0x3200C+88)!=1 || vm_read8(0x3200C+89)!=2) return 9;
+        header(0x31000,12,0x4);vm_write32(0x31008,0x00100000);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(220,0x4,0) || vm_read8(0x3200C)!=0x10 ||
+            vm_read8(0x3200C+11)!=3 || vm_read32(0x3200C+28)!=0xFFFFFFFFu) return 20;
+        header(0x31000,24,0x01000003);header(0x31018,16,0x30003);vm_write32(0x31020,0);
+        if (invoke(369,0x31000,40,0)!=40 || !receive(12,0x01000003,0x0F) || !receive(12,0x30003,4)) return 21;
+        // HDCP-off behavior is refused on a retail AV Manager; normal mode re-reports the sink.
+        header(0x31000,12,0x40001);vm_write32(0x31008,0x01000000);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x40001,0x12)) return 10;
+        header(0x31000,12,0x6);vm_write32(0x31008,3);
+        header(0x3100C,12,0x40001);vm_write32(0x31014,0xFF000000);
+        if (invoke(369,0x31000,24,0)!=24 || !receive(12,0x6,0) || !receive(12,0x40001,0)) return 11;
+        if (invoke(368,0x32000,8,0)!=8 || vm_read32(0x32004)!=0x10000001u || vm_read16(0x32002)!=4 ||
+            invoke(368,0x32000,212,0)!=212 || vm_read32(0x32004)!=0x10000002u || vm_read16(0x32002)!=208 ||
+            vm_read8(0x32008+11)!=1) return 12;
+        // A blocking receiver waits for the reply; a faulting copy dequeues it.
+        std::atomic<bool> done{false}; u32 result=0;
+        std::thread receiver([&] { result=invoke(368,0x32000,64,1); done=true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        if (done.load()) { receiver.join(); return 13; }
+        header(0x31000,8,0x02000001);
+        if (invoke(369,0x31000,8,0)!=8) { receiver.join(); return 14; }
+        receiver.join();
+        if (result!=12 || vm_read32(0x32004)!=0x82000001u) return 15;
+        header(0x31000,8,0x01000001);
+        if (invoke(369,0x31000,8,0)!=8 || invoke(368,0x100032000ull,12,0)!=(u32)CELL_EFAULT ||
+            invoke(368,0x32000,64,0)) return 16;
+        vm_shutdown(); puts("AV Manager VUART: root/initialize rules, modes, fragmented packets, monitor info, HDMI events, blocking receive and copy faults"); return 0;
+    }
     if (argc>=2 && (!strcmp(argv[1],"usb_empty") || !strcmp(argv[1],"usb_process"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
