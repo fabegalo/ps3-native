@@ -69,6 +69,8 @@ struct LookupSession { uint32_t user; };
 std::unique_ptr<LookupSession> lookup_session;
 struct SaveStore { uint32_t user;std::string guest,directory;std::vector<std::string> directories;std::unique_ptr<native_savedata::Transaction> transaction;std::unique_ptr<native_savedata::Write> write;bool reading=false,indicator=false;native_savedata::Generation generation; };
 struct SaveLease { bool active=false;uint32_t type=0,option=0;std::unique_ptr<SaveStore> store;std::array<uint8_t,64> last_abort{}; } save_lease;
+// Host quit waits while a native save lease is held, as it does for cellSaveData.
+std::atomic<bool> save_in_flight{false};
 struct BasicContext { std::array<uint8_t,9> id; uint8_t number; uint32_t sdk,ooc; };
 std::vector<BasicContext> basic_contexts;
 bool basic_active;
@@ -888,6 +890,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
         // VSH 4.93 138228: successful completion bypasses the dialog for all audited types;
         // discard the backend session, release class 4, preserve the client error.
         save_lease.last_abort=call.cancellation;save_lease.store.reset();save_lease.active=false;
+        save_in_flight.store(false,std::memory_order_release);
         save_lease.type=save_lease.option=0;
         auto reply=np_result("SAVE",0);reply.resize(144);
         write32(reply.data()+28,19);std::memcpy(reply.data()+112,"resAbort\0elmResult",19);
@@ -900,7 +903,7 @@ std::vector<uint8_t> save_reply(const Request& call,std::deque<Output>& next) tr
     uint32_t status=0;
     if(!call.id) {
         status=save_lease.active?0x8002923Bu:0;
-        if(!status) save_lease={true,call.payload,call.size,{}};
+        if(!status) { save_lease={true,call.payload,call.size,{}};save_in_flight.store(true,std::memory_order_release); }
     } else {
         if(!save_lease.active || save_lease.store || save_lease.type!=call.payload || save_lease.option!=call.size) {
             std::fputs("[native-blocked] SAVE backend initialization requires a matching fresh lease\n",stderr);ps3_native_stop();
@@ -1595,6 +1598,7 @@ bool initialize_transport(uint32_t address,uint8_t* bytes) {
     worker=std::thread(receive);
     // Runtime activation follows static initialization: join before its dependencies are destroyed.
     if(std::atexit(stop_worker)) { stop_worker();return false; }
+    ps3_host_set_quit_busy([]{ return int(save_in_flight.load(std::memory_order_acquire)); });
     std::fputs("[sysutil-server] original IPC banks and kernel synchronization ready\n",stderr);
     return true;
 }

@@ -369,7 +369,7 @@
       },
       {
         "path": "patches/ps3recomp/0008-firmware-clients.patch",
-        "sha256": "5c1eac3c44724af397c1216f4b1906289f7a0187e6c222873b97f987b0c7feec",
+        "sha256": "3f932703a6400d7afcd0f80e3f581763deed8e45b9030a0197a424ece3cec579",
         "source_hash_normalization": "LF",
         "files": {
           "libs/filesystem/edat.c": {
@@ -390,7 +390,7 @@
           },
           "libs/system/cellSysutil.c": {
             "before": "3594e90f00d57961f64dfca38c24211b5d9772ba77e0b37eeb7f532f97468969",
-            "after": "a3c90e6ec83fb1ba549cf241fffb2e14cf1f5ce7b769e5e3326b756980c6a25e"
+            "after": "f3d1d4b64b5f3e76c018b158a965c0201f118239b26334bc7b9fc28efc6bc0c6"
           },
           "libs/system/cellGame.h": {
             "before": "bdd37ad0a31bcd66f655d3c8fa44b4f33b03ccd0872c2211ce3e22e15e0fc686",
@@ -414,7 +414,11 @@
           },
           "libs/system/cellSysutil.h": {
             "before": "5d2b7dcfb1114f3d0b2ec7cd41bc3847473d4a11a9c3b82e7c14630062a1a617",
-            "after": "4803c6f3deee81626800954d83b8eb3b0de01bcd1e5ad7f50f5b4c337ac8dd09"
+            "after": "15a7bc55522631e9a0d299feefcb274e02da73e3d6ba365d53dc75165e1d108b"
+          },
+          "libs/system/tests/test_host_quit.c": {
+            "before": "e08183f3559838147d49890e0d7f4a50fb74570c66b49905ec8250839d79eaff",
+            "after": "959fa50dfd4fb9736b736fdc1acb4aff3abe5ab68a1ab896b6cf9628803c9079"
           }
         }
       },

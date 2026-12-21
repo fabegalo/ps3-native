@@ -839,11 +839,10 @@
 +}
 --- a/libs/system/cellSysutil.c
 +++ b/libs/system/cellSysutil.c
-@@ -112,6 +112,29 @@
- } GuestCompletion;
+@@ -113,6 +113,29 @@
  static GuestCompletion* s_completion_head;
  static GuestCompletion* s_completion_tail;
-+
+ 
 +/* Retail 4.93 libsysutil 4914/4988: a local client callback registry,
 + * distinct from public callback slots and from the VSH transport. */
 +static struct { u32 service, opd; } s_internal_clients[32];
@@ -866,9 +865,10 @@
 +    }
 +    COMPLETION_UNLOCK(); return (s32)0x8002B005u;
 +}
- 
++
  s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
  {
+     if (!opd) return CELL_OK;
 @@ -381,8 +404,12 @@
  
  static s32 sysutil_language(void)
@@ -995,7 +995,7 @@
      return CELL_OK;
  }
  
-@@ -497,41 +595,72 @@
+@@ -497,43 +595,74 @@
   * BGM playback control
   * -----------------------------------------------------------------------*/
  
@@ -1032,27 +1032,10 @@
      s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
      return CELL_OK;
 +#endif
-+}
-+
-+s32 ps3_native_bgm_status(void* output)
-+{
-+    if (!output) return CELL_SYSUTIL_ERROR_TYPE;
-+    if (__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] background music status with active playback needs its player protocol\n");
-+        fflush(stderr);ps3_native_stop();
-+    }
-+    /* Original VSH 17BC98..17BD98: absent content retains FF; no player
-+     * leaves fade 0. Only the existing session's stopped state is implemented. */
-+    uint8_t* bytes=(uint8_t*)output;
-+    memset(bytes,0,32);
-+    bytes[0]=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
-+    bytes[1]=(uint8_t)!cellSysutilGetBgmPlaybackPolicyHost();
-+    memset(bytes+2,0xFF,16);
-+    return CELL_OK;
  }
  
- s32 cellSysutilGetBgmPlaybackStatus(s32* status)
+-s32 cellSysutilGetBgmPlaybackStatus(s32* status)
++s32 ps3_native_bgm_status(void* output)
  {
 -    /* `status` is a GUEST address (YDKJ's "FMOD BGM status query thread" passes its
 -     * own stack, e.g. 0xD011FF00) -- the old `*status = ...` dereferenced it as a
@@ -1071,7 +1054,24 @@
 -        vm_write32(out_ea + o, 0);
 -    vm_write8(out_ea + 0x00, (uint8_t)s_bgm_status);   /* playerState */
 -    vm_write32(out_ea + 0x20, 0);                      /* currentFadeRatio */
--    return CELL_OK;
++    if (!output) return CELL_SYSUTIL_ERROR_TYPE;
++    if (__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music status with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    /* Original VSH 17BC98..17BD98: absent content retains FF; no player
++     * leaves fade 0. Only the existing session's stopped state is implemented. */
++    uint8_t* bytes=(uint8_t*)output;
++    memset(bytes,0,32);
++    bytes[0]=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
++    bytes[1]=(uint8_t)!cellSysutilGetBgmPlaybackPolicyHost();
++    memset(bytes+2,0xFF,16);
+     return CELL_OK;
+ }
+ 
++s32 cellSysutilGetBgmPlaybackStatus(s32* status)
++{
 +    const uintptr_t address=(uintptr_t)status;
 +    if (!address) return CELL_SYSUTIL_ERROR_TYPE;
 +#ifdef PS3_NATIVE_STRICT
@@ -1086,9 +1086,11 @@
 +    const s32 result=ps3_native_bgm_status(bytes);
 +    if (!result) for (unsigned i=0;i<sizeof bytes;++i) vm_write8(address+i,bytes[i]);
 +    return result;
- }
- 
++}
++
  s32 cellSysutilSetBgmPlaybackExtraParam(void* param)
+ {
+     (void)param;
 @@ -545,16 +674,19 @@
  {
      (void)param;
@@ -1112,6 +1114,72 @@
  }
  
  /* ---------------------------------------------------------------------------
+@@ -732,11 +864,29 @@
+  * calls sys_process_exit, which ends the process here (exit()). A title that
+  * has not done so within PS3_QUIT_GRACE_MS (default 3000) is ended for it,
+  * as the console does: once no save is being written (cellSaveData.c
+- * ps3_savedata_busy, waited on for up to 10 s), with stdio flushed and the
+- * atexit handlers run, exit(0) -- a normal end for whatever launched the
+- * game. Runs on its own thread, so the caller (the main thread, the frame
+- * clock) returns at once; a second request is ignored.
++ * ps3_savedata_busy or a host save backend registered through
++ * ps3_host_set_quit_busy, waited on for up to 10 s), with stdio flushed, the
++ * process ends with status 0 -- a normal end for whatever launched the game.
++ * Guest, audio and GPU threads are still running then, so process teardown
++ * (atexit handlers, static destructors) must not run under them: the process
++ * is ended at once, as the console ends a title. Runs on its own thread, so
++ * the caller (the main thread, the frame clock) returns at once; a second
++ * request is ignored.
+  * -----------------------------------------------------------------------*/
++static int (*volatile s_quit_busy)(void);
++
++void ps3_host_set_quit_busy(int (*busy)(void))
++{
++    __atomic_store_n(&s_quit_busy, busy, __ATOMIC_RELEASE);
++}
++
++static int host_quit_save_busy(void)
++{
++    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
++    int (*busy)(void) = __atomic_load_n(&s_quit_busy, __ATOMIC_ACQUIRE);
++    return ps3_savedata_busy() || (busy && busy());
++}
++
+ #ifdef _WIN32
+ static DWORD WINAPI host_quit_thread(LPVOID unused)
+ #else
+@@ -745,7 +895,6 @@
+ #endif
+ {
+     (void)unused;
+-    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
+     int grace = 3000;
+     { const char* e = getenv("PS3_QUIT_GRACE_MS"); if (e && *e) grace = atoi(e); }
+     if (grace < 0) grace = 0;
+@@ -768,7 +917,7 @@
+ #endif
+     }
+     int waited = 0;
+-    while (ps3_savedata_busy() && waited < 10000) {
++    while (host_quit_save_busy() && waited < 10000) {
+ #ifdef _WIN32
+         Sleep(step);
+ #else
+@@ -777,9 +926,12 @@
+         waited += step;
+     }
+     printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit 0\n",
+-           ps3_savedata_busy() ? "yes, gave up" : "no", waited);
++           host_quit_save_busy() ? "yes, gave up" : "no", waited);
+     fflush(NULL);
+-    exit(0);
++#ifdef _WIN32
++    TerminateProcess(GetCurrentProcess(), 0);
++#endif
++    _Exit(0);
+ #ifdef _WIN32
+     return 0;
+ #else
 --- a/libs/system/cellGame.h
 +++ b/libs/system/cellGame.h
 @@ -96,9 +96,7 @@
@@ -1549,7 +1617,17 @@
  
  /* System cache path size */
  #define CELL_SYSCACHE_PATH_MAX  1055
-@@ -153,6 +153,8 @@
+@@ -141,6 +141,9 @@
+  * does nothing. ps3_host_quitting(): 1 once asked. */
+ void ps3_host_quit(const char* why);
+ int  ps3_host_quitting(void);
++/* A host save backend outside cellSaveData.c: nonzero while a save is in
++ * flight; host quit waits for it, as for ps3_savedata_busy. */
++void ps3_host_set_quit_busy(int (*busy)(void));
+ 
+ /* value_ea / buf_ea are GUEST addresses, not host pointers: both write into
+  * the title's own memory through vm_write*. Spelt u32 so a caller cannot
+@@ -153,6 +156,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilEnableBgmPlayback(void);
@@ -1558,7 +1636,7 @@
  s32 cellSysutilDisableBgmPlayback(void);
  s32 cellSysutilGetBgmPlaybackStatus(s32* status);
  s32 cellSysutilSetBgmPlaybackExtraParam(void* param);
-@@ -189,6 +191,8 @@
+@@ -189,6 +194,8 @@
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilGetLicenseArea(void);
@@ -1567,3 +1645,80 @@
  s32 cellSysutilIsMeetingApp(void);
  
  #ifdef __cplusplus
+--- a/libs/system/tests/test_host_quit.c
++++ b/libs/system/tests/test_host_quit.c
+@@ -5,8 +5,10 @@
+  * ps3_host_quit (cellSysutil.c): every registered sysutil callback gets
+  * REQUEST_EXITGAME on the next poll; a title that does not exit by itself is
+  * ended with status 0 after PS3_QUIT_GRACE_MS, but not while a save is being
+- * written. The process exits from the quit thread, so the checks that need
+- * the end run in an atexit handler; main returning means it never ended. */
++ * written (cellSaveData.c or a host backend from ps3_host_set_quit_busy). The
++ * process ends from the quit thread without teardown, so the checks run in the
++ * host backend's last query; an atexit handler running, or main returning,
++ * fails. */
+ #include "../cellSysutil.h"
+ #include "ps3emu/guest_call.h"
+ #include <stdint.h>
+@@ -23,6 +25,8 @@
+ static volatile int s_busy = 1;       /* a save is being written */
+ static volatile int s_busy_cleared;   /* ...and it has finished */
+ int ps3_savedata_busy(void) { return s_busy; }
++static volatile int s_host_busy = 1;  /* a host backend's save, finished later */
++static volatile int s_host_cleared;
+ 
+ static volatile unsigned s_exitgame, s_other;
+ static volatile u64 s_userdata;
+@@ -33,14 +37,24 @@
+     else s_other++;
+ }
+ 
+-static void at_end(void)
++static int host_busy(void)
+ {
+-    const int ok = s_exitgame == 1 && s_userdata == 0x4444 && s_other == 0 && s_busy_cleared;
+-    printf("[%s] REQUEST_EXITGAME delivered once (%u, userdata 0x%llX), exit only after the save "
+-           "finished (%d)\n", ok ? "PASS" : "FAIL", s_exitgame, (unsigned long long)s_userdata,
+-           s_busy_cleared);
++    static int reported;
++    if (s_host_busy) return 1;
++    if (reported++) return 0;
++    const int ok = s_exitgame == 1 && s_userdata == 0x4444 && s_other == 0 && s_busy_cleared && s_host_cleared;
++    printf("[%s] REQUEST_EXITGAME delivered once (%u, userdata 0x%llX), exit only after both saves "
++           "finished (%d, %d)\n", ok ? "PASS" : "FAIL", s_exitgame, (unsigned long long)s_userdata,
++           s_busy_cleared, s_host_cleared);
+     fflush(stdout);
+     if (!ok) _exit(1);
++    return 0;
++}
++
++static void at_teardown(void)
++{
++    puts("[FAIL] process teardown ran under live threads");
++    _exit(1);
+ }
+ 
+ static unsigned long long ms_now(void)
+@@ -58,18 +72,20 @@
+                                     (void*)(uintptr_t)0x4444u) != CELL_OK) {
+         puts("[FAIL] register"); return 1;
+     }
+-    atexit(at_end);
++    ps3_host_set_quit_busy(host_busy);
++    atexit(at_teardown);
+     if (ps3_host_quitting()) { puts("[FAIL] quitting before asked"); return 1; }
+     ps3_host_quit("test");
+     ps3_host_quit("test again");          /* ignored */
+     if (!ps3_host_quitting()) { puts("[FAIL] not quitting after asked"); return 1; }
+ 
+     /* The title keeps polling and never exits by itself. The grace is 100 ms
+-     * (tools/test_host_quit.py); the save finishes at 400 ms. */
++     * (tools/test_host_quit.py); the saves finish at 400 and 700 ms. */
+     const unsigned long long t0 = ms_now();
+     while (ms_now() - t0 < 5000) {
+         cellSysutilCheckCallback();
+         if (s_busy && ms_now() - t0 >= 400) { s_busy_cleared = 1; s_busy = 0; }
++        if (s_host_busy && ms_now() - t0 >= 700) { s_host_cleared = 1; s_host_busy = 0; }
+         usleep(10000);
+     }
+     puts("[FAIL] the process was not ended");
