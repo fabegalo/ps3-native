@@ -431,7 +431,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==70 || n==71 || (n>=73 && n<=76)) return;
         if(n==14 || n==141 || n==147) return;
         if(n==867 || n==871 || n==873 || n==512) return;
-        if((n>=500 && n<=503) || n==510 || n==514) return;
+        if((n>=500 && n<=503) || n==510 || n==511 || n==514) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
         if(n==170 || n==171 || n==172 || n==248 || n==250 || n==253 || n==254) return;
@@ -461,7 +461,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 871) return;
     if (number == 516 || number == 517) return;
     if (number >= 518 && number <= 522) return;
-    if ((number >= 500 && number <= 503) || number == 510 || number == 512 || number == 514) return;
+    if ((number >= 500 && number <= 503) || (number >= 510 && number <= 512) || number == 514) return;
     if(number>=570 && number<=575) return;
     if (number == 621) return;
     if (number >= 609 && number <= 612) return;

@@ -595,6 +595,22 @@ extern "C" int32_t ps3_native_input_ownership(void) {
     std::fflush(stderr); ps3_native_stop();
 }
 
+extern "C" int32_t ps3_native_input_set_owner(uint32_t pid) {
+    // Retail 4.93 0xC3780: a caller without root control attributes changes
+    // nothing and gets 0. Root stores the low word of the argument as the owner
+    // (0x287994) without validating it, creating the unclaimed object on first
+    // use. 4.93 then leaves the kernel object address in r3; the VSH discards
+    // it (0x5D7094), so the native call returns 0.
+    if (!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return 0;
+    std::lock_guard<std::mutex> lock(wrapper_mutex);
+    try { if (!ownership) ownership = std::make_unique<InputOwnership>(); }
+    catch (const std::bad_alloc&) { input_blocked("input ownership allocation failed; 4.93 panics"); }
+    std::lock_guard<std::mutex> state_lock(ownership->mutex);
+    ownership->owner = pid;
+    std::fprintf(stderr, "[input] ownership claimed by process %u\n", pid);
+    return 0;
+}
+
 extern "C" int32_t ps3_native_input_wrapper(uint32_t command, uint32_t pid,uint64_t output) {
     if (command != 0 && command != 2 && command != 3 && command != 10) {
         std::fprintf(stderr, "[native-blocked] gamepad wrapper command requires audit command=%u\n", command);

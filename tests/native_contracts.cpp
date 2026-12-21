@@ -3814,7 +3814,7 @@ int main(int argc, char** argv) {
         c.gpr[11] = 514; c.gpr[3] = 13; c.gpr[4] = UINT64_MAX; c.gpr[5] = 1;
         lv2_syscall(&c); return 1;
     }
-    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_normal") || !strcmp(argv[1], "input_wrapper_routes") || !strcmp(argv[1], "input_wrapper_unverified"))) {
+    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_claimed") || !strcmp(argv[1], "input_wrapper_normal") || !strcmp(argv[1], "input_wrapper_routes") || !strcmp(argv[1], "input_wrapper_unverified"))) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 5;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
@@ -3834,6 +3834,20 @@ int main(int argc, char** argv) {
         c.gpr[11] = 510; c.gpr[3] = c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 3;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 4;
+        if (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_claimed")) {
+            // Syscall 511 without root control attributes changes nothing.
+            const uint8_t user[32]{}; ppu_process_set_control(user, sizeof user);
+            c.gpr[11] = 511; c.gpr[3] = 7; lv2_syscall(&c);
+            if (c.gpr[3]) return 21;
+            c.gpr[11] = 510; lv2_syscall(&c); if (c.gpr[3] != 2) return 20;
+            if (!strcmp(argv[1], "input_wrapper_claimed")) {
+                // Root stores the owner; the claimed focus query is not audited yet.
+                uint8_t root[32]{}; root[0] = 0x40; ppu_process_set_control(root, sizeof root);
+                c.gpr[11] = 511; c.gpr[3] = 0x100000007ull; lv2_syscall(&c);
+                if (c.gpr[3]) return 22;
+                c.gpr[11] = 510; lv2_syscall(&c); return 23;
+            }
+        }
         c.gpr[11] = 621; c.gpr[3] = !strcmp(argv[1], "input_wrapper_unverified") ? 1 : !strcmp(argv[1], "input_wrapper") ? 10 : 0;
         c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3]) return 1;
