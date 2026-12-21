@@ -35,7 +35,7 @@ enum : uint32_t {
 enum : uint32_t {
     av_init = 0x1, av_fin = 0x2, av_get_hw_conf = 0x3, av_get_monitor_info = 0x4, av_get_bksv_list = 0x5,
     av_enable_event = 0x6, av_disable_event = 0x7, av_tv_mute = 0xA, av_null_cmd = 0xB,
-    av_video_disable_sig = 0x10003, av_audio_mute = 0x20002, av_acp_ctrl = 0x20003, av_set_acp_packet = 0x20004, av_hdmi_mode = 0x40001,
+    av_video_disable_sig = 0x10003, av_video_ytrap_control = 0x10004, av_audio_mute = 0x20002, av_acp_ctrl = 0x20003, av_set_acp_packet = 0x20004, av_hdmi_mode = 0x40001,
     av_get_cec_config = 0xA0002, av_add_signal_ctl = 0x30001, av_set_cgms_wss = 0x30003, video_init = 0x1000001, video_mode = 0x1000002, video_route = 0x1000003,
     video_format = 0x1000004, video_pitch = 0x1000005, video_get_hw_conf = 0x1000006, audio_init = 0x2000001,
     audio_mode = 0x2000002, audio_mute = 0x2000003, audio_active = 0x2000004,
@@ -205,6 +205,15 @@ void command(const uint8_t* p, size_t size) {
     case av_null_cmd: expect(cid, size, 12); reply(cid, success); return;
     case av_video_disable_sig:
         expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); head_a.set = false; reply(cid, success); return;
+    case av_video_ytrap_control: {
+        // Cross-color reduction filter of the analog output (VSH avset_ytrapcontrol,
+        // reference name YTRAPCONTROL). The virtual HDMI sink has no analog path to
+        // filter. Only the observed form {0xFFFF, 0} is known; the API's other
+        // boolean state has no audited encoding.
+        expect(cid, size, 12);
+        if (be(p + 8, 2) != 0xFFFF || be(p + 10, 2)) blocked("Y-trap filter setting requires audit");
+        reply(cid, success); return;
+    }
     case av_audio_mute: expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); reply(cid, success); return;
     case av_acp_ctrl:
         // Only HDMI_0 exists in the declared configuration.

@@ -3421,7 +3421,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
         vm_shutdown(); puts("RSX head routing: root admission, LV1 bounds and the identity display-unit map"); return 0;
     }
-    if (argc==2 && !strcmp(argv[1],"av_manager")) {
+    if (argc==2 && (!strcmp(argv[1],"av_manager") || !strcmp(argv[1],"av_manager_ytrap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
 #ifdef _WIN32
@@ -3466,6 +3466,12 @@ int main(int argc, char** argv) {
             vm_read16(0x3200E) || vm_read32(0x32010)) return 22;
         header(0x31000,12,0x5);vm_write32(0x31008,0x00010000u);
         if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x5,4)) return 23;
+        // Y-trap filter: the VSH's observed {0xFFFF, 0} form is acknowledged.
+        header(0x31000,12,0x10004);vm_write32(0x31008,0xFFFF0000u);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x10004,0)) return 24;
+        if (!strcmp(argv[1],"av_manager_ytrap")) {
+            header(0x31000,12,0x10004);vm_write32(0x31008,0xFFFF0001u);invoke(369,0x31000,12,0);return 25;
+        }
         header(0x31000,44,0x20004);vm_write32(0x31008,0x00820000);
         header(0x3102C,44,0x20004);vm_write32(0x31034,0x01820000);
         header(0x31058,44,0x20004);vm_write32(0x31060,0x00400000);
