@@ -3422,7 +3422,16 @@ int main(int argc, char** argv) {
         if (rtc(0x31000)) return 5;
         const u64 after=(u64)time(nullptr), value=vm_read64(0x31000);
         if (value<before || value>after) return 6;
-        vm_shutdown(); puts("Console RTC: root admission, copy fault and host UTC seconds"); return 0;
+        // Syscall 146 (root) moves the time of day read by 145; the RTC stays host time.
+        auto now=[]() { ppu_context p{}; p.gpr[11]=145; p.gpr[3]=0x31010; p.gpr[4]=0x31018; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        auto set=[](u64 sec,u64 nsec) { ppu_context p{}; p.gpr[11]=146; p.gpr[3]=sec; p.gpr[4]=nsec; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (set(1325376000ull,500000000ull) || now()) return 7;
+        if (vm_read64(0x31010)<1325376000ull || vm_read64(0x31010)>1325376002ull || vm_read64(0x31018)>=1000000000ull) return 8;
+        if (rtc(0x31000) || vm_read64(0x31000)<before) return 9;
+        control[0]=0;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (set(0,0)!=(u32)CELL_ENOSYS || now() || vm_read64(0x31010)<1325376000ull || vm_read64(0x31010)>1325376002ull) return 10;
+        vm_shutdown(); puts("Console RTC and LV2 time of day: root admission, copy fault, host UTC RTC, settable clock"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
