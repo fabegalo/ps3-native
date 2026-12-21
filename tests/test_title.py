@@ -248,6 +248,35 @@ class UserData(unittest.TestCase):
             self.assertEqual([(s['np_comm_id'], s['unlocked'], s['total']) for s in manage.trophies(data)['sets']],
                              [('NPWR99999', 1, 3)])
 
+    def test_prepared_titles_report_builds_from_another_runtime(self):
+        from ps3native.catalog import digest
+        from ps3native.dependency import dependency
+        _, lock = dependency(ROOT)
+        sources = ('src/ps3native/session.py', 'src/ps3native/codegen.py')
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            (data / 'titles').mkdir()
+            for name in ('current', 'upstream', 'source', 'incomplete'):
+                build = data / 'builds' / name
+                (build / 'module').mkdir(parents=True)
+                (data / 'titles' / (name + '.json')).write_text(json.dumps(dict(
+                    original_id=name, title_id=name.upper(), title=name, profile='p', game=str(data / name),
+                    prepared_at=1, build=str(build))), encoding='utf-8')
+                if name == 'incomplete':
+                    continue
+                receipt = dict(schema=2, upstream=lock, guard_sha256=digest(ROOT / 'src/native_guard.cpp'),
+                               own_sources={p: digest(ROOT / p) for p in sources})
+                if name == 'upstream':
+                    receipt['upstream'] = {**lock, 'commit': '0' * 40}
+                if name == 'source':
+                    receipt['own_sources']['src/ps3native/session.py'] = '0' * 64
+                (build / 'module/receipt.json').write_text(json.dumps(receipt), encoding='utf-8')
+            listed = {t['original_id']: t for t in manage.prepared_titles(ROOT, data)['titles']}
+            self.assertEqual({n: (t['complete'], t['valid'], bool(t['stale'])) for n, t in listed.items()},
+                             {'current': (True, True, False), 'upstream': (True, False, True),
+                              'source': (True, False, True), 'incomplete': (False, False, False)})
+            self.assertIn('prepare the module again', listed['upstream']['stale'])
+
     def test_clear_touches_only_rebuildable_areas(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)

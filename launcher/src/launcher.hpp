@@ -232,6 +232,8 @@ private:
     void on_probe_line(const QString& line, const QStringList& batch, int index);
     void finish_probe_batch(const QStringList& batch, const QString& failure);
     void refresh_files();
+    enum class Preparation { None, Stale, Ready };
+    Preparation preparation(const Entry& entry) const;
     bool is_prepared(const Entry& entry) const;
     bool start_job(const QString& id, const QString& mode);
     void on_job_stderr();

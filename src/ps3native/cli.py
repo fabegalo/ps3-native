@@ -111,7 +111,7 @@ def main(argv=None):
             emit(result)
             return 0 if result['ok'] else 3
         if args.command == 'prepared':
-            return emit(manage.prepared_titles(data))
+            return emit(manage.prepared_titles(ROOT, data))
         if args.command == 'trophies':
             return emit(manage.trophies(data))
         if args.command == 'saves':

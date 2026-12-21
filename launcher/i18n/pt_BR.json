@@ -260,6 +260,8 @@
   "Prepare": "Preparar",
   "Prepare runs the offline AOT pipeline: PPU and SPU code is translated to C++ and compiled into a native module.": "Preparar executa o pipeline AOT offline: o código PPU e SPU é traduzido para C++ e compilado em um módulo nativo.",
   "Prepare this game first": "Prepare este jogo primeiro",
+  "Prepared by an earlier version of ps3-native: prepare this game again": "Preparado por uma versão anterior do ps3-native: prepare este jogo de novo",
+  "Prepared by an earlier version: prepare again": "Preparado por uma versão anterior: prepare de novo",
   "Prepared": "Preparado",
   "Prepared natively": "Preparados nativamente",
   "Prepared titles, users, saves and diagnostics are written by the CLI under the checkout's ignored .local folder.": "Títulos preparados, usuários, saves e diagnósticos são gravados pela CLI na pasta .local ignorada do checkout.",

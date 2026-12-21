@@ -512,10 +512,15 @@ QVariantMap Launcher::lastPlayed() const {
 
 QVariantMap Launcher::toolchain() const { return toolchain_.toMap(); }
 
+bool Launcher::is_prepared(const Entry& e) const { return preparation(e) == Preparation::Ready; }
+
 // The CLI's prepared list is authoritative once read; before that, the launcher's own record.
-bool Launcher::is_prepared(const Entry& e) const {
+// A complete build that the CLI reports as stale was made by another runtime revision.
+Launcher::Preparation Launcher::preparation(const Entry& e) const {
     const auto prepared = cli_.value(QStringLiteral("prepared")).toMap();
-    if (prepared.value(QStringLiteral("code")).toInt() != 0 || !prepared.value(QStringLiteral("done")).toBool()) return e.preparedAt > 0;
+    if (prepared.value(QStringLiteral("code")).toInt() != 0 || !prepared.value(QStringLiteral("done")).toBool())
+        return e.preparedAt > 0 ? Preparation::Ready : Preparation::None;
+    bool stale = false;
     for (const auto& item : prepared.value(QStringLiteral("data")).toMap().value(QStringLiteral("titles")).toList()) {
         const auto title = item.toMap();
         // The CLI names the game by its PS3_GAME-style folder; a disc entry is that folder's parent.
@@ -524,9 +529,11 @@ bool Launcher::is_prepared(const Entry& e) const {
                                                                                                          : game.absoluteFilePath();
         const bool same = entry_id(folder) == e.id ||
                           (!e.titleId.isEmpty() && title.value(QStringLiteral("title_id")).toString() == e.titleId);
-        if (same && title.value(QStringLiteral("valid")).toBool()) return true;
+        if (!same) continue;
+        if (title.value(QStringLiteral("valid")).toBool()) return Preparation::Ready;
+        stale = stale || !title.value(QStringLiteral("stale")).toString().isEmpty();
     }
-    return false;
+    return stale ? Preparation::Stale : Preparation::None;
 }
 
 QVariantMap Launcher::actions(const QString& id) const {
@@ -556,8 +563,14 @@ QVariantMap Launcher::actions(const QString& id) const {
     if (!command.error.isEmpty()) result.insert(QStringLiteral("reason"), command.error);
     else if (!toolchain_.buildReady()) result.insert(QStringLiteral("reason"), toolchain_.problem);
     else result.insert(QStringLiteral("canPrepare"), true);
-    if (!is_prepared(*e)) result.insert(QStringLiteral("playReason"), QStringLiteral("Prepare this game first"));
-    else result.insert(QStringLiteral("canPlay"), true);
+    switch (preparation(*e)) {
+    case Preparation::Ready: result.insert(QStringLiteral("canPlay"), true); break;
+    case Preparation::Stale:
+        result.insert(QStringLiteral("playReason"),
+                      QStringLiteral("Prepared by an earlier version of ps3-native: prepare this game again"));
+        break;
+    case Preparation::None: result.insert(QStringLiteral("playReason"), QStringLiteral("Prepare this game first")); break;
+    }
     return result;
 }
 

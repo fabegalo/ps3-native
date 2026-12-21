@@ -91,7 +91,7 @@ ScrollPage {
                     Text {
                         Layout.fillWidth: true
                         text: [titleRow.modelData.title_id, Theme.when(titleRow.modelData.prepared_at), Launcher.formatSize(titleRow.modelData.bytes || 0),
-                               titleRow.modelData.valid ? qsTr("Build complete") : qsTr("Build incomplete: prepare again")].filter(t => t && t.length > 0).join("   ·   ")
+                               titleRow.modelData.valid ? qsTr("Build complete") : titleRow.modelData.stale ? qsTr("Prepared by an earlier version: prepare again") : qsTr("Build incomplete: prepare again")].filter(t => t && t.length > 0).join("   ·   ")
                         color: titleRow.modelData.valid ? Theme.textFaint : Theme.warning
                         font.pixelSize: Theme.captionSize
                         elide: Text.ElideRight

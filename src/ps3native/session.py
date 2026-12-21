@@ -214,6 +214,24 @@ def bind(root, original, elf, generation, build, *, boot_path=None, spawn_attrib
     return receipt
 
 
+def runtime_mismatch(root, receipt, lock):
+    """Why a bound module no longer matches the installed runtime, or None.
+
+    Reads only the receipt and the project's own small sources, so the launcher can ask it
+    for every prepared title; run() still verifies every artifact before starting.
+    """
+    if receipt.get('schema') != 2:
+        return 'Native receipt is outdated; prepare the module again'
+    if receipt.get('upstream') != lock:
+        return 'Prepared with another runtime revision; prepare the module again'
+    sources = {str(root / 'src/native_guard.cpp'): receipt.get('guard_sha256'),
+               **{str(root / p): expected for p, expected in receipt.get('own_sources', {}).items()}}
+    for path, expected in sources.items():
+        if not Path(path).is_file() or digest(Path(path)) != expected:
+            return 'Prepared with another runtime revision; prepare the module again'
+    return None
+
+
 def _drain(stream, log):
     for block in iter(lambda: stream.read1(65536), b''):
         if log.tell() + len(block) > 1024 * 1024:
@@ -259,10 +277,11 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         raise ValueError('Enter button must be cross or circle')
     _, lock = dependency(root)
     receipt = json.loads((build / 'module/receipt.json').read_text(encoding='utf-8'))
-    if receipt.get('schema') != 2:
-        raise ValueError('Native receipt is outdated; prepare the module again')
-    if receipt['original_id'] != original['id'] or receipt['upstream'] != lock:
+    if receipt.get('schema') == 2 and receipt['original_id'] != original['id']:
         raise ValueError('Native session does not match this input revision/runtime')
+    mismatch = runtime_mismatch(root, receipt, lock)
+    if mismatch:
+        raise ValueError(mismatch)
     checks = {receipt['elf']: receipt['elf_sha256'], receipt['binary']: receipt['binary_sha256'],
               str(build / 'CMakeCache.txt'): receipt['cmake_cache_sha256'],
               str(root / 'src/native_guard.cpp'): receipt['guard_sha256'], **receipt['generation'],

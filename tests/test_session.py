@@ -478,7 +478,7 @@ class SessionTests(unittest.TestCase):
                 for name in ('src/native_storage.cpp', 'src/native_storage.h', 'src/native_fat.cpp', 'src/native_fat.h', 'src/native_system_manager.cpp', 'src/native_system_manager.h', 'src/native_usb.cpp', 'src/native_usb.h', 'src/native_scheduler.cpp', 'src/native_scheduler.h', 'src/native_rsxaudio.cpp', 'src/native_rsxaudio.h', 'src/native_input.cpp', 'src/native_config.cpp'):
                     source = root / name; before = source.read_bytes()
                     source.write_bytes(before + b'changed storage contract')
-                    with self.assertRaisesRegex(ValueError, 'artifact changed'):
+                    with self.assertRaisesRegex(ValueError, 'another runtime revision'):
                         run(root, original, build)
                     source.write_bytes(before)
                 cache_path=build/'CMakeCache.txt'

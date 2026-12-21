@@ -295,13 +295,24 @@ def clear(data, area):
     return storage(data)
 
 
-def prepared_titles(data):
+def prepared_titles(root, data):
+    """Prepared titles; `stale` names why a complete build no longer matches this installed runtime."""
+    from ps3native.session import runtime_mismatch
+    _, lock = dependency(root)
     result = []
     for path in sorted(title.titles_dir(data).glob('*.json')):
         record = json.loads(path.read_text(encoding='utf-8'))
         build = Path(record['build'])
         receipt = build / 'module/receipt.json'
+        complete = receipt.is_file()
+        stale = None
+        if complete:
+            try:
+                stale = runtime_mismatch(root, json.loads(receipt.read_text(encoding='utf-8')), lock)
+            except (OSError, ValueError, AttributeError, TypeError):
+                stale = 'Native receipt is outdated; prepare the module again'
         result.append(dict(original_id=record['original_id'], title_id=record['title_id'], title=record['title'],
                            profile=record['profile'], game=record['game'], prepared_at=record['prepared_at'] * 1000,
-                           build=str(build), bytes=_size(build), valid=receipt.is_file()))
+                           build=str(build), bytes=_size(build), complete=complete, stale=stale,
+                           valid=complete and stale is None))
     return dict(titles=result)
