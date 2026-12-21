@@ -219,6 +219,7 @@ std::unique_ptr<Wrapper> wrapper;
 struct InputOwnership {
     std::mutex mutex;
     uint32_t owner = 0;
+    bool focused = false;
     uint8_t registrations[3][7]{};
 };
 std::unique_ptr<InputOwnership> ownership;
@@ -583,16 +584,36 @@ extern "C" int32_t ps3_native_input_query(uint32_t command, uint64_t buffer, uin
     return result;
 }
 
-extern "C" int32_t ps3_native_input_ownership(void) {
+extern "C" int32_t ps3_native_input_ownership(uint32_t pid) {
     std::lock_guard<std::mutex> lock(wrapper_mutex);
     // Retail 4.93 C3860 -> 2880AC initializes the owner to zero;
-    // 287E94 returns 2 while unclaimed. Ownership mutators remain gated.
+    // 287E94 returns 2 while unclaimed. Once claimed it compares the owner
+    // with the calling process: without focus the owner gets 0 and others 1,
+    // with focus the owner gets 1 and others 0.
     try { if (!ownership) ownership = std::make_unique<InputOwnership>(); }
     catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
     std::lock_guard<std::mutex> state_lock(ownership->mutex);
     if (ownership->owner == 0) return 2;
-    std::fprintf(stderr, "[native-blocked] claimed input ownership requires audit\n");
-    std::fflush(stderr); ps3_native_stop();
+    const bool owner = ownership->owner == pid;
+    return ownership->focused ? owner : !owner;
+}
+
+extern "C" int32_t ps3_native_input_focus(uint32_t pid, int acquire) {
+    // Retail 4.93 0xC39E0 (508, acquire) and 0xC38F0 (509, release): ENOSYS
+    // without root control attributes; then 0x287B40/0x287A88 return EPERM
+    // unless the argument names the owner, else set or clear the focus byte
+    // and call each registered device-class listener (0x10 table) with it.
+    // The native input route has no LV2 device-class drivers to notify; host
+    // input keeps reaching the reading process as before.
+    if (!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_ENOSYS);
+    std::lock_guard<std::mutex> lock(wrapper_mutex);
+    try { if (!ownership) ownership = std::make_unique<InputOwnership>(); }
+    catch (const std::bad_alloc&) { input_blocked("input ownership allocation failed; 4.93 panics"); }
+    std::lock_guard<std::mutex> state_lock(ownership->mutex);
+    if (ownership->owner != pid) return int32_t(CELL_EPERM);
+    ownership->focused = acquire != 0;
+    std::fprintf(stderr, "[input] process %u %s input focus\n", pid, acquire ? "acquired" : "released");
+    return 0;
 }
 
 extern "C" int32_t ps3_native_input_set_owner(uint32_t pid) {

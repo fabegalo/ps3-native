@@ -3814,7 +3814,29 @@ int main(int argc, char** argv) {
         c.gpr[11] = 514; c.gpr[3] = 13; c.gpr[4] = UINT64_MAX; c.gpr[5] = 1;
         lv2_syscall(&c); return 1;
     }
-    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_claimed") || !strcmp(argv[1], "input_wrapper_normal") || !strcmp(argv[1], "input_wrapper_routes") || !strcmp(argv[1], "input_wrapper_unverified"))) {
+    if (argc == 2 && !strcmp(argv[1], "input_focus")) {
+        if (vm_init() || vm_commit(0x30000, 0x10000)) return 5;
+        g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
+        lv2_init_syscalls();
+        auto call = [](u64 number, u64 a) { ppu_context c{}; c.gpr[11] = number; c.gpr[3] = a; lv2_syscall(&c); return (u32)c.gpr[3]; };
+        const u32 pid = call(1, 0);
+        // Without root control attributes 511 changes nothing and 508/509 are ENOSYS.
+        const uint8_t user[32]{}; ppu_process_set_control(user, sizeof user);
+        if (call(511, pid) || call(510, 0) != 2) return 1;
+        if (call(508, pid) != (u32)CELL_ENOSYS || call(509, pid) != (u32)CELL_ENOSYS) return 2;
+        uint8_t root[32]{}; root[0] = 0x40; ppu_process_set_control(root, sizeof root);
+        if (call(508, pid) != (u32)CELL_EPERM) return 3;
+        // 511 keeps only the low word; the owner without focus reads 0.
+        if (call(511, 0x100000000ull | pid) || call(510, 0)) return 4;
+        if (call(508, pid + 1) != (u32)CELL_EPERM || call(510, 0)) return 5;
+        if (call(508, pid) || call(510, 0) != 1) return 6;
+        if (call(509, pid) || call(510, 0)) return 7;
+        // Another owner: the caller reads 1 without focus and 0 with it.
+        if (call(511, pid + 1) || call(510, 0) != 1) return 8;
+        if (call(508, pid + 1) || call(510, 0)) return 9;
+        vm_shutdown(); puts("Input focus: root owner claim, acquire/release, EPERM/ENOSYS and the focus query"); return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_normal") || !strcmp(argv[1], "input_wrapper_routes") || !strcmp(argv[1], "input_wrapper_unverified"))) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 5;
         g_ppu_main_stack_addr = 0x30000; g_ppu_main_stack_size = 0x10000;
         lv2_init_syscalls(); ppu_context c{};
@@ -3834,20 +3856,6 @@ int main(int argc, char** argv) {
         c.gpr[11] = 510; c.gpr[3] = c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 3;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 4;
-        if (!strcmp(argv[1], "input_wrapper") || !strcmp(argv[1], "input_wrapper_claimed")) {
-            // Syscall 511 without root control attributes changes nothing.
-            const uint8_t user[32]{}; ppu_process_set_control(user, sizeof user);
-            c.gpr[11] = 511; c.gpr[3] = 7; lv2_syscall(&c);
-            if (c.gpr[3]) return 21;
-            c.gpr[11] = 510; lv2_syscall(&c); if (c.gpr[3] != 2) return 20;
-            if (!strcmp(argv[1], "input_wrapper_claimed")) {
-                // Root stores the owner; the claimed focus query is not audited yet.
-                uint8_t root[32]{}; root[0] = 0x40; ppu_process_set_control(root, sizeof root);
-                c.gpr[11] = 511; c.gpr[3] = 0x100000007ull; lv2_syscall(&c);
-                if (c.gpr[3]) return 22;
-                c.gpr[11] = 510; lv2_syscall(&c); return 23;
-            }
-        }
         c.gpr[11] = 621; c.gpr[3] = !strcmp(argv[1], "input_wrapper_unverified") ? 1 : !strcmp(argv[1], "input_wrapper") ? 10 : 0;
         c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3]) return 1;

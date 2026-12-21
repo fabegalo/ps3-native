@@ -542,8 +542,7 @@ for mode, message in (('net_infoctl_missing', b'notification pair names a missin
                       ('net_infoctl_unaudited', b'control command requires audit command=0x34'),
                       ('net_eurus_link', b'Eurus link state notification requires audit'),
                       ('av_manager_ytrap', b'Y-trap filter setting requires audit'),
-                      ('net_abort_selector', b'abort selector requires audit command=0x0'),
-                      ('input_wrapper_claimed', b'claimed input ownership requires audit')):
+                      ('net_abort_selector', b'abort selector requires audit command=0x0')):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or message not in result.stderr:
         raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
