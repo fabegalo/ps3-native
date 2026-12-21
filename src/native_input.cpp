@@ -366,14 +366,32 @@ extern "C" int32_t ps3_native_hid_close(uint32_t id) {
     const auto process=handle->owner;*handle=PadHandle{};
     guest_process_release(process);return CELL_OK;
 }
+// 4.93 0x288C28: the reader's focus for the handle's type and logical port.
+// Unclaimed input is focused. A set registration byte (0x4E + type*7 + port)
+// gives focus to every process but the owner; otherwise the owner reads the
+// focus byte and other processes its inverse. Taken before the pad lock.
+static bool input_read_focus(uint32_t id,uint32_t pid,bool& caller_owner) {
+    std::lock_guard<std::mutex> lock(wrapper_mutex);
+    caller_owner=false;
+    if (!ownership) return true;
+    std::lock_guard<std::mutex> state_lock(ownership->mutex);
+    const uint32_t owner=ownership->owner,type=(id>>8)&0xff,port=id>>24;
+    caller_owner=owner && owner==pid;
+    if (!owner) return true;
+    if (type>=1 && type<=3 && port<7 && ownership->registrations[type-1][port]) return owner!=pid;
+    return owner==pid ? ownership->focused : !ownership->focused;
+}
+
 extern "C" int32_t ps3_native_hid_read(uint32_t id,uint32_t packet,uint64_t output,uint32_t size) {
     ps3_native_input_poll();
+    bool caller_owner=false;
+    const bool focus=uint8_t(packet)==0x81 && input_read_focus(id,guest_process_pid(),caller_owner);
     std::lock_guard lock(pad_mutex);PadHandle* handle=nullptr;
     const auto result=find_pad_handle(id,handle);if (result) return result;
     auto& device=pads[handle->port];
     const bool system=uint8_t(packet)==0x81;
-    if (uint8_t(packet)!=2 && !(system && device.ldd_handle>=0 &&
-            ppu_process_control_at_least(UINT64_C(0x4000000000000000)))) {
+    if (uint8_t(packet)!=2 && !(system && (device.ldd_handle<0 ||
+            ppu_process_control_at_least(UINT64_C(0x4000000000000000))))) {
         std::fprintf(stderr,"[hid] unsupported report handle=0x%08X packet=0x%02X size=%u\n",id,uint8_t(packet),size);
         input_blocked("report packet requires original driver audit");
     }
@@ -405,6 +423,17 @@ extern "C" int32_t ps3_native_hid_read(uint32_t id,uint32_t packet,uint64_t outp
             handle->last_buttons=buttons;handle->reported=true;
         }
         return copied;
+    }
+    if (system) {
+        // 4.93 0x288E40: a reader that is neither the owner nor focused gets 0.
+        if (!caller_owner && !focus) return 0;
+        // 0x28A808..0x28A86C: a root reader that is not the owner reads unfocused.
+        if (!caller_owner && ppu_process_control_at_least(UINT64_C(0x4000000000000000)))
+            input_blocked("unfocused system pad read (0x29014C raw report path) requires audit");
+        // The focused DS3 read (0x290068) is the ordinary read (0x290250) for
+        // 128 bytes, then 0x28D9F8 sets 0x100 in word 2 while the PS button is
+        // held. The host pad source has no PS button, so the report is the
+        // ordinary one and consumes the same physical sample.
     }
     if (device.consumed==device.generation) return 0;
     const auto& state=device.sample;

@@ -269,6 +269,10 @@ int main(int argc,char** argv) {
     }
     CHECK(!written[0x2FF] && !written[0x340]);
     if (argc==2 && !std::strcmp(argv[1],"unknown_packet")) { ps3_native_hid_read(first,0x82,0x600,128);return 2; }
+    if (argc==2 && !std::strcmp(argv[1],"system_unfocused")) {
+        process_privileged=true;CHECK(ps3_native_input_set_owner(500)==0);
+        ps3_native_hid_read(first,0x81,0x600,128);return 2;
+    }
     std::memset(memory[1]+0x400,0,8);memory[1][0x400]=1;memory[1][0x401]=200;
     if (argc==2 && !std::strcmp(argv[1],"rumble_error")) rumble_result=-1;
     mutate_during_rumble=true;std::memset(written,0,sizeof written);
@@ -298,6 +302,16 @@ int main(int argc,char** argv) {
     CHECK(!written[0x4FF] && !written[0x520]);
     samples[0].buttons=0;++sample_generations[0];
     CHECK(ps3_native_hid_read(second,2,0x600,128)==16 && read32(0x604)==0);
+    // 0x81 system reads of a physical pad follow the reader's focus (4.93 0x288C28).
+    samples[0].buttons=CELL_PAD_CTRL_START;++sample_generations[0];
+    CHECK(ps3_native_hid_read(first,0x81,0x600,128)==16 && read32(0x604)==0x00080000);
+    CHECK(ps3_native_hid_read(first,0x81,0x600,128)==0);
+    process_privileged=true;CHECK(ps3_native_input_set_owner(500)==0 && ps3_native_input_focus(500,1)==0);process_privileged=false;
+    samples[0].buttons=0;++sample_generations[0];
+    CHECK(ps3_native_hid_read(first,0x81,0x600,128)==0);
+    process_privileged=true;CHECK(ps3_native_input_focus(500,0)==0);process_privileged=false;
+    CHECK(ps3_native_hid_read(first,0x81,0x600,4)==4 && read32(0x600)==0x74);
+    CHECK(ps3_native_hid_read(second,2,0x600,128)==0);
     CHECK(queued.empty());
     samples[0].connected=0;++sample_generations[0];ps3_native_input_poll();
     CHECK(queued.size()==1);event=queued.front();queued.pop_front();

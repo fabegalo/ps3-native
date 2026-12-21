@@ -824,7 +824,7 @@ if(WIN32)
     add_test(NAME input.automation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_input_automation.py" $<TARGET_FILE:ps3-native-input-hid>)
     set_tests_properties(input.automation PROPERTIES TIMEOUT 15)
 endif()
-foreach(mode identity_unavailable route_ambiguous unknown_packet rumble_error)
+foreach(mode identity_unavailable route_ambiguous unknown_packet rumble_error system_unfocused)
     add_test(NAME input.hid.${mode} COMMAND "${Python3_EXECUTABLE}" -c
         "import subprocess,sys; r=subprocess.run(sys.argv[1:],capture_output=True,timeout=5); assert r.returncode==86 and b'[native-blocked] HID:' in r.stderr,(r.returncode,r.stderr)"
         $<TARGET_FILE:ps3-native-input-hid> ${mode})
