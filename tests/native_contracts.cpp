@@ -24,6 +24,7 @@ extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
 extern "C" int (*g_spu_gameos_stop_service)(struct spu_context*);
+extern "C" int (*g_spu_user_event_hook)(struct spu_context*, uint32_t);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
 #include "spu_interp.h"
@@ -5876,6 +5877,14 @@ int main(int argc, char** argv) {
         std::thread producer([&]{ std::this_thread::sleep_for(std::chrono::milliseconds(50));sys_event_queue_push_by_id(spu_queue,0x11,5,6,7); });
         const bool woke=serve(0x102107);producer.join();
         if(!woke || !answer({0,5,6,7})) return 12;
+        if(call(191,tid,ppu_queue,3,33)!=(u32)CELL_EINVAL || call(191,tid,ppu_queue,1,64)!=(u32)CELL_EINVAL ||
+           call(191,tid+100,ppu_queue,1,33)!=(u32)CELL_ESRCH || call(191,tid,ppu_queue+100,1,33)!=(u32)CELL_ESRCH ||
+           call(191,tid,ppu_queue,1,33)) return 13;
+        spu_channel_write(&waiter.ch_out_mbox,0x77);
+        if(!g_spu_user_event_hook || !g_spu_user_event_hook(&waiter,(33u<<24)|0x123) || !answer({0}) ||
+           call(131,ppu_queue,0x31C00,4,0x31C80) || vm_read32(0x31C80)!=1 ||
+           vm_read64(0x31C00)!=UINT64_C(0xFFFFFFFF53505501) || vm_read64(0x31C08)!=tid ||
+           vm_read64(0x31C10)!=((UINT64_C(33)<<32)|0x123) || vm_read64(0x31C18)!=0x77) return 14;
         static spu_context deployed{};
         static const uint8_t kernel[32]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x12,0x34,0x56,0x78};
         const u32 segments[][6]={{1,0x100,16,0,16,0},{2,0x110,16,0,0,0}};
