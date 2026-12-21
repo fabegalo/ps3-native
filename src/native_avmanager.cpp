@@ -33,7 +33,7 @@ enum : uint32_t {
     success = 0x00, invalid_port = 0x04, invalid_video_param = 0x0E, no_sel = 0x0F, unsupported_hdmi_mode = 0x12,
 };
 enum : uint32_t {
-    av_init = 0x1, av_fin = 0x2, av_get_hw_conf = 0x3, av_get_monitor_info = 0x4,
+    av_init = 0x1, av_fin = 0x2, av_get_hw_conf = 0x3, av_get_monitor_info = 0x4, av_get_bksv_list = 0x5,
     av_enable_event = 0x6, av_disable_event = 0x7, av_tv_mute = 0xA, av_null_cmd = 0xB,
     av_video_disable_sig = 0x10003, av_audio_mute = 0x20002, av_acp_ctrl = 0x20003, av_set_acp_packet = 0x20004, av_hdmi_mode = 0x40001,
     av_get_cec_config = 0xA0002, av_add_signal_ctl = 0x30001, av_set_cgms_wss = 0x30003, video_init = 0x1000001, video_mode = 0x1000002, video_route = 0x1000003,
@@ -188,6 +188,17 @@ void command(const uint8_t* p, size_t size) {
     case av_get_monitor_info:
         expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0, 0x10});
         reply(cid, success, be(p + 8, 2) ? avmulti() : monitor()); return;
+    case av_get_bksv_list: {
+        // Request {avport u16, resv[2]}; reply {avport u16, resv[2], ksv_cnt u32, ksv[cnt][5]}
+        // padded to 4 bytes. Only HDMI_0 exists in the declared configuration.
+        expect(cid, size, 12);
+        const uint32_t port = be(p + 8, 2);
+        if (port) { reply(cid, invalid_port); return; }
+        // Maintainer decision: the virtual sink has no authenticated HDCP receiver,
+        // so the list is empty rather than carrying an unmeasured BKSV.
+        std::vector<uint8_t> body(8); put(body, 0, port, 2);
+        reply(cid, success, body); return;
+    }
     case av_enable_event: expect(cid, size, 12); events |= be(p + 8, 4); reply(cid, success); return;
     case av_disable_event: expect(cid, size, 12); events &= ~be(p + 8, 4); reply(cid, success); return;
     case av_tv_mute: expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); reply(cid, success); return;

@@ -3390,6 +3390,12 @@ int main(int argc, char** argv) {
         if (invoke(369,0x31000,12,0)!=12 || !receive(16,0x1,0) || vm_read32(0x3200C)) return 17;
         header(0x31000,8,0x01000006);
         if (invoke(369,0x31000,8,0)!=8 || !receive(16,0x01000006,0) || vm_read32(0x3200C)) return 18;
+        // BKSV list: HDMI_0 reports no authenticated HDCP receiver; other ports do not exist.
+        header(0x31000,12,0x5);vm_write32(0x31008,0xFFFFu);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(20,0x5,0) || vm_read16(0x3200C) ||
+            vm_read16(0x3200E) || vm_read32(0x32010)) return 22;
+        header(0x31000,12,0x5);vm_write32(0x31008,0x00010000u);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x5,4)) return 23;
         header(0x31000,44,0x20004);vm_write32(0x31008,0x00820000);
         header(0x3102C,44,0x20004);vm_write32(0x31034,0x01820000);
         header(0x31058,44,0x20004);vm_write32(0x31060,0x00400000);
