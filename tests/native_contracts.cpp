@@ -3919,6 +3919,12 @@ int main(int argc, char** argv) {
         }
         c.gpr[3] = 14; c.gpr[4] = UINT64_MAX; lv2_syscall(&c);
         if ((u32)c.gpr[3] != (u32)CELL_EFAULT) return 7;
+        // 513 stores a slot's registration byte and record (4.93 0xC3620/0x288464).
+        auto reg=[](u64 cmd,u64 flag,u64 buf,u64 size) { ppu_context r{}; r.gpr[11]=513; r.gpr[3]=cmd; r.gpr[4]=flag; r.gpr[5]=buf; r.gpr[6]=size; lv2_syscall(&r); return (u32)r.gpr[3]; };
+        auto query=[](uint8_t type) { vm_write8(0x31001,type); ppu_context q{}; q.gpr[11]=514; q.gpr[3]=14; q.gpr[4]=0x31001; q.gpr[5]=1; lv2_syscall(&q); return (u32)q.gpr[3]; };
+        if (reg(0x100,0,0x31010,4) || reg(0x100,0,0x31010,17)!=0x8001000Cu || reg(0x400,0,0x31010,4)!=(u32)CELL_EINVAL ||
+            reg(0x207,1,0x31010,4)!=(u32)CELL_EINVAL || reg(0x201,1,UINT64_MAX,4)!=(u32)CELL_EFAULT || query(2) ||
+            reg(0x201,1,0x31010,4) || query(2)!=1 || reg(0x201,0,0x31010,0) || query(2)) return 18;
         c.gpr[11] = 510; c.gpr[3] = c.gpr[4] = c.gpr[5] = UINT64_MAX;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 3;
         lv2_syscall(&c); if (c.gpr[3] != 2) return 4;

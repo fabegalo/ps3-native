@@ -221,6 +221,7 @@ struct InputOwnership {
     uint32_t owner = 0;
     bool focused = false;
     uint8_t registrations[3][7]{};
+    uint8_t records[3][7][16]{};
 };
 std::unique_ptr<InputOwnership> ownership;
 
@@ -582,6 +583,37 @@ extern "C" int32_t ps3_native_input_query(uint32_t command, uint64_t buffer, uin
     }
     ppu_write_coherent(uint32_t(buffer), &type, 1);
     return result;
+}
+
+extern "C" int32_t ps3_native_input_register(uint32_t command, uint32_t flag, uint64_t buffer, uint64_t size) {
+    // Retail 4.93 0xC3620 copies size bytes in (EFAULT) and back out; 0x288464
+    // refuses more than 16 bytes (0x8001000C) and types outside 1..3 or slots
+    // above 6 (EINVAL). It stores the flag byte and the record of the slot, or
+    // of each slot in the mask when the slot byte is negative. A nonzero flag
+    // on slot 0 or a mask also notifies the type's device handler.
+    if (size && (buffer > UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(buffer), uint32_t(size > 16 ? 16 : size))))
+        return int32_t(CELL_EFAULT);
+    if (size > 16) return int32_t(0x8001000Cu);
+    const uint32_t type = (command >> 8) & 0xFF;
+    const int8_t slot = int8_t(command & 0xFF);
+    if (type - 1 > 2 || (slot >= 0 && slot > 6)) return int32_t(CELL_EINVAL);
+    const uint8_t value = uint8_t(flag);
+    if (value && slot <= 0) {
+        std::fprintf(stderr, "[native-blocked] input device handler notification requires audit type=%u slot=%d\n", type, slot);
+        std::fflush(stderr); ps3_native_stop();
+    }
+    uint8_t record[16]{};
+    for (uint32_t i = 0; i < size; ++i) record[i] = input_memory()[uint32_t(buffer) + i];
+    std::lock_guard<std::mutex> lock(wrapper_mutex);
+    try { if (!ownership) ownership = std::make_unique<InputOwnership>(); }
+    catch (const std::bad_alloc&) { return int32_t(CELL_ENOMEM); }
+    std::lock_guard<std::mutex> state_lock(ownership->mutex);
+    for (int i = 0; i < 7; ++i) {
+        if (slot >= 0 ? i != slot : !((uint8_t(slot) >> i) & 1)) continue;
+        ownership->registrations[type - 1][i] = value;
+        std::memcpy(ownership->records[type - 1][i], record, size);
+    }
+    return 0;
 }
 
 extern "C" int32_t ps3_native_input_ownership(uint32_t pid) {

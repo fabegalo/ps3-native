@@ -3612,7 +3612,7 @@
  }
  
  /* sys_spu_image_open(*img, *path) — load an SPU ELF from the VFS, parse its
-@@ -2318,6 +3604,58 @@
+@@ -2318,6 +3604,62 @@
   * -----------------------------------------------------------------------*/
  extern void sys_process_exit(int32_t exitcode);   /* libs/system/sysPrxForUser.c */
  extern int32_t sys_process_getpid(void);
@@ -3621,6 +3621,7 @@
 +extern int32_t ps3_native_input_focus(uint32_t, int);
 +extern int32_t ps3_native_input_set_owner(uint32_t);
 +extern int32_t ps3_native_input_query(uint32_t, uint64_t, uint64_t);
++extern int32_t ps3_native_input_register(uint32_t, uint32_t, uint64_t, uint64_t);
 +extern int32_t ps3_native_hid_open(uint32_t, int32_t, uint64_t);
 +extern int32_t ps3_native_hid_close(uint32_t);
 +extern int32_t ps3_native_hid_read(uint32_t, uint32_t, uint64_t, uint32_t);
@@ -3652,6 +3653,9 @@
 +static int64_t input_query(ppu_context* ctx) {
 +    return ps3_native_input_query((uint32_t)ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
 +}
++static int64_t input_register(ppu_context* ctx) {
++    return ps3_native_input_register((uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
++}
 +static int64_t input_ownership(ppu_context* ctx) {
 +    (void)ctx;
 +    return ps3_native_input_ownership((uint32_t)sys_process_getpid());
@@ -3671,7 +3675,7 @@
  
  static int64_t sys_process_exit_handler(ppu_context* ctx)
  {
-@@ -2329,6 +3667,16 @@
+@@ -2329,6 +3671,16 @@
  {
      ctx->gpr[3] = (uint64_t)(uint32_t)sys_process_getpid();
      return (int64_t)(int32_t)ctx->gpr[3];
@@ -3688,7 +3692,7 @@
  }
  
  /* sys_process_get_sdk_version (25)
-@@ -2354,6 +3702,26 @@
+@@ -2354,6 +3706,26 @@
  static int64_t sys_process_get_sdk_version_handler(ppu_context* ctx)
  {
      uint32_t version_ea = (uint32_t)ctx->gpr[4];
@@ -3715,7 +3719,7 @@
      if (!version_ea) {
          ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
          return (int64_t)(int32_t)CELL_EFAULT;
-@@ -2363,6 +3731,7 @@
+@@ -2363,6 +3735,7 @@
      vm_write_be32(version_ea, version);
      ctx->gpr[3] = 0;
      return 0;
@@ -3723,7 +3727,7 @@
  }
  
  /* sys_process_is_spu_lock_line_reservation_address (14)
-@@ -2394,7 +3763,18 @@
+@@ -2394,7 +3767,18 @@
   * reach it without linking this file's syscall layer. */
  static int64_t sys_process_is_spu_lock_line_reservation_address(ppu_context* ctx)
  {
@@ -3743,7 +3747,7 @@
  
      ctx->gpr[3] = (uint64_t)rc;
      return rc;
-@@ -2404,6 +3784,17 @@
+@@ -2404,6 +3788,17 @@
   * In OR mode (spu_cfg bit 0/1) the value is ORed into the pending register;
   * in overwrite mode (default) it replaces it. The SPU reads via RdSigNotify1/2
   * (read-and-clear; channel count = 1 while a value is pending). */
@@ -3761,7 +3765,7 @@
  static int64_t sys_spu_thread_write_snr_handler(ppu_context* ctx)
  {
      uint32_t tid = (uint32_t)ctx->gpr[3];
-@@ -2416,8 +3807,7 @@
+@@ -2416,8 +3811,7 @@
      spu_thread_t* t = spu_find_thread(tid);
      if (!t) {
          /* A SPU thread of a SPURS instance (ids from cellSpursGetInfo), which has no spu_thread_t of its own. */
@@ -3771,7 +3775,7 @@
              ctx->gpr[3] = 0;
              return 0;
          }
-@@ -2500,6 +3890,84 @@
+@@ -2500,6 +3894,84 @@
      ctx->gpr[3] = 0;
      return 0;
  }
@@ -3856,7 +3860,7 @@
  
  
  
-@@ -2538,6 +4006,12 @@
+@@ -2538,6 +4010,12 @@
      return CELL_OK;
  }
  
@@ -3869,7 +3873,7 @@
  void lv2_register_all_syscalls(lv2_syscall_table* tbl)
  {
      /* Initialize the table with unimplemented stubs first */
-@@ -2545,6 +4019,51 @@
+@@ -2545,6 +4023,52 @@
  
      /* Process control */
      lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
@@ -3890,6 +3894,7 @@
 +    lv2_syscall_register(tbl, 510, input_ownership);
 +    lv2_syscall_register(tbl, 511, input_set_owner);
 +    lv2_syscall_register(tbl, 512, process_io_privilege);
++    lv2_syscall_register(tbl, 513, input_register);
 +    lv2_syscall_register(tbl, 514, input_query);
 +    lv2_syscall_register(tbl, 621, input_wrapper);
 +    lv2_syscall_register(tbl, 30, process_get_paramsfo);
@@ -3921,7 +3926,7 @@
      lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
      /* SYS_PROCESS_EXIT (22 on real lv2 / RPCS3) was never registered: a guest
       * issuing it fell through to the catch-all stub, which told the guest its
-@@ -2578,6 +4097,10 @@
+@@ -2578,6 +4102,10 @@
  
      /* Filesystem */
      sys_fs_init(tbl);
@@ -3932,7 +3937,7 @@
  
      /* RSX (libs/video/sys_rsx.c). Only a guest that talks to RSX through the
       * kernel needs these -- a title that imports cellGcmSys never issues one.
-@@ -2596,11 +4119,19 @@
+@@ -2596,11 +4124,19 @@
      /* Some SDK-era CRTs (Tokyo Jungle, Sonic/Gunstar hubs, 4 Elements HD) issue
       * sys_tty_write under the alternate number 988 (0x3DC) instead of 403; an
       * unimplemented return derails the CRT init table-walk into abort(). Alias it. */
@@ -3952,7 +3957,7 @@
  
      /* sys_process_get_sdk_version (25). Reported as a stub for a long time and
       * returning CELL_OK with the out-param untouched, which reads as SDK 0.
-@@ -2613,7 +4144,30 @@
+@@ -2613,7 +4149,30 @@
      lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
  
      /* USB daemon event receive -- blocking on hardware; see the handler. */
@@ -3983,7 +3988,7 @@
  
      /* SPU syscalls — we don't execute SPU code but the PPU-side wrappers
       * need consistent IDs and out-params. See the stateful group tracker
-@@ -2624,6 +4178,23 @@
+@@ -2624,6 +4183,23 @@
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
      lv2_syscall_register(tbl, SYS_SPU_IMAGE_CLOSE,            sys_spu_thread_stub);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_CREATE,    sys_spu_thread_group_create_handler);
@@ -4007,7 +4012,7 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_DESTROY,   sys_spu_thread_group_destroy_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_START,     sys_spu_thread_group_start_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GROUP_SUSPEND,   sys_spu_thread_stub);
-@@ -2636,7 +4207,10 @@
+@@ -2636,7 +4212,10 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_EXIT_STATUS, sys_spu_thread_get_exit_status_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_CONNECT_EVENT,   sys_spu_thread_connect_event_handler);
      { extern void (*g_spu_out_mbox_hook)(uint32_t,uint32_t,int,uint32_t);
@@ -4019,7 +4024,7 @@
      { extern int (*g_spu_user_event_hook)(spu_context*, uint32_t);
        g_spu_user_event_hook = spu_deliver_user_event; }
      lv2_syscall_register(tbl, SYS_SPU_THREAD_DISCONNECT_EVENT,sys_spu_thread_stub);
-@@ -2648,9 +4222,13 @@
+@@ -2648,9 +4227,13 @@
      lv2_syscall_register(tbl, SYS_SPU_THREAD_SET_SPU_CFG,    sys_spu_thread_set_spu_cfg_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_GET_SPU_CFG,    sys_spu_thread_get_spu_cfg_handler);
      lv2_syscall_register(tbl, SYS_SPU_THREAD_WRITE_SPU_MB,  sys_spu_thread_write_spu_mb_handler);
@@ -4034,7 +4039,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2692,7 +4270,11 @@
+@@ -2692,7 +4275,11 @@
  
  #define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
  
