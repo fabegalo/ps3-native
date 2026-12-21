@@ -482,7 +482,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if ((number >= 95 && number <= 99) || number == 117) return;
     if (number >= 100 && number <= 104) return;
     if (number == 105 || number == 106 || number == 108 || number == 109) return;
-    if (number == 107 && !ctx->gpr[4]) return;
+    // 4.93 0x217FC clamps the timeout to 2^48-1 us before the shared wait.
+    if (number == 107) return;
     if ((number >= 111 && number <= 113) || number == 115 || number == 116) return;
     if ((number >= 120 && number <= 125) || number == 127 || number == 148) return;
     if (number == 403) return;
@@ -527,7 +528,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         std::fprintf(stderr, "[native-blocked] SPU group type=0x%X name_bytes=%u\n",
                      vm_read32((u32)ctx->gpr[6] + 8), vm_read32((u32)ctx->gpr[6]));
     bool conditional=false;
-    for(const auto n:{22,90,107,128,134,170,172,178,186,330,332}) conditional|=number==(uint64_t)n;
+    for(const auto n:{22,90,128,134,170,172,178,186,330,332}) conditional|=number==(uint64_t)n;
     if(!conditional) ps3_native_diagnostic_pause(ctx,"syscall",number);
     std::fprintf(stderr, "[native-blocked] LV2 requires audit syscall=%llu lr=0x%08X args=%llX,%llX,%llX,%llX\n",
                  (unsigned long long)number, (uint32_t)ctx->lr, (unsigned long long)ctx->gpr[3],

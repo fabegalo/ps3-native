@@ -3597,11 +3597,16 @@ int main(int argc, char** argv) {
             });
             if (invoke(1,107,cid)) std::abort();
             signaller.join();
+            // 4.93 0x217FC: an expired timed wait returns ETIMEDOUT with the
+            // recursive mutex reacquired at its previous depth.
+            const auto started=std::chrono::steady_clock::now();
+            if (invoke(1,107,cid,20000)!=(u32)CELL_ETIMEDOUT ||
+                std::chrono::steady_clock::now()-started<std::chrono::milliseconds(20)) return 9;
             if (g_sys_mutexes[mid-1].owner_tid!=1 || g_sys_mutexes[mid-1].lock_count!=2 ||
                 invoke(1,104,mid) || invoke(1,104,mid) || invoke(1,106,cid) || invoke(1,101,mid) ||
                 invoke(1,107,cid)!=(u32)CELL_ESRCH) return 5;
         }
-        vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, recursion restore, ownership and busy destruction");return 0;
+        vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, timeout, recursion restore, ownership and busy destruction");return 0;
     }
 
     if(argc==2 && !strcmp(argv[1],"thread_detach")) {
