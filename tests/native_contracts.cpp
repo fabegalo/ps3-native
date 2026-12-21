@@ -23,6 +23,7 @@ extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" int32_t ps3_native_input_wrapper(uint32_t,uint32_t,uint64_t);
 extern "C" void ps3_native_syscall_gate(ppu_context*);
+extern "C" int (*g_spu_gameos_stop_service)(struct spu_context*);
 extern "C" int ppu_prx_unlink_libraries(uint32_t,uint32_t);
 #include "vm.h"
 #include "spu_interp.h"
@@ -5828,10 +5829,8 @@ int main(int argc, char** argv) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();
-        const auto a=guest_process_create();
-        ppu_context c{};const uint8_t control[32]={0x40};
-        if(!a || !guest_process_bind(a) || !guest_process_map_private(0x30000,0x10000) ||
-           !ppu_process_set_control(control,sizeof control)) return 2;
+        { ppu_context init{};init.gpr[11]=169;init.gpr[3]=6;lv2_syscall(&init);if(init.gpr[3]) return 1; }
+        ppu_context c{};
         auto call=[&](u32 n,u64 p,u64 q=0,u64 r=0,u64 s=0) {
             c.gpr[11]=n;c.gpr[3]=p;c.gpr[4]=q;c.gpr[5]=r;c.gpr[6]=s;
             lv2_syscall(&c);return (u32)c.gpr[3];
@@ -5850,22 +5849,40 @@ int main(int argc, char** argv) {
         if(call(157,image,elf,0xA0,0) || vm_read32(image)!=1 || vm_read32(image+4)>>24!=0x22 ||
            vm_read32(image+8) || vm_read32(image+12)) return 4;
         vm_write32(elf+0x80,0);  // the kernel keeps its own copy
-        vm_write32(0x31000,9);vm_write32(0x31004,0x31100);vm_write32(0x31008,0x20A);
+        vm_write32(0x31000,9);vm_write32(0x31004,0x31100);vm_write32(0x31008,0);
         vm_write64(0x31100,0x4B65726E656C0000ull);
-        if(call(170,0x31020,1,6,0x31000)) return 5;
+        if(call(170,0x31020,1,100,0x31000)) return 5;
         const u32 group=vm_read32(0x31020);
         c.gpr[11]=172;c.gpr[3]=0x31024;c.gpr[4]=group;c.gpr[5]=0;c.gpr[6]=image;c.gpr[7]=0x31900;c.gpr[8]=0x31800;
         lv2_syscall(&c);
         const u32 tid=vm_read32(0x31024);
         if(c.gpr[3] || !tid || spu_thread_get_group_id(tid)!=group) return 6;
+        vm_write32(0x31B00,1);vm_write32(0x31B04,2);vm_write32(0x31B10,1);vm_write32(0x31B14,1);
+        if(call(128,0x31B20,0x31B00,0,8) || call(128,0x31B24,0x31B10,0,8)) return 9;
+        const u32 spu_queue=vm_read32(0x31B20),ppu_queue=vm_read32(0x31B24);
+        if(call(193,tid,spu_queue+100,7)!=(u32)CELL_ESRCH || call(193,tid+100,spu_queue,7)!=(u32)CELL_ESRCH ||
+           call(193,tid,ppu_queue,7)!=(u32)CELL_EINVAL || call(193,tid,spu_queue,0x102107) ||
+           call(193,tid,spu_queue,8)!=(u32)CELL_EBUSY || call(193,tid,ppu_queue+0,0x102107)!=(u32)CELL_EINVAL) return 10;
+        static spu_context waiter{};
+        spu_lifted_thread_desc w{};w.tid=tid;w.group_id=group;w.entry=0x100;
+        spu_lifted_thread_setup(&waiter,&w);
+        auto serve=[&](u32 spuq) { spu_channel_write(&waiter.ch_out_mbox,spuq);return g_spu_gameos_stop_service && g_spu_gameos_stop_service(&waiter); };
+        auto answer=[&](std::initializer_list<u32> words) {
+            for(const u32 word:words) if(!spu_channel_has_data(&waiter.ch_in_mbox) || spu_channel_read(&waiter.ch_in_mbox)!=word) return false;
+            return !spu_channel_has_data(&waiter.ch_in_mbox);
+        };
+        if(sys_event_queue_push_by_id(spu_queue,0x11,0x100000022ull,0x33,0x44) || !serve(0x102107) ||
+           !answer({0,0x22,0x33,0x44}) || !serve(9) || !answer({(u32)CELL_EINVAL})) return 11;
+        std::thread producer([&]{ std::this_thread::sleep_for(std::chrono::milliseconds(50));sys_event_queue_push_by_id(spu_queue,0x11,5,6,7); });
+        const bool woke=serve(0x102107);producer.join();
+        if(!woke || !answer({0,5,6,7})) return 12;
         static spu_context deployed{};
         static const uint8_t kernel[32]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x12,0x34,0x56,0x78};
         const u32 segments[][6]={{1,0x100,16,0,16,0},{2,0x110,16,0,0,0}};
         spu_lifted_thread_desc d{};d.entry=0x100;d.segment_words=&segments[0][0];d.segment_count=2;
         d.source_memory=kernel;d.source_size=32;spu_lifted_thread_setup(&deployed,&d);
         if(spu_ls_read32(&deployed,0x100)!=0x12345678 || spu_ls_read32(&deployed,0x110)) return 7;
-        if(!guest_process_bind(0) || guest_process_destroy(a)) return 8;
-        puts("Kernel SPU images: audited import arguments, kernel-owned copy, type-1 initialize and kernel-source deployment");return 0;
+        puts("Kernel SPU images: audited import arguments, kernel-owned copy, type-1 initialize and kernel-source deployment; SPU queue binding and blocking receive_event");return 0;
     }
     if(argc==2 && !strcmp(argv[1],"spu_process_groups")) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;

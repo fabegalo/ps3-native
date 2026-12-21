@@ -70,7 +70,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "98be29e46fd535e3a5cf6e92826f4b5fbc042b5d48fde62fdf20a1e889055761",
+        "sha256": "08e83b553dae2ae6b1467d8f163f0a83a02296a5960ae2bfd1dbc3db560b8ad5",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -79,7 +79,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "ebe9391c846e7a1a614b0c6f4e238221e050bdc406d5a16593b934d5cfd964d5"
+            "after": "2aa3fb2017d925d492c5014d0887536d31686ad3e7103f759c87aae874451e84"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "0712b30b1bae235b75ad595ccce18e7e32f04ad74980bfeaca56312e3269d387",
+        "sha256": "37b4cbcbd9160779563be9ec4f0c29a3a11198726af6151b2eaae1e205a093e5",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,11 +213,11 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "56e491037ef0f2a5eccf6b0a26b6c4d2297c38869aef44ce84d154effc0059d2"
+            "after": "c7c1bcf31361709dacfcb5a7390257fb048cc24a4ee7d748d2ee6339467e83d8"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
-            "after": "7a24c47aafa83b96e20e9a324b72b917cf79e4f9ab3fa727d96194021458e852"
+            "after": "1cb8aa1940102fe3207d7ccd2511c68ded14b8d57b6710909bd3a464147ef773"
           },
           "runtime/syscalls/sys_semaphore.c": {
             "before": "73996fdaa3808a8669cd583d592a922381f3387806ae00d990cacb9927aa8484",
@@ -257,7 +257,7 @@
           },
           "runtime/syscalls/sys_event.h": {
             "before": "e1be781adfe5eba1afada83ae2e3895e065833bc242c8255566e7d506cf7c480",
-            "after": "04cca0e2b96212bcc8cf909eef5208427997c5e862e8c8fe03535cd387049a95"
+            "after": "446fa14463839c90c46f9f9b2848a6d59eb52722c7613339c63773075dbe11c2"
           },
           "include/ps3emu/error_codes.h": {
             "before": "c300df43bd8481c4969f3790d34c27dab719b26dd9c555740938c9a096b3d5d8",
