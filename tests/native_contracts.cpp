@@ -4579,6 +4579,14 @@ int main(int argc, char** argv) {
         vm_write32(0x31014, 0x3FFFF);
         vm_write32(0x3101C, 0xA5A5A5A5);
         if (query(0x31004) != (u32)CELL_EFAULT || vm_read32(0x3101C) != 0xA5A5A5A5) return 3;
+        if(flash && !isolated) {
+            // Directory-backed /dev_flash entries read as FAT entries without
+            // attributes on 512-byte sectors (maintainer decision).
+            memcpy(memory+0x31300,"/dev_flash/own",15);memset(memory+0x31400,0xA5,0x40);
+            c.gpr[11]=808;c.gpr[3]=0x31300;c.gpr[4]=0x31400;lv2_syscall(&c);
+            if(c.gpr[3] || vm_read32(0x31400)!=0100600u || vm_read32(0x31404)!=UINT32_MAX || vm_read32(0x31408)!=UINT32_MAX ||
+               vm_read64(0x31424)!=5 || vm_read64(0x3142C)!=512 || vm_read32(0x31434)!=0xA5A5A5A5u) return 20;
+        }
         if(ufs) {
             c.gpr[11]=808;c.gpr[3]=0x31200;c.gpr[4]=0x31400;lv2_syscall(&c);
             const u32 status=(u32)c.gpr[3];
