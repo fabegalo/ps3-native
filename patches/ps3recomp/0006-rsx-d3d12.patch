@@ -11952,7 +11952,7 @@
      u32 h_ea    = (u32)ctx->gpr[3];
      u32 addr_ea = (u32)ctx->gpr[4];
      u32 size    = (u32)ctx->gpr[5];
-@@ -267,15 +530,125 @@
+@@ -267,15 +530,131 @@
                          "local=0x%08X handle=0x%08X\n",
                  size, (u32)ctx->gpr[6], local, RSX_MEM_HANDLE);
      return CELL_OK;
@@ -12063,9 +12063,15 @@
 +    s_user_command_sent = 0;
 +    /* Retail LV1 223FF0 initializes both frequency bytes to scanout (2). */
 +    s_primary_vblank_frequency = 2;
-+    /* The first context starts the device with an empty display queue. */
-+    if (!s_contexts && __atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE))
-+        vm_write32(VM_RSX_DEVICE_BASE + 0x30, 1);
++    /* Device word 0x30 becomes 1 only as the acknowledgement of a queued flip
++     * (NV406E release 0, then VBlank). A title's first context inherits the
++     * acknowledgement the system display owner left; the original VSH is that
++     * owner, its FIFO first acquires 0, and no flip precedes it. */
++    if (!s_contexts && __atomic_load_n(&s_device_mapped, __ATOMIC_ACQUIRE)) {
++        const char* boot = getenv("PS3_BOOT_PATH");
++        const int display_owner = boot && !strcmp(boot, "/dev_flash/vsh/module/vsh.self");
++        vm_write32(VM_RSX_DEVICE_BASE + 0x30, display_owner ? 0 : 1);
++    }
 +    struct rsx_process_context* const object=rsx_process_current();
 +    object->process=process;object->next=s_contexts;s_contexts=object;
 +    __atomic_store_n(&s_context_ready, 1, __ATOMIC_RELEASE);
@@ -12081,7 +12087,7 @@
      u32 id_ea  = (u32)ctx->gpr[3];
      u32 dma_ea = (u32)ctx->gpr[4];
      u32 di_ea  = (u32)ctx->gpr[5];
-@@ -306,6 +679,7 @@
+@@ -306,6 +685,7 @@
              RSX_DRIVER_INFO_EA, RSX_REPORTS_EA,
              (unsigned long long)ctx->gpr[8]);
      return CELL_OK;
@@ -12089,7 +12095,7 @@
  }
  
  static int64_t sc_rsx_context_free(ppu_context* ctx) { (void)ctx; return CELL_OK; }
-@@ -315,6 +689,23 @@
+@@ -315,6 +695,23 @@
   * r30=r28=ea, r29=io, r31=size and passes r4=r29(io), r5=r28(ea), r6=r31. */
  static int64_t sc_rsx_context_iomap(ppu_context* ctx)
  {
@@ -12113,7 +12119,7 @@
      u32 io   = (u32)ctx->gpr[4];
      u32 ea   = (u32)ctx->gpr[5];
      u32 size = (u32)ctx->gpr[6];
-@@ -329,22 +720,119 @@
+@@ -329,22 +726,119 @@
  /* 673: sys_rsx_context_iounmap(u32 ctx, u32 io, u32 size) */
  static int64_t sc_rsx_context_iounmap(ppu_context* ctx)
  {
@@ -12236,7 +12242,7 @@
          return CELL_OK;
  
      case 0x104: {                     /* display buffer set */
-@@ -377,11 +865,70 @@
+@@ -377,11 +871,70 @@
      }
  }
  
@@ -12307,7 +12313,7 @@
      u32 a_ea = (u32)ctx->gpr[3], b_ea = (u32)ctx->gpr[4];
      uint64_t dev = ctx->gpr[5];
  
-@@ -396,10 +943,67 @@
+@@ -396,10 +949,67 @@
      if (rsx_dbg())
          fprintf(stderr, "[sys_rsx] device_map(dev=8) -> 0x%08X\n", RSX_DEVICE_EA);
      return CELL_OK;

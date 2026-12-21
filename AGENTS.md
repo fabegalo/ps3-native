@@ -37,6 +37,7 @@ The maintainer approved supervisor-managed original VSH/PAF AOT per session for 
 The maintainer approved an HLE AV Manager behind LV2 `sys_uart_*` (syscalls 367-370) in the shared runtime for the original VSH. It answers AV Manager packets for a declared virtual display and audio configuration, with protocol evidence from the Linux `ps3av` driver and the 4.93 LV2 kernel. No lv1 or hypervisor layer is added; unsupported commands stay explicit.
 
 The maintainer delegated this choice: a system SPU group configured for switching (syscall 248) starts resident in the shared runtime. The periodic 4.93 switcher is not modeled; admission stops explicitly as soon as another group would need its SPUs.
+The maintainer delegated this choice: RSX device word 0x30 is 1 only as a flip acknowledgement. A title's first context inherits the 1 left by the system display owner. The original VSH is that owner: its first context starts at 0, which is what its first FIFO acquire expects.
 
 The maintainer approved an offline LV2 `sys_net` layer (syscalls 700-726) in the shared runtime for the original VSH. It follows the 4.93 kernel's errno and argument rules, exposes no network interface and never simulates a connection; only audited control commands are answered.
 

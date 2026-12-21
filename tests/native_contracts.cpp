@@ -6578,8 +6578,15 @@ int main(int argc, char** argv) {
                 vm_read32(0x31100) != 0xA5A5A5A5) return 9;
             if (!strcmp(argv[1], "rsx_context_flags")) { context(0x31100, handle, 0x10); return 2; }
             const u64 mode = !strcmp(argv[1], "rsx_context_masked") ? 0x820 : 0x20;
+            const bool display_owner = !strcmp(argv[1], "rsx_context_system_owner");
+#ifdef _WIN32
+            if (display_owner) _putenv_s("PS3_BOOT_PATH", "/dev_flash/vsh/module/vsh.self");
+#else
+            if (display_owner) setenv("PS3_BOOT_PATH", "/dev_flash/vsh/module/vsh.self", 1);
+#endif
             if (context(0x31100, handle, mode) || !vm_read32(0x31100)) return 10;
-            if (vm_read32(VM_RSX_DEVICE_BASE + 0x30) != 1) return 33;
+            if (vm_read32(VM_RSX_DEVICE_BASE + 0x30) != (display_owner ? 0u : 1u)) return 33;
+            if (display_owner) { puts("The original VSH display owner starts without a flip acknowledgement"); return 0; }
             if (!strcmp(argv[1], "rsx_context_multiple")) { context(0x31100, handle, 0); return 2; }
             const u32 driver = VM_RSX_CONTEXT_BASE + 0x100000, reports = driver + 0x100000;
             const u32 queue = vm_read32(driver + 0x12D0);
