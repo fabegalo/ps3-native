@@ -214,7 +214,13 @@ void command(const uint8_t* p, size_t size) {
         if (be(p + 8, 2) != 0xFFFF || be(p + 10, 2)) blocked("Y-trap filter setting requires audit");
         reply(cid, success); return;
     }
-    case av_audio_mute: expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); reply(cid, success); return;
+    case av_audio_mute:
+        // Request {avport u16, mute u16} for one port (Linux ps3av_av_mute). The
+        // declared AV MULTI port renders no host output, so its analog mute state
+        // has nothing to change; only the protocol's on/off values are known.
+        expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0, 0x10});
+        if (be(p + 8, 2) == 0x10 && be(p + 10, 2) > 1) blocked("AV MULTI audio mute state requires audit");
+        reply(cid, success); return;
     case av_acp_ctrl:
         // Only HDMI_0 exists in the declared configuration.
         expect(cid, size, 12); reply(cid, p[8] == 0 ? success : invalid_port); return;

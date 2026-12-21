@@ -3513,7 +3513,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
         vm_shutdown(); puts("RSX head routing and blanking: root admission, LV1 bounds and the identity display-unit map"); return 0;
     }
-    if (argc==2 && (!strcmp(argv[1],"av_manager") || !strcmp(argv[1],"av_manager_ytrap"))) {
+    if (argc==2 && (!strcmp(argv[1],"av_manager") || !strcmp(argv[1],"av_manager_ytrap") || !strcmp(argv[1],"av_manager_mute"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
 #ifdef _WIN32
@@ -3561,6 +3561,14 @@ int main(int argc, char** argv) {
         // Y-trap filter: the VSH's observed {0xFFFF, 0} form is acknowledged.
         header(0x31000,12,0x10004);vm_write32(0x31008,0xFFFF0000u);
         if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x10004,0)) return 24;
+        // Audio mute on AV MULTI: on/off are acknowledged; it renders no host output.
+        for (u32 mute : {1u, 0u}) {
+            header(0x31000,12,0x20002);vm_write32(0x31008,0x00100000u|mute);
+            if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x20002,0)) return 26;
+        }
+        if (!strcmp(argv[1],"av_manager_mute")) {
+            header(0x31000,12,0x20002);vm_write32(0x31008,0x00100002u);invoke(369,0x31000,12,0);return 27;
+        }
         if (!strcmp(argv[1],"av_manager_ytrap")) {
             header(0x31000,12,0x10004);vm_write32(0x31008,0xFFFF0001u);invoke(369,0x31000,12,0);return 25;
         }
