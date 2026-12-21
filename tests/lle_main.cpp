@@ -8,6 +8,7 @@
 #include "ps3emu/error_codes.h"
 #include "ps3emu/nid.h"
 extern "C" int32_t sys_memory_charge_image(uint32_t,uint32_t,uint32_t*);
+extern "C" int ps3_native_lle_main_elf(const uint8_t*,size_t,const char*);
 extern "C" void sys_memory_release_image(uint32_t);
 extern "C" int sys_memory_bind_process(uint64_t,uint32_t);
 #include <cstdio>
@@ -158,7 +159,7 @@ int main(int argc, char** argv) {
     const u32 game_entry = ppu_load_elf(argv[1]);
     if (!game_entry) return 1;
     if(argc==3 && !std::strncmp(argv[2],"static_",7)) {
-        const bool elf=!std::strncmp(argv[2],"static_elf",10);
+        const bool elf=!std::strncmp(argv[2],"static_elf",10) || !std::strcmp(argv[2],"static_boot");
         const bool stopping=std::strstr(argv[2],"_stop")!=nullptr;
         const char* hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         uint8_t provider_image[0x9000]{},consumer_image[0x400]{};
@@ -199,8 +200,29 @@ int main(int argc, char** argv) {
             if(ps3_native_lle_admit_initialized_elf(&invalid))return false;
             return ps3_native_lle_admit_initialized_elf(&elf_provider) && !ps3_native_lle_admit_initialized_elf(&elf_provider);
         };
+        // The booted ELF provides data by identity, its segments and its own registration.
+        auto admit_boot=[&] {
+            auto fail=[](const char* reason) { std::fprintf(stderr,"Booted ELF provider fixture: %s\n",reason);return false; };
+            if(!ppu_register_image_region(region.address,region.size))return fail("map");
+            std::memcpy(vm_base+region.address,provider_image,sizeof provider_image);
+            vm_write64(0x09200200,0x30);vm_write64(0x09200208,1);
+            vm_write8(0x09200250,'b');vm_write8(0x09200251,0);
+            if(ppu_prx_register_module(0x09200250,0x09200200))return fail("resident registration");
+            own_prx_exports(vm_base+region.address,region.address,"ownStaticData",0xFACEBEEF,0x09208000);
+            vm_write16(0x09200306,0);vm_write16(0x09200308,1);
+            uint8_t image[64+2*56]{};
+            std::memcpy(image,"\x7F" "ELF\x02\x02\x01",7);image[17]=2;image[19]=21;image[39]=64;image[55]=56;image[57]=2;
+            put(image,64,1);put(image,64+20,0x09200000);put(image,64+44,0x9000);
+            put(image,120,0x60000002);
+            if(ps3_native_lle_main_elf(image,sizeof image,"not-a-source-hash"))return fail("hash");
+            image[17]=3;if(ps3_native_lle_main_elf(image,sizeof image,hash))return fail("type");image[17]=2;
+            if(!ps3_native_lle_main_elf(image,sizeof image,hash) || ps3_native_lle_main_elf(image,sizeof image,hash))return fail("identity");
+            if(ps3_native_lle_load(&consumer))return fail("unregistered export");
+            if(ppu_prx_register_library(0x09200300))return fail("library registration");
+            return true;
+        };
         if(!std::strcmp(argv[2],"static_lifecycle")) provider.start_opd=0x09200000;
-        if(elf ? !admit_elf() : !ps3_native_lle_load(&provider)) return 171;
+        if(!std::strcmp(argv[2],"static_boot") ? !admit_boot() : elf ? !admit_elf() : !ps3_native_lle_load(&provider)) return 171;
         auto invalid=consumer;invalid.static_data_imports=nullptr;
         if(ps3_native_lle_load(&invalid)) return 172;
         for(unsigned mode=0;mode<6;++mode) {

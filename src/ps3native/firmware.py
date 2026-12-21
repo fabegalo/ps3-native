@@ -112,6 +112,9 @@ def data_interfaces(source, loads, image, base, static_symbols=None, static_refs
             if variables and library_address:
                 library = name(library_address)
                 if is_import:
+                    # 0x2000 adds function-reference tables (lift_prx); the
+                    # variable tables keep their layout.
+                    attributes &= ~0x2000
                     if attributes not in (1, 9):
                         raise ValueError('Only optional PRX variable imports are prepared')
                     nids, refs = u32(cursor + 0x1C), u32(cursor + 0x20)

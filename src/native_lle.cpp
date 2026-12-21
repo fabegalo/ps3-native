@@ -468,6 +468,40 @@ static bool elf_data_range(const NativeLleElfProvider* provider,uint64_t address
     }
     return false;
 }
+// The booted original ELF as a static data provider. Its identity is the
+// SHA-256 of the file the loader read; a reference to it holds only for an
+// address in its loaded segments that the guest registered as that export.
+namespace {
+struct MainElf { std::string hash; std::vector<NativeLleRange> ranges; bool ready=false; } main_elf;
+}
+extern "C" int ps3_native_lle_main_elf(const uint8_t* data, size_t size, const char* hash) {
+    auto be16=[&](size_t at){return uint32_t(data[at])<<8|data[at+1];};
+    auto be64=[&](size_t at){return uint64_t(be32(data+at))<<32|be32(data+at+4);};
+    if(main_elf.ready || !source_hash(hash) || size<64 || std::memcmp(data,"\x7F" "ELF\x02\x02",6) ||
+       be16(16)!=2 || be16(18)!=21 || be16(54)!=56) return 0;
+    const uint64_t phoff=be64(32); const uint32_t phnum=be16(56);
+    if(!phnum || phnum>128 || phoff>size || phnum*56>size-phoff) return 0;
+    MainElf next; next.hash=hash;
+    for(uint32_t i=0;i<phnum;++i) {
+        const size_t h=size_t(phoff)+i*56;
+        const uint64_t address=be64(h+16), memory=be64(h+40);
+        if(be32(data+h)!=1 || !memory) continue;
+        if(address+memory>UINT64_C(0x100000000) || next.ranges.size()==128) return 0;
+        next.ranges.push_back({uint32_t(address),uint32_t(memory)});
+    }
+    if(next.ranges.empty()) return 0;
+    next.ready=true; main_elf=std::move(next);
+    return 1;
+}
+static bool main_elf_export(const NativeLleStaticDataImport& ref) {
+    if(!main_elf.ready || guest_process_current() || std::strcmp(main_elf.hash.c_str(),ref.provider_sha256)) return false;
+    const uint64_t value=uint64_t(ref.address)+ref.addend;
+    bool inside=false;
+    for(const auto& range:main_elf.ranges)
+        inside|=ref.address>=range.address && value<uint64_t(range.address)+range.size;
+    return inside && ps3_native_guest_range_backed(uint32_t(value),1) &&
+        ppu_prx_registered_export(ref.library,ref.nid,ref.address,1);
+}
 extern "C" int ps3_native_lle_admit_initialized_elf(const NativeLleElfProvider* provider) {
     auto& state=lle_state();std::lock_guard lock(state.mutex);
     if(state.elf_provider || !provider || !source_hash(provider->original_sha256) ||
@@ -516,6 +550,7 @@ static bool static_data_ready(const NativeLleModule* module, bool check_code, bo
                    ppu_prx_registered_export(ref.library,ref.nid,ref.address,1)) {found=true;break;}
             }
         }
+        if(!found && main_elf_export(ref)) found=true;
         if(!found || (check_code && vm_read32(ref.slot-2)!=be32(module->image+ref.slot-module->base-2))) return false;
     }
     return true;

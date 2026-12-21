@@ -83,6 +83,9 @@ class FirmwareTests(unittest.TestCase):
             (out/'receipt.json').write_text(json.dumps(receipt))
             data=bytearray(source.read_bytes()); struct.pack_into('>I',data,124,5); source.write_bytes(data)
             self.assertEqual(identity(out)['memory_bytes'],0x10000)
+            struct.pack_into('>I',data,124,0x400007); source.write_bytes(data)
+            self.assertEqual(identity(out)['memory_bytes'],0x20000)
+            struct.pack_into('>I',data,124,5); source.write_bytes(data)
             struct.pack_into('>Q',data,168,3); source.write_bytes(data)
             self.assertEqual(identity(out)['memory_bytes'],0)
             receipt['inputs'][str(d/'arbitrary/own.sprx')]=receipt['inputs'].pop(str(original))
@@ -127,6 +130,13 @@ class FirmwareTests(unittest.TestCase):
             self.assertIn('"ownAlias", 0xD00DBEEFu, 0x090001E0u', (output / 'bundle.cpp').read_text())
             sys.path.insert(0, str(ROOT / 'external/ps3recomp/tools'))
             from lift_prx import Prx
+            source.write_bytes(own_prx_data_import()); original, _ = Prx(str(source)).build_image(0x09000000)
+            for attributes, error in ((0x2009, None), (0x2001, 'static provider'), (0x4009, 'optional')):
+                image = bytearray(original); struct.pack_into('>H', image, 0x120, attributes)  # import entry at 0x0900011C
+                if error is None:
+                    self.assertEqual(len(data_interfaces(source, validate_prx(source, 0x09000000), image, 0x09000000)[1]), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, error): data_interfaces(source, validate_prx(source, 0x09000000), image, 0x09000000)
             for offset, value in ((0x2B0, 4), (0x2B8, 4), (0x224, 0x10001), (0x220, 0x10000), (0x224, 0x10010000)):
                 malformed = bytearray(own_prx_data_import()); struct.pack_into('>I', malformed, offset, value)
                 source.write_bytes(malformed); prx = Prx(str(source)); image, _ = prx.build_image(0x09000000)

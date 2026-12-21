@@ -57,13 +57,15 @@ def identity(directory):
     first, last = struct.unpack_from('>II', data, info + 0x24)
     exports = json.loads(next((directory / 'relocated').glob('*_exports.json')).read_text(encoding='utf-8'))
     # Retail 4.93 0x85374 groups by type/flags and packs memsz at p_align;
-    # 0x869EC/0x7FE80 allocate each region in 64 KiB pages. Other PH types,
-    # alignment/page modes and compressed layouts require their own audit.
+    # 0x869EC/0x7FE80 allocate each region in 64 KiB pages. 0x85374 compares
+    # flags only to group, so original RWX text (7, 0x400007) charges alike.
+    # Other PH types, alignment/page modes and compressed layouts require
+    # their own audit.
     groups = {}; supported = True
     for kind, flags, offset, va, physical, filesz, memsz, align in headers:
         if kind == 0x700000A4:
             continue
-        if kind != 1 or flags not in (5, 6, 0x400005, 0x600006) or not align or align & (align-1) or align > 0x10000:
+        if kind != 1 or flags not in (5, 6, 7, 0x400005, 0x400007, 0x600006) or not align or align & (align-1) or align > 0x10000:
             supported = False; break
         if filesz > memsz:
             raise ValueError('Invalid PRX segment size')
