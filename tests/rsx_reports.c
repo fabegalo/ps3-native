@@ -1877,6 +1877,8 @@ int main(int argc, char** argv)
     if (vm_init() || vm_commit(0xC0000000, 0x200000) || vm_commit(0x10000000, 0x100000) ||
         cellGcmInit(0x100000, 0x100000, 0x10000000) ||
         rsx_d3d12_backend_init(64, 64, "ps3-native GPU report regression")) return 1;
+    /* The test environment presents through a window that is never shown. */
+    if (getenv("PS3_NATIVE_HIDDEN_WINDOW") && IsWindowVisible(s_d3d.hwnd)) return 1;
     if (argc==2 && !strncmp(argv[1],"depth_prefix_invariant",22)) {
         const int wrong=!strcmp(argv[1],"depth_prefix_invariant_wrong_oracle");
         const int rc=depth_prefix_invariant(wrong);

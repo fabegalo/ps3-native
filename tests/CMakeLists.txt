@@ -885,3 +885,7 @@ if(WIN32)
         $<TARGET_FILE:ps3-native-rsx-reports> main_clear_wrong_oracle)
     set_tests_properties(rsx.d3d12.main_clear rsx.d3d12.main_clear.negative PROPERTIES TIMEOUT 25)
 endif()
+
+# Tests present through the real backend path in a window that is never shown.
+get_property(ps3_native_tests DIRECTORY PROPERTY TESTS)
+set_property(TEST ${ps3_native_tests} APPEND PROPERTY ENVIRONMENT "PS3_NATIVE_HIDDEN_WINDOW=1")
