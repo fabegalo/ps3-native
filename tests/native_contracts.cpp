@@ -3356,6 +3356,31 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x34,0x31200); return 6; }
         vm_shutdown(); puts("Offline sys_net infoctl: copy-in fault, command table bounds, notification pair binding"); return 0;
     }
+    if (argc==2 && (!strcmp(argv[1],"net_eurus") || !strcmp(argv[1],"net_eurus_link"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();
+        uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        ppu_process_set_authority(0x1070000400000001ull);
+        auto post=[](u64 command,u64 buffer,u64 size) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=726;c.gpr[3]=command;c.gpr[4]=buffer;c.gpr[5]=size;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        // 4.93 0x1211CC admits root or authority 0x1070000409000001 (EACCES).
+        if (post(UINT64_MAX,0x31000,16)!=(u32)-13) return 3;
+        ppu_process_set_authority(0x1070000409000001ull);
+        if (post(UINT64_MAX,0,16) || post(UINT64_MAX,0x100031000ull,16)!=(u32)-14 ||
+            post(UINT64_MAX,0x3FFF8,16)!=(u32)-14) return 4;
+        control[0]=0x40; ppu_process_set_authority(0x1070000400000001ull);
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        // No Eurus wireless device: the command is refused, the buffer unchanged.
+        for (u32 i=0;i<16;i+=4) vm_write32(0x31000+i,0xA5A50000u+i);
+        if (post(UINT64_MAX,0x31000,16)!=0x8001000Cu || post(0x1001,0x31000,16)!=0x8001000Cu) return 5;
+        for (u32 i=0;i<16;i+=4) if (vm_read32(0x31000+i)!=0xA5A50000u+i) return 6;
+        if (!strcmp(argv[1],"net_eurus_link")) { post(0x1037,0x31000,16); return 7; }
+        vm_shutdown(); puts("Offline Eurus post: admission, null buffer, copy faults, absent wireless device"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"hw_config_flag")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;

@@ -10,6 +10,8 @@
 #include <unordered_map>
 
 extern "C" int ppu_process_syscall_allowed(uint32_t);
+extern "C" int ppu_process_control_at_least(uint64_t);
+extern "C" uint64_t ppu_process_own_authority(void);
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" int sys_mutex_handle_live(uint32_t);
 extern "C" int sys_cond_handle_live(uint32_t);
@@ -62,4 +64,20 @@ extern "C" int32_t ps3_native_net_infoctl(uint64_t command, uint64_t arguments, 
         // Every other slot of the 4.93 table reaches the EINVAL path at 0x121960.
         return fail(thread, 22);
     }
+}
+
+extern "C" int32_t ps3_native_net_eurus(uint64_t command, uint64_t buffer, uint64_t size, uint64_t thread) {
+    // 4.93 0x1211CC: root or authority 0x1070000409000001 (0x1273D0, EACCES 13).
+    if (!ppu_process_control_at_least(UINT64_C(0x4000000000000000)) &&
+        ppu_process_own_authority() != UINT64_C(0x1070000409000001)) return fail(thread, 13);
+    if (!buffer) return 0;  // no buffer: nothing is posted
+    const uint32_t code = uint32_t(command);
+    if (!size || size > 0x10000) blocked("Eurus command buffer size needs the kernel allocation bound", code);
+    if (buffer > UINT32_MAX || !ps3_native_guest_range_backed(uint32_t(buffer), uint32_t(size))) return fail(thread, 14);
+    // 0x1037 posts a link state to the stack (0x11CBE4) even when the command fails.
+    if (code == 0x1037) blocked("Eurus link state notification requires audit", code);
+    // 0xA21B0: with no Eurus wireless device registered the command is refused
+    // with 0x8001000C; the unchanged buffer is copied back (0x120BE4).
+    std::fprintf(stderr, "[sys_net] Eurus command=0x%X size=%llu: no wireless device\n", code, (unsigned long long)size);
+    return int32_t(0x8001000C);
 }
