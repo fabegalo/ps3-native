@@ -434,7 +434,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if((n>=500 && n<=503) || (n>=508 && n<=511) || n==514) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
-        if(n==157 || n==191 || n==193 || n==170 || n==171 || n==172 || n==248 || n==250 || n==253 || n==254) return;
+        if(n==54 || n==55 || n==157 || n==191 || n==193 || n==170 || n==171 || n==172 || n==248 || n==250 || n==253 || n==254) return;
         if(n==82 || n==83 || n==85 || n==86 || n==87 || n==118) return;
         if(n>=650 && n<=658) return;
         if(n==579 || n==635) return;
@@ -500,6 +500,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 157) return;
     // 4.93 0x48B58: SPU queue binding, consumed by stop 0x110 (0x3BF80).
     if (number == 193) return;
+    // 4.93 0x1FCB0/0x1FD94: PPU pool shares.
+    if (number == 54 || number == 55) return;
     // 4.93 0x48894: SPU thread event connection; DMA events stop in the handler.
     if (number == 191) return;
     if (number == 171) return;

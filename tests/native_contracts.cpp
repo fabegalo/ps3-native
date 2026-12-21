@@ -3459,7 +3459,16 @@ int main(int argc, char** argv) {
         auto boot=[](u64 out) { ppu_context p{}; p.gpr[11]=875; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
         vm_write64(0x31040,UINT64_MAX);
         if (boot(0)!=(u32)CELL_EINVAL || boot(0x100031040ull)!=(u32)CELL_EFAULT || boot(0x31040) || vm_read64(0x31040)) return 21;
-        vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version: root admission and errors"); return 0;
+        // Syscalls 54/55: PPU pool shares 273 (game) and 265 (system) sum to 256.
+        auto pool=[](u64 number,u64 a,u64 b) { ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (pool(54,273,0x31050) || vm_read32(0x31050)!=128 || pool(54,265,0x31054) || vm_read32(0x31054)!=128 ||
+            pool(54,266,0x31050)!=(u32)CELL_ESRCH || pool(54,273,0x100031050ull)!=(u32)CELL_EFAULT ||
+            pool(55,265,100)!=(u32)CELL_ESRCH || pool(55,273,257)!=(u32)CELL_EINVAL || pool(55,273,100) ||
+            pool(54,273,0x31050) || vm_read32(0x31050)!=100 || pool(54,265,0x31054) || vm_read32(0x31054)!=156) return 22;
+        control[0]=0;
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        if (pool(55,273,0)!=(u32)CELL_ENOSYS || pool(54,273,0x31050)!=(u32)CELL_ENOSYS) return 23;
+        vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version, PPU pool shares: root admission and errors"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
