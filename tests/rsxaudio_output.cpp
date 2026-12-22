@@ -16,6 +16,7 @@ thread_local uint64_t fixture_process=1;
 std::atomic<unsigned> retained{0}, opened{0}, closed{0}, submitted{0}, attempts{0};
 std::atomic<int> accept{0};
 uint32_t downmixer=0;
+int front_lane=0;
 std::atomic<uint64_t> clock_value{5000};
 std::atomic<bool> realtime_clock{false};
 std::chrono::steady_clock::time_point clock_origin;
@@ -126,6 +127,7 @@ int32_t sys_event_queue_push_generation(uint32_t queue,uint64_t generation,uint6
     events.push_back({source,a,b,c});return 0;
 }
 uint32_t ps3_native_audio_downmixer(void) { return downmixer; }
+int ps3_native_av_audio_front_lane(void) { return front_lane; }
 int ps3_native_lle_library(const char* name) { return !std::strcmp(name,"_cellAudio"); }
 int ps3_audio_output_claim_original(void) { if(output_owned) return 0;output_owned=true;return 1; }
 void ps3_audio_output_release_original(void) { assert(output_owned && !output_open);output_owned=false; }
@@ -213,6 +215,19 @@ int main() {
     assert(last_pcm[2]==1.0f && approx(last_pcm[3],-0.707));
     assert(last_pcm[4]==0.0f && last_pcm[5]==0.0f);
     assert(last_pcm[6]==0.125f*0.707f && last_pcm[7]==0.125f*0.707f);
+    // A rerouted front pair comes from its own serial input; a disabled input is silent.
+    fill(0,14);
+    for(unsigned frame=0;frame<128;++frame) for(unsigned lane=2;lane<4;++lane)
+        put(VM_AUDIO_BASE+(frame/32)*0x400+(frame%32)*4+lane*0x80,uint32_t(int32_t(frame+1)*(lane==2?65536:-65536)));
+    front_lane=2;downmixer=1;blocks([&] { transfer_one(due,due); });downmixer=0;
+    clock_value=9000;
+    assert(transfer_one(due,due)==1 && vm_read32(ring+8)==1);
+    for(unsigned frame=0;frame<128;++frame)
+        assert(last_pcm[frame*2]==float(frame+1)*0x1p-15f && last_pcm[frame*2+1]==-float(frame+1)*0x1p-15f);
+    fill(1,15);front_lane=-1;clock_value=10000;
+    assert(transfer_one(due,due)==1 && vm_read32(ring+8)==2);
+    assert(std::all_of(last_pcm.begin(),last_pcm.end(),[](float value) { return value==0.0f; }));
+    front_lane=0;
     // The limiter gain only falls below one past |x|=3, where the result still saturates.
     assert(type_a_fold(5.0f,0,0)==1.0f && type_a_fold(-5.0f,0,0)==-1.0f && type_a_fold(-0.5f,0,0)==-0.5f*0.707f);
     assert(ps3_audio_output_original_close()==0);retire_device();

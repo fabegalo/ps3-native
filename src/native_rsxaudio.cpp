@@ -1,4 +1,5 @@
 #include "native_rsxaudio.h"
+#include "native_avmanager.h"
 #include "native_service.h"
 #include "../external/ps3recomp/libs/audio/cellAudio.h"
 #include "../external/ps3recomp/runtime/memory/vm.h"
@@ -130,15 +131,18 @@ int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
     std::array<float,256> pcm;
     float peak=0;
     const bool fold=ps3_native_audio_downmixer()!=0;
+    // The AV Manager's audio mode names the serial input behind the output; -1 carries silence.
+    const int front=ps3_native_av_audio_front_lane();
+    if(fold && front) stop("Type A fold of a rerouted serial input requires audit");
     for(unsigned frame=0;frame<128;++frame) {
         const uint32_t offset=(frame/32)*0x400+(frame%32)*4;
         const auto lane=[&](unsigned index) {
             return float(int32_t(vm_read32(source+offset+index*0x80)))*0x1p-31f;
         };
         // Original stereo routing (libaudio 0x8F10 -> 0x9CD8, set by VSH export E49783DE) feeds the
-        // stereo output from ch0/ch1 only, so downmixer None discards lanes 2-7 as the console does.
-        pcm[frame*2]=lane(0);
-        pcm[frame*2+1]=lane(1);
+        // stereo output from ch0/ch1 only, so downmixer None discards the other lanes as the console does.
+        pcm[frame*2]=front<0?0.0f:lane(unsigned(front));
+        pcm[frame*2+1]=front<0?0.0f:lane(unsigned(front)+1);
         if(fold) {
             const float centre=lane(2);
             pcm[frame*2]=type_a_fold(pcm[frame*2],lane(4),centre);

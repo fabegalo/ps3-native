@@ -8,6 +8,7 @@
 #include "ps3emu/error_codes.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +58,7 @@ std::vector<uint64_t> waiting;
 struct Head { bool set = false; uint32_t vid = 0, width = 0, height = 0, pitch = 0, format = 0, order = 0; } heads[2];
 // AV signals of the declared HDMI_0 and AVMULTI_0 ports (PS3AV_CID_AV_VIDEO_CS).
 struct Signal { bool set = false; uint32_t vid = 0, aspect = 0; } hdmi, analog;
+std::atomic<int> audio_front_lane{0};  // read by the DMA consumer
 
 [[noreturn]] void blocked(const std::string& reason) {
     std::fprintf(stderr, "[native-blocked] AV Manager: %s\n", reason.c_str());
@@ -304,6 +306,16 @@ void command(const uint8_t* p, size_t size) {
     case audio_mode:
         expect(cid, size, 68); av_port(cid, p[8], {0, 0x10, 0x20, 0x21});
         if (be(p + 20, 4) > 7) blocked("audio sampling frequency requires audit");
+        if (!p[8]) {
+            // Linux ps3av_pkt_audio_mode: format +28, source +32, enable[4] +36, swap[4] +40,
+            // map[4] +44. Each serial input carries two DMA lanes; map[0] names the one the
+            // front pair takes. The VSH enables input 1 alone with map {1,2,3,0}, because
+            // sys_audio 0x0C9095DC then moves every pair one input up.
+            if (be(p + 28, 4) != 1 || be(p + 32, 4) || be(p + 40, 4)) blocked("HDMI audio format, source or swap requires audit");
+            if (p[44] > 3 || p[36 + p[44]] > 1) blocked("HDMI audio serial map requires audit");
+            audio_front_lane = p[36 + p[44]] ? p[44] * 2 : -1;
+            std::fprintf(stderr, "[avmanager] HDMI audio serial input=%u enabled=%u\n", p[44], p[36 + p[44]]);
+        }
         reply(cid, success); return;
     case audio_mute: expect(cid, size, 16); reply(cid, success); return;
     case audio_active: case audio_inactive: expect(cid, size, 12); reply(cid, success); return;
@@ -349,12 +361,13 @@ extern "C" int ps3_native_av_scanout(uint32_t units, uint32_t* head, uint32_t* w
     *pitch = heads[found].pitch; *wide = !signal->aspect;
     return 1;
 }
+extern "C" int ps3_native_av_audio_front_lane(void) { return audio_front_lane; }
 extern "C" int32_t ps3_native_uart_initialize(void) {
     if (!ppu_process_control_at_least(root)) return int32_t(CELL_ENOSYS);
     display();
     std::lock_guard lock(mutex);
     if (initialized) return int32_t(CELL_EPERM);
-    initialized = true; events = 0; tx.clear(); rx.clear(); heads[0] = heads[1] = {}; hdmi = analog = {};
+    initialized = true; events = 0; tx.clear(); rx.clear(); heads[0] = heads[1] = {}; hdmi = analog = {}; audio_front_lane = 0;
     return CELL_OK;
 }
 extern "C" int32_t ps3_native_uart_receive(uint64_t buffer, uint64_t size, uint32_t mode, uint64_t thread) {

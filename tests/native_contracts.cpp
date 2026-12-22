@@ -21,6 +21,7 @@
 extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 #endif
 extern "C" int ps3_native_av_scanout(uint32_t, uint32_t*, uint32_t*, uint32_t*, uint32_t*, uint32_t*);
+extern "C" int ps3_native_av_audio_front_lane(void);
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
 extern "C" uint32_t sys_rsx_head_unit(uint32_t);
 extern "C" int sys_rsx_heads_routed(void);
@@ -3806,6 +3807,17 @@ int main(int argc, char** argv) {
         if (invoke(368,0x32000,8,0)!=8 || vm_read32(0x32004)!=0x10000001u || vm_read16(0x32002)!=4 ||
             invoke(368,0x32000,212,0)!=212 || vm_read32(0x32004)!=0x10000002u || vm_read16(0x32002)!=208 ||
             vm_read8(0x32008+11)!=1) return 12;
+        // The HDMI audio mode names the serial input behind the front pair; other ports do not.
+        auto audio=[&](u32 port,u32 enable,u32 map) {
+            header(0x31000,68,0x02000002);for (u32 i=8;i<68;i+=4) vm_write32(0x31000+i,0);
+            vm_write8(0x31008,port);vm_write32(0x3100C,0xFFF);vm_write32(0x31014,3);vm_write32(0x31018,3);
+            vm_write32(0x3101C,1);vm_write32(0x31024,enable);vm_write32(0x3102C,map);
+            return invoke(369,0x31000,68,0)==68 && receive(12,0x02000002,0);
+        };
+        if (ps3_native_av_audio_front_lane() || !audio(0,0x00010000,0x01020300) || ps3_native_av_audio_front_lane()!=2 ||
+            !audio(0x10,0x01000000,0x00010203) || ps3_native_av_audio_front_lane()!=2 ||
+            !audio(0,0x01000000,0x01020300) || ps3_native_av_audio_front_lane()!=-1 ||
+            !audio(0,0x01000000,0x00010203) || ps3_native_av_audio_front_lane()) return 40;
         // The shown port follows the head carrying its AV resolution, whichever head that is.
         u32 scan[5]{};
         auto scanout=[&](u32 units=3) { return ps3_native_av_scanout(units,scan,scan+1,scan+2,scan+3,scan+4); };
