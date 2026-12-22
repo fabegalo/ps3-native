@@ -49,7 +49,7 @@ def validate_prx(source, base):
     if not 0 < size <= 64 * 1024 * 1024 or not 0x10000 <= base < base + size <= 0x0D000000:
         raise ValueError('PRX does not fit the supported lower-memory image arena')
     for offset in range(relocation[0], sum(relocation), 24):
-        target, _, value_segment, target_segment, kind, addend = struct.unpack_from('>QHBBIQ', data, offset)
+        target, _, value_segment, target_segment, kind, addend = struct.unpack_from('>QHBBIq', data, offset)
         # The selected upstream implementation has audited absolute 32/16-bit relocations.
         sizes = {1: 4, 4: 2, 5: 2, 6: 2, 57: 2}
         if kind not in sizes or target_segment >= len(loads) or (value_segment != 255 and value_segment >= len(loads)):
@@ -57,7 +57,7 @@ def validate_prx(source, base):
         if target + sizes[kind] > loads[target_segment][3]:
             raise ValueError('PRX relocation target exceeds its segment')
         value = (0 if value_segment == 255 else base + loads[value_segment][1]) + addend
-        if value > 0xFFFFFFFF:
+        if not 0 <= value <= 0xFFFFFFFF:
             raise ValueError('PRX relocation value exceeds the guest address space')
         if kind == 57:
             file_offset, _, file_size, _ = loads[target_segment]
@@ -182,9 +182,17 @@ def firmware_artifacts(root, directory):
     # every module without static instruction references.
     legacy = legacy or (key['adapter_sha256'] == 'dbd9bd07f682394a56c8d46eb94651b3fc7d9c6421a95680811b6d8626f80ea1'
                         and not receipt.get('static_data_imports'))
+    # The adapter before signed relocation addends rejected those modules and
+    # generated the same files for every other one.
+    legacy = legacy or key['adapter_sha256'] == 'e79a44656712fbac112f803f39f6f4f4d6d448d8f7667029246d145544882efe'
+    # The adapter and binder before ADDR32 data words rejected those modules and
+    # generated the same files for every other one.
+    legacy = legacy or key['adapter_sha256'] == 'd8c221498c23b25d08ed14a5d1057a615039ac7f55fad85eebd77793563389b1'
     if key['upstream_commit'] != lock['commit'] or (key['adapter_sha256'] != digest(Path(__file__)) and not legacy) or key['guards_sha256'] != digest(Path(__file__).with_name('codegen.py')):
         raise ValueError('Original PRX preparation adapter changed')
-    if 'static_providers' in key and key.get('static_bindings_sha256') != digest(Path(__file__).with_name('static_bindings.py')):
+    if 'static_providers' in key and key.get('static_bindings_sha256') not in (
+            digest(Path(__file__).with_name('static_bindings.py')),
+            '919ce5b3a56712b6614aec8acf89266e06a4320fb77ddb1507206a1fc3b40881'):
         raise ValueError('Static PRX binding preparation changed')
     if receipt.get('static_data_imports') and not key.get('static_providers'):
         raise ValueError('Static PRX references have no verified providers')
@@ -204,7 +212,11 @@ def firmware_artifacts(root, directory):
         if not path.is_relative_to(directory) or digest(path) != expected:
             raise ValueError('Original PRX prepared artifact changed or escaped its directory')
         artifacts[str(path)] = expected
+    binder = Path(__file__).with_name('static_bindings.py').resolve()
     for name, expected in receipt['inputs'].items():
+        if Path(name).resolve() == binder and expected == key.get('static_bindings_sha256'):
+            artifacts[name] = digest(binder)  # its revision was checked above
+            continue
         if digest(Path(name)) != expected:
             raise ValueError('Original PRX input revision changed')
         artifacts[name] = expected

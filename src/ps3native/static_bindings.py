@@ -90,20 +90,21 @@ def providers(specifications):
         read(targets, 4 * (functions + variables))
         digest = hashlib.sha256(data).hexdigest()
         inputs[str(path)] = digest
-        writable = [(address, address + memory) for _, address, _, memory, flags in loads if flags & 2]
+        mapped = [(address, address + memory) for _, address, _, memory, _ in loads if memory]
         bound, seen = 0, set()
         for i in range(functions, functions + variables):
             nid, address = word(nids + 4 * i), word(targets + 4 * i)
             if (library, nid) in symbols or nid in seen:
                 raise ValueError('Duplicate static data export')
             seen.add(nid)
-            # A value outside the writable image (VSH mms_db 0xFA607CF3 = 0x974)
+            # A value outside the loaded image (VSH mms_db 0xFA607CF3 = 0x974)
             # is no data address: it stays unbound, so a reference to it fails.
-            if any(a <= address < b for a, b in writable):
-                symbols[library, nid] = dict(address=address, sha256=digest, writable=writable)
+            # Constants may live in the read-only segment (x3_mdimp4 0xDE464C86).
+            if any(a <= address < b for a, b in mapped):
+                symbols[library, nid] = dict(address=address, sha256=digest, mapped=mapped)
                 bound += 1
         if not bound:
-            raise ValueError('Static provider has no writable data export')
+            raise ValueError('Static provider has no mapped data export')
         record = dict(source=str(path), sha256=digest, exports=table, library=library)
         if prepared:
             record['prepared'] = str(Path(specification['prepared']).resolve())
@@ -112,13 +113,22 @@ def providers(specifications):
 
 
 def bind_reference(image, base, text, library, nid, kind, slot, addend, provider):
-    if (not isinstance(image, bytearray) or kind not in (4, 6) or (slot & 3) != 2 or
-            slot - base < 2 or slot - base + 2 > len(image) or
-            not text[0] <= slot - 2 or slot + 2 > text[1] or not 0 <= addend <= 0x7fffffff):
+    word = kind == 1
+    if not isinstance(image, bytearray) or kind not in (1, 4, 6) or not 0 <= addend <= 0x7fffffff:
+        raise ValueError('Unsupported static data instruction fixup')
+    if word:
+        # ADDR32 is a pointer in the consumer's data, never part of its code.
+        if slot & 3 or slot < base or slot - base + 4 > len(image) or slot < text[1] and slot + 4 > text[0]:
+            raise ValueError('Unsupported static data word fixup')
+    elif ((slot & 3) != 2 or slot - base < 2 or slot - base + 2 > len(image) or
+            not text[0] <= slot - 2 or slot + 2 > text[1]):
         raise ValueError('Unsupported static data instruction fixup')
     value = provider['address'] + addend
-    if value > 0xffffffff or not any(a <= value < b for a, b in provider['writable']):
+    if value > 0xffffffff or not any(a <= value < b for a, b in provider['mapped']):
         raise ValueError('Static data reference exceeds its original provider')
+    if word:
+        struct.pack_into('>I', image, slot - base, value)
+        return library, nid, provider['address'], provider['sha256'], slot, kind, addend, value
     instruction = struct.unpack_from('>I', image, slot - base - 2)[0]
     opcode = instruction >> 26
     if (kind == 6 and opcode != 15) or (kind == 4 and opcode != 14 and not 32 <= opcode <= 55):

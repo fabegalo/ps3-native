@@ -184,10 +184,15 @@ class FirmwareTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'relocation'):
                     validate_prx(source, 0x08000000)
             data = bytearray(own_prx())
-            struct.pack_into('>Q', data, 0x310, 0xFFFFFFFFFFFFFFFF)
-            source.write_bytes(data)
-            with self.assertRaisesRegex(ValueError, 'relocation value'):
-                validate_prx(source, 0x08000000)
+            # Elf64_Rela addends are signed: a symbol may precede its segment, never address zero.
+            for addend, valid in ((-0x8C8, True), (-0x08000000, True), (-0x10000000, False), (0x100000000, False)):
+                struct.pack_into('>q', data, 0x310, addend)
+                source.write_bytes(data)
+                if valid:
+                    self.assertEqual(len(validate_prx(source, 0x08000000)), 2)
+                    continue
+                with self.assertRaisesRegex(ValueError, 'relocation value'):
+                    validate_prx(source, 0x08000000)
             source.write_bytes(own_prx()[:-1])
             with self.assertRaisesRegex(ValueError, 'file bounds'):
                 validate_prx(source, 0x08000000)

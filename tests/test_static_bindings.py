@@ -69,12 +69,14 @@ class StaticBindingTests(unittest.TestCase):
             self.assertEqual(symbols['ownAlias', 0xD00DBEEF]['address'], 0x09208000)
             self.assertEqual(inputs[str(source.resolve())], hashlib.sha256(original).hexdigest())
             self.assertEqual(records[0]['library'], 'ownAlias')
-            for offset, width, value in ((16, 'H', 0xFFA4), (68, 'I', 4),
-                                          (96, 'Q', 0x101), (0x164, 'I', 0x09209000),
+            for offset, width, value in ((16, 'H', 0xFFA4), (96, 'Q', 0x101), (0x164, 'I', 0x09209000),
                                           (0x110, 'I', 0x09209000), (0x10A, 'H', 1)):
                 bad = bytearray(original); struct.pack_into('>' + width, bad, offset, value)
                 source.write_bytes(bad)
                 with self.subTest(offset=offset), self.assertRaises(ValueError): providers([spec])
+            constant = bytearray(original); struct.pack_into('>I', constant, 68, 4)  # read-only segment
+            source.write_bytes(constant); symbols, _, _ = providers([spec])
+            self.assertEqual(symbols['ownAlias', 0xD00DBEEF]['mapped'], [(0x09200000, 0x09209000)])
             source.write_bytes(original)
             with self.assertRaisesRegex(ValueError, 'Duplicate'): providers([spec, spec])
             two = bytearray(original); struct.pack_into('>4H', two, 0x104, 1, 0, 2, 0)
@@ -122,7 +124,7 @@ class StaticBindingTests(unittest.TestCase):
             self.assertEqual(own_sources(own), [Path('own.prx')])
 
     def test_instruction_binding_and_negative_controls(self):
-        provider = dict(address=0x09208000, sha256='a' * 64, writable=[(0x09200000, 0x09209000)])
+        provider = dict(address=0x09208000, sha256='a' * 64, mapped=[(0x09200000, 0x09209000)])
         for kind, instruction, immediate in ((6, 0x3C600000, 0x921), (4, 0x38630000, 0x8008),
                                               (4, 0x80630000, 0x8008)):
             image = bytearray(struct.pack('>I', instruction))
@@ -130,6 +132,15 @@ class StaticBindingTests(unittest.TestCase):
                                     'ownAlias', 1, kind, 0x09000002, 8, provider)
             self.assertEqual(struct.unpack('>I', image)[0], instruction | immediate)
             self.assertEqual(result[-1], immediate)
+        image = bytearray(12)
+        result = bind_reference(image, 0x09000000, (0x09000000, 0x09000004), 'ownAlias', 1, 1, 0x09000008, 8, provider)
+        self.assertEqual((bytes(image), result[-1]), (struct.pack('>3I', 0, 0, 0x09208008), 0x09208008))
+        # A data word may not lie in code, be unaligned, leave the image or its provider.
+        for slot, addend in ((0x09000000, 0), (0x09000006, 0), (0x0900000C, 0), (0x08FFFFFC, 0), (0x09000008, 0x1000)):
+            image = bytearray(12)
+            with self.subTest(slot=slot, addend=addend), self.assertRaises(ValueError):
+                bind_reference(image, 0x09000000, (0x09000000, 0x09000004), 'ownAlias', 1, 1, slot, addend, provider)
+            self.assertEqual(image, bytearray(12))
         for kind, slot, addend, instruction in ((1, 0x09000002, 0, 0x3C600000),
                                                (6, 0x09000000, 0, 0x3C600000),
                                                (6, 0x09000006, 0, 0x3C600000),
@@ -155,8 +166,18 @@ class StaticBindingTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             image = (out / 'relocated/consumer_image.bin').read_bytes()
             self.assertEqual(struct.unpack_from('>2I', image, 0x80), (0x3C600921, 0x38638008))
-            receipt = json.loads((out / 'receipt.json').read_text())
+            path = out / 'receipt.json'; receipt = json.loads(path.read_text())
             self.assertEqual(receipt['static_data_imports'], 2)
+            binder = next(name for name in receipt['inputs'] if name.endswith('static_bindings.py'))
+            for revision, accepted in (('919ce5b3a56712b6614aec8acf89266e06a4320fb77ddb1507206a1fc3b40881', True), ('b' * 64, False)):
+                old = json.loads(json.dumps(receipt))
+                old['key']['static_bindings_sha256'] = old['inputs'][binder] = revision
+                path.write_text(json.dumps(old))
+                with self.subTest(revision=revision):
+                    if accepted: firmware_artifacts(ROOT, out)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'binding preparation changed'): firmware_artifacts(ROOT, out)
+            path.write_text(json.dumps(receipt)); firmware_artifacts(ROOT, out)
             self.assertIn('NativeLleStaticDataImport static_refs', (out / 'bundle.cpp').read_text())
             self.assertIn(str(provider.resolve()), firmware_artifacts(ROOT, out))
             provider.write_bytes(b'changed original')
