@@ -20,8 +20,10 @@
 #include "cellRtc.h"
 extern "C" int32_t ps3_native_trophy_register_host(int32_t,int32_t,uint32_t,void(*)(void*,uint32_t,uint32_t,uint32_t),void*);
 #endif
+extern "C" int ps3_native_av_scanout(uint32_t, uint32_t*, uint32_t*, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ps3_native_gpu_protect(uint32_t, uint32_t, uint32_t);
-extern "C" int sys_rsx_head_output_blanked(uint32_t);
+extern "C" uint32_t sys_rsx_head_unit(uint32_t);
+extern "C" int sys_rsx_heads_routed(void);
 extern "C" uint32_t cellGcm_syscall_programmed_sync(uint32_t);
 extern "C" uint32_t cellGcm_syscall_sync_mode(uint32_t);
 extern "C" void cellGcm_syscall_set_sync_mode(uint32_t, uint32_t);
@@ -200,6 +202,12 @@ static void mailbox_fixture(spu_context* c) {
     mailbox_fixture_context.store(c);
     while(!mailbox_fixture_release.load()) std::this_thread::yield();
     thread_spu_func_00000100(c);
+}
+static unsigned group_exit_runs;
+static void group_exit_fixture(spu_context* c) {
+    if(group_exit_runs++) { thread_spu_func_00000100(c);return; }
+    c->ch_out_mbox.value=0xFFFFFFF9u;c->ch_out_mbox.count=1;
+    c->stop_code=0x101;c->status=SPU_STATUS_STOPPED_BY_STOP;spu_halt(c);
 }
 static std::atomic<unsigned> thread_atexit_calls{0};
 static std::atomic<unsigned> thread_frame_destructors{0};
@@ -591,10 +599,13 @@ int main(int argc, char** argv) {
            page(0x33000,0)!=(u32)CELL_EFAULT || page(0x33000,0x3FFF0)!=(u32)CELL_EFAULT ||
            page(0x33000,0x100032004ull)!=(u32)CELL_EFAULT || vm_read32(out)!=0xA5A5A5A5) return 3;
         if(page(0x100033001ull,out) || vm_read32(out+16)!=4096) return 4;
+        query.gpr[3]=0x10000;query.gpr[4]=0x200;query.gpr[5]=out;
+        if(sys_memory_allocate(&query)) return 5;
+        if(page(vm_read32(out)+0x1234,out) || vm_read64(out)!=0x40000 || vm_read64(out+8)!=15 || vm_read32(out+16)!=0x10000) return 7;
         if(!strcmp(argv[1],"memory_page_unknown")) {
-            query.gpr[3]=0x10000;query.gpr[4]=0x200;query.gpr[5]=out;
-            if(sys_memory_allocate(&query)) return 5;
-            page(vm_read32(out),out);return 6;
+            const auto child=guest_process_create();
+            if(!child || !guest_process_bind(child) || !guest_process_map_private(0x50000,0x10000)) return 8;
+            page(0x50000,out);return 6;
         }
         vm_shutdown();puts("PPU stack page query: backed range, 4 KiB page ABI, endian output and failure preservation");return 0;
     }
@@ -706,6 +717,14 @@ int main(int argc, char** argv) {
         }
         context.gpr[3]=UINT64_MAX;
         if ((int32_t)sys_timer_usleep(&context)!=(int32_t)CELL_EINVAL) return 2;
+        // Syscall 142 counts whole seconds in the low word and keeps its argument.
+        for (uint64_t seconds : {UINT64_C(0x500000000),UINT64_C(1)}) {
+            context.gpr[3]=seconds;
+            const auto begin=std::chrono::steady_clock::now();
+            if (sys_timer_sleep(&context) || context.gpr[3]!=seconds) return 6;
+            const auto spent=std::chrono::steady_clock::now()-begin;
+            if (spent<std::chrono::seconds((uint32_t)seconds) || spent>std::chrono::milliseconds((uint32_t)seconds*1000+900)) return 7;
+        }
         HANDLE probe=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_MODIFY_STATE|SYNCHRONIZE);
         const bool high_resolution=probe!=nullptr;
         if (probe) CloseHandle(probe);
@@ -2831,6 +2850,67 @@ int main(int argc, char** argv) {
            !guest_process_bind(0) || !guest_process_destroy(next)) return 16;
         puts("Filesystem process isolation: same descriptor numbers, independent positions and copyout, readonly firmware, real close on teardown");return 0;
     }
+    if(argc==3 && !strncmp(argv[1],"storage_raw",11)) {
+        // The console's boot order: raw checks, CELL_FS_SIMPLEFS, unmount, then the real volume.
+        if(vm_init() || vm_commit(0x30000,0x20000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls();ppu_fs_register();ppu_context c{};c.gpr[1]=0x3FF00;
+        auto invoke=[&](u32 n,u64 a,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 g=0,u64 h=0,u64 i=0) {
+            c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=g;c.gpr[9]=h;c.gpr[10]=i;
+            lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        const u64 disk=UINT64_C(0x0101000000000007);const auto region=[&](u64 n) { return disk|n<<32; };
+        uint8_t control[32]{};ppu_process_set_control(control,sizeof control);
+        if(invoke(600,disk,0,0x31000)!=(u32)CELL_EPERM || invoke(838,0x31000)!=(u32)CELL_EPERM) return 2;
+        control[0]=0x40;ppu_process_set_control(control,sizeof control);
+        u64 sectors[4]{};
+        for(u32 n=0;n<3;++n) { if(invoke(609,region(n),0x31000) || !(sectors[n]=vm_read64(0x31028)) || vm_read32(0x31030)!=512) return 3; }
+        if(invoke(609,region(3),0x31000)!=(u32)CELL_EINVAL || invoke(600,region(3),0,0x31000)!=(u32)CELL_ENOENT ||
+           sectors[0]!=8+sectors[1]+sectors[2]) return 4;
+        u32 handles[3];
+        for(u32 n=0;n<3;++n) { if(invoke(600,region(n),0,0x31000)) return 5;handles[n]=vm_read32(0x31000); }
+        const auto read=[&](u32 n,u64 at,u32 count) { return invoke(602,handles[n],0,at,count,0x32000,0x31010,0); };
+        if(read(0,0,1) || vm_read32(0x31010)!=1 || vm_read64(0x32010)!=0x0FACE0FF || vm_read64(0x32018)!=0xDEADFACE ||
+           vm_read64(0x32030)!=8 || vm_read64(0x32038)!=sectors[1] ||
+           vm_read64(0x320C0)!=8+sectors[1] || vm_read64(0x320C8)!=sectors[2]) return 6;
+        if(read(0,sectors[0],1)!=(u32)CELL_EINVAL || read(1,sectors[1]-1,2)!=(u32)CELL_EINVAL ||
+           invoke(602,0x45FFFF00,0,0,1,0x32000,0x31010)!=(u32)CELL_ESRCH) return 7;
+        if(read(2,0,1) || vm_base[0x321FE]!=0x55 || vm_base[0x321FF]!=0xAA || memcmp(vm_base+0x32052,"FAT32",5)) return 8;
+        memset(vm_base+0x31100,0,32);vm_base[0x3110B]=0xEC;vm_write32(0x3110C,1);vm_write32(0x31110,1);vm_write32(0x31114,1);vm_write32(0x31118,512);
+        vm_write64(0x31130,1);
+        if(invoke(616,handles[0],2,0x31100,32,0x32000,512,0x31130) || vm_read64(0x31130) || vm_base[0x32000]!=0x40 || vm_base[0x32001] ||
+           vm_base[0x320D5]!=0x40) return 21;
+        u64 lba48=0;for(u32 i=0;i<8;++i) lba48|=u64(vm_base[0x320C8+i])<<(8*i);
+        if(lba48!=sectors[0] || invoke(616,handles[0],2,0x31100,32,0,512,0x31130)!=(u32)CELL_EFAULT) return 22;
+        if(!strcmp(argv[1],"storage_raw_command")) { vm_base[0x3110B]=0xCA;invoke(616,handles[0],2,0x31100,32,0x32000,512,0x31130);return 23; }
+        if(!strcmp(argv[1],"storage_raw_data")) { read(1,sectors[1]/2|1,1);return 9; }
+        // The unmounted volume answers no path until something is mounted there.
+        strcpy((char*)vm_base+0x31200,"/dev_hdd0");strcpy((char*)vm_base+0x31240,"/dev_hdd0/own");
+        strcpy((char*)vm_base+0x31280,"CELL_FS_UTILITY:HDD0");strcpy((char*)vm_base+0x312C0,"CELL_FS_SIMPLEFS");
+        strcpy((char*)vm_base+0x31300,"CELL_FS_IOS:PATA1_HDD_DRIVE");strcpy((char*)vm_base+0x31340,"CELL_FS_UFS");
+        if(invoke(801,0x31240,0,0x31000)!=(u32)CELL_ENOTMOUNTED || invoke(808,0x31240,0x31400)!=(u32)CELL_ENOTMOUNTED ||
+           invoke(805,0x31200,0x31000)!=(u32)CELL_ENOTMOUNTED) return 10;
+        if(invoke(837,0x31280,0x312C0,0x31200) || invoke(837,0x31300,0x31340,0x31200)!=(u32)CELL_EBUSY) return 11;
+        if(invoke(801,0x31200,2,0x31000)) return 12;
+        const u32 fd=vm_read32(0x31000);
+        if(invoke(809,fd,0x31400) || vm_read64(0x31424)!=sectors[1]*512) return 13;
+        if(invoke(818,fd,65536,0,0x31008) || vm_read64(0x31008)!=65536 || invoke(802,fd,0x33000,8192,0x31008) || vm_read64(0x31008)!=8192) return 14;
+        // fsck_ffs 4.93 0xCBFE9A0..0xCBFED6C: location, sizes, and the last group's copy.
+        const u32 fs=0x33000,groups=vm_read32(fs+0x2C),fragment=vm_read32(fs+0x34);
+        if(vm_read32(fs+0x55C)!=0x19540119 || vm_read64(fs+0x3E8)!=65536 || vm_read32(fs+0x30)<4096 ||
+           vm_read32(fs+0x68)>8192 || fragment>>vm_read32(fs+0x64)!=512 || fragment*vm_read32(fs+0x38)!=vm_read32(fs+0x30) ||
+           vm_read64(fs+0x438)*fragment!=sectors[1]*512 || vm_base[fs+0xD1]!=1 || vm_read32(fs+0x520)!=2 ||
+           (vm_read64(fs+0x438)+vm_read32(fs+0xBC)-1)/vm_read32(fs+0xBC)!=groups) return 15;
+        const u64 copy=(u64(vm_read32(fs+0xBC))*(groups-1)+vm_read32(fs+8))*fragment;
+        if(invoke(818,fd,copy,0,0x31008) || invoke(802,fd,0x36000,8192,0x31008) || memcmp(vm_base+fs,vm_base+0x36000,8192)) return 16;
+        if(!strcmp(argv[1],"storage_raw_write")) { invoke(803,fd,0x33000,512,0x31008);return 17; }
+        if(invoke(838,0x31200)!=(u32)CELL_EBUSY || invoke(804,fd) || invoke(838,0x31200)) return 18;
+        if(invoke(837,0x31300,0x31340,0x31200) || invoke(837,0x31280,0x312C0,0x31200)!=(u32)CELL_EBUSY ||
+           invoke(801,0x31240,0,0x31000) || invoke(802,vm_read32(0x31000),0x33000,5,0x31008) || memcmp(vm_base+0x33000,"owned",5) ||
+           invoke(804,vm_read32(0x31000))) return 19;
+        for(const u32 handle:handles) if(invoke(601,handle) || invoke(601,handle)!=(u32)CELL_ENOENT) return 20;
+        return 0;
+    }
     if(argc==3 && (!strcmp(argv[1],"storage_devices") || !strcmp(argv[1],"storage_escape") || !strcmp(argv[1],"storage_info_missing") || !strcmp(argv[1],"storage_list_limit"))) {
         namespace fs=std::filesystem;
         const auto root=fs::u8path(argv[2]);
@@ -2863,6 +2943,8 @@ int main(int argc, char** argv) {
         if(!ps3_native_storage_translate("/dev_flash2",first,sizeof first,nullptr) ||
             fs::u8path(first)!=root/"flash2" ||
             ps3_native_fs_existing_mount("CELL_FS_IOS:BUILTIN_FLASH","CELL_FS_FAT","/dev_flash2",first)!=(s32)CELL_EBUSY) return 19;
+        if(!ps3_native_storage_translate("/dev_hdd0",first,sizeof first,nullptr) ||
+            ps3_native_fs_existing_mount("CELL_FS_IOS:PATA1_HDD_DRIVE","CELL_FS_UFS","/dev_hdd0",first)!=(s32)CELL_EBUSY) return 50;
         strcpy((char*)vm_base+0x31200,"/dev_hdd0/own");
         c.gpr[4]=0;c.gpr[5]=0x31100;c.gpr[6]=c.gpr[7]=c.gpr[8]=0;
         call(c,"cellFsOpen",0x31200);if(c.gpr[3]) return 4;
@@ -2880,6 +2962,8 @@ int main(int argc, char** argv) {
         ppu_process_set_control(control,sizeof control);vm_write32(0x31040,0xA5A5A5A5);
         if(invoke(609,UINT64_C(0x0100000000000001),0x31040)!=(u32)CELL_EPERM ||
             vm_read32(0x31040)!=0xA5A5A5A5) return 24;
+        if(invoke(600,UINT64_C(0x0101000000000007),0,0x31040)!=(u32)CELL_EPERM ||
+            vm_read32(0x31040)!=0xA5A5A5A5) return 47;
         if(invoke(612,0,q,0x31040)!=(u32)CELL_EPERM || vm_read32(0x31040)!=0xA5A5A5A5) return 8;
         vm_write32(0x31804,0xA5A5A5A5);
         if(invoke(610,UINT64_MAX,0x31804)!=(u32)CELL_EPERM ||
@@ -2906,6 +2990,28 @@ int main(int argc, char** argv) {
         if(invoke(609,UINT64_C(0x0101000000000042),0x31040)!=(u32)CELL_EINVAL ||
             invoke(609,UINT64_C(0x0101000000000042),0)!=(u32)CELL_EINVAL ||
             vm_read32(0x31040)!=0xA5A5A5A5) return 26;
+        for(const u64 device:{UINT64_C(0),UINT64_C(0x0101000000000007),UINT64_C(0x0100000000000001)})
+            if(invoke(600,device,0,0x31040)!=(u32)CELL_ENOENT || vm_read32(0x31040)!=0xA5A5A5A5) return 48;
+        // Whole-device capacities exist only under the declared virtual profile.
+#ifdef _WIN32
+        _putenv_s("PS3_STORAGE_PROFILE","virtual-fat16-v1");
+#else
+        setenv("PS3_STORAGE_PROFILE","virtual-fat16-v1",1);
+#endif
+        for(const u64 device:{UINT64_C(0x0101000000000007),UINT64_C(0x0100000000000001)}) {
+            memset(vm_base+0x31C00,0xA5,72);
+            const bool flash=device==UINT64_C(0x0100000000000001);
+            if(invoke(609,device,0x31C00) || strcmp((char*)vm_base+0x31C00,"unnamed") || vm_read64(0x31C20) ||
+               (flash ? vm_read64(0x31C28)!=0x80000 : !vm_read64(0x31C28)) || vm_read32(0x31C30)!=512 ||
+               vm_read32(0x31C34)!=1 || vm_read64(0x31C38)!=UINT64_C(0x0001010000000001) ||
+               vm_read64(0x31C40)!=UINT64_C(0xA5A5A5A5A5A5A5A5) ||
+               invoke(609,device,UINT64_MAX)!=(u32)CELL_EFAULT) return 49;
+        }
+#ifdef _WIN32
+        _putenv_s("PS3_STORAGE_PROFILE","");
+#else
+        unsetenv("PS3_STORAGE_PROFILE");
+#endif
         if(invoke(612,99,q,0x31040)!=(u32)CELL_ESRCH || invoke(612,0,0,0x31040)!=(u32)CELL_ESRCH ||
             invoke(612,0,q,UINT64_MAX)!=(u32)CELL_EFAULT || invoke(612,0,q,0x31040)) return 9;
         const u32 source=vm_read32(0x31040);std::set<u64> devices;
@@ -3144,6 +3250,25 @@ int main(int argc, char** argv) {
            vm_read32(0x31000)!=0xDEADBEEF) return 23;
         vm_shutdown();puts("LV2 event queues/ports retain their process, reject foreign handles, transfer real IPC records and preserve private BE outputs");return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"scheduler_capacity")) {
+        // Every table slot is schedulable: the last one outranks and inherits like the first.
+        static int32_t priorities[PPU_THREAD_MAX];
+        ppu_scheduler_begin();
+        for(unsigned id=1;id<=PPU_THREAD_MAX;++id) {
+            priorities[id-1]=1000;ppu_scheduler_register(id,&priorities[id-1]);
+        }
+        ppu_scheduler_start(1);ppu_scheduler_attach(1);ppu_scheduler_checkpoint(1);
+        priorities[PPU_THREAD_MAX-1]=10;ppu_scheduler_start(PPU_THREAD_MAX);
+        std::atomic<bool> entered{false};
+        std::thread last([&] {
+            ppu_scheduler_attach(PPU_THREAD_MAX);ppu_scheduler_checkpoint(PPU_THREAD_MAX);
+            entered=true;ppu_scheduler_finish(PPU_THREAD_MAX);
+        });
+        last.join();
+        if(!entered || !ppu_scheduler_thread_finished(PPU_THREAD_MAX) || ppu_scheduler_thread_finished(2)) return 2;
+        ppu_scheduler_finish(1);
+        puts("PPU scheduler admits and retires the last thread slot");return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"process_scheduler")) {
         if(vm_init()) return 1;
         const auto first=guest_process_create(),second=guest_process_create();
@@ -3359,6 +3484,24 @@ int main(int argc, char** argv) {
             invoke(722,0x36,0x31200)!=-22 || invoke(722,0xC,0x31200)!=-22) return 4;
         // Command 0x35 binds the thread's notification pair and may replace it.
         if (invoke(722,0x35,0x31200) || invoke(722,0x35,0x31200)) return 5;
+        // Syscall 725 (0x12674C): size, name length, name words, then the family.
+        // Without an interface the interface list and the routes are empty.
+        auto sysctl=[](u64 name,u64 words,u64 size,u64 set=0) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=725;c.gpr[3]=name;c.gpr[4]=words;c.gpr[6]=size;c.gpr[7]=set;lv2_syscall(&c);return (s32)(u32)c.gpr[3];
+        };
+        const u32 names[6]={4,17,0,0,4,0};
+        for (u32 i=0;i<6;++i) vm_write32(0x31300+i*4,names[i]);
+        vm_write64(0x31340,0x1234);
+        if (sysctl(0x31300,6,0x100031340ull)!=-14 || sysctl(0x31300,1,0)!=-22 || sysctl(0x31300,13,0)!=-22 ||
+            sysctl(0x3FFF0,6,0)!=-14 || sysctl(0x31300,2,0)!=-21 || sysctl(0x31300,3,0)!=-21 ||
+            sysctl(0x31300,6,0x31340,0x31300)!=-1 || sysctl(0x31300,5,0x31340)!=-22 || vm_read64(0x31340)!=0x1234) return 8;
+        for (u32 operation : {1u,2u,4u}) {
+            vm_write32(0x31310,operation);vm_write64(0x31340,0x1234);
+            if (sysctl(0x31300,6,0x31340) || vm_read64(0x31340)) return 9;
+        }
+        vm_write32(0x31310,3);if (sysctl(0x31300,6,0x31340)!=-22) return 10;
+        vm_write32(0x31304,2);if (sysctl(0x31300,6,0x31340)!=-42) return 11;
+        vm_write32(0x31300,1);if (sysctl(0x31300,6,0x31340)!=-45) return 12;
         if (!strcmp(argv[1],"net_infoctl_missing")) { vm_write32(0x31204,cid+1); invoke(722,0x35,0x31200); return 6; }
         if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x34,0x31200); return 6; }
         vm_shutdown(); puts("Offline sys_net infoctl: copy-in fault, command table bounds, notification pair binding"); return 0;
@@ -3424,10 +3567,10 @@ int main(int argc, char** argv) {
         control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (rtc(0)!=(u32)CELL_EFAULT || rtc(0x100031000ull)!=(u32)CELL_EFAULT) return 4;
-        // The virtual console's RTC counts host UTC seconds since 1970.
-        const u64 before=(u64)time(nullptr);
+        // The virtual console's RTC counts host UTC seconds since 2000-01-01.
+        const u64 before=(u64)time(nullptr)-946684800u;
         if (rtc(0x31000)) return 5;
-        const u64 after=(u64)time(nullptr), value=vm_read64(0x31000);
+        const u64 after=(u64)time(nullptr)-946684800u, value=vm_read64(0x31000);
         if (value<before || value>after) return 6;
         // Syscall 146 (root) moves the time of day read by 145; the RTC stays host time.
         auto now=[]() { ppu_context p{}; p.gpr[11]=145; p.gpr[3]=0x31010; p.gpr[4]=0x31018; lv2_syscall(&p); return (u32)p.gpr[3]; };
@@ -3464,6 +3607,50 @@ int main(int argc, char** argv) {
         auto boot=[](u64 out) { ppu_context p{}; p.gpr[11]=875; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
         vm_write64(0x31040,UINT64_MAX);
         if (boot(0)!=(u32)CELL_EINVAL || boot(0x100031040ull)!=(u32)CELL_EFAULT || boot(0x31040) || vm_read64(0x31040)) return 21;
+        auto bare=[](u64 number) { ppu_context p{}; p.gpr[11]=number; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        // Syscall 874: no sys.flash.ext node leaves the kernel's 0xFF byte.
+        auto extension=[](u64 out) { ppu_context p{}; p.gpr[11]=874; p.gpr[3]=out; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write16(0x31048,0);
+        if (extension(0)!=(u32)CELL_EINVAL || extension(0x100031048ull)!=(u32)CELL_EFAULT || extension(0x31048) || vm_read16(0x31048)!=0xFF00) return 27;
+        // Syscalls 584/591/598: no Bluetooth controller, so readiness stays the kernel's raw -10.
+        if (bare(584) || bare(591) || bare(598)!=0xFFFFFFF6u) return 29;
+        // Syscall 638 command 4 starts the motion controller service once.
+        auto call3=[](u64 number,u64 a,u64 b,u64 d) { ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; p.gpr[5]=d; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        if (call3(638,4,0,0) || call3(638,4,0,0)!=(u32)CELL_EINVAL) return 30;
+        // Syscall 865 packet 2 fills exactly the requested bytes with random data.
+        for (u32 i=0;i<80;i+=8) vm_write64(0x31080+i,0);
+        if (call3(865,3,0x31080,64)!=0x8001051Du || call3(865,2,0x31080,0)!=0x80010501u ||
+            call3(865,2,0x100031080ull,64)!=0x80010509u || call3(865,2,0x31080,64) || vm_read64(0x310C0) || vm_read64(0x310C8)) return 31;
+        if (!vm_read64(0x31080) && !vm_read64(0x31088) && !vm_read64(0x310B0) && !vm_read64(0x310B8)) return 32;
+        // Syscalls 386/392/393/398: LED kinds, buzzer, clear hardware word, console text.
+        vm_write8(0x31090,0xA5);vm_write64(0x31098,UINT64_MAX);
+        if (call3(386,0,1,0)!=(u32)CELL_EINVAL || call3(386,1,1,0) || call3(386,4,1,0)!=(u32)CELL_EINVAL || call3(392,100,4,6) ||
+            call3(393,0x100031090ull,0x31098,0)!=(u32)CELL_EFAULT || call3(393,0x31090,0x31098,0) || vm_read8(0x31090) || vm_read64(0x31098) ||
+            call3(398,0x100031090ull,4,0) || call3(398,0x31090,0,0)) return 33;
+        // Syscall 866: no secure clock, reported as never initialized without a time.
+        auto secure=[](u64 packet,u64 flag,u64 time,u64 status) { ppu_context p{}; p.gpr[11]=866; p.gpr[3]=packet; p.gpr[4]=flag; p.gpr[5]=time; p.gpr[6]=status; lv2_syscall(&p); return (u32)p.gpr[3]; };
+        vm_write64(0x31420,0xA5);vm_write64(0x31428,0xA5);
+        if (secure(0x3002,2,0x31420,0x31428)!=0x80010509u || secure(0x3002,0,0x31420,0x100031428ull)!=0x80010509u || vm_read64(0x31428)!=0xA5 ||
+            secure(0x3000,0,0,0)!=0x8001051Du || secure(0x3002,0,0x31420,0x31428)!=0x8001050Fu || vm_read64(0x31428)!=2 || vm_read64(0x31420)!=0xA5) return 38;
+        // Syscall 27: argument order of the original loader; the Marlin core is not executable here.
+        ppu_context child{}; child.gpr[11]=324;child.gpr[3]=0x31400;child.gpr[4]=0x100000;lv2_syscall(&child);
+        if (child.gpr[3]) return 35;
+        const u32 container=vm_read32(0x31400);
+        auto spawn=[&](u64 block,u64 size,u64 owner,u64 control_ea,u64 attributes) {
+            ppu_context p{}; p.gpr[11]=27; p.gpr[3]=0x31404; p.gpr[4]=2006; p.gpr[6]=block; p.gpr[7]=size; p.gpr[8]=owner; p.gpr[9]=control_ea; p.gpr[10]=attributes;
+            lv2_syscall(&p); return (u32)p.gpr[3];
+        };
+        const char marlin[]="/dev_flash/vsh/module/mcore.self";
+        vm_write64(0x31500,0x31510);vm_write64(0x31508,0);memcpy(vm_base+0x31510,marlin,sizeof marlin);
+        vm_write32(0x31404,0xA5A5A5A5);vm_write8(0x31600,2);
+        if (spawn(0x31500,0x40,container,0x3FFF0,0x31700)!=(u32)CELL_EFAULT || spawn(0x31500,0x40,container,0x31600,0x31700)!=(u32)CELL_EINVAL) return 36;
+        vm_write8(0x31600,0xFF);
+        if (spawn(0x31500,0x40,container,0x31600,0x3FFF8)!=(u32)CELL_EFAULT || spawn(0x31500,0x40,container+1,0x31600,0x31700)!=(u32)CELL_ESRCH ||
+            spawn(0x31500,0x10001,container,0x31600,0x31700)!=(u32)CELL_EAGAIN || spawn(0x3FFF0,0x40,container,0x31600,0x31700)!=(u32)CELL_EFAULT ||
+            spawn(0x31500,0x40,container,0x31600,0x31700)!=(u32)CELL_ENOEXEC || vm_read32(0x31404)!=0xA5A5A5A5) return 37;
+        // Packet 0x600C keeps the two boot words that start erased.
+        if (update(0x600B,0x48C18,0x31049) || vm_read8(0x31049)!=0xFF || update(0x600C,0x48C1F,0x5A) ||
+            update(0x600B,0x48C1F,0x31049) || vm_read8(0x31049)!=0x5A || update(0x600B,0x48C1E,0x31049) || vm_read8(0x31049)!=0xFF) return 28;
         // Syscalls 54/55: PPU pool shares 273 (game) and 265 (system) sum to 256.
         auto pool=[](u64 number,u64 a,u64 b) { ppu_context p{}; p.gpr[11]=number; p.gpr[3]=a; p.gpr[4]=b; lv2_syscall(&p); return (u32)p.gpr[3]; };
         if (pool(54,273,0x31050) || vm_read32(0x31050)!=128 || pool(54,265,0x31054) || vm_read32(0x31054)!=128 ||
@@ -3473,6 +3660,7 @@ int main(int argc, char** argv) {
         control[0]=0;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (pool(55,273,0)!=(u32)CELL_ENOSYS || pool(54,273,0x31050)!=(u32)CELL_ENOSYS) return 23;
+        for (u32 number : {27u,386u,392u,393u,398u,584u,638u}) if (call3(number,1,0x31090,0)!=(u32)CELL_ENOSYS) return 34;
         // Syscall 378: no external system manager event source; polls answer EAGAIN.
         auto sm_event=[](u64 mode) { ppu_context p{}; p.gpr[11]=378; p.gpr[3]=0x31060; p.gpr[4]=0x31068; p.gpr[5]=0x31070; p.gpr[6]=mode; lv2_syscall(&p); return (u32)p.gpr[3]; };
         if (sm_event(1)!=(u32)CELL_ENOSYS) return 24;
@@ -3485,7 +3673,7 @@ int main(int argc, char** argv) {
             !lv2_syscall_null_493(699) || lv2_syscall_null_493(956) || lv2_syscall_null_493(700) || lv2_syscall_null_493(378)) return 26;
         vm_shutdown(); puts("Console RTC, LV2 time of day and zone, set-once system version, PPU pool shares, SM external event polls: root admission and errors"); return 0;
     }
-    if (argc==2 && (!strcmp(argv[1],"rsx_head_routing") || !strcmp(argv[1],"rsx_head_routing_swap"))) {
+    if (argc==2 && !strcmp(argv[1],"rsx_head_routing")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();
@@ -3495,12 +3683,12 @@ int main(int argc, char** argv) {
             ppu_context p{}; p.gpr[11]=677; p.gpr[3]=1; p.gpr[4]=head; p.gpr[5]=unit;
             lv2_syscall(&p); return (u32)p.gpr[3];
         };
-        auto blank=[](u64 head,u64 mode) {
+        auto cursor=[](u64 head,u64 mode) {
             ppu_context p{}; p.gpr[11]=677; p.gpr[3]=0x205; p.gpr[4]=head; p.gpr[5]=mode; p.gpr[6]=p.gpr[7]=~0ull;
             lv2_syscall(&p); return (u32)p.gpr[3];
         };
         // LV2 E9BA4: a regular process is refused before LV1 sees the packet.
-        if (route(0,0)!=(u32)CELL_EINVAL || blank(1,1)!=(u32)CELL_EINVAL) return 3;
+        if (route(0,0)!=(u32)CELL_EINVAL || cursor(1,1)!=(u32)CELL_EINVAL) return 3;
         { ppu_context p{}; p.gpr[11]=677; p.gpr[3]=3; p.gpr[4]=1; lv2_syscall(&p); if ((u32)p.gpr[3]!=(u32)CELL_EINVAL) return 3; }
         control[0]=0x40;
         if (!ppu_process_set_control(control,sizeof control)) return 2;
@@ -3510,10 +3698,10 @@ int main(int argc, char** argv) {
             route(0x100000002ull,0)!=(u32)CELL_EINVAL) return 4;
         // The identity map from LV1 223DB8 may be restated.
         if (route(0,0) || route(1,1) || route(0x100000000ull,0x100000000ull)) return 5;
-        // LV2 EBBE8: one blank per head, undone once; other heads and modes are EINVAL.
-        if (blank(2,1)!=(u32)CELL_EINVAL || blank(1,3)!=(u32)CELL_EINVAL || blank(1,2)!=(u32)CELL_EINVAL ||
-            blank(1,1) || blank(1,1)!=(u32)CELL_EINVAL || !sys_rsx_head_output_blanked(1) || sys_rsx_head_output_blanked(0) ||
-            blank(1,2) || sys_rsx_head_output_blanked(1) || blank(1,2)!=(u32)CELL_EINVAL) return 7;
+        // LV2 EBBE8: one cursor suspension per head, undone once; other heads and modes are EINVAL.
+        if (cursor(2,1)!=(u32)CELL_EINVAL || cursor(1,3)!=(u32)CELL_EINVAL || cursor(1,2)!=(u32)CELL_EINVAL ||
+            cursor(1,1) || cursor(1,1)!=(u32)CELL_EINVAL ||
+            cursor(1,2) || cursor(1,2)!=(u32)CELL_EINVAL) return 7;
         // Device attribute 3 links the heads' programmed sync source (LV1 223750/223510).
         auto link=[](u64 value) {
             ppu_context p{}; p.gpr[11]=677; p.gpr[3]=3; p.gpr[4]=value; p.gpr[5]=p.gpr[6]=p.gpr[7]=~0ull;
@@ -3524,8 +3712,10 @@ int main(int argc, char** argv) {
             link(0) || cellGcm_syscall_programmed_sync(1)!=CELL_GCM_DISPLAY_VSYNC ||
             cellGcm_syscall_programmed_sync(0)!=CELL_GCM_DISPLAY_HSYNC) return 8;
         cellGcm_syscall_set_sync_mode(0,CELL_GCM_DISPLAY_VSYNC);
-        if (!strcmp(argv[1],"rsx_head_routing_swap")) { route(0,1); return 6; }
-        vm_shutdown(); puts("RSX head routing and blanking: root admission, LV1 bounds and the identity display-unit map"); return 0;
+        // 223B54 stores any map: heads may swap units or share one.
+        if (sys_rsx_heads_routed() || sys_rsx_head_unit(1)!=1 || route(0,1) || route(1,0) || !sys_rsx_heads_routed() ||
+            sys_rsx_head_unit(0)!=1 || sys_rsx_head_unit(1) || route(0,0) || route(1,1) || sys_rsx_heads_routed()) return 9;
+        vm_shutdown(); puts("RSX head routing and cursor suspension: root admission, LV1 bounds and the display-unit map"); return 0;
     }
     if (argc==2 && (!strcmp(argv[1],"av_manager") || !strcmp(argv[1],"av_manager_ytrap") || !strcmp(argv[1],"av_manager_mute"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -3616,6 +3806,36 @@ int main(int argc, char** argv) {
         if (invoke(368,0x32000,8,0)!=8 || vm_read32(0x32004)!=0x10000001u || vm_read16(0x32002)!=4 ||
             invoke(368,0x32000,212,0)!=212 || vm_read32(0x32004)!=0x10000002u || vm_read16(0x32002)!=208 ||
             vm_read8(0x32008+11)!=1) return 12;
+        // The shown port follows the head carrying its AV resolution, whichever head that is.
+        u32 scan[5]{};
+        auto scanout=[&](u32 units=3) { return ps3_native_av_scanout(units,scan,scan+1,scan+2,scan+3,scan+4); };
+        if (scanout()) return 29;
+        auto route=[&](u32 vid,u32 format,u32 av_vid,u32 aspect,u32 port=0) {
+            header(0x31000,136,0x04000001);vm_write32(0x31008,0x00020000);vm_write32(0x3100C,0x00010000);
+            for (u32 head=0;head<2;++head) {
+                const u32 at=0x31010+head*48;header(at,48,0x01000002);
+                for (u32 i=8;i<48;i+=4) vm_write32(at+i,0);
+                vm_write32(at+8,head);vm_write32(at+16,head?vid:5);vm_write32(at+20,head?1280:720);
+                vm_write32(at+24,head?720:480);vm_write32(at+28,head?5120:2880);vm_write32(at+36,head?format:0);
+            }
+            header(0x31070,24,0x10001);for (u32 i=8;i<24;i+=4) vm_write32(0x31070+i,0);
+            vm_write16(0x31078,port);vm_write16(0x3107A,av_vid);vm_write8(0x31083,aspect);
+            return invoke(369,0x31000,136,0)==136 && receive(12,0x04000001,0);
+        };
+        if (!route(9,0,2,0) || !scanout() || scan[0]!=1 || scan[1]!=1280 || scan[2]!=720 || scan[3]!=5120 || !scan[4]) return 30;
+        if (!route(9,0,1,1) || !scanout() || scan[0] || scan[1]!=720 || scan[2]!=480 || scan[4]) return 31;
+        // No matching head or another pixel layout has no answer; HDMI takes head A of two candidates.
+        if (!route(9,0,3,0) || scanout() || !route(5,0,1,0) || !scanout() || scan[0] ||
+            !route(9,1,2,0) || scanout()) return 32;
+        // AV MULTI shows a unit HDMI does not carry, prefers head B and reads its 480i as 0x10.
+        auto disable=[&](u32 port) {
+            header(0x31000,12,0x10003);vm_write32(0x31008,port<<16);
+            return invoke(369,0x31000,12,0)==12 && receive(12,0x10003,0);
+        };
+        if (!route(5,0,1,0) || scanout(2) || !route(0x10,0,0,0,0x10) || !scanout() || scan[0] || !scanout(2) || scan[0]!=1 || !scanout(1)) return 33;
+        if (!disable(0) || !scanout() || scan[0]!=1 || scanout(1)) return 34;
+        if (!route(0x10,0,0,0,0x10) || !scanout() || scan[0]!=1 || !route(1,0,0,0,0x10) || scanout()) return 35;
+        if (!route(5,0,1,0,0x10) || !disable(0x10) || scanout()) return 36;
         // A blocking receiver waits for the reply; a faulting copy dequeues it.
         std::atomic<bool> done{false}; u32 result=0;
         std::thread receiver([&] { result=invoke(368,0x32000,64,1); done=true; });
@@ -3829,7 +4049,48 @@ int main(int argc, char** argv) {
                 invoke(1,104,mid) || invoke(1,104,mid) || invoke(1,106,cid) || invoke(1,101,mid) ||
                 invoke(1,107,cid)!=(u32)CELL_ESRCH) return 5;
         }
-        vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, timeout, recursion restore, ownership and busy destruction");return 0;
+        // 4.93 0x1EF60 wakes the head of a queue in protocol order: arrival for
+        // FIFO, priority otherwise. 0x21348 wakes one named thread, or EPERM.
+        for(unsigned i=1;i<=3;++i) {
+            g_ppu_threads[i].state=PPU_THREAD_STATE_RUNNING;g_ppu_threads[i].ctx.thread_id=i+1;
+            g_ppu_threads[i].priority=i==1?1500:i==2?1200:1700;
+        }
+        for (u32 protocol : {1u,2u}) {
+            vm_write32(0x31000,protocol);
+            if (invoke(1,100,0x31100,0x31000)) return 20;
+            const u32 mid=vm_read32(0x31100);
+            if (invoke(1,105,0x31104,mid,0x31040)) return 21;
+            const u32 cid=vm_read32(0x31104);
+            if (invoke(1,110,cid,2)!=(u32)CELL_EPERM || invoke(1,110,cid,60)!=(u32)CELL_ESRCH ||
+                invoke(1,110,cid+90,2)!=(u32)CELL_ESRCH) return 22;
+            for (bool targeted : {false,true}) {
+                std::atomic<u32> woken{0},order[3]{};
+                std::vector<std::thread> waiters;
+                for(u64 tid=2;tid<=4;++tid) {
+                    std::atomic<bool> owned{false};
+                    waiters.emplace_back([&,tid] {
+                        if(invoke(tid,102,mid)) std::abort();
+                        owned=true;
+                        if(invoke(tid,107,cid)) std::abort();
+                        order[woken++]=u32(tid);
+                        if(invoke(tid,104,mid)) std::abort();
+                    });
+                    while(!owned) std::this_thread::yield();
+                    // Owning the mutex again proves this waiter is queued.
+                    if(invoke(1,102,mid) || invoke(1,104,mid)) return 23;
+                }
+                const u32 expected[3]={targeted?4u:protocol==1?2u:3u,targeted?3u:protocol==1?3u:2u,targeted?2u:4u};
+                for(unsigned i=0;i<3;++i) {
+                    if(targeted?invoke(1,110,cid,expected[i]):invoke(1,108,cid)) std::abort();
+                    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                    while(woken<=i) { std::this_thread::yield();if(std::chrono::steady_clock::now()>until) std::abort(); }
+                    if(order[i]!=expected[i]) { std::fprintf(stderr,"protocol=%u wake %u was thread %u\n",protocol,i,order[i].load());std::_Exit(24); }
+                }
+                for(auto& waiter:waiters) waiter.join();
+            }
+            if(invoke(1,106,cid) || invoke(1,101,mid)) return 25;
+        }
+        vm_shutdown(); puts("Kernel condition wait: atomic release, retained wake, timeout, recursion restore, ownership, busy destruction, wake order and targeted signal");return 0;
     }
 
     if(argc==2 && !strcmp(argv[1],"thread_detach")) {
@@ -4176,6 +4437,25 @@ int main(int argc, char** argv) {
             invoke(130, queue, 0, 1) != (u32)CELL_ETIMEDOUT || invoke(520, first, listener) ||
             invoke(520, first, listener) != (u32)CELL_ESRCH ||
             listen(first, UINT64_C(0x8000000000000002), 0, 0)) return 9;
+        // I/O error listener: one session at a time, released by its owner or its close.
+        if (invoke(524,UINT32_MAX)!=(u32)CELL_ESRCH || invoke(525,first)!=(u32)CELL_EPERM || invoke(524,first) ||
+            invoke(524,second)!=(u32)CELL_EEXIST || invoke(525,second)!=(u32)CELL_EPERM || invoke(525,first) ||
+            invoke(524,second) || invoke(130,queue,0,1)!=(u32)CELL_ETIMEDOUT) return 36;
+        // PPU exception queue and buffer: one queue per process, bound to its generation.
+        uint8_t root[32]{};ppu_process_set_control(root,sizeof root);
+        if (invoke(945,queue)!=0x80010401u) return 39;
+        root[0]=0x40;ppu_process_set_control(root,sizeof root);
+        if (invoke(944,UINT32_MAX)!=(u32)CELL_ESRCH || invoke(945,queue)!=0x8001042Bu || invoke(944,queue) ||
+            invoke(944,queue)!=0x80010429u || invoke(945,UINT32_MAX)!=(u32)CELL_ESRCH || invoke(945,queue) ||
+            invoke(945,queue)!=0x8001042Bu) return 37;
+        if (invoke(976,0)!=(u32)CELL_EFAULT || invoke(976,0x31064) || !vm_read32(0x31064) ||
+            invoke(977,0)!=(u32)CELL_ESRCH || invoke(977,vm_read32(0x31064)) ||
+            invoke(977,vm_read32(0x31064))!=(u32)CELL_ESRCH) return 38;
+        // 984: sixteen generator bytes, never a short or unbacked output.
+        memset(vm_base+0x31068,0,40);
+        if (invoke(984,0x31068,15)!=(u32)CELL_EINVAL || invoke(984,0,16)!=(u32)CELL_EFAULT || vm_read64(0x31068) ||
+            invoke(984,0x31068,16) || invoke(984,0x31078,32) || !memcmp(vm_base+0x31068,vm_base+0x31078,16) ||
+            vm_read64(0x31088)) return 40;
         if (!second || second == first || invoke(517, UINT32_MAX) != (u32)CELL_ESRCH ||
             invoke(129, queue, 0) || sys_event_queue_generation(queue) ||
             invoke(516, queue, 0x31050) != (u32)CELL_ESRCH ||
@@ -4608,6 +4888,19 @@ int main(int argc, char** argv) {
         const u64 capacity=vm_read64(0x31608);reset();
         if(invoke(840,0x31000,0x31608,0x40000)!=(u32)CELL_EFAULT || vm_read64(0x31608)!=capacity ||
             vm_read64(0x31618)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 23;
+        reset();vm_write64(0x32000,0x1122334455667788);
+        if(invoke(841,0x31608) || !vm_read64(0x31608) || vm_read64(0x31608)>5 || invoke(841,0)!=(u32)CELL_EFAULT ||
+            invoke(841,0x40000)!=(u32)CELL_EFAULT) return 78;
+        const u32 volumes=(u32)vm_read64(0x31608),records=0x32000;
+        if(invoke(842,0,1,0x31618)!=(u32)CELL_EFAULT || invoke(842,records,8,0)!=(u32)CELL_EFAULT ||
+            invoke(842,0x3FFF0,8,0x31618)!=(u32)CELL_EFAULT || vm_read64(0x31618)!=UINT64_C(0xA5A5A5A5A5A5A5A5)) return 79;
+        if(invoke(842,records,0,0x31618) || vm_read64(0x31618) || vm_read64(records)!=0x1122334455667788) return 80;
+        memset(vm_base+records,0xA5,0x94*6);
+        if(invoke(842,records,8,0x31618) || vm_read64(0x31618)!=volumes || vm_read8(records+0x94*volumes)!=0xA5) return 81;
+        const auto* last=(const char*)vm_base+records+0x94*(volumes-1);
+        if(strcmp(last,"/dev_hdd1") || strcmp(last+0x20,"CELL_FS_FAT") || strcmp(last+0x40,"CELL_FS_IOS:PATA1_HDD_DRIVE") ||
+            vm_read64(records+0x94*(volumes-1)+0x80)!=UINT64_C(0x0101000000000007) || vm_read64(records+0x94*(volumes-1)+0x88)) return 82;
+        memset(vm_base+records,0xA5,0x94);
         std::printf("Native capacity bytes=%llu\n",(unsigned long long)capacity);
         std::printf("Native geometry sector=%llu allocation=%llu logical=%llu\n",(unsigned long long)sector,(unsigned long long)allocation,(unsigned long long)logical);
         const auto remove_control=[&](const char* path,u32 expected,u32 opcode=0xE0000007) {
@@ -5105,11 +5398,9 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1],"prx_registration_frame")) c.gpr[1]=UINT64_MAX;
         ps3_native_prx_import(name,!strcmp(argv[1],"prx_registration_version") ? 2 : 1,0x11223344,&c);
         if (c.gpr[3]!=42 || c.gpr[2]!=0x12345678 || vm_read64(0x3FF28)!=0x12345678) return 12;
-        if (ppu_prx_unlink_libraries(0x31300,0x3131C)!=int(unlink) || vm_read32(0x31600)!=(unlink ? 0x31700u : 0x31710u)) return 13;
-        if (unlink) {
-            c.ctr=vm_read32(vm_read32(0x31600)); ps3_indirect_call(&c);
-            if (c.gpr[3]!=0xDEAD) return 14;
-        }
+        if (ppu_prx_unlink_libraries(0x31300,0x3131C)!=1 || vm_read32(0x31600)!=0x31700u) return 13;
+        c.ctr=vm_read32(vm_read32(0x31600)); ps3_indirect_call(&c);
+        if (c.gpr[3]!=0xDEAD) return 14;
         vm_shutdown(); puts("Original PRX tables: pending weak imports, real error OPD, late AOT binding, opaque variable exports and invalid bounds verified");
         return 0;
     }
@@ -6254,8 +6545,10 @@ int main(int argc, char** argv) {
         vm_write32(0x31604,0x100);vm_write32(0x31608,0x31700);vm_write32(0x3160C,1);
         vm_write32(0x31700,1);vm_write32(0x31704,0x100);vm_write32(0x31708,16);vm_write32(0x31710,0x31500);
         const bool mailbox_test=argc==3 && !strcmp(argv[2],"mailbox");
+        const bool group_exit_test=argc==3 && !strcmp(argv[2],"group_exit");
         spu_begin_image(901);
         if(mailbox_test) spu_register_function(0x100,mailbox_fixture);
+        else if(group_exit_test) spu_register_function(0x100,group_exit_fixture);
         else thread_spu_recomp_register();
         spu_begin_image(0);
         const spu_overlay_code_segment code{0x100,16,vm_base+0x31500};
@@ -6282,6 +6575,16 @@ int main(int argc, char** argv) {
         }
         if (argc==3 && !strcmp(argv[2],"mutation")) vm_write32(0x31500,words[0]^1);
         c.gpr[11]=173;c.gpr[3]=id;lv2_syscall(&c);if(c.gpr[3]) return 10;
+        if(group_exit_test) {
+            auto join=[&]{c.gpr[11]=178;c.gpr[3]=id;c.gpr[4]=0x31028;c.gpr[5]=0x3102C;lv2_syscall(&c);return (u32)c.gpr[3];};
+            // The group reports the mailbox status with cause 1.
+            if(join() || vm_read32(0x31028)!=1 || vm_read32(0x3102C)!=0xFFFFFFF9u) return 24;
+            // The stopped group starts again and the next completion is its own.
+            c.gpr[11]=173;c.gpr[3]=id;lv2_syscall(&c);if(c.gpr[3]) return 26;
+            c.gpr[11]=190;c.gpr[3]=tid;c.gpr[4]=42;lv2_syscall(&c);if(c.gpr[3]) return 27;
+            if(join() || vm_read32(0x31028)!=2 || vm_read32(0x3102C)) return 25;
+            puts("SPU group exit: cause 1 with the mailbox status, restartable group");return 0;
+        }
         auto read_ls=[&](u64 thread,u64 offset,u64 output,u64 size) {
             c.gpr[11]=182;c.gpr[3]=thread;c.gpr[4]=offset;c.gpr[5]=output;c.gpr[6]=size;
             lv2_syscall(&c);return (u32)c.gpr[3];
@@ -7433,6 +7736,57 @@ int main(int argc, char** argv) {
             u64 edge = 0;
             const u64 epoch = ppu_timebase_now(), period = 1331330;
             if(cellGcmVideoHsyncDeadline(epoch,1)) return 80;
+            if (!strcmp(argv[1], "rsx_context_direct_flip")) {
+                // LV1 224F80: an argument without bit 31 is a surface offset, latched at the
+                // next vertical sync by the display unit the AV Manager routed to HDMI.
+#ifdef _WIN32
+                _putenv("PS3_AV_DISPLAY=hdmi-720p-stereo");
+#else
+                setenv("PS3_AV_DISPLAY","hdmi-720p-stereo",1);
+#endif
+                uint8_t control[32]={0x40};
+                if (!ppu_process_set_control(control,sizeof control)) return 91;
+                auto uart=[&](u64 number,u64 a,u64 b) { ppu_context p{};p.gpr[11]=number;p.gpr[3]=a;p.gpr[4]=b;lv2_syscall(&p);return (u32)p.gpr[3]; };
+                const u32 av=0x32000;
+                for (u32 i=0;i<88;i+=4) vm_write32(av+i,0);
+                auto packet=[](u32 at,u16 size,u32 cid) { vm_write16(at,0x205);vm_write16(at+2,size-4);vm_write32(at+4,cid); };
+                packet(av,88,0x04000001);vm_write16(av+8,1);vm_write16(av+12,1);
+                packet(av+16,48,0x01000002);vm_write32(av+24,1);vm_write32(av+32,9);
+                vm_write32(av+36,64);vm_write32(av+40,64);vm_write32(av+44,256);
+                packet(av+64,24,0x10001);vm_write16(av+74,2);
+                if (uart(367,0,0) || uart(369,av,88)!=88) return 92;
+                auto receive = [&](u64 flags) {
+                    memory.gpr[11] = 130; memory.gpr[3] = queue; memory.gpr[4] = 0x31200; memory.gpr[5] = 1000;
+                    lv2_syscall(&memory); return !memory.gpr[3] && memory.gpr[6] == flags;
+                };
+                if (cellGcmVideoNext(epoch, &edge)) return 98;
+                static u32 shown[6];
+                semaphore_backend.scanout_mode=[](void*,u32 offset,u32 pitch,u32 width,u32 height,int wide) {
+                    ++shown[0];shown[1]=offset;shown[2]=pitch;shown[3]=width;shown[4]=height;shown[5]=(u32)wide;return 1;
+                };
+                vm_write32(mapped+0x1000,0x4E924);vm_write32(mapped+0x1004,0x20000);
+                const u64 presented=cellGcm_original_frames_presented();
+                vm_write32(reports+0x10,0xA5A5A5A5);
+                if (attribute(id,1,0x1000,0x1008)) return 93;
+                cellGcm_rsx_process_fifo();
+                if (!receive(0x40)) return 94;
+                if (shown[0]) return 99;
+                if (!(vm_read32(driver+0x1100)&0x40000000u)) return 100;
+                // GET covers the fetched argument while the flip itself still waits.
+                if (vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008) return 101;
+                for (unsigned frame=0;!shown[0] && frame<240;++frame) {
+                    if (!cellGcmVideoNext(ppu_timebase_now()+period,&edge)) return 95;
+                    cellGcmVideoTick(edge);
+                    if (!receive(2)) return 96;
+                    cellGcm_rsx_process_fifo();
+                }
+                if (!receive(0x10) || shown[0]!=1 || shown[1]!=0x20000 || shown[2]!=256 || shown[3]!=64 || shown[4]!=64 || !shown[5] ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008 || vm_read64(driver+0x10F8)!=edge || vm_read32(driver+0x1104)!=0x20000 ||
+                    vm_read32(driver+0x1108)!=UINT32_MAX || (vm_read32(driver+0x1100)&0xC0000000u)!=0x80000000u ||
+                    cellGcm_original_frames_presented()!=presented+1) return 97;
+                puts("RSX flip by surface offset: vertical sync latch, routed head geometry, events and head completion state");
+                return 0;
+            }
             if (cellGcmVideoNext(epoch, &edge) || attribute(id, 1, flip_base, flip_put)) return 39;
             if(cellGcmVideoHsyncDeadline(epoch-1,1) || cellGcmVideoHsyncDeadline(epoch,2) ||
                cellGcmVideoHsyncDeadline(epoch,1)!=epoch+4260) return 81;
@@ -7679,17 +8033,19 @@ int main(int argc, char** argv) {
                 strcpy((char*)vm_base+0x30000,path);ctx.gpr[11]=811;ctx.gpr[3]=0x30000;ctx.gpr[4]=mode;
                 lv2_syscall(&ctx);return (u32)ctx.gpr[3];
             };
-            if(!strcmp(argv[1],"fs_mkdir_mode")) { make("/dev_hdd0/unsupported",0755);return 20; }
+            if(!strcmp(argv[1],"fs_mkdir_mode")) { make("/dev_hdd0/unsupported",01755);return 20; }
             if(!strcmp(argv[1],"fs_mkdir_rights")) {
                 control[0]=0;ppu_process_set_control(control,sizeof control);make("/dev_hdd0/denied");return 21;
             }
             if(!strcmp(argv[1],"fs_mkdir_escape")) { make("/dev_hdd0/escape/outside");return 22; }
-            auto write_open=[&](const char* path) {
+            auto write_open=[&](const char* path,u32 flags=2,u32 mode=0) {
                 strcpy((char*)vm_base+0x30000,path);ctx.gpr[11]=801;ctx.gpr[3]=0x30000;
-                ctx.gpr[4]=2;ctx.gpr[5]=0x31000;ctx.gpr[6]=ctx.gpr[7]=ctx.gpr[8]=0;
+                ctx.gpr[4]=flags;ctx.gpr[5]=0x31000;ctx.gpr[6]=mode;ctx.gpr[7]=ctx.gpr[8]=0;
                 lv2_syscall(&ctx);return (u32)ctx.gpr[3];
             };
-            if(!strcmp(argv[1],"fs_mkdir_existing_write")) { write_open("/dev_hdd0/own.txt");return 23; }
+            if(!strcmp(argv[1],"fs_mkdir_existing_write")) {
+                control[0]=0;ppu_process_set_control(control,sizeof control);write_open("/dev_hdd0/own.txt");return 23;
+            }
             if(strcmp(argv[1],"fs_mkdir_stat")) {
                 ctx.gpr[11]=811;ctx.gpr[3]=UINT64_C(0x100030000);ctx.gpr[4]=0700;lv2_syscall(&ctx);
                 if((u32)ctx.gpr[3]!=(u32)CELL_EFAULT) return 1;
@@ -7703,7 +8059,101 @@ int main(int argc, char** argv) {
                    write_open("/dev_hdd0/own.txt/child")!=(u32)CELL_ENOTDIR ||
                    write_open("/dev_bdvd/own.txt")!=(u32)CELL_EROFS ||
                    write_open("/dev_hdd0/ação")!=(u32)CELL_EISDIR || vm_read32(0x31000)!=0xA5A5A5A5) return 6;
+                if(make("/dev_hdd0/shared",0755)) return 7;
+                // Root control owns the whole internal HDD: existing and newly created files.
+                for(const u32 flags:{2u,0x42u}) {
+                    if(write_open(flags==2 ? "/dev_hdd0/own.txt" : "/dev_hdd0/shared/new",flags,flags==2 ? 0 : 0666)) return 8;
+                    ctx.gpr[11]=804;ctx.gpr[3]=vm_read32(0x31000);lv2_syscall(&ctx);if(ctx.gpr[3]) return 9;
+                }
+                // Path control E000000F: chmod with the mkdir layout and its own completion word.
+                auto change=[&](const char* path,u32 mode) {
+                    strcpy((char*)vm_base+0x30000,path);vm_write32(0x33000,0x28);vm_write32(0x33004,0x10);vm_write32(0x33008,0x20);
+                    vm_write32(0x3300C,(u32)strlen(path)+1);vm_write32(0x33010,0x30000);vm_write32(0x33018,mode);vm_write32(0x33020,0xA5A5A5A5);
+                    ctx.gpr[11]=817;ctx.gpr[3]=UINT64_MAX;ctx.gpr[4]=0xE000000Fu;ctx.gpr[5]=0x33000;ctx.gpr[6]=0x28;lv2_syscall(&ctx);
+                    return ctx.gpr[3] ? 0xFFFFFFFFu : vm_read32(0x33020);
+                };
+                auto path_call=[&](u32 number,const char* path,u64 argument=0) {
+                    strcpy((char*)vm_base+0x30000,path);ctx.gpr[11]=number;ctx.gpr[3]=0x30000;ctx.gpr[4]=argument;
+                    lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+                };
+                if(change("/dev_hdd0/shared/new",0640) || path_call(808,"/dev_hdd0/shared/new",0x32000) ||
+                   vm_read32(0x32000)!=(0x8000|0640) || change("/dev_hdd0/absent",0600)!=(u32)CELL_ENOENT) return 11;
+                // Syscall 847 grows with zeroes and shrinks; 839 synchronizes the whole mount.
+                if(path_call(847,"/dev_hdd0/shared/new",0x100000) || path_call(808,"/dev_hdd0/shared/new",0x32000) ||
+                   vm_read64(0x32024)!=0x100000 || path_call(847,"/dev_hdd0/shared/new",3) ||
+                   path_call(808,"/dev_hdd0/shared/new",0x32000) || vm_read64(0x32024)!=3 ||
+                   path_call(847,"/dev_hdd0/shared/new",UINT64_MAX)!=(u32)CELL_EINVAL ||
+                   path_call(847,"/dev_hdd0/absent",1)!=(u32)CELL_ENOENT) return 12;
+                if(path_call(839,"/dev_hdd0")) return 13;
+                // Path control E000000B renames inside one mount and never replaces an entry silently.
+                {
+                    auto rename=[&](const char* from,const char* to) {
+                        strcpy((char*)vm_base+0x30000,from);strcpy((char*)vm_base+0x30400,to);
+                        const u32 request[]={0x30,0x10,0x28,(u32)strlen(from)+1,0x30000,0,(u32)strlen(to)+1,0x30400,0,0,0xA5A5A5A5,0};
+                        for(u32 i=0;i<12;++i) vm_write32(0x33000+i*4,request[i]);
+                        ctx.gpr[11]=817;ctx.gpr[3]=UINT64_MAX;ctx.gpr[4]=0xE000000Bu;ctx.gpr[5]=0x33000;ctx.gpr[6]=0x30;lv2_syscall(&ctx);
+                        return ctx.gpr[3] ? 0xFFFFFFFFu : vm_read32(0x33028);
+                    };
+                    if(rename("/dev_hdd0/absent","/dev_hdd0/shared/moved")!=(u32)CELL_ENOENT ||
+                       rename("/dev_hdd0/shared/new","/dev_hdd0/none/moved")!=(u32)CELL_ENOENT ||
+                       rename("/dev_hdd0/shared/new","/dev_flash/moved")!=(u32)CELL_EXDEV ||
+                       rename("/dev_hdd0/shared/new","/dev_hdd0/shared/moved") ||
+                       path_call(808,"/dev_hdd0/shared/new",0x32000)!=(u32)CELL_ENOENT ||
+                       path_call(808,"/dev_hdd0/shared/moved",0x32000) || vm_read64(0x32024)!=3 || vm_read32(0x32000)!=(0x8000|0640) ||
+                       rename("/dev_hdd0/shared","/dev_hdd0/renamed") || rename("/dev_hdd0/renamed","/dev_hdd0/shared") ||
+                       rename("/dev_hdd0/shared/moved","/dev_hdd0/shared/new")) return 44;
+                }
+                // Syscall 832 resizes through the descriptor: offset kept, new space reads as zeroes.
+                {
+                    if(write_open("/dev_hdd0/shared/new",2,0)) return 41;
+                    const u32 file=vm_read32(0x31000);
+                    auto on_file=[&](u32 number,u64 a,u64 b=0,u64 d=0) {
+                        ctx.gpr[11]=number;ctx.gpr[3]=file;ctx.gpr[4]=a;ctx.gpr[5]=b;ctx.gpr[6]=d;lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+                    };
+                    strcpy((char*)vm_base+0x33200,"abcdef");
+                    if(on_file(803,0x33200,6,0x33240) || on_file(832,2) || on_file(832,8) || on_file(832,UINT64_MAX)!=(u32)CELL_EINVAL ||
+                       on_file(818,0,1,0x33240) || vm_read64(0x33240)!=6 || on_file(818,0,0,0x33240) ||
+                       on_file(802,0x33210,16,0x33240) || vm_read64(0x33240)!=8 ||
+                       memcmp(vm_base+0x33210,"ab\0\0\0\0\0\0",8) || on_file(804,0)) return 42;
+                    ctx.gpr[11]=832;ctx.gpr[3]=file;ctx.gpr[4]=1;lv2_syscall(&ctx);
+                    if((u32)ctx.gpr[3]!=(u32)CELL_EBADF) return 43;
+                }
+                // Syscall 815 stores {actime, modtime}; its structure is copied before the path is resolved.
+                vm_write64(0x33100,1000000000);vm_write64(0x33108,1100000000);
+                if(path_call(815,"/dev_hdd0/shared/new",0x33100) || path_call(808,"/dev_hdd0/shared/new",0x32000) ||
+                   vm_read64(0x32014)!=1100000000 || path_call(815,"/dev_hdd0/shared/new")!=(u32)CELL_EFAULT ||
+                   path_call(815,"/dev_hdd0/absent",0x33100)!=(u32)CELL_ENOENT) return 40;
+                // Path control E0000017 is the same resize with its size in the request.
+                auto control_call=[&](u32 op,u32 bytes,int fd=-1) {
+                    ctx.gpr[11]=817;ctx.gpr[3]=(u64)(int64_t)fd;ctx.gpr[4]=op;ctx.gpr[5]=bytes ? 0x33000 : 0;ctx.gpr[6]=bytes;
+                    lv2_syscall(&ctx);return (u32)ctx.gpr[3];
+                };
+                auto resize=[&](const char* path,u64 size) {
+                    strcpy((char*)vm_base+0x30000,path);vm_write32(0x33000,0x28);vm_write32(0x33004,0x10);vm_write32(0x33008,0x20);
+                    vm_write32(0x3300C,(u32)strlen(path)+1);vm_write32(0x33010,0x30000);vm_write64(0x33018,size);vm_write32(0x33020,0xA5A5A5A5);
+                    return control_call(0xE0000017,0x28) ? 0xFFFFFFFFu : vm_read32(0x33020);
+                };
+                if(resize("/dev_hdd0/shared/new",0x12345) || path_call(808,"/dev_hdd0/shared/new",0x32000) ||
+                   vm_read64(0x32024)!=0x12345 || resize("/dev_hdd0/absent",1)!=(u32)CELL_ENOENT) return 14;
+                // Control C0000008: UFS accepts one cache request, FAT mounts have nothing to size.
+                auto buffer=[&](const char* path,u32 size,u32 flags) {
+                    strcpy((char*)vm_base+0x30000,path);memset(vm_base+0x33000,0,0x30);vm_write32(0x33004,0xC0000008);
+                    vm_write64(0x33010,0xFFFFFFFF);vm_write32(0x33018,size);vm_write32(0x3301C,flags);
+                    vm_write32(0x33020,0x30000);vm_write32(0x33024,(u32)strlen(path));vm_write32(0x33028,0xA5A5A5A5);
+                    const auto result=control_call(0xC0000008,0x30);return result==vm_read32(0x33028) ? result : 0xFFFFFFFFu;
+                };
+                if(buffer("/dev_hdd0",0x60000,0x803)!=(u32)CELL_EINVAL || buffer("/dev_hdd0",0x60000,0x802) ||
+                   buffer("/dev_hdd0",0,0x802)!=(u32)CELL_EBUSY || buffer("/dev_flash2",0x60000,0x804) ||
+                   buffer("/dev_flash2",0x60000,0x802)) return 15;
+                // C0000022/23 answer VSH alone, without a descriptor.
+                ppu_process_set_authority(UINT64_C(0x1010000001000003));
+                if(control_call(0xC0000022,0)!=(u32)CELL_ENOSYS) return 16;
+                ppu_process_set_authority(UINT64_C(0x10700005FF000001));
+                if(control_call(0xC0000022,0) || control_call(0xC0000023,0) || control_call(0xC0000022,0,3)!=(u32)CELL_ENOSYS) return 17;
             }
+            strcpy((char*)vm_base+0x30000,"/dev_hdd0/shared");
+            ctx.gpr[11]=808;ctx.gpr[3]=0x30000;ctx.gpr[4]=0x32000;lv2_syscall(&ctx);
+            if(ctx.gpr[3] || vm_read32(0x32000)!=(0x4000|0755)) return 10;
             strcpy((char*)vm_base+0x30000,"/dev_hdd0/ação");
             ctx.gpr[11]=808;ctx.gpr[3]=0x30000;ctx.gpr[4]=0x32000;lv2_syscall(&ctx);
             if(ctx.gpr[3] || vm_read32(0x32000)!=(0x4000|0700)) return 4;
@@ -7782,7 +8232,9 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[1],"fs_data_content_escape")) {
                     ps3_native_storage_mkdir("/dev_hdd0/game/TEST00002/USRDIR/escape",0700);return 44;
                 }
-                if(ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação",0700)) return 45;
+                if(ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação//",0700) ||
+                    ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação/",0700)!=(int32_t)CELL_EEXIST ||
+                    ps3_native_storage_mkdir("/dev_hdd0/game/TEST00001/USRDIR/ação",0700)!=(int32_t)CELL_EEXIST) return 45;
                 strcpy((char*)vm_base+0x30A00,"/dev_hdd0/game/TEST00001/USRDIR/ação/cache.idx");
                 memset(vm_base+0x30D00,0xA5,0x38);
                 vm_write32(0x30D04,0x30);vm_write32(0x30D08,0x10);vm_write32(0x30D0C,0x28);
@@ -9171,6 +9623,17 @@ int main(int argc, char** argv) {
     if (ctx.gpr[3] || vm_read32(join_cause) != 2 || vm_read32(join_status)) return 217;
     ctx.gpr[11] = 165; ctx.gpr[3] = event_spu_thread; ctx.gpr[4] = thread_output;
     if (!lv2_try_syscall(&ctx) || ctx.gpr[3] || vm_read32(thread_output) != 17) return 218;
+    {   // An executed group releases its threads and saved contexts, then its id.
+        auto group_call = [&](u32 number, u64 first, u64 second = 0) {
+            ctx.gpr[11] = number; ctx.gpr[3] = first; ctx.gpr[4] = second; lv2_try_syscall(&ctx); return (u32)ctx.gpr[3];
+        };
+        if (group_call(352, thread_output)) return 640;
+        const u32 available = vm_read32(thread_output + 4);
+        if (group_call(171, event_spu_group)) return 641;
+        if (group_call(171, event_spu_group) != (u32)CELL_ESRCH || group_call(165, event_spu_thread, thread_output) != (u32)CELL_ESRCH ||
+            group_call(184, event_spu_thread) != (u32)CELL_ESRCH) return 642;
+        if (group_call(352, thread_output) || vm_read32(thread_output + 4) != available + 0x40000u) return 643;
+    }
     const auto command_start = vm_read32(gcm_context + 8);
     const auto control = (u32)(uintptr_t)cellGcmGetControlRegister();
     const auto previous_put = vm_read32(control), previous_flips = cellGcm_flip_request_count();

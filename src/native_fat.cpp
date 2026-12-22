@@ -125,6 +125,14 @@ Volume::Volume(const fs::path& image):path(image) {
     if(lease<0 || ::flock(int(lease),LOCK_EX|LOCK_NB)) { if(lease>=0) ::close(int(lease));lease=-1;invalid("FAT image is already leased or unavailable"); }
 #endif
     try {
+        // The image is replaced atomically, so a session that ended inside persist() leaves
+        // only an uncommitted copy. The lease proves that no other session is writing it.
+        const auto next=fs::path(path.native()+fs::path(".next").native());
+        const auto leftover=fs::symlink_status(next);
+        if(fs::exists(leftover)) {
+            if(!fs::is_regular_file(leftover)) invalid("unsafe FAT transaction path");
+            fs::remove(next);fprintf(stderr,"[storage] discarded an uncommitted FAT transaction\n");
+        }
         if(fs::exists(path)) {
             if(!fs::is_regular_file(path) || fs::file_size(path)!=16*1024*1024) invalid("unexpected FAT image size/type");
 #ifdef _WIN32

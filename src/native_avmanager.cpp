@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -53,7 +54,9 @@ uint16_t event_version = version;
 std::vector<uint8_t> tx;
 std::deque<uint8_t> rx;
 std::vector<uint64_t> waiting;
-struct Head { bool set = false; uint32_t vid = 0, width = 0, height = 0, pitch = 0, format = 0; } head_a;
+struct Head { bool set = false; uint32_t vid = 0, width = 0, height = 0, pitch = 0, format = 0, order = 0; } heads[2];
+// AV signals of the declared HDMI_0 and AVMULTI_0 ports (PS3AV_CID_AV_VIDEO_CS).
+struct Signal { bool set = false; uint32_t vid = 0, aspect = 0; } hdmi, analog;
 
 [[noreturn]] void blocked(const std::string& reason) {
     std::fprintf(stderr, "[native-blocked] AV Manager: %s\n", reason.c_str());
@@ -153,15 +156,22 @@ void avb(const uint8_t* p, size_t size) {
         const uint8_t* q = nested(video_mode, 48);
         const uint32_t head = be(q + 8, 4), pitch = be(q + 28, 4);
         if (head > 1 || (pitch & 7) || pitch > 0xFFFF) { reply(avb_param, invalid_video_param); return; }
-        if (!head) head_a = {true, be(q + 16, 4), be(q + 20, 4), be(q + 24, 4), pitch, be(q + 36, 4)};
+        heads[head] = {true, be(q + 16, 4), be(q + 20, 4), be(q + 24, 4), pitch, be(q + 36, 4), be(q + 42, 2)};
     }
-    for (uint32_t i = 0; i < counts[2]; ++i) av_port(av_video_cs, be(nested(av_video_cs, 24) + 8, 2), {0, 0x10});
+    for (uint32_t i = 0; i < counts[2]; ++i) {
+        const uint8_t* q = nested(av_video_cs, 24);
+        const uint32_t port = be(q + 8, 2);
+        av_port(av_video_cs, port, {0, 0x10});
+        (port ? analog : hdmi) = {true, be(q + 10, 2), q[19]};
+        std::fprintf(stderr, "[avmanager] port 0x%X vid=%u aspect=%u\n", port, be(q + 10, 2), q[19]);
+    }
     // Audio parameters of the declared AV MULTI port configure an analog path
     // that renders no host output (as its mute does).
     for (uint32_t i = 0; i < counts[3]; ++i) av_port(av_audio_param, be(nested(av_audio_param, 32) + 8, 2), {0, 0x10});
     if (at != size) blocked("AVB parameter packet has trailing bytes");
-    if (head_a.set) std::fprintf(stderr, "[avmanager] head A vid=%u %ux%u pitch=%u format=%u\n",
-                                 head_a.vid, head_a.width, head_a.height, head_a.pitch, head_a.format);
+    for (unsigned i = 0; i < 2; ++i) if (heads[i].set)
+        std::fprintf(stderr, "[avmanager] head %c vid=%u %ux%u pitch=%u format=%u order=%u\n",
+                     'A' + i, heads[i].vid, heads[i].width, heads[i].height, heads[i].pitch, heads[i].format, heads[i].order);
     reply(avb_param, success);
 }
 void command(const uint8_t* p, size_t size) {
@@ -203,10 +213,17 @@ void command(const uint8_t* p, size_t size) {
     }
     case av_enable_event: expect(cid, size, 12); events |= be(p + 8, 4); reply(cid, success); return;
     case av_disable_event: expect(cid, size, 12); events &= ~be(p + 8, 4); reply(cid, success); return;
-    case av_tv_mute: expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); reply(cid, success); return;
+    case av_tv_mute:
+        // Picture mute has no effect on the presented image of either port; for
+        // AV MULTI only on/off is known.
+        expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0, 0x10});
+        if (be(p + 8, 2) == 0x10 && be(p + 10, 2) > 1) blocked("AV MULTI picture mute state requires audit");
+        reply(cid, success); return;
     case av_null_cmd: expect(cid, size, 12); reply(cid, success); return;
     case av_video_disable_sig:
-        expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0}); head_a.set = false; reply(cid, success); return;
+        expect(cid, size, 12); av_port(cid, be(p + 8, 2), {0, 0x10});
+        (be(p + 8, 2) ? analog : hdmi) = {};
+        reply(cid, success); return;
     case av_video_ytrap_control: {
         // Cross-color reduction filter of the analog output (VSH avset_ytrapcontrol,
         // reference name YTRAPCONTROL). The virtual HDMI sink has no analog path to
@@ -297,12 +314,36 @@ void drain() {
 }
 }
 
+// A port names its source by AV resolution id; the head that carries the matching
+// video id feeds it (Linux ps3av vid table). When both heads do, HDMI takes A and
+// AV MULTI takes B: the VSH routes its own RSX head to those units per port. Head B
+// encodes 480i as 0x10 (Linux ps3av_cmd_set_video_mode).
+static int source(const Signal& signal, int preferred) {
+    static constexpr uint32_t video[] = {0x1, 0x5, 0x9, 0x7, 0xB, 0x3, 0x6, 0xA, 0x8, 0xC, 0xD, 0xE, 0xF};
+    if (!signal.set || signal.vid >= std::size(video) || signal.aspect > 1) return -1;
+    for (const int i : {preferred, 1 - preferred})
+        if (heads[i].set && heads[i].vid == (i && !signal.vid ? 0x10u : video[signal.vid])) return i;
+    return -1;
+}
+// Both ports of the declared display can carry a signal at once; the viewer then selects
+// the input the console draws to. `units` holds the display units being presented, HDMI
+// first. Only X8R8G8B8 frame buffers in RGB order are known.
+extern "C" int ps3_native_av_scanout(uint32_t units, uint32_t* head, uint32_t* width, uint32_t* height, uint32_t* pitch, uint32_t* wide) {
+    std::lock_guard lock(mutex);
+    const Signal* signal = &hdmi;
+    int found = source(hdmi, 0);
+    if (found < 0 || !(units >> found & 1)) { signal = &analog; found = source(analog, 1); }
+    if (found < 0 || !(units >> found & 1) || heads[found].format || heads[found].order) return 0;
+    *head = uint32_t(found); *width = heads[found].width; *height = heads[found].height;
+    *pitch = heads[found].pitch; *wide = !signal->aspect;
+    return 1;
+}
 extern "C" int32_t ps3_native_uart_initialize(void) {
     if (!ppu_process_control_at_least(root)) return int32_t(CELL_ENOSYS);
     display();
     std::lock_guard lock(mutex);
     if (initialized) return int32_t(CELL_EPERM);
-    initialized = true; events = 0; tx.clear(); rx.clear(); head_a = {};
+    initialized = true; events = 0; tx.clear(); rx.clear(); heads[0] = heads[1] = {}; hdmi = analog = {};
     return CELL_OK;
 }
 extern "C" int32_t ps3_native_uart_receive(uint64_t buffer, uint64_t size, uint32_t mode, uint64_t thread) {

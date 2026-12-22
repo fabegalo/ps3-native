@@ -54,5 +54,5 @@ result=subprocess.run([exe,elf,'prx_container_refuse'],capture_output=True,timeo
 if result.returncode or b'PRX stop refusal:' not in result.stdout:
     raise AssertionError(('PRX stop refusal',result.returncode,result.stdout[-2000:],result.stderr[-2000:]))
 result=subprocess.run([exe,elf,'static_elf_stop_public'],capture_output=True,timeout=15)
-if result.returncode!=86 or b'public static data consumer teardown requires audit' not in result.stderr:
+if result.returncode or b'original stop, provider retained' not in result.stdout:
     raise AssertionError(('Public static consumer stop',result.returncode,result.stdout[-2000:],result.stderr[-2000:]))

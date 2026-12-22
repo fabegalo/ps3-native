@@ -248,6 +248,24 @@ int main(int argc,char** argv) {
     CHECK(read64(0x810)==0 && read64(0x818)==1 && read32(0x820)==0);
     CHECK(ps3_native_hid_open(1,0,UINT64_MAX)==int32_t(CELL_EFAULT));
     CHECK(ps3_native_hid_open(1,6,0x110)==int32_t(CELL_EINVAL));
+    // Port map: a direct boot starts with the identity assignment VSH leaves behind.
+    CHECK(ps3_native_hid_port(1,0,0,1)==int32_t(CELL_ENOSYS) && ps3_native_hid_hotkey(3,0,1)==int32_t(CELL_ENOSYS));
+    process_privileged=true;
+    CHECK(ps3_native_hid_port(4,0,0,1)==int32_t(CELL_EINVAL) && ps3_native_hid_port(1,0,7,1)==int32_t(CELL_EINVAL));
+    CHECK(ps3_native_hid_port(1,0,0,1)==int32_t(CELL_EINVAL) && ps3_native_hid_port(1,1,0,0)==int32_t(CELL_EINVAL));
+    CHECK(ps3_native_hid_port(1,0,0,0)==CELL_OK && ps3_native_hid_open(1,0,0x110)==int32_t(CELL_EINVAL));
+    CHECK(ps3_native_hid_port(1,0,5,1)==CELL_OK && ps3_native_hid_open(1,5,0x110)==CELL_OK);
+    CHECK(read32(0x110)==0x05000100);
+    // System configuration of a third-party pad follows the LDD class.
+    CHECK(ps3_native_hid_control(0x05000100,0x64,0x200,4)==int32_t(0x80010037u));
+    CHECK(ps3_native_hid_control(0x05000100,4,0x200,4)==int32_t(0x80010037u) && ps3_native_hid_control(0x05000100,0,0x200,68)==CELL_OK);
+    CHECK(ps3_native_hid_control(0x05000100,3,UINT64_MAX,4)==int32_t(CELL_EFAULT));
+    CHECK(ps3_native_hid_close(0x05000100)==CELL_OK);
+    CHECK(ps3_native_hid_port(1,0,5,0)==CELL_OK && ps3_native_hid_port(1,0,0,1)==CELL_OK);
+    CHECK(ps3_native_hid_hotkey(4,0,1)==int32_t(CELL_EINVAL) && ps3_native_hid_hotkey(3,0,1)==CELL_OK);
+    CHECK(ps3_native_hid_hotkey(3,0,1)==int32_t(CELL_EAGAIN) && ps3_native_hid_hotkey(3,1,0)==CELL_OK);
+    CHECK(ps3_native_hid_hotkey(3,0,1)==int32_t(CELL_EAGAIN) && ps3_native_hid_hotkey(3,0,0)==CELL_OK);
+    process_privileged=false;
     CHECK(ps3_native_hid_open(1,0,0x110)==CELL_OK);const auto first=read32(0x110);
     CHECK(ps3_native_hid_open(1,0,0x114)==CELL_OK);const auto second=read32(0x114);
     CHECK(first==0x100 && second==0x101 && retained[1]==3);

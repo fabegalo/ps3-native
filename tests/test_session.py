@@ -370,7 +370,7 @@ class SessionTests(unittest.TestCase):
                 self.assertTrue(result['experimental_sm_boot'])
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_SM_BOOT_DIAGNOSTIC'], 'reference')
                 self.assertEqual(launch.call_args.kwargs['cwd'], root / '.local/state-sm-diagnostic')
-                for options in ({}, {'experimental_sm_boot': True, 'seconds': 21},
+                for options in ({}, {'experimental_sm_boot': True, 'seconds': 601},
                                 {'experimental_sm_boot': True, 'seconds': 0}):
                     with self.assertRaisesRegex(ValueError, 'Experimental memory'):
                         run(root, original, build, experimental_memory_boot=True, **options)

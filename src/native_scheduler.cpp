@@ -1,10 +1,12 @@
 #include "native_scheduler.h"
+#include "../external/ps3recomp/runtime/syscalls/sys_ppu_thread.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <exception>
 #include <mutex>
+#include <span>
 #include <thread>
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" uint64_t guest_process_current(void);
@@ -18,8 +20,11 @@ struct Thread {
     uint64_t sequence=0, waits_for=0, wait_key=0, process=0;
     std::thread::id owner;
 };
-std::array<Thread,64> threads;
-std::array<std::atomic<bool>,64> preempt;
+std::array<Thread,PPU_THREAD_MAX> threads;
+std::array<std::atomic<bool>,PPU_THREAD_MAX> preempt;
+// Slots ever registered: every scheduling decision scans them.
+size_t slots=0;
+std::span<Thread> known() { return {threads.data(),slots}; }
 std::atomic<bool> enabled{false};
 std::mutex mutex;
 std::condition_variable changed;
@@ -41,15 +46,15 @@ bool precedes(const Thread& a,const Thread& b) {
 }
 unsigned rank(const Thread& t) {
     unsigned n=0;
-    for (const auto& other:threads)
+    for (const auto& other:known())
         if ((other.state==ready || other.state==running) && &other!=&t && precedes(other,t)) ++n;
     return n;
 }
 void update() {
-    for (auto& t:threads) if (t.base && t.state!=exited) t.effective=*t.base;
-    for (unsigned pass=0;pass<threads.size();++pass) {
+    for (auto& t:known()) if (t.base && t.state!=exited) t.effective=*t.base;
+    for (unsigned pass=0;pass<slots;++pass) {
         bool altered=false;
-        for (const auto& t:threads) if (t.waits_for) {
+        for (const auto& t:known()) if (t.waits_for) {
             auto& owner=get(t.waits_for);
             if (t.effective<owner.effective) { owner.effective=t.effective; altered=true; }
         }
@@ -57,7 +62,7 @@ void update() {
     }
     // Cell PPE has two hardware contexts (IBM Cell Programming Handbook §10).
     // Timer quantum rotation requires a separately verified LV2 time-slice value.
-    for (unsigned i=0;i<threads.size();++i)
+    for (unsigned i=0;i<slots;++i)
         preempt[i].store(threads[i].state!=running || rank(threads[i])>=2,std::memory_order_release);
     changed.notify_all();
 }
@@ -73,7 +78,7 @@ extern "C" int ppu_scheduler_enabled(void) { return enabled.load(std::memory_ord
 extern "C" void ppu_scheduler_begin(void) {
     std::lock_guard lock(mutex);
     if (enabled.load()) stop("session already owns a scheduler");
-    threads={}; sequence=0; binding={};
+    threads={}; slots=0; sequence=0; binding={};
     enabled.store(true,std::memory_order_release);
 }
 extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
@@ -82,6 +87,7 @@ extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
     if (!id || id>threads.size() || !base) stop("invalid thread registration");
     auto& t=threads[id-1];
     if (t.state!=vacant && t.state!=exited) stop("live thread slot reused");
+    if (id>slots) slots=id;
     t={}; t.state=dormant; t.base=base; t.process=guest_process_current(); update();
 }
 extern "C" void ppu_scheduler_start(uint64_t id) {
@@ -120,7 +126,7 @@ static void checkpoint_slow(uint64_t id) {
     if (t.state==blocked) t.sequence=++sequence;
     t.state=ready; binding.permit=false; update();
     changed.wait(lock,[&] {
-        unsigned count=0; for (const auto& other:threads) count+=other.state==running;
+        unsigned count=0; for (const auto& other:known()) count+=other.state==running;
         return count<2 && rank(t)<2;
     });
     t.state=running; binding.permit=true; update();
@@ -175,7 +181,7 @@ extern "C" void ppu_scheduler_yield_current(void) {
 extern "C" void ppu_scheduler_finish(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
     std::lock_guard lock(mutex); auto& t=get(id); owner(t,id);
-    for (const auto& other:threads) if (other.waits_for==id) stop("thread exited while owning an inherited dependency");
+    for (const auto& other:known()) if (other.waits_for==id) stop("thread exited while owning an inherited dependency");
     t.state=exited; t.waits_for=0; binding.current=0; binding.permit=false; update();
 }
 extern "C" int ppu_scheduler_thread_finished(uint64_t id) {

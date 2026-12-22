@@ -24,6 +24,13 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-storage-',dir=Path(sys.argv[
         if mode=='storage_list_limit': reason=b'device list allocation requires modeled kernel capacity'
         if expected == 86 and reason not in result.stderr:
             raise AssertionError(result.stderr[-2000:])
+    raw_env={**env,'PS3_STORAGE_PROFILE':'virtual-fat16-v1','PS3_HDD0_MOUNT':'deferred'}
+    for mode,reason in (('storage_raw',None),('storage_raw_data',b'has no representation in the directory-backed volume'),
+                        ('storage_raw_command',b'storage device command requires audit'),
+                        ('storage_raw_write',b'raw HDD write has no representation')):
+        result=subprocess.run([sys.argv[1],mode,str(root)],env=raw_env,capture_output=True,timeout=15)
+        if result.returncode!=(86 if reason else 0) or (reason and reason not in result.stderr):
+            raise AssertionError((mode,result.returncode,result.stderr[-2000:]))
     for mode in ('hdd0','hdd0_missing','flash','process','process_flash'):
         result=subprocess.run([sys.argv[1],'fs_udf_query',mode],env=env,capture_output=True,timeout=15)
         if result.returncode:raise AssertionError(('Mounted filesystem control',mode,result.returncode,result.stderr[-2000:]))

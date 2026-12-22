@@ -73,6 +73,7 @@ struct NativePrxIdentity {
     uint32_t memory_bytes = 0;
     uint32_t stop_opd = 0;
     uint16_t attributes = 0;
+    uint32_t imports_begin = 0, imports_end = 0; // Zero: the import table was not verified.
 };
 extern "C" const NativePrxIdentity* ps3_native_firmware_identity(const NativeLleModule*);
 extern "C" int ps3_native_prx_prepare(const NativePrxIdentity*);

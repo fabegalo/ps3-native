@@ -15,6 +15,7 @@ extern "C" uint64_t ppu_process_own_authority(void);
 extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
 extern "C" int sys_mutex_handle_live(uint32_t);
 extern "C" int sys_cond_handle_live(uint32_t);
+extern "C" void ppu_write_coherent(uint32_t, const void*, uint32_t);
 extern "C" uint8_t* vm_base;
 extern "C" [[noreturn]] void ps3_native_stop(void);
 
@@ -80,6 +81,37 @@ extern "C" int32_t ps3_native_net_eurus(uint64_t command, uint64_t buffer, uint6
     // with 0x8001000C; the unchanged buffer is copied back (0x120BE4).
     std::fprintf(stderr, "[sys_net] Eurus command=0x%X size=%llu: no wireless device\n", code, (unsigned long long)size);
     return int32_t(0x8001000C);
+}
+
+extern "C" int32_t ps3_native_net_sysctl(uint64_t name, uint64_t count, uint64_t old, uint64_t old_size,
+    uint64_t new_value, uint64_t new_size, uint64_t thread) {
+    (void)new_size;
+    // 4.93 0x12674C, the BSD sysctl: 64-bit old size, then 2..12 name words.
+    const auto readable = [](uint64_t address, uint32_t size) {
+        return address <= UINT32_MAX && ps3_native_guest_range_backed(uint32_t(address), size);
+    };
+    const uint8_t* base = guest_process_current() ? guest_process_base() : vm_base;
+    const uint32_t words = uint32_t(count);
+    if (old_size && !readable(old_size, 8)) return fail(thread, 14);
+    if (words - 2 > 10) return fail(thread, 22);
+    if (!readable(name, words * 4)) return fail(thread, 14);
+    uint32_t mib[12]{};
+    for (uint32_t i = 0; i < words; ++i) mib[i] = be32(base + uint32_t(name) + i * 4);
+    if (mib[0] != 4) return fail(thread, 45);           // CTL_NET only
+    if (words == 2) return fail(thread, 21);
+    if (!mib[1]) blocked("sysctl name without a protocol family requires audit", mib[2]);
+    if (words == 3) return fail(thread, 21);
+    if (mib[1] != 17) return fail(thread, 42);          // PF_ROUTE only
+    if (new_value) return fail(thread, 1);              // 0x142160
+    if (words != 6) return fail(thread, 22);
+    // Operation 4 (0x142370) walks the interface list; 1 and 2 (0x142298) walk the
+    // routing tables. Without an interface both are empty, and any other is EINVAL.
+    if (mib[4] != 1 && mib[4] != 2 && mib[4] != 4) return fail(thread, 22);
+    if (!old_size) blocked("sysctl interface list without a size; 4.93 dereferences it", mib[4]);
+    const uint8_t empty[8]{};
+    ppu_write_coherent(uint32_t(old_size), empty, sizeof empty);
+    std::fprintf(stderr, "[sys_net] sysctl operation %u: no interfaces or routes\n", mib[4]);
+    return 0;
 }
 
 extern "C" int32_t ps3_native_net_abort(uint64_t selector, uint64_t first, uint64_t second, uint64_t thread) {

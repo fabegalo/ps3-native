@@ -185,18 +185,22 @@ int main(int argc, char** argv) {
         provider.data_exports=variables;provider.data_export_count=1;provider.original_sha256=hash;
         NativeLleStaticDataImport refs[]={
             {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000022,6,8,0x921},
-            {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000026,4,8,0x8008}};
+            {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000026,4,8,0x8008},
+            {"ownStaticData",0xFACEBEEF,0x09208000,hash,0x09000380,1,4,0x09208004}};
+        put(consumer_image,0x380,0x09208004);
         NativeLleModule consumer{"ownStaticConsumer","ownStaticConsumer",0x09000000,sizeof consumer_image,consumer_image,cf,2,nullptr,0,0x09000000};
-        consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=2;consumer.original_sha256=hash;
+        consumer.execution_tracked=true;consumer.static_data_imports=refs;consumer.static_data_import_count=3;consumer.original_sha256=hash;
         if(ps3_native_lle_load(&consumer)) return 170;
         if(!std::strcmp(argv[2],"static_optional")) {
             // LV2 links an optional reference when its provider loads after the consumer.
             for(auto& ref:refs) ref.optional=1;
             if(!ps3_native_lle_load(&consumer)) return 190;
             if(!guarded(0x09208000)) return 195;
+            if(vm_read32(0x09000380)) return 196;
             auto other=provider;other.original_sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
             if(ps3_native_lle_load(&other)) return 192;
             if(!ps3_native_lle_load(&provider) || guarded(0x09208000)==1) return 193;
+            if(vm_read32(0x09000380)!=0x09208004) return 197;
             ppu_context c{};
             if(!ps3_native_lle_start("ownStaticConsumer",&c) || vm_read32(0x09208008)!=1) return 194;
             return 0;
@@ -258,6 +262,15 @@ int main(int argc, char** argv) {
             if(mode==5) refs[0].addend=0x1000;
             if(ps3_native_lle_load(&consumer)) return 173;
             refs[0]=saved;
+        }
+        for(unsigned mode=0;mode<4;++mode) {
+            auto saved=refs[2];
+            if(mode==0) refs[2].slot+=2;
+            if(mode==1) refs[2].immediate+=4;
+            if(mode==2) refs[2].address+=4;
+            if(mode==3) refs[2].slot=0x090003FE;
+            if(ps3_native_lle_load(&consumer)) return 198;
+            refs[2]=saved;
         }
         if(!std::strcmp(argv[2],"static_process") || !std::strcmp(argv[2],"static_elf_process")) {
             const auto child=guest_process_create();
@@ -394,6 +407,7 @@ int main(int argc, char** argv) {
         module.execution_tracked=true;
         own_prx_exports(image,0x09000000,"ownLib",0xD00DC001,0x09000008);
         NativePrxIdentity identity{&module, "own.sprx", true,0x09000300,0x0900031C};
+        identity.imports_begin=identity.imports_end=0x09000400;
         const bool container_mode=!strncmp(prx_mode,"prx_container",13);
         if (container_mode) { identity.guest_path="/dev_flash/sys/internal/own.sprx"; identity.memory_bytes=0x20000; identity.stop_opd=0x09000010; }
         if(!strcmp(prx_mode,"prx_vsh")) {
@@ -525,6 +539,12 @@ int main(int argc, char** argv) {
         own_prx_exports(a_image,0x0A000000,"ownA",0xD00DC002,0x0A000000);
         own_prx_exports(b_image,0x0B000000,"ownB",0xD00DC003,0x0B000000);
         NativePrxIdentity ai{&am,"a.sprx",true,0x0A000300,0x0A00031C}, bi{&bm,"b.sprx",true,0x0B000300,0x0B00031C};
+        am.execution_tracked=true;ai.imports_begin=ai.imports_end=0x0A000400;
+        // Own B imports own A's library; the attribute decides whether A may stop.
+        b_image[0x400]=0x2C;b_image[0x405]=1;b_image[0x410]=0x0B;b_image[0x412]=4;b_image[0x413]=0x40;memcpy(b_image+0x440,"ownA",5);
+        bi.imports_begin=0x0B000400;bi.imports_end=0x0B00042B;
+        if (ps3_native_prx_prepare(&bi)) return 109;
+        bi.imports_end=0x0B00042C;
         if (!ps3_native_prx_prepare(&ai) || !ps3_native_prx_prepare(&bi)) return 77;
         memcpy(vm_base+0x30200,"/dev_flash/sys/external/a.sprx",sizeof("/dev_flash/sys/external/a.sprx"));
         memcpy(vm_base+0x30300,"/dev_flash/sys/external/b.sprx",sizeof("/dev_flash/sys/external/b.sprx"));
@@ -550,6 +570,13 @@ int main(int argc, char** argv) {
             vm_write64(0x31008,2); vm_write64(0x31018,0);
             if (call(481,mid,0,0x31000)) return 83;
         }
+        auto stop=[&](u32 mid) {
+            vm_write64(0x31008,1); const u32 begun=call(482,mid,0,0x31000); if (begun) return begun;
+            vm_write64(0x31008,2); vm_write64(0x31018,0); return call(482,mid,0,0x31000);
+        };
+        if (stop(aid)!=0x8001113Eu || !ps3_native_lle_dispatch(0xD00DC002,&c)) return 110;
+        b_image[0x405]=9;
+        if (stop(aid) || stop(aid)!=0x80011135u) return 111;
         puts("PRX fixture: verified identity, deferred host start, real original entry, two-phase LV2 start, result gating, invalid/foreign IDs, import TOC slot and process isolation verified");
         return 0;
     }

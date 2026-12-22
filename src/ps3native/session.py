@@ -268,9 +268,10 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if type(experimental_product_mode) is not bool or (experimental_product_mode and
             (not experimental_sm_boot or not 0 < seconds <= 20)):
         raise ValueError('Experimental product mode requires explicit System Manager diagnostics and at most 20 seconds')
+    # The original VSH needs longer than the probe sessions to finish its media database and plugins.
     if type(experimental_memory_boot) is not bool or (experimental_memory_boot and
-            (not experimental_sm_boot or not 0 < seconds <= 20)):
-        raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 20 seconds')
+            (not experimental_sm_boot or not 0 < seconds <= 600)):
+        raise ValueError('Experimental memory boot requires explicit System Manager diagnostics and at most 600 seconds')
     if type(experimental_sm_boot) is not bool:
         raise ValueError('Experimental System Manager boot must be an explicit boolean')
     if enter_button is not None and enter_button not in ('cross', 'circle'):
@@ -354,6 +355,8 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if virtual_storage or virtual_flash:
         env.update(PS3_STORAGE_PROFILE='virtual-fat16-v1', PS3_FLASH2_VOLUME=str(state / 'dev_flash2.fat'),
                    PS3_FLASH3_VOLUME=str(state / 'dev_flash3.fat'))
+    # The original VSH checks the raw HDD volume and mounts it itself.
+    if virtual_storage and experimental_sm_boot: env['PS3_HDD0_MOUNT'] = 'deferred'
     metadata = original.get('metadata', {}).get('PARAM.SFO', {})
     env['PS3_VFS_DISC'] = 'present' if metadata.get('CATEGORY') == 'DG' else 'none'
     if boot_path and boot_path.startswith('/dev_flash/') and self_input:

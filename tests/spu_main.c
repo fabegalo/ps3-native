@@ -211,6 +211,38 @@ static int verified_copy(const char* mode)
        spu_lifted_lookup(&ctx,donor)!=own_reloc_spu_func_00010000) return 126;
     puts("Verified SPU LS copy executes original AOT and rejects later code changes");return 0;
 }
+/* A job binary unpacked to guest heap memory: only its bytes identify it, and
+ * the job module enters it at whatever base it was placed. */
+static int content_reloc(void)
+{
+    const uint32_t canon=0x10000, size=sizeof own_reloc_bytes;
+    const spu_overlay_code_segment parts[]={
+        {canon,0x14,own_reloc_bytes},{canon+0x20,0x10,own_reloc_bytes+0x20}};
+    const uint64_t fingerprint=spu_workload_fingerprint(own_reloc_bytes,size);
+    if(spu_overlay_register_content_reloc(163,0,size,fingerprint,parts,2) ||
+       !spu_overlay_register_content_reloc(163,canon,size,fingerprint,parts,2)) return 130;
+    spu_begin_image(163);own_reloc_spu_recomp_register();spu_begin_image(0);
+    spu_context_init(&ctx,0);ctx.image_id=123;
+    for(uint32_t base=0x4C00,source=0xD0000;base<=0x35000;base+=0x30400,source+=0x1000) {
+        spu_overlay_note_get(&ctx,source,ctx.ls+base,size);
+        if(spu_lifted_lookup(&ctx,base)) return 131;
+        memcpy(ctx.ls+base,own_reloc_bytes,size);
+        spu_overlay_note_get(&ctx,source,ctx.ls+base,size);
+        if(spu_lifted_lookup(&ctx,base+0x20)) return 132;
+        ctx.ls[base+size-1]^=1;
+        if(spu_lifted_lookup(&ctx,base)) return 133;
+        ctx.ls[base+size-1]^=1;
+        if(spu_lifted_lookup(&ctx,base)!=own_reloc_spu_func_00010000 ||
+           ctx.reloc_delta!=(int32_t)base-(int32_t)canon) return 134;
+        ctx.pc=base;ctx.status=SPU_STATUS_RUNNING;
+        spu_run_with_halt(spu_indirect_branch,&ctx);
+        if(ctx.status!=SPU_STATUS_STOPPED_BY_STOP) return 135;
+        /* Another program streamed over it takes the span back. */
+        memset(ctx.ls+base,0,size);spu_overlay_note_get(&ctx,source+0x800,ctx.ls+base,size);
+        if(spu_lifted_lookup(&ctx,base)) return 136;
+    }
+    puts("SPU job bound by its whole payload at two bases, rejected when any byte differs");return 0;
+}
 static int verified_overlap(void)
 {
     const uint32_t canon = 0x10000, old_base = 0x18000, new_base = old_base + 0x100;
@@ -357,6 +389,7 @@ int main(int argc, char** argv) {
     }
 #endif
     if(argc>1 && !strncmp(argv[1],"copy",4)) return verified_copy(argv[1]);
+    if(argc>1 && !strcmp(argv[1],"content_reloc")) return content_reloc();
     if(argc>1 && !strcmp(argv[1],"target_diagnostic")) {
         spu_context_init(&ctx,112);ctx.pc=SPU_LS_SIZE-16;
         for(unsigned word=0;word<16;++word)

@@ -24,7 +24,7 @@ class FilesystemTests(unittest.TestCase):
             self.assertTrue((state/'ação').is_dir())
             self.assertEqual((state/'own.txt').read_bytes(),b'keep')
             for mode,message in [('fs_mkdir_mode',b'permission mapping'),('fs_mkdir_rights',b'write rights'),
-                                 ('fs_mkdir_existing_write',b'verified creation/descriptor binding')]:
+                                 ('fs_mkdir_existing_write',b'write open caller rights')]:
                 result=subprocess.run([str(exe),mode,str(root)],env=env,capture_output=True,timeout=15)
                 self.assertEqual(result.returncode,86,(mode,result.stderr));self.assertIn(message,result.stderr)
             self.assertFalse((state/'unsupported').exists());self.assertFalse((state/'denied').exists())

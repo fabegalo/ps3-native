@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='ps3-native-fat-') as temporary:
     assert word(entries + 32 + 26) == 0
     assert raw[entries + 64:entries + 75] == b'BACKUP     '
     assert word(entries + 64 + 26) == 3
+    image.with_suffix('.fat.next').write_bytes(raw[:4096])  # A session ended inside a transaction.
     run()  # New process, no directory or permission sidecar.
     assert image.read_bytes() == raw
     assert raw[entries + 96 + 11] == 0x0F

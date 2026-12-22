@@ -430,7 +430,8 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             if(((flags&0xF)==0 || (flags&0xF)==0xF) && (page==0 || page==0x200 || page==0x400)) return;
         }
         if(n==70 || n==71 || (n>=73 && n<=76)) return;
-        if(n==14 || n==141 || n==147) return;
+        if(n==300 || n==301) return;
+        if(n==14 || n==141 || n==142 || n==147) return;
         if(n==867 || n==871 || n==873 || n==512) return;
         if((n>=500 && n<=503) || (n>=508 && n<=511) || n==513 || n==514) return;
         if(n>=516 && n<=522) return;
@@ -440,10 +441,10 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==82 || n==83 || n==85 || n==86 || n==87 || n==118) return;
         if(n>=650 && n<=658) return;
         if(n==579 || n==635) return;
-        if(n>=609 && n<=612) return;
+        if((n>=600 && n<=602) || (n>=609 && n<=612) || n==616) return;
         if(n>=367 && n<=370) return;
         if(n==817 && uint32_t(ctx->gpr[4])==0xC0000006u) return;
-        if((n>=801 && n<=809) || n==811 || n==818 || n==820 || n==822 || n==840) return;
+        if((n>=801 && n<=809) || n==811 || n==815 || n==818 || n==820 || n==822 || n==832 || n==839 || n==840 || n==847) return;
         if(n==105 || n==106 || n==107 || n==108 || n==462) return;
         if((n>=111 && n<=113) || n==115 || n==116) return;
         std::fprintf(stderr, "[native-blocked] isolated process LV2/SPU/RSX ownership is not integrated syscall=%llu\n",(unsigned long long)n);
@@ -451,30 +452,33 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     }
     const auto number = ctx->gpr[11];
     if (number==70 || number==71 || (number>=73 && number<=76)) return;
-    if (number == 867 || number == 873) return;
+    if (number == 865 || number == 867 || number == 873) return;
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
     if (number == 22 && !ctx->gpr[5]) return;
-    if (number == 25 || number == 45 || number == 47 || number == 52 || number == 53) return;
+    if (number == 25 || number == 45 || number == 47 || number == 52 || number == 53 || number == 56) return;
     if (number == 30) return;
+    if (number == 300 || number == 301) return;
+    if (number == 584 || number == 591 || number == 598 || number == 638) return;
     if (number == 465 || (number >= 480 && number <= 484) || number == 486 || number == 496 || number == 497) return;
     if (number == 988) return;
     if (number == 956) return;
     if (number == 871) return;
     if (number == 516 || number == 517) return;
-    if (number >= 518 && number <= 522) return;
-    if ((number >= 500 && number <= 503) || (number >= 508 && number <= 514)) return;
+    if ((number >= 518 && number <= 522) || number == 524 || number == 525) return;
+    if (number >= 500 && number <= 514) return;
     if(number>=570 && number<=575) return;
     if (number == 621) return;
-    if (number >= 609 && number <= 612) return;
+    if ((number >= 600 && number <= 602) || (number >= 609 && number <= 612) || number == 616) return;
     if (number >= 367 && number <= 370) return;
-    if (number == 119 || number == 143 || number == 146 || number == 375 || number == 561 || number == 863 || number == 875 || (number >= 721 && number <= 722) || number == 726) return;
-    if (number == 380 || number == 382) return;
+    if (number == 119 || number == 143 || number == 146 || number == 375 || number == 561 || number == 863 || number == 874 || number == 875 || (number >= 721 && number <= 722) || number == 725 || number == 726) return;
+    if (number == 380 || number == 382 || number == 386 || number == 392 || number == 393 || number == 398 || number == 27 || number == 866) return;
     if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;
     if (number == 329 || number == 331 || number == 334 || number == 335 || number == 337 || number == 339 || number == 362) return;
-    if (number == 817 || number == 822 || number == 840) return;
-    if (number == 837) return;
+    if (number == 817 || number == 822 || (number >= 840 && number <= 842)) return;
+    if (number == 815 || number == 837 || number == 838 || number == 839 || number == 832 || number == 847) return;
+    if (number == 944 || number == 945 || number == 976 || number == 977 || number == 984) return;
     if (number == 675 || number == 668 || number == 669 || number == 670 || number == 672 || number == 673 || number == 674 || number == 677) return;
     // Reservation capability is classified by the upstream LV2 address/rights contract.
     if (number == 14) return;
@@ -484,7 +488,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number >= 91 && number <= 94) return;
     if ((number >= 95 && number <= 99) || number == 117) return;
     if (number >= 100 && number <= 104) return;
-    if (number == 105 || number == 106 || number == 108 || number == 109) return;
+    if (number == 105 || number == 106 || number == 108 || number == 109 || number == 110) return;
     // 4.93 0x217FC clamps the timeout to 2^48-1 us before the shared wait.
     if (number == 107) return;
     if ((number >= 111 && number <= 113) || number == 115 || number == 116) return;
@@ -539,7 +543,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
             if (page == 0 || page == 0x200 || page == 0x400) return;
     }
     // Host clocks and allocator operations have state/result regressions.
-    if (number == 41 || number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 351 || number == 352) return;
+    if (number == 41 || number == 42 || number == 44 || number == 48 || number == 49 || number == 141 || number == 142 || number == 144 || number == 145 || number == 147 || number == 169 || number == 348 || number == 349 || number == 351 || number == 352) return;
     if (number == 170 && guest_backed((u32)ctx->gpr[6], 12))
         std::fprintf(stderr, "[native-blocked] SPU group type=0x%X name_bytes=%u\n",
                      vm_read32((u32)ctx->gpr[6] + 8), vm_read32((u32)ctx->gpr[6]));

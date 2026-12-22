@@ -3,6 +3,8 @@
 #include <cstring>
 #include "native_scheduler.h"
 #include "../external/ps3recomp/runtime/ppu/ppu_context.h"
+#include "../external/ps3recomp/runtime/memory/guest_process.h"
+extern "C" uint8_t* vm_base;
 #ifdef _WIN32
 extern "C" __declspec(thread) ppu_context* g_active_ctx;
 #else
@@ -39,6 +41,25 @@ extern "C" [[noreturn]] void ps3_native_stop(void) {
             (unsigned long long)ctx->gpr[3],(unsigned long long)ctx->gpr[4],(unsigned long long)ctx->gpr[5],
             (unsigned long long)ctx->gpr[6],(unsigned long long)ctx->gpr[7],(unsigned long long)ctx->gpr[8],
             (unsigned long long)ctx->gpr[30],(unsigned long long)ctx->gpr[31]);
+#ifdef _WIN32
+        // ELFv1 back chain: each frame's saved LR sits at +16 of its caller. The kernel
+        // copy fails on an unbacked address instead of faulting this report.
+        const auto read=[](uint32_t address) {
+            uint64_t value=0;SIZE_T bytes=0;
+            const auto* base=guest_process_current() ? guest_process_base() : vm_base;
+            return base && ReadProcessMemory(GetCurrentProcess(),base+address,&value,sizeof value,&bytes) && bytes==sizeof value ? _byteswap_uint64(value) : 0;
+        };
+        uint32_t frame=uint32_t(ctx->gpr[1]);char chain[160];int used=0;
+        for(int depth=0;frame && !(frame&15) && depth<14;++depth) {
+            const auto next=read(frame);
+            if(next<=frame || next>0xFFFFFFE0u) break;
+            frame=uint32_t(next);
+            const auto caller=read(frame+16);
+            if(!caller) break;
+            used+=std::snprintf(chain+used,sizeof chain-size_t(used)," %08X",unsigned(caller));
+        }
+        if(used) std::fprintf(stderr,"[native-context] callers%s\n",chain);
+#endif
         std::fflush(stderr);
     }
 #ifdef _WIN32

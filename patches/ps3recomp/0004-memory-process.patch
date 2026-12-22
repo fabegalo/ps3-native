@@ -12,7 +12,7 @@
  #include <string.h>
  #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
  
-@@ -30,40 +32,290 @@
+@@ -30,40 +32,311 @@
  #define SYS_MAPPER_BASE     0x40000000u
  #define SYS_MAPPER_END      0xC0000000u
  static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;
@@ -290,6 +290,27 @@
 +    bump_unlock(); return CELL_OK;
 +}
 +
++void sys_memory_release_spu_contexts(uint32_t container, uint32_t size)
++{
++    bump_lock();
++    if (container) {
++        // A charged container cannot be destroyed, so it outlives its groups.
++        sys_mem_container_info* ct=container_find_locked(container);
++        if (ct) ct->used_size-=size;
++    } else {
++        default_budget_locked()->used_size -= size;
++        if (!memory_process()) s_root_spu_reserved -= size;
++        else for (unsigned i=0; i<64; ++i)
++            if (s_process_memory[i].process == memory_process()) s_process_memory[i].spu_reserved -= size;
++    }
++    bump_unlock();
++}
++
++int sys_memory_container_exists(uint32_t container)
++{
++    bump_lock(); const int found = container && container_find_locked(container); bump_unlock();
++    return found;
++}
 +int32_t sys_memory_charge_image(uint32_t container, uint32_t size, uint32_t* token)
 +{
 +    if (!token || !size || (size & 0xFFFF)) return (int32_t)CELL_EINVAL;
@@ -320,7 +341,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -83,7 +335,7 @@
+@@ -83,7 +356,7 @@
      for (;;) {
          candidate = (candidate + alignment - 1u) & ~(uint64_t)(alignment - 1u);
          if (candidate + size > SYS_MEM_ALLOC_END) return 0;
@@ -329,7 +350,7 @@
          uint64_t injected = VM_HLE_INJECT_BASE;
          if (candidate < injected + VM_HLE_INJECT_SIZE && injected < candidate + size &&
              injected + VM_HLE_INJECT_SIZE > next)
-@@ -94,7 +346,7 @@
+@@ -94,7 +367,7 @@
          for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
              const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
              uint64_t end = (uint64_t)a->addr + a->size;
@@ -338,7 +359,7 @@
                  next = end;
          }
          if (next == candidate) return (uint32_t)candidate;
-@@ -106,42 +358,46 @@
+@@ -106,42 +379,46 @@
   * is the process's main pool. A container's memory already came out of that
   * pool when it was created, so its allocations are charged to the container
   * alone (its used_size), checked against its total. */
@@ -404,7 +425,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -158,10 +414,9 @@
+@@ -158,10 +435,9 @@
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -418,7 +439,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -174,14 +429,18 @@
+@@ -174,14 +450,18 @@
      uint32_t addr = LV2_ARG_U32(ctx, 0);
      bump_lock();
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -442,7 +463,7 @@
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -197,16 +456,13 @@
+@@ -197,16 +477,13 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -466,7 +487,7 @@
      return CELL_OK;
  }
  
-@@ -226,15 +482,45 @@
+@@ -226,15 +503,59 @@
   * construct a sub-object when page_size == 0x100000; the stub made it take the
   * failure path, leaving that sub-object NULL -> later null-deref crash.
   * -----------------------------------------------------------------------*/
@@ -486,7 +507,21 @@
 +    const uint32_t address=(uint32_t)ctx->gpr[3];
 +    const uint64_t output=ctx->gpr[4];
 +    if (!ps3_native_guest_range_backed(address,1)) return (int64_t)(int32_t)CELL_EINVAL;
-+    if (!memory_stack_backed(address,1)) {
++    /* Allocations and the writable segment of a resident original PRX are
++     * read/write mappings open to every accessor, with the allocation's page
++     * size or the 64 KiB pages that PRX images are charged in. */
++    extern int ps3_native_prx_writable_page(uint32_t);
++    uint32_t page=0;
++    bump_lock();
++    for (int i=0;i<SYS_MEMORY_ALLOC_MAX && !page;++i) {
++        const sys_mem_alloc_info* a=&g_sys_mem_allocs[i];
++        if (a->active && a->process==memory_process() && address>=a->addr && address-a->addr<a->size)
++            page=a->page_size ? a->page_size : 0x10000;
++    }
++    bump_unlock();
++    if (!page && ps3_native_prx_writable_page(address)) page=0x10000;
++    const uint32_t access=page ? 0xF : 8;
++    if (!page && !memory_stack_backed(address,1)) {
 +        fprintf(stderr,"[native-blocked] page attributes require verified metadata outside PPU stacks address=0x%08X\n",address);
 +        fflush(stderr);ps3_native_stop();
 +    }
@@ -498,8 +533,8 @@
 +    /* LV2 79D18..79E24 copies 24 bytes. PPU stacks have 4 KiB pages and PPU
 +     * access (8); preserve other mapping classes as explicit unsupported cases. */
 +    write_be32((uint32_t)output,0);write_be32((uint32_t)output+4,0x40000);
-+    write_be32((uint32_t)output+8,0);write_be32((uint32_t)output+12,8);
-+    write_be32((uint32_t)output+16,0x1000);write_be32((uint32_t)output+20,0);
++    write_be32((uint32_t)output+8,0);write_be32((uint32_t)output+12,access);
++    write_be32((uint32_t)output+16,page ? page : 0x1000);write_be32((uint32_t)output+20,0);
 +    return CELL_OK;
 +#else
      uint32_t addr     = LV2_ARG_U32(ctx, 0);
@@ -513,7 +548,7 @@
              addr >= g_sys_mem_allocs[i].addr &&
              addr <  g_sys_mem_allocs[i].addr + g_sys_mem_allocs[i].size) {
              page_size = g_sys_mem_allocs[i].page_size ? g_sys_mem_allocs[i].page_size : 0x10000;
-@@ -251,6 +537,7 @@
+@@ -251,6 +572,7 @@
          write_be32(attr_out + 0x14, 0);          /* pad */
      }
      return CELL_OK;
@@ -521,7 +556,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -265,106 +552,76 @@
+@@ -265,106 +587,76 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
@@ -574,36 +609,6 @@
 -        write_be32(id_out_addr, container_id);
 -    }
 -
--    return CELL_OK;
--}
--
--/* ---------------------------------------------------------------------------
-- * sys_memory_container_destroy
-- *
-- * r3 = container_id
-- *
-- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
-- * reused, and freeing that allocation later would charge the new container.
-- * Otherwise its memory goes back to the default pool.
-- * -----------------------------------------------------------------------*/
--int64_t sys_memory_container_destroy(ppu_context* ctx)
--{
--    uint32_t container_id = LV2_ARG_U32(ctx, 0);
--
--    if (container_id == 0 || container_id > SYS_MEMORY_CONTAINER_MAX)
--        return (int64_t)(int32_t)CELL_ESRCH;
--
--    bump_lock();
--    sys_mem_container_info* c = &g_sys_mem_containers[container_id - 1];
--    if (!c->active) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH;
--    }
--    if (c->used_size) {
--        bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
--    }
--
--    c->active = 0;
--    s_total_allocated -= c->total_size;
 +    for (unsigned i=0; i<15; ++i) {
 +        const unsigned candidate = (s_next_container_id-1+i)%15;
 +        if (!g_sys_mem_containers[candidate].active) { slot = (int)candidate; break; }
@@ -618,6 +623,45 @@
 +    ct->parent_id = parent->id; ct->process = memory_process();
 +    parent->used_size += (uint32_t)size; parent->reserved_size += (uint32_t)size;
 +    write_be32((uint32_t)out, ct->id);
++    bump_unlock();
+     return CELL_OK;
+ }
+ 
+-/* ---------------------------------------------------------------------------
+- * sys_memory_container_destroy
+- *
+- * r3 = container_id
+- *
+- * EBUSY while anything is still allocated in it, as on LV2: the slot would be
+- * reused, and freeing that allocation later would charge the new container.
+- * Otherwise its memory goes back to the default pool.
+- * -----------------------------------------------------------------------*/
+ int64_t sys_memory_container_destroy(ppu_context* ctx)
+ {
+-    uint32_t container_id = LV2_ARG_U32(ctx, 0);
+-
+-    if (container_id == 0 || container_id > SYS_MEMORY_CONTAINER_MAX)
+-        return (int64_t)(int32_t)CELL_ESRCH;
+-
+-    bump_lock();
+-    sys_mem_container_info* c = &g_sys_mem_containers[container_id - 1];
+-    if (!c->active) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH;
+-    }
+-    if (c->used_size) {
++    bump_lock();
++    sys_mem_container_info* ct = container_find_locked(LV2_ARG_U32(ctx, 0));
++    if (!ct) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
++    if (ct->used_size || ct->borrowers) { bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
++    sys_mem_container_info* parent = ct->parent_id ? container_find_locked(ct->parent_id) : &s_root_budget;
++    if (!parent || parent->used_size < ct->total_size || parent->reserved_size < ct->total_size) {
+         bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
+     }
+-
+-    c->active = 0;
+-    s_total_allocated -= c->total_size;
++    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
++    ct->active = 0;
      bump_unlock();
      return CELL_OK;
  }
@@ -634,22 +678,6 @@
 - * title carving a container out of the default one ("get the size, destroy,
 - * recreate smaller, create mine") got ESRCH, then a container id of 0.
 - * -----------------------------------------------------------------------*/
-+int64_t sys_memory_container_destroy(ppu_context* ctx)
-+{
-+    bump_lock();
-+    sys_mem_container_info* ct = container_find_locked(LV2_ARG_U32(ctx, 0));
-+    if (!ct) { bump_unlock(); return (int64_t)(int32_t)CELL_ESRCH; }
-+    if (ct->used_size || ct->borrowers) { bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY; }
-+    sys_mem_container_info* parent = ct->parent_id ? container_find_locked(ct->parent_id) : &s_root_budget;
-+    if (!parent || parent->used_size < ct->total_size || parent->reserved_size < ct->total_size) {
-+        bump_unlock(); return (int64_t)(int32_t)CELL_EBUSY;
-+    }
-+    parent->used_size -= ct->total_size; parent->reserved_size -= ct->total_size;
-+    ct->active = 0;
-+    bump_unlock();
-+    return CELL_OK;
-+}
-+
  int64_t sys_memory_container_get_size(ppu_context* ctx)
  {
 -    uint32_t out_addr     = LV2_ARG_PTR(ctx, 0);
@@ -691,7 +719,7 @@
      return CELL_OK;
  }
  
-@@ -382,26 +639,36 @@
+@@ -382,26 +674,36 @@
  {
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
@@ -732,7 +760,7 @@
      s_mapper_bump_ptr = (uint32_t)(addr + size);
      return (uint32_t)addr;
  }
-@@ -411,9 +678,14 @@
+@@ -411,9 +713,14 @@
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -750,7 +778,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -422,6 +694,8 @@
+@@ -422,6 +729,8 @@
      if (addr) {
          mapper_reservation* r = &s_mapper_reservations[slot];
          r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -759,7 +787,7 @@
      }
      bump_unlock();
      if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
-@@ -439,7 +713,7 @@
+@@ -439,7 +748,7 @@
      mapper_reservation* found = NULL;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
          mapper_reservation* r = &s_mapper_reservations[i];
@@ -768,7 +796,7 @@
              found = r; if (start) break;
          }
      }
-@@ -450,7 +724,7 @@
+@@ -450,7 +759,7 @@
      if (start > addr) addr = start;
      addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
      uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
@@ -777,7 +805,7 @@
          bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
      }
      found->next = (uint32_t)end;
-@@ -465,10 +739,37 @@
+@@ -465,10 +774,37 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mmapper_free_address(ppu_context* ctx)
  {
@@ -815,7 +843,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +780,107 @@
+@@ -479,25 +815,107 @@
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
@@ -933,7 +961,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +888,164 @@
+@@ -505,6 +923,164 @@
      }
  
      return CELL_OK;
@@ -1098,7 +1126,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,28 +1113,240 @@
+@@ -572,28 +1148,240 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1351,7 +1379,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -601,12 +1354,60 @@
+@@ -601,12 +1389,60 @@
   * -----------------------------------------------------------------------*/
  void sys_memory_init(lv2_syscall_table* tbl)
  {
@@ -1414,7 +1442,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1424,11 @@
+@@ -623,6 +1459,11 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
@@ -1500,13 +1528,15 @@
  
  /* Optional loader-owned image query: return addr unchanged when [addr, end)
   * is clear, otherwise the greatest exclusive end of an overlapping PT_LOAD.
-@@ -76,6 +109,19 @@
+@@ -76,6 +109,21 @@
   * allocations; sys_memory_init preserves it because ELF loading precedes LV2
   * initialization in the boot harness. NULL restores the no-loader behavior. */
  void sys_memory_set_image_query(uint64_t (*query)(uint64_t addr, uint64_t end));
 +int sys_memory_reserve_spu_contexts(uint32_t size);
 +/* Saved SPU contexts of a group created from a memory container (type 0x4). */
 +int32_t sys_memory_reserve_spu_container(uint32_t container, uint32_t size);
++/* Returns either reservation when the group is destroyed; container 0 is the default budget. */
++void sys_memory_release_spu_contexts(uint32_t container, uint32_t size);
 +/* Resident AOT images consume the original loader's verified physical budget;
 + * release is for pre-publication rollback, not a guest unload operation. */
 +int32_t sys_memory_charge_image(uint32_t container, uint32_t size, uint32_t* token);

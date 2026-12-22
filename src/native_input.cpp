@@ -66,6 +66,24 @@ std::mutex pad_mutex;
 std::array<PadDevice, 4> pads;
 std::array<PadHandle, 64> pad_handles;
 std::atomic<bool> pad_enabled{false};
+// 4.93 0x288118: the pad manager maps seven logical ports per type to physical ones, all
+// empty (-1) until syscall 504. The original VSH fills it; a directly booted title gets the
+// identity map that VSH leaves behind for type 1.
+using PortMap=std::array<std::array<int8_t,7>,3>;
+PortMap& port_map() {
+    static PortMap map=[] {
+        PortMap initial;for(auto& type:initial) type.fill(-1);
+        const char* boot=std::getenv("PS3_BOOT_PATH");
+        if(!boot || std::strcmp(boot,"/dev_flash/vsh/module/vsh.self"))
+            for(uint32_t port=0;port<pads.size();++port) initial[0][port]=int8_t(port);
+        return initial;
+    }();
+    return map;
+}
+// 0x289288 keeps one observer of the PS button. No native pad source has that button,
+// so a registered observer receives no event.
+struct HotkeyObserver { guest_process_id owner=0;uint64_t generation=0,key=0; };
+HotkeyObserver hotkey_observer;
 struct BluetoothBinding {
     guest_process_id owner=0;
     uint32_t queue=0, id=0;
@@ -227,12 +245,18 @@ std::unique_ptr<InputOwnership> ownership;
 
 }
 
+// 0x289668: only 054C:0268 and 054C:042F get the kernel's own USB pad object (0x28D2B4).
+// Any other controller reaches the port table through a user driver, so a host pad fed by
+// the native input route is the public LDD class (0x2920CC, kind 5) to the pad manager.
+static bool input_kernel_pad(const PadDevice& device) {
+    return device.ldd_handle<0 && device.vendor==0x054C && (device.product==0x0268 || device.product==0x042F);
+}
 // The kernel pad manager publishes an assigned port twice: internal service
 // 0x11 with the device descriptor (0x28B7AC) and the libpad user service.
 static void input_publish(uint32_t port,const PadDevice& device,bool registered) {
     uint8_t descriptor[26]{};descriptor[0]=1;
     const char* unverified=nullptr;
-    if(device.ldd_handle>=0) {
+    if(!input_kernel_pad(device)) {
         // 0x291FF8: class-5 LDD ports carry only their kind.
         descriptor[1]=5;
     } else {
@@ -330,10 +354,15 @@ extern "C" int32_t ps3_native_hid_open(uint32_t type, int32_t port, uint64_t out
     // 4.93 0xC336C/0x28875C accept byte-sized type/port selectors.
     type=uint8_t(type);port=int8_t(port);
     if (type<1 || type>3 || port<0 || port>6) return int32_t(CELL_EINVAL);
-    if (type!=1) return int32_t(CELL_EINVAL);
+    if (type!=1) {
+        std::lock_guard lock(pad_mutex);
+        if(port_map()[type-1][port]>=0) input_blocked("only type 1 devices have a native source");
+        return int32_t(CELL_EINVAL);
+    }
     ps3_native_input_start();
     std::lock_guard lock(pad_mutex);
-    if (type!=1 || uint32_t(port)>=pads.size() || !pads[port].registered) return int32_t(CELL_EINVAL);
+    const int32_t logical=port;port=port_map()[0][logical];
+    if (port<0 || uint32_t(port)>=pads.size() || !pads[port].registered) return int32_t(CELL_EINVAL);
     auto available=pad_handles.end();
     for (auto it=pad_handles.begin();it!=pad_handles.end();++it) if (!it->active) { available=it;break; }
     if (available==pad_handles.end()) input_blocked("64-slot HID handle namespace is exhausted");
@@ -351,13 +380,43 @@ extern "C" int32_t ps3_native_hid_open(uint32_t type, int32_t port, uint64_t out
     const auto process=guest_process_current();
     if (!guest_process_retain(process)) return int32_t(CELL_EAGAIN);
     // 0x2878F8: logical port, physical port, type and allocated slot.
-    const uint32_t id=(uint32_t(port)<<24)|(uint32_t(port)<<16)|(type<<8)|uint32_t(available-pad_handles.begin());
+    const uint32_t id=(uint32_t(logical)<<24)|(uint32_t(port)<<16)|(type<<8)|uint32_t(available-pad_handles.begin());
     *available=PadHandle{process,id,uint8_t(port),true};
     available->ldd_epoch=pads[port].ldd_epoch;
     uint8_t bytes[4];put32(bytes,id);ppu_write_coherent(uint32_t(output),bytes,sizeof bytes);
     static std::atomic<unsigned> opened_logs{0};
     if (opened_logs.fetch_add(1,std::memory_order_relaxed)<32)
         std::fprintf(stderr,"[hid] open port=%u handle=0x%08X process=%llu\n",unsigned(port),id,(unsigned long long)process);
+    return CELL_OK;
+}
+// Syscalls 504 (0xC3DE0 -> 0x287CC8) and 505 (0xC3CD0 -> 0x287BF8).
+extern "C" int32_t ps3_native_hid_port(uint32_t type,int32_t physical,int32_t logical,int assign) {
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_ENOSYS);
+    type=uint8_t(type);physical=int8_t(physical);logical=uint8_t(logical);
+    if(logical>6 || type>3) return int32_t(CELL_EINVAL);
+    if(!type) input_blocked("4.93 indexes before the port map for type 0");
+    std::lock_guard lock(pad_mutex);auto& slot=port_map()[type-1][logical];
+    if(!assign) {
+        if(slot!=physical) return int32_t(CELL_EINVAL);
+        slot=-1;return CELL_OK;
+    }
+    if(slot>=0) return int32_t(CELL_EINVAL);
+    if(slot!=-1) return int32_t(CELL_EAGAIN);
+    slot=int8_t(physical);
+    std::fprintf(stderr,"[hid] type=%u logical=%d assigned to physical=%d\n",type,logical,physical);
+    return CELL_OK;
+}
+// Syscalls 506 (0xC3BD0 -> 0x289288) and 507 (0xC3AD0 -> 0x28916C).
+extern "C" int32_t ps3_native_hid_hotkey(uint32_t queue,uint32_t key,int add) {
+    if(!ppu_process_control_at_least(UINT64_C(0x4000000000000000))) return int32_t(CELL_ENOSYS);
+    std::lock_guard lock(pad_mutex);
+    if(add && hotkey_observer.generation) return int32_t(CELL_EAGAIN);
+    const auto generation=sys_event_queue_owned_generation(queue);
+    if(!generation) return int32_t(CELL_EINVAL);
+    if(add) hotkey_observer=HotkeyObserver{guest_process_current(),generation,key};
+    else if(hotkey_observer.generation) {
+        if(hotkey_observer.key==key) hotkey_observer=HotkeyObserver{};
+    } else input_blocked("4.93 dereferences an absent PS button observer");
     return CELL_OK;
 }
 extern "C" int32_t ps3_native_hid_close(uint32_t id) {
@@ -522,6 +581,13 @@ extern "C" int32_t ps3_native_hid_control(uint32_t id,uint32_t command,uint64_t 
             input_blocked("actuator operation did not reach its host device");
         ppu_write_coherent(uint32_t(buffer),bytes,sizeof bytes);
         return CELL_OK;
+    }
+    // The system pad service configures LEDs, idle limits and the global value of 0x64 on every
+    // port. 0x29176C, the LDD class: 0, 3 and 5 succeed unchanged, the others are ENOTSUP.
+    if((command==0 || command==3 || command==4 || command==5 || (command>=0x64 && command<=0x66)) &&
+       !input_kernel_pad(device) && ppu_process_control_at_least(UINT64_C(0x4000000000000000))) {
+        if(size && !input_range(buffer,size)) return int32_t(CELL_EFAULT);
+        return command==0 || command==3 || command==5 ? CELL_OK : int32_t(0x80010037u);
     }
     std::fprintf(stderr,"[hid] unsupported control handle=0x%08X command=0x%02X size=%llu\n",id,command,(unsigned long long)size);
     input_blocked("control command requires original driver audit");

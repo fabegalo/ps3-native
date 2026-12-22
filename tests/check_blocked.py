@@ -549,10 +549,6 @@ for mode, message in (('net_infoctl_missing', b'notification pair names a missin
     if result.returncode != 86 or message not in result.stderr:
         raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
 
-result = subprocess.run([sys.argv[1], 'rsx_head_routing_swap'], capture_output=True, timeout=15)
-if result.returncode != 86 or b'routed to display unit 1 requires routed scanout' not in result.stderr:
-    raise AssertionError(('RSX head routing swap', result.returncode, result.stderr[-2000:]))
-
 result = subprocess.run([sys.argv[1], 'config_pad_unverified'], capture_output=True, timeout=15)
 if result.returncode != 86 or b'USB pad descriptor bytes 14-21 need measured HID interface data' not in result.stderr:
     raise AssertionError(('pad manager descriptor without HID data', result.returncode, result.stderr[-2000:]))

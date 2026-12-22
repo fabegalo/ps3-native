@@ -347,7 +347,7 @@
  
  /* ---------------------------------------------------------------------------
   * Title-diagnostic hooks the HLE modules call into the PPU loader.
-@@ -126,6 +176,59 @@
+@@ -126,6 +176,61 @@
  uint32_t g_spu_image_src_ea = 0;
  uint32_t g_spu_image_ls_start = 0;
  uint32_t g_spu_image_span = 0;
@@ -408,6 +408,8 @@
 +#ifndef PS3RECOMP_HOST_BACKING_QUERY_PROVIDED
 +int ps3_native_guest_range_backed(uint32_t addr, uint32_t size) { (void)addr; (void)size; return 0; }
 +#endif
++/* Nor does it hold resident original PRX modules. */
++int ps3_native_prx_writable_page(uint32_t address) { (void)address; return 0; }
 +
 --- a/runtime/platform/win32_dirent.h
 +++ b/runtime/platform/win32_dirent.h

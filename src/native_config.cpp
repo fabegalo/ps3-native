@@ -30,6 +30,7 @@ std::map<uint32_t, Listener> listeners;
 std::map<uint32_t, Service> services;
 std::map<uint32_t, Event> events;
 uint32_t next_id = 0x10000;
+uint32_t error_session = 0;
 bool owns(uint32_t id) {
     const auto found=sessions.find(id);
     return found!=sessions.end() && found->second.process==guest_process_current();
@@ -238,7 +239,7 @@ extern "C" int32_t ps3_native_config_close(uint32_t id) {
     for (const auto& [key,service]:services)
         if (service.config==id) blocked("closing a session with registered services requires lifetime audit");
     const auto process=sessions.at(id).process;
-    sessions.erase(id);
+    sessions.erase(id);if(error_session==id) error_session=0;
     for (auto it = listeners.begin(); it != listeners.end();)
         if (it->second.config == id) it = listeners.erase(it); else ++it;
     for (auto it=events.begin();it!=events.end();)
@@ -266,10 +267,12 @@ extern "C" int32_t ps3_native_config_listen(uint32_t config, uint64_t service, u
     // 0x20; it runs when a USB/Bluetooth audio device attaches. With both
     // routes declared empty nothing is produced, and an unfiltered listener
     // (0x9D3E0 builds a filter only for 2756 bytes) receives no events.
+    // 0xE3AB8, the only producer of 0x30, publishes the Bluetooth address of a
+    // paired or USB-attached motion controller and depends on the same routes.
     const char* usb=std::getenv("PS3_USB_DEVICES");const char* bluetooth=std::getenv("PS3_BLUETOOTH_DEVICES");
-    const bool bt_audio=service==32 && !size && usb && !std::strcmp(usb,"none") &&
+    const bool unrouted=(service==32 || service==48) && !size && usb && !std::strcmp(usb,"none") &&
         bluetooth && !std::strcmp(bluetooth,"none");
-    if ((!(service >> 63) && !device && !bt_audio) || (service >> 63 && size) || mode > 1) {
+    if ((!(service >> 63) && !device && !unrouted) || (service >> 63 && size) || mode > 1) {
         std::fprintf(stderr, "[native-blocked] config listener requires verified LV2 producer, filter or mode service=0x%016llX\n",
                      (unsigned long long)service);
         std::fflush(stderr); ps3_native_stop();
@@ -310,6 +313,16 @@ extern "C" int32_t ps3_native_config_unlisten(uint32_t config, uint32_t listener
     const auto it = listeners.find(listener);
     if (it == listeners.end() || it->second.config != config) return int32_t(CELL_ESRCH);
     listeners.erase(it); return CELL_OK;
+}
+// 524/525 (4.93 0x99ED4, 0x99C30): one session at a time receives device I/O error
+// records. Host failures stop the runtime instead of reaching a guest device, so
+// the list of pending records this sends at registration is always empty.
+extern "C" int32_t ps3_native_config_error_listener(uint32_t config,int listening) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!owns(config)) return int32_t(CELL_ESRCH);
+    if (listening && error_session) return int32_t(CELL_EEXIST);
+    if (!listening && error_session!=config) return int32_t(CELL_EPERM);
+    error_session=listening ? config : 0;return CELL_OK;
 }
 extern "C" int32_t ps3_native_config_register(uint32_t config,uint64_t key,uint64_t user,
     uint64_t verbosity,uint64_t data,uint64_t size,uint64_t output) {
