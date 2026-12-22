@@ -283,6 +283,13 @@ if(WIN32)
     add_test(NAME rsx.d3d12.color_local.guards COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_color_local.py"
         $<TARGET_FILE:ps3-native-rsx-reports>)
     set_tests_properties(rsx.d3d12.color_local.guards PROPERTIES TIMEOUT 60)
+    foreach(mode float half main rewritten wide)
+        add_test(NAME rsx.d3d12.color_blit.${mode} COMMAND ps3-native-rsx-reports color_blit_${mode})
+        set_tests_properties(rsx.d3d12.color_blit.${mode} PROPERTIES TIMEOUT 30)
+    endforeach()
+    add_test(NAME rsx.d3d12.color_blit.negative COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.py"
+        $<TARGET_FILE:ps3-native-rsx-reports> color_blit_wrong_oracle)
+    set_tests_properties(rsx.d3d12.color_blit.negative PROPERTIES TIMEOUT 35)
     foreach(mode full clip zero reports initial initial_reports initial_retained initial_wrap)
         add_test(NAME rsx.d3d12.color_download.${mode} COMMAND ps3-native-rsx-reports color_download_${mode})
         set_tests_properties(rsx.d3d12.color_download.${mode} PROPERTIES TIMEOUT 30)

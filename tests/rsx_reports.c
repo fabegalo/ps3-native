@@ -1455,6 +1455,7 @@ static int inspect_fragment_program(int argc, char** argv)
 }
 
 #include "rsx_color_local.h"
+#include "rsx_color_blit.h"
 #include "rsx_depth_storage.h"
 
 static unsigned geometry_runs, geometry_errors;
@@ -2799,6 +2800,7 @@ int main(int argc, char** argv)
         rsx_d3d12_backend_shutdown(); vm_shutdown(); return 0;
     }
     if(argc==2 && !strncmp(argv[1],"color_local_",12)) return color_local_probe(argv[1]+12);
+    if(argc==2 && !strncmp(argv[1],"color_blit_",11)) return color_blit_probe(argv[1]+11);
     if (argc == 2 && !strncmp(argv[1], "color_download_", 15)) {
         extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
         if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
