@@ -144,7 +144,9 @@ int transfer_one(uint64_t now,uint64_t& due,float* accepted_peak=nullptr) {
         pcm[frame*2]=front<0?0.0f:lane(unsigned(front));
         pcm[frame*2+1]=front<0?0.0f:lane(unsigned(front)+1);
         if(fold) {
-            const float centre=lane(2);
+            // The S32 formatters (0x0C90BAF0, 0x0C90D514, 0x0C90D308) swap ch2 and ch3:
+            // lane 2 carries the LFE and lane 3 the centre.
+            const float centre=lane(3);
             pcm[frame*2]=type_a_fold(pcm[frame*2],lane(4),centre);
             pcm[frame*2+1]=type_a_fold(pcm[frame*2+1],lane(5),centre);
         }

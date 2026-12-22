@@ -195,7 +195,7 @@ int main() {
         assert(last_pcm[frame*2]==float(INT32_MIN+int32_t(frame)*1234567)*0x1p-31f);
         assert(last_pcm[frame*2+1]==float(INT32_MAX-int32_t(frame)*7654321)*0x1p-31f);
     }
-    // Type A (sys_audio 0x0C90D128): 0.707 front + 0.5 surround + 0.5 centre; LFE and lanes 6-7
+    // Type A (sys_audio 0x0C90D128): 0.707 front + 0.5 surround + 0.5 centre (lane 3); LFE (lane 2) and lanes 6-7
     // are dropped, and the S32 formatter saturates the fold.
     fill(3,13);
     const auto lanes=[&](unsigned frame,std::array<int32_t,8> value) {
@@ -203,9 +203,9 @@ int main() {
             put(VM_AUDIO_BASE+3*0x1000+(frame/32)*0x400+(frame%32)*4+lane*0x80,uint32_t(value[lane]));
     };
     constexpr int32_t half=0x40000000, quarter=0x20000000, eighth=0x10000000;
-    lanes(0,{half,-quarter,quarter,INT32_MAX,half,-half,INT32_MAX,INT32_MIN});
-    lanes(1,{INT32_MAX,INT32_MIN,INT32_MAX,0,INT32_MAX,INT32_MIN,0,0});
-    lanes(2,{0,0,0,INT32_MAX,0,0,INT32_MAX,INT32_MAX});
+    lanes(0,{half,-quarter,INT32_MAX,quarter,half,-half,INT32_MAX,INT32_MIN});
+    lanes(1,{INT32_MAX,INT32_MIN,0,INT32_MAX,INT32_MAX,INT32_MIN,0,0});
+    lanes(2,{0,0,INT32_MAX,0,0,0,INT32_MAX,INT32_MAX});
     lanes(3,{eighth,eighth,0,0,0,0,0,0});
     downmixer=1;clock_value=8000;
     assert(transfer_one(due,due)==1 && vm_read32(ring+8)==0);
