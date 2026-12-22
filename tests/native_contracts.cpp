@@ -3756,7 +3756,7 @@ int main(int argc, char** argv) {
         if (invoke(369,0x31000,12,0)!=12 || !receive(16,0x1,0) || vm_read32(0x3200C)) return 17;
         header(0x31000,8,0x01000006);
         if (invoke(369,0x31000,8,0)!=8 || !receive(16,0x01000006,0) || vm_read32(0x3200C)) return 18;
-        // BKSV list: HDMI_0 reports no authenticated HDCP receiver; other ports do not exist.
+        // BKSV list: the virtual HDMI_0 sink has no receiver identity; other ports do not exist.
         header(0x31000,12,0x5);vm_write32(0x31008,0xFFFFu);
         if (invoke(369,0x31000,12,0)!=12 || !receive(20,0x5,0) || vm_read16(0x3200C) ||
             vm_read16(0x3200E) || vm_read32(0x32010)) return 22;
@@ -3836,6 +3836,24 @@ int main(int argc, char** argv) {
         if (!disable(0) || !scanout() || scan[0]!=1 || scanout(1)) return 34;
         if (!route(0x10,0,0,0,0x10) || !scanout() || scan[0]!=1 || !route(1,0,0,0,0x10) || scanout()) return 35;
         if (!route(5,0,1,0,0x10) || !disable(0x10) || scanout()) return 36;
+        // An enabled receiver learns that the HDMI link is authenticated, without any KSV,
+        // after each HDMI signal and link reset; AV MULTI and an idle port report nothing.
+        auto authenticated=[&] {
+            for (u32 i=0;i<16;i+=4) vm_write32(0x32000+i,0xFFFFFFFFu);
+            return invoke(368,0x32000,12,0)==12 && vm_read16(0x32002)==8 && vm_read32(0x32004)==0x10000003u && !vm_read32(0x32008);
+        };
+        auto relink=[&] {
+            header(0x31000,12,0x40001);vm_write32(0x31008,0xFF000000);
+            return invoke(369,0x31000,12,0)==12 && receive(12,0x40001,0) &&
+                invoke(368,0x32000,8,0)==8 && vm_read32(0x32004)==0x10000001u &&
+                invoke(368,0x32000,212,0)==212 && vm_read32(0x32004)==0x10000002u;
+        };
+        auto idle=[&] { return invoke(368,0x32000,64,0)==0; };
+        if (!route(9,0,2,0) || !idle()) return 37;
+        header(0x31000,12,0x6);vm_write32(0x31008,4);
+        if (invoke(369,0x31000,12,0)!=12 || !receive(12,0x6,0) || !idle()) return 38;
+        if (!route(9,0,2,0) || !authenticated() || !idle() || !relink() || !authenticated() || !idle()) return 39;
+        if (!route(0x10,0,0,0,0x10) || !idle() || !disable(0) || !relink() || !idle()) return 40;
         // A blocking receiver waits for the reply; a faulting copy dequeues it.
         std::atomic<bool> done{false}; u32 result=0;
         std::thread receiver([&] { result=invoke(368,0x32000,64,1); done=true; });

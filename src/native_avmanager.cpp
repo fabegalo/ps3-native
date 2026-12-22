@@ -42,9 +42,9 @@ enum : uint32_t {
     audio_mode = 0x2000002, audio_mute = 0x2000003, audio_active = 0x2000004,
     audio_inactive = 0x2000005, audio_spdif_bit = 0x2000006, audio_ctrl = 0x2000007,
     avb_param = 0x4000001, av_video_cs = 0x10001, av_audio_param = 0x20001,
-    event_unplugged = 0x10000001, event_plugged = 0x10000002,
+    event_unplugged = 0x10000001, event_plugged = 0x10000002, event_hdcp_done = 0x10000003,
 };
-constexpr uint32_t event_bit_unplugged = 1, event_bit_plugged = 2;
+constexpr uint32_t event_bit_unplugged = 1, event_bit_plugged = 2, event_bit_hdcp_done = 4;
 
 std::mutex mutex;
 std::condition_variable changed;
@@ -132,6 +132,13 @@ void event(uint32_t cid, uint32_t bit, const std::vector<uint8_t>& body = {}) {
     std::fprintf(stderr, "[avmanager] event cid=0x%08X size=%zu\n", cid, body.size());
     push(packet);
 }
+// The VSH shows nothing on HDMI until its link is authenticated, and reverts the port after
+// 30 s without it. The declared sink completes that step whenever HDMI_0 carries a signal.
+// Event body read by VSH 0x5DA670: {ksv_cnt u32, ksv[cnt][5]}; the count stays zero, as in
+// the BKSV list, because the virtual sink has no receiver identity.
+void authenticate() {
+    if (hdmi.set) event(event_hdcp_done, event_bit_hdcp_done, std::vector<uint8_t>(4));
+}
 void expect(uint32_t cid, size_t size, size_t expected) {
     if (size != expected) blocked("command 0x" + std::to_string(cid) + " size " + std::to_string(size) +
                                   " differs from its audited layout");
@@ -158,11 +165,13 @@ void avb(const uint8_t* p, size_t size) {
         if (head > 1 || (pitch & 7) || pitch > 0xFFFF) { reply(avb_param, invalid_video_param); return; }
         heads[head] = {true, be(q + 16, 4), be(q + 20, 4), be(q + 24, 4), pitch, be(q + 36, 4), be(q + 42, 2)};
     }
+    bool carried = false;
     for (uint32_t i = 0; i < counts[2]; ++i) {
         const uint8_t* q = nested(av_video_cs, 24);
         const uint32_t port = be(q + 8, 2);
         av_port(av_video_cs, port, {0, 0x10});
         (port ? analog : hdmi) = {true, be(q + 10, 2), q[19]};
+        carried |= !port;
         std::fprintf(stderr, "[avmanager] port 0x%X vid=%u aspect=%u\n", port, be(q + 10, 2), q[19]);
     }
     // Audio parameters of the declared AV MULTI port configure an analog path
@@ -173,6 +182,7 @@ void avb(const uint8_t* p, size_t size) {
         std::fprintf(stderr, "[avmanager] head %c vid=%u %ux%u pitch=%u format=%u order=%u\n",
                      'A' + i, heads[i].vid, heads[i].width, heads[i].height, heads[i].pitch, heads[i].format, heads[i].order);
     reply(avb_param, success);
+    if (carried) authenticate();
 }
 void command(const uint8_t* p, size_t size) {
     if (be(p, 2) != version) blocked("packet version requires audit");
@@ -206,8 +216,8 @@ void command(const uint8_t* p, size_t size) {
         expect(cid, size, 12);
         const uint32_t port = be(p + 8, 2);
         if (port) { reply(cid, invalid_port); return; }
-        // Maintainer decision: the virtual sink has no authenticated HDCP receiver,
-        // so the list is empty rather than carrying an unmeasured BKSV.
+        // Maintainer decision: the virtual sink has no receiver identity, so the list
+        // is empty rather than carrying an unmeasured BKSV.
         std::vector<uint8_t> body(8); put(body, 0, port, 2);
         reply(cid, success, body); return;
     }
@@ -260,6 +270,7 @@ void command(const uint8_t* p, size_t size) {
         reply(cid, success);
         // Re-establishing the HDMI link reports the sink again.
         event(event_unplugged, event_bit_unplugged); event(event_plugged, event_bit_plugged, monitor());
+        authenticate();
         return;
     }
     case av_get_cec_config: {
