@@ -246,8 +246,11 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
     if type(interactive) is not bool or type(vsync) is not bool or (audio_buffer_ms is not None and
             (type(audio_buffer_ms) is not int or not 10 <= audio_buffer_ms <= 500)):
         raise ValueError('Interactive, VSync and a 10-500 ms audio buffer must be explicit')
-    if interactive and (experimental_sm_boot or virtual_storage):
-        raise ValueError('Interactive sessions use the normal virtual console state')
+    # The original VSH is the one diagnostic boot a player can keep open, always on its separate state.
+    vsh = experimental_sm_boot is True and experimental_memory_boot is True and virtual_storage is True
+    if interactive and (experimental_sm_boot or virtual_storage) and (
+            not vsh or experimental_pause_threads or experimental_product_mode):
+        raise ValueError('Interactive sessions use the normal virtual console state, except the complete VSH boot')
     if type(virtual_flash) is not bool or (virtual_flash and virtual_storage):
         raise ValueError('Virtual flash must be explicit and cannot be combined with separate virtual storage')
     if product_mode is not None and product_mode != 'factory-inactive':
@@ -415,7 +418,7 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
                                    reported_cia=cia, lr=lr, arguments=args.split(',')))
     return {'exit': code, 'stop': reason, 'seconds': round(time.monotonic() - start, 3),
             'stdout': str(logs / 'stdout.log'), 'stderr': str(logs / 'stderr.log'),
-            'diagnostic_only': not interactive, 'interactive': interactive, 'gameplay_verified': False,
+            'diagnostic_only': not interactive or vsh, 'interactive': interactive, 'gameplay_verified': False,
             'experimental_sm_boot': experimental_sm_boot,
             'experimental_product_mode': experimental_product_mode,
             'virtual_product_mode': product_mode,

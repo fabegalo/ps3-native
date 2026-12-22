@@ -413,6 +413,21 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(result['storage_profile'],'virtual-fat16-v1')
                 self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-virtual-storage-diagnostic')
                 self.assertEqual(launch.call_args.kwargs['env']['PS3_FLASH2_VOLUME'],str(root/'.local/state-virtual-storage-diagnostic/dev_flash2.fat'))
+                # The original VSH mounts its HDD itself; it is also the one diagnostic boot a player may keep open.
+                self.assertEqual(launch.call_args.kwargs['env']['PS3_HDD0_MOUNT'],'deferred')
+                complete=dict(experimental_sm_boot=True,experimental_memory_boot=True,virtual_storage=True)
+                for options in ({**complete,'experimental_memory_boot':False},{**complete,'virtual_storage':False},
+                                {'virtual_storage':True},{**complete,'experimental_pause_threads':True},
+                                {**complete,'experimental_product_mode':True}):
+                    with self.assertRaisesRegex(ValueError,'Interactive sessions'):
+                        run(root,original,build,interactive=True,**options)
+                launch.return_value.stdout.read1.return_value=launch.return_value.stderr.read1.return_value=b''
+                result=run(root,original,build,interactive=True,**complete)
+                self.assertTrue(result['interactive'] and result['diagnostic_only'])
+                self.assertIsNone(result['stop'])
+                self.assertEqual(launch.call_args.kwargs['cwd'],root/'.local/state-virtual-storage-diagnostic')
+                run(root,original,build,virtual_storage=True)
+                self.assertNotIn('PS3_HDD0_MOUNT',launch.call_args.kwargs['env'])
                 for invalid in (1,'virtual-fat16-v1',None):
                     with self.assertRaisesRegex(ValueError,'Virtual storage'):
                         run(root,original,build,virtual_storage=invalid)

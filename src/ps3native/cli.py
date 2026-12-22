@@ -77,6 +77,7 @@ def main(argv=None):
             p.add_argument('--experimental-product-mode', action='store_true', help='VSH-only diagnostic with unverified product-mode byte 0xFF, separate state and a 20-second limit; requires experimental SM boot')
             p.add_argument('--experimental-pause-threads', action='store_true', help='VSH-only diagnostic: suspend threads at unimplemented service entries without returning results; separate state, at most 20 seconds, requires experimental SM boot')
             p.add_argument('--virtual-storage', action='store_true', help='Explicit virtual hardware: persistent FAT16 images for writable flash, separate from original state')
+            p.add_argument('--interactive', action='store_true', help='Keep the original VSH open until its window closes; requires both experimental boot options and virtual storage')
             p.add_argument('--virtual-flash', action='store_true', help='Use writable flash FAT16 images while retaining the current users, HDD and saves')
         if command in ('prepare', 'run'):
             p.add_argument('--fixture', choices=['ppu', 'spu'])
@@ -194,7 +195,7 @@ def main(argv=None):
                              experimental_product_mode=args.experimental_product_mode, product_mode=args.product_mode,
                              appliance_profile=args.appliance_profile,
                              experimental_pause_threads=args.experimental_pause_threads, virtual_storage=args.virtual_storage,
-                             virtual_flash=args.virtual_flash)
+                             virtual_flash=args.virtual_flash, interactive=args.interactive)
                 print(json.dumps(result, ensure_ascii=True, indent=2))
                 return result['exit'] if not result['stop'] else 3
             result['blocker'] = 'No hash-bound native module prepared for this input revision.'

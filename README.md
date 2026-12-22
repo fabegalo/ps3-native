@@ -12,7 +12,7 @@ Compile original PlayStation 3 games for PC using the PPU and SPU recompilers an
 
 ## Current status
 
-Technical preview. Only verified title revisions can be prepared. Full VSH/XMB boot, audio fidelity and complete campaigns remain unverified.
+Technical preview. Only verified title revisions can be prepared. The original XMB runs only as a development diagnostic; audio fidelity and complete campaigns remain unverified.
 
 ## Download and install
 
@@ -100,7 +100,7 @@ PFD), so they cannot be copied to a PS3. *Saves* lists, exports (zip) and import
 ### Known limitations
 
 - Windows x64 only. Two revisions have gameplay profiles. Development builds also include a diagnostic profile for BCUS98232 01.00.
-- The original VSH/XMB boot is **incomplete**. The launcher is a PC manager, not an XMB.
+- The original 4.93 VSH/XMB is a **development diagnostic**. In a checkout with the VSH and its plugins prepared, `run --interactive` reaches the XMB categories, lists and settings. Releases do not prepare it, and it does not start titles. The launcher is a PC manager, not an XMB.
 - God of War I is far from full speed. The God of War Collection selector and God of War II are not supported.
 - Ascension needs the matching VSH ELF and original `dev_flash` tree in the modules folder. To opt into its offline virtual device class, use `settings set appliance_profile cex-br-13-6` or pass `--appliance-profile cex-br-13-6` to `play`. Use `settings set appliance_profile off` to clear the choice. Gameplay remains unverified. El Chavo has no profile.
 - No fullscreen. Input is one USB XInput controller; there is no keyboard input in prepared games, and
