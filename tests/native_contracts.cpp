@@ -4090,7 +4090,8 @@ int main(int argc, char** argv) {
                         if(invoke(tid,102,mid)) std::abort();
                         owned=true;
                         if(invoke(tid,107,cid)) std::abort();
-                        order[woken++]=u32(tid);
+                        // The mutex serializes waiters; publish the count after its entry.
+                        const u32 slot=woken;order[slot]=u32(tid);woken=slot+1;
                         if(invoke(tid,104,mid)) std::abort();
                     });
                     while(!owned) std::this_thread::yield();
