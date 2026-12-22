@@ -4,7 +4,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/ps3recomp/tools'))
-from find_spu_functions import collect_relative_constructors, detect_functions
+from find_spu_functions import (collect_jump_table_targets, collect_module_table_bases,
+    collect_pc_relative_callback_targets, collect_relative_constructors, detect_functions)
 from spu_disasm import spu_decode
 
 
@@ -61,6 +62,37 @@ class SpuPicTablesTests(unittest.TestCase):
         struct.pack_into('>8I', raw, 84, 1, 256+len(code), 0x600, 0x600, len(data), len(data), 6, 16)
         functions, _ = detect_functions(raw, verbose=False)
         self.assertIn(0x500, {start for start, end in functions})
+
+    def test_module_table_whose_own_cases_rejoin_the_dispatch(self):
+        ila = lambda r, v: (0x21 << 25) | (v << 7) | r
+        branch = lambda op, pc, dest, reg: op | (((dest-pc)//4 & 0xFFFF) << 7) | reg
+        rr = lambda op, rt, ra, rb: (op << 21) | (rb << 14) | (ra << 7) | rt
+        a, sf, lqx, rotqby, shli = 0x0C0, 0x040, 0x1C4, 0x1DC, 0x07B
+        base = 0x4C00
+        words = [ila(2, 8), branch(0x33000000, base+4, base+8, 126), rr(sf, 126, 2, 126),
+                 # The dispatch is also where every case returns to.
+                 ila(4, 0x34), rr(shli, 5, 6, 2), rr(a, 7, 4, 126), rr(lqx, 8, 7, 5),
+                 rr(a, 9, 5, 7), rr(rotqby, 2, 8, 9), rr(a, 2, 2, 7), 0x35000000 | 2 << 7,
+                 0x00200000, 0x00200000,
+                 0x0C, 0x14, 0x1C,
+                 0x40800015, branch(0x32000000, base+0x44, base+0x0C, 0),
+                 0x40800018, branch(0x32000000, base+0x4C, base+0x0C, 0),
+                 0x40800027, 0x35000000]
+        cases = {base+0x40, base+0x48, base+0x50}
+        def scan(words):
+            code = struct.pack(f'>{len(words)}I', *words); end = base + len(code)
+            insns = [spu_decode(word, base+4*i) for i, word in enumerate(words)]
+            found = set(); proved = collect_pc_relative_callback_targets(insns, base, end, found)
+            tables = collect_module_table_bases(insns, found)
+            return (collect_jump_table_targets(insns, code, base, end, additional_bases=proved),
+                    collect_jump_table_targets(insns, code, base, end, additional_bases=proved | tables), tables)
+        before, after, tables = scan(words)
+        self.assertFalse(cases & before)
+        self.assertEqual(tables, {base+0x34})
+        self.assertLessEqual(cases, after)
+        # The table offset is no longer in the register that meets the base.
+        changed = list(words); changed[4] = ila(4, 0)
+        self.assertNotIn(base+0x34, scan(changed)[2])
 
     def test_invalid_proof_or_table_is_rejected(self):
         words, data = self.fixture()
