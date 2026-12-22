@@ -1986,6 +1986,26 @@ int main(int argc, char** argv)
         if(pending!=52u || samples!=batches*4096u || s_d3d12_stats.drop[D3D12_DROP_RECORDS_FULL]) return 5;
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"batch_no_depth")) {
+        /* Records reuse slots. A draw without depth must not inherit the last
+         * user's depth layout: read as a surface at offset 0, it overlaps low
+         * textures and makes every textured draw a submission of its own. */
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);method(NV4097_DRAW_ARRAYS,3u<<24);method(NV4097_SET_BEGIN_END,0);
+        u64 stamp;u32 samples;
+        if(!report(&stamp,&samples)) return 3;
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        method(NV4097_SET_TEXTURE_OFFSET,0x1000);method(NV4097_SET_TEXTURE_FORMAT,1u|(2u<<4)|(0xA5u<<8)|(1u<<16));
+        method(NV4097_SET_TEXTURE_IMAGE_RECT,(16u<<16)|16u);method(NV4097_SET_TEXTURE_CONTROL3,(1u<<20)|64u);
+        method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);
+        const u64 initial=s_d3d.frame_count;
+        for(u32 i=0;i<8;++i) {
+            method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);method(NV4097_DRAW_ARRAYS,3u<<24);method(NV4097_SET_BEGIN_END,0);
+        }
+        fprintf(stderr,"pending=%u encoded=%llu\n",s_d3d.draw_count,(unsigned long long)(s_d3d.frame_count-initial));
+        if(s_d3d.draw_count!=8 || s_d3d.frame_count!=initial) return 4;
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"split_primitives")) {
         /* Every split of a full-screen primitive over two or more batches of one
          * BEGIN/END covers it once; END and an index restart drop the rest. */

@@ -47,7 +47,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "f569792562d7837cc8dff2aa5c03e75e343db61a86e90c6809d983906a056e25",
+        "sha256": "019d5ed8853d9bb823b17ef9e9228b69c2dbd2af92e717793b2ee68d092c3cd9",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -56,7 +56,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "f2858f9deed37c74ee253ea99019b2bc6f8e95d9ef2191e3fcc6d0d721acad59"
+            "after": "3037f247fa3e242af7c1a0cbb00530b84085cda141e51d8d6ba03fdc45827943"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -271,7 +271,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "460cb2b773d5417daa698c99b0a9b99f2efd6e8b86391f0e4bf858483aa0ebb1",
+        "sha256": "8b63a225b2b5649f03eae7dfc463cec92a17081a73fc6294e814abdb101c364a",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -292,7 +292,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "a7a97d0ed2fea10ba33d04fa814108b8be786d8e3e21b5a67a2390882ad49c8c"
+            "after": "7407ecdd11c5d721d5f1933758e0d80583ecd8dc90f58ee616bfd9b13323fff4"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",

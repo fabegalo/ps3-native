@@ -27,7 +27,8 @@ size_t slots=0;
 std::span<Thread> known() { return {threads.data(),slots}; }
 std::atomic<bool> enabled{false};
 std::mutex mutex;
-std::condition_variable changed;
+// A waiter sleeps on its own slot, so a decision wakes only who may run now.
+std::array<std::condition_variable,PPU_THREAD_MAX> turn;
 uint64_t sequence=0;
 struct Binding { uint64_t current, process; bool permit; };
 thread_local Binding binding{};
@@ -64,7 +65,11 @@ void update() {
     // Timer quantum rotation requires a separately verified LV2 time-slice value.
     for (unsigned i=0;i<slots;++i)
         preempt[i].store(threads[i].state!=running || rank(threads[i])>=2,std::memory_order_release);
-    changed.notify_all();
+    unsigned contexts=0;
+    for (const auto& t:known()) contexts+=t.state==running;
+    if (contexts<2)
+        for (unsigned i=0;i<slots;++i)
+            if (threads[i].state==ready && rank(threads[i])<2) turn[i].notify_one();
 }
 void owner(Thread& t,uint64_t id) {
     const auto host=std::this_thread::get_id();
@@ -125,7 +130,7 @@ static void checkpoint_slow(uint64_t id) {
     if (t.state==dormant) stop("unstarted worker executed AOT code");
     if (t.state==blocked) t.sequence=++sequence;
     t.state=ready; binding.permit=false; update();
-    changed.wait(lock,[&] {
+    turn[id-1].wait(lock,[&] {
         unsigned count=0; for (const auto& other:known()) count+=other.state==running;
         return count<2 && rank(t)<2;
     });
@@ -163,7 +168,7 @@ extern "C" void ppu_scheduler_diagnostic_pause(uint64_t id,const char* operation
         (unsigned long long)args[3],(unsigned long long)args[4],(unsigned long long)args[5]);
     std::fflush(stderr);
     // Debugger-style suspension: no result, guest return or wakeup transition.
-    for(;;) changed.wait(lock);
+    for(;;) turn[id-1].wait(lock);
 }
 extern "C" unsigned ppu_scheduler_diagnostic_count(void) {
     std::lock_guard lock(mutex);unsigned count=0;

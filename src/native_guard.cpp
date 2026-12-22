@@ -33,13 +33,15 @@ __declspec(noinline)
 __attribute__((noinline))
 #endif
 static bool guest_backed_other(uint32_t address, uint32_t size) {
-    return ppu_callback_stack_range_backed(address, size) ||
+    // Pure predicates: the device view goes first because the original audio
+    // server polls it constantly and the others lock and scan their tables.
+    return ps3_native_rsxaudio_range_backed(address,size) ||
+         ppu_callback_stack_range_backed(address, size) ||
          ppu_thread_stack_range_backed(address, size) ||
          ps3_sysprx_heap_range_backed(address, size) ||
          ((uint64_t)address + size > VM_HLE_HEAP_BASE && sys_memory_range_backed(address, size)) ||
          cellAudioGuestRangeBacked(address, size) ||
-         sys_rsx_guest_range_backed(address, size) ||
-         ps3_native_rsxaudio_range_backed(address,size);
+         sys_rsx_guest_range_backed(address, size);
 }
 static bool guest_backed(uint32_t address, uint32_t size) {
     if (guest_process_current()) return guest_process_range_backed(address, size) != 0;

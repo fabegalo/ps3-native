@@ -51,6 +51,7 @@ static int guarded(u32 address) {
 }
 static void static_binding_start(ppu_context* ctx) {
     NativeLleExecution execution(0x09000000);
+    { NativeLleExecution callee(0x09000000); }
     vm_write32(0x09208008, vm_read32(0x09208008)+1);ctx->gpr[3]=0;
 }
 static void static_binding_stop(ppu_context* ctx) {
@@ -305,7 +306,7 @@ int main(int argc, char** argv) {
             if(call(481,id,opt))return 184;ps3_native_call_opd(&c,consumer.start_opd);
             vm_write64(opt+8,2);vm_write64(opt+0x18,c.gpr[3]);if(call(481,id,opt))return 185;
             vm_write64(opt+8,1);
-            if(std::strstr(argv[2],"_active")) { NativeLleExecution frame(consumer.base);call(482,id,opt);return 186; }
+            if(std::strstr(argv[2],"_active")) { NativeLleExecution frame(consumer.base);{ NativeLleExecution callee(consumer.base); }call(482,id,opt);return 186; }
             if(std::strstr(argv[2],"_provider"))refs[0].provider_sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
             if(call(482,id,opt))return 187;
             if(std::strstr(argv[2],"_thread")) { ++c.thread_id;ps3_native_call_opd(&c,identity.stop_opd);return 188; }
