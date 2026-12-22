@@ -1967,6 +1967,90 @@ int main(int argc, char** argv)
         if(a[0]!=255 || a[1]!=0 || b[0]!=255 || b[1]!=255) return 6;
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"batch_capacity")) {
+        /* One BEGIN/END with more draw batches than a record table holds, then
+         * a clear in the same state: nothing may be lost at the boundary. */
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        if(!d3d12_report(NULL,0x17CC,1,NULL,NULL) || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 3;
+        const u64 initial=s_d3d.frame_count;
+        const u32 batches=MAX_DRAWS+52u;
+        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
+        for(u32 i=0;i<batches;++i) method(NV4097_DRAW_ARRAYS,3u<<24);
+        const u32 pending=s_d3d.draw_count;
+        method(NV4097_SET_BEGIN_END,0);
+        u64 stamp;u32 samples;
+        if(!report(&stamp,&samples)) return 4;
+        fprintf(stderr,"batches=%u pending=%u encoded=%llu samples=%u\n",batches,pending,
+                (unsigned long long)(s_d3d.frame_count-initial),samples);
+        if(pending!=52u || samples!=batches*4096u || s_d3d12_stats.drop[D3D12_DROP_RECORDS_FULL]) return 5;
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"split_primitives")) {
+        /* Every split of a full-screen primitive over two or more batches of one
+         * BEGIN/END covers it once; END and an index restart drop the rest. */
+        static const struct { u32 primitive; u16 index[8]; u32 count, samples; } cases[]={
+            {RSX_PRIMITIVE_QUADS,{0,1,2,3},4,4096},
+            {RSX_PRIMITIVE_TRIANGLES,{0,1,2,0,2,3},6,4096},
+            {RSX_PRIMITIVE_TRIANGLE_STRIP,{0,1,3,2},4,4096},
+            {RSX_PRIMITIVE_TRIANGLE_FAN,{0,1,2,3},4,4096},
+            {RSX_PRIMITIVE_POLYGON,{0,1,2,3},4,4096},
+            {RSX_PRIMITIVE_QUAD_STRIP,{0,1,3,2},4,4096},
+            {RSX_PRIMITIVE_TRIANGLE_STRIP,{0,1,0xffff,3,0,1,3,2},8,0}, /* the undivided draw is the reference */
+        };
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        method(0x1dac,1);
+        method(0x1db0,0xffff);
+        method(NV4097_SET_INDEX_ARRAY_ADDRESS,0xD0000);
+        method(NV4097_SET_INDEX_ARRAY_DMA,0x10);
+        if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 3;
+        for(u32 c=0;c<sizeof cases/sizeof cases[0];++c) {
+            for(u32 i=0;i<cases[c].count;++i) {
+                vm_base[0xC00D0000u+2*i]=(u8)(cases[c].index[i]>>8);
+                vm_base[0xC00D0001u+2*i]=(u8)cases[c].index[i];
+            }
+            u32 expected=cases[c].samples;
+            for(u32 cut=0;cut<(1u<<(cases[c].count-1));++cut) {
+                if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 4;
+                method(NV4097_SET_BEGIN_END,cases[c].primitive);
+                for(u32 i=0,start=0;i<cases[c].count;++i) if((cut&(1u<<i)) || i+1==cases[c].count) {
+                    method(NV4097_DRAW_INDEX_ARRAY,(i-start)<<24|start);
+                    start=i+1;
+                }
+                method(NV4097_SET_BEGIN_END,0);
+                u64 stamp;u32 samples;
+                if(!report(&stamp,&samples)) return 5;
+                if(!expected && samples>4096) expected=samples;
+                if(samples!=expected) {
+                    fprintf(stderr,"primitive %u case %u cut %x samples=%u\n",cases[c].primitive,c,cut,samples);
+                    return 6;
+                }
+            }
+        }
+        /* Sequential vertices, and a triangle left open by a full batch. */
+        if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 7;
+        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLE_FAN);
+        method(NV4097_DRAW_ARRAYS,1u<<24);
+        method(NV4097_DRAW_ARRAYS,1u<<24|2u);
+        method(NV4097_SET_BEGIN_END,0);
+        u64 stamp;u32 samples;
+        if(!report(&stamp,&samples) || samples!=4096) return 8;
+        if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 9;
+        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLES);
+        method(NV4097_DRAW_ARRAYS,2u<<24);
+        method(NV4097_SET_BEGIN_END,0);
+        u32 whole;
+        if(!report(&stamp,&whole) || !whole || whole>=4096) return 11;
+        if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 9;
+        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLES);
+        method(NV4097_DRAW_ARRAYS,1u<<24);
+        s_d3d.fp_cb_used=FP_BATCH_BYTES;
+        method(NV4097_DRAW_ARRAYS,2u);
+        method(NV4097_SET_BEGIN_END,0);
+        if(!report(&stamp,&samples) || samples!=whole) { fprintf(stderr,"open triangle samples=%u\n",samples);return 10; }
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"fragment_window")) {
         zcull_probe_scene(probe_emit,local_word,0x80000);
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);

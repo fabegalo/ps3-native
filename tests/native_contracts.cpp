@@ -7784,6 +7784,18 @@ int main(int argc, char** argv) {
                     vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1008 || vm_read64(driver+0x10F8)!=edge || vm_read32(driver+0x1104)!=0x20000 ||
                     vm_read32(driver+0x1108)!=UINT32_MAX || (vm_read32(driver+0x1100)&0xC0000000u)!=0x80000000u ||
                     cellGcm_original_frames_presented()!=presented+1) return 97;
+                // The acquire behind a flip waits for a label that another guest thread, the
+                // display handler, clears. A tile change completes it within its bound.
+                const u32 acquire[]={0x40060,0x66616661,0x40064,0x10,0x40068,0};
+                for (u32 i=0;i<6;++i) vm_write32(mapped+0x1008+i*4,acquire[i]);
+                vm_write32(reports+0x10,1);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1020);
+                cellGcm_rsx_process_fifo();
+                if (vm_read32(VM_RSX_CONTEXT_BASE+0x44)==0x1020 && !vm_read32(reports+0x10)) return 102;
+                std::thread handler([&] { std::this_thread::sleep_for(std::chrono::milliseconds(40));vm_write32(reports+0x10,0); });
+                const u32 changed=attribute(id,0x300,0,0,0);
+                handler.join();
+                if (changed || vm_read32(reports+0x10) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020) return 103;
                 puts("RSX flip by surface offset: vertical sync latch, routed head geometry, events and head completion state");
                 return 0;
             }
