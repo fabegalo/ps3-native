@@ -5,7 +5,7 @@
  "title_id": "BCUS98232",
  "app_version": "01.00",
  "evidence": "diagnostic",
- "limitations": "Windows x64 development session reached the introductory prison sequence and inventory. Severe rendering errors and low frame rate. Character control unverified.",
+ "limitations": "Windows x64 development session continued a saved game into the opening fight, where the character answers the controller. About 8 FPS there. One start stayed black at the opening movie; cause unknown.",
  "original": {
   "self": "USRDIR/EBOOT.BIN",
   "self_sha256": "452cbefa5dc1edf500f80dc5bbe91a78f1d29372bffd972a7f1919005924cd1d",

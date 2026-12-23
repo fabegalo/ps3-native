@@ -15,6 +15,9 @@ uint8_t* vm_base;
  * the standalone host adapter's deliberately empty guest-allocation table. */
 int ps3_native_guest_range_backed(u32 address, u32 size)
 {
+    /* As in the product: asking about compressed bytes is already an access. */
+    extern void ps3_native_gpu_access(u64, u64);
+    ps3_native_gpu_access(address, size);
     u8* base=guest_process_current()?guest_process_base():vm_base;
     if (!base || !size || (u64)address + size > 0x100000000ull) return 0;
     uintptr_t at = (uintptr_t)base + address, end = at + size;

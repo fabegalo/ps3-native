@@ -102,7 +102,7 @@ PFD), so they cannot be copied to a PS3. *Saves* lists, exports (zip) and import
 - Windows x64 only. Two revisions have gameplay profiles. Development builds also include a diagnostic profile for BCUS98232 01.00.
 - The original 4.93 VSH/XMB is a **development diagnostic**. In a checkout with the VSH and its plugins prepared, `run --interactive` reaches the XMB categories, lists and settings. Releases do not prepare it, and it does not start titles. The launcher is a PC manager, not an XMB.
 - God of War I is far from full speed. The God of War Collection selector and God of War II are not supported.
-- Ascension needs the matching VSH ELF and original `dev_flash` tree in the modules folder. To opt into its offline virtual device class, use `settings set appliance_profile cex-br-13-6` or pass `--appliance-profile cex-br-13-6` to `play`. Use `settings set appliance_profile off` to clear the choice. Gameplay remains unverified. El Chavo has no profile.
+- Ascension needs the matching VSH ELF and original `dev_flash` tree in the modules folder. To opt into its offline virtual device class, use `settings set appliance_profile cex-br-13-6` or pass `--appliance-profile cex-br-13-6` to `play`. Use `settings set appliance_profile off` to clear the choice. The opening fight runs and answers the controller at about 8 FPS; later gameplay remains unverified. El Chavo has no profile.
 - No fullscreen. Input is one USB XInput controller; there is no keyboard input in prepared games, and
   physical controllers were not revalidated for this release (validation used the runtime's virtual controller).
 - Unsigned binaries; the update check only notifies (download and replace the folder yourself).

@@ -107,7 +107,7 @@ pasta de dados.
 - Somente Windows x64. Duas revisões têm perfis com gameplay. A versão de desenvolvimento também inclui um perfil de diagnóstico para BCUS98232 01.00.
 - O boot do VSH/XMB original está **incompleto**. O launcher é um gerenciador para PC, não um XMB.
 - God of War I está longe da velocidade normal. O seletor do God of War Collection e o God of War II não são suportados.
-- Ascension requer o ELF correspondente do VSH e a árvore original de `dev_flash` na pasta de módulos. Para escolher a classe virtual offline, use `settings set appliance_profile cex-br-13-6` ou passe `--appliance-profile cex-br-13-6` a `play`. Para desfazer a escolha, use `settings set appliance_profile off`. O gameplay segue sem comprovação. El Chavo ainda não tem perfil.
+- Ascension requer o ELF correspondente do VSH e a árvore original de `dev_flash` na pasta de módulos. Para escolher a classe virtual offline, use `settings set appliance_profile cex-br-13-6` ou passe `--appliance-profile cex-br-13-6` a `play`. Para desfazer a escolha, use `settings set appliance_profile off`. A luta de abertura roda e responde ao controle a cerca de 8 FPS; o restante do gameplay segue sem comprovação. El Chavo ainda não tem perfil.
 - Sem tela cheia. A entrada é um controle XInput por USB; não há entrada por teclado nos jogos preparados, e
   controles físicos não foram revalidados nesta versão (a validação usou o controle virtual do runtime).
 - Binários sem assinatura. A verificação de atualização só avisa; baixe e substitua a pasta você mesmo.

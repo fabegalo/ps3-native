@@ -6,7 +6,7 @@ static int color_local_probe(const char* mode)
        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 240;
     const int clipped=!strcmp(mode,"clip"),same=!strcmp(mode,"same"),initial=!strcmp(mode,"initial");
     const int overlap=!strcmp(mode,"overlap"),bounds=!strcmp(mode,"bounds");
-    const int interior=!strcmp(mode,"interior");
+    const int interior=!strcmp(mode,"interior"),pending=!strcmp(mode,"pending");
     const int square=!strcmp(mode,"existing_msaa4");
     const int existing=strstr(mode,"existing")!=NULL || interior,counts=!strcmp(mode,"reports"),wrong=!strcmp(mode,"wrong_oracle");
     const u32 source=!strcmp(mode,"zero")?0:0x100000;
@@ -30,11 +30,19 @@ static int color_local_probe(const char* mode)
         method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF2468AC);method(NV4097_CLEAR_SURFACE,0xF0);
     }
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,source);
+    /* Binding the FIFO completes prior work: a draw left in the batch, as the
+     * walker leaves it, has to come after. */
+    if(pending) cellGcm_syscall_set_fifo(0,0);
     if(!initial && !strstr(mode,"unknown_source")) {
         method(NV4097_SET_COLOR_CLEAR_VALUE,0x7FDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
         const u32 edge=square?8:16;
         method(NV4097_SET_SCISSOR_HORIZONTAL,edge<<16|edge);method(NV4097_SET_SCISSOR_VERTICAL,edge<<16|edge);
         method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF123456);method(NV4097_CLEAR_SURFACE,0xF0);
+    }
+    if(pending) {
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);method(NV4097_SET_STENCIL_TEST_ENABLE,0);
+        method(NV4097_SET_COLOR_MASK,0);draw();method(NV4097_SET_COLOR_MASK,0x01010101);
+        if(!draws_into_local(source)) return 249;
     }
     u64 first_stamp=0,last_stamp=0;u32 first_count=0,last_count=0;
     if(counts) {
@@ -58,7 +66,8 @@ static int color_local_probe(const char* mode)
     fifo_emit((6u<<13)|0x318,0x100000);fifo_emit((6u<<13)|0x31C,0x100000);
     fifo_emit((6u<<13)|0x400,32u<<16|33u);fifo_emit((6u<<13)|0x404,0x20000|pitch);
     fifo_emit((6u<<13)|0x408,source+8*pitch+8*4);fifo_emit((6u<<13)|0x40C,0);
-    cellGcm_syscall_set_fifo(fifo_size,0);cellGcm_rsx_process_fifo();
+    if(pending) word(cellGcm_control_guest_addr(),fifo_size);else cellGcm_syscall_set_fifo(fifo_size,0);
+    cellGcm_rsx_process_fifo();
     if(!strcmp(mode,"cpu_read")) return *(volatile u32*)(vm_base+0xC0000000u+destination);
     if(counts && (!report(&last_stamp,&last_count) || last_stamp<first_stamp || last_count!=first_count)) return 244;
     if(!strcmp(mode,"retained") || initial) {
