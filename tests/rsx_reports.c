@@ -1969,22 +1969,57 @@ int main(int argc, char** argv)
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if (argc==2 && !strcmp(argv[1],"batch_capacity")) {
-        /* One BEGIN/END with more draw batches than a record table holds, then
-         * a clear in the same state: nothing may be lost at the boundary. */
+        /* More primitives than a record table holds, then batches of a single
+         * BEGIN/END: nothing may be lost at the boundary, and batches with no
+         * method between them share one record. */
         zcull_probe_scene(probe_emit,local_word,0x80000);
         method(NV4097_SET_DEPTH_TEST_ENABLE,0);
         if(!d3d12_report(NULL,0x17CC,1,NULL,NULL) || !d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 3;
         const u64 initial=s_d3d.frame_count;
         const u32 batches=MAX_DRAWS+52u;
-        method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
-        for(u32 i=0;i<batches;++i) method(NV4097_DRAW_ARRAYS,3u<<24);
+        for(u32 i=0;i<batches;++i) {
+            method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);method(NV4097_DRAW_ARRAYS,3u<<24);
+            if(i+1<batches) method(NV4097_SET_BEGIN_END,0);
+        }
         const u32 pending=s_d3d.draw_count;
+        for(u32 i=1;i<8;++i) method(NV4097_DRAW_ARRAYS,3u<<24);
+        const u32 joined=s_d3d.draw_count;
+        method(NV4097_SET_COLOR_MASK,0x01010101u);
+        method(NV4097_DRAW_ARRAYS,3u<<24);
+        const u32 separate=s_d3d.draw_count;
         method(NV4097_SET_BEGIN_END,0);
         u64 stamp;u32 samples;
         if(!report(&stamp,&samples)) return 4;
-        fprintf(stderr,"batches=%u pending=%u encoded=%llu samples=%u\n",batches,pending,
+        fprintf(stderr,"batches=%u pending=%u joined=%u separate=%u encoded=%llu samples=%u\n",batches,pending,joined,separate,
                 (unsigned long long)(s_d3d.frame_count-initial),samples);
-        if(pending!=52u || samples!=batches*4096u || s_d3d12_stats.drop[D3D12_DROP_RECORDS_FULL]) return 5;
+        if(pending!=52u || joined!=52u || separate!=53u || samples!=(batches+8u)*4096u || s_d3d12_stats.drop[D3D12_DROP_RECORDS_FULL]) return 5;
+        rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"reshaped_target")) {
+        /* One address drawn at alternating sizes inside pending work: every draw
+         * covers the shape it was issued for, and storage is reused. */
+        zcull_probe_scene(probe_emit,local_word,0x80000);
+        method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+        if(!d3d12_report(NULL,0x17CC,1,NULL,NULL)) return 3;
+        u32 held[2]={0,0};
+        for(u32 pass=0;pass<2;++pass) {
+            if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 4;
+            u32 expected=0;
+            for(u32 i=0;i<16;++i) {
+                const u32 side=(i&1)?32:64;
+                method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,side<<16);method(NV4097_SET_SURFACE_CLIP_VERTICAL,side<<16);
+                method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);method(NV4097_DRAW_ARRAYS,3u<<24);method(NV4097_SET_BEGIN_END,0);
+                expected+=side*side;
+            }
+            u64 stamp;u32 samples;
+            if(!report(&stamp,&samples)) return 5;
+            u32 parked=0;
+            for(u32 i=0;i<MAX_OFF_RTS;++i) if(s_d3d.off_rt[i].res) {
+                ++held[pass];parked+=s_d3d.off_rt[i].owner==PARKED_OWNER;
+            }
+            fprintf(stderr,"samples=%u expected=%u surfaces=%u parked=%u\n",samples,expected,held[pass],parked);
+            if(samples!=expected || !parked || parked>PARKED_RTS+2) return 6;
+        }
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if (argc==2 && !strcmp(argv[1],"batch_no_depth")) {
@@ -2410,7 +2445,8 @@ int main(int argc, char** argv)
         for(u32 value=7;value<=8;++value) {
             fifo_emit(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_QUADS);
             fifo_emit(NV4097_DRAW_ARRAYS,3u<<24);fifo_emit(NV4097_SET_BEGIN_END,0);
-            fifo_emit(0x1D74,value);
+            /* A back-end release swaps bytes 0 and 2 of what it stores. */
+            if(value==7) fifo_emit(0x1D74,value); else fifo_emit(0x1D70,value<<16);
         }
         fifo_emit(0x64,0x90);fifo_emit(0x68,8);fifo_emit(0x64,0xA0);fifo_emit(0x6C,11);
         word(0x10280000,0);
