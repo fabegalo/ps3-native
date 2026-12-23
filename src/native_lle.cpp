@@ -1209,6 +1209,7 @@ static void unmap_module(Resident& module) {
     std::fprintf(stderr,"[prx] LV2 unloaded original %s id=%u\n",module.filename.c_str(),module.id);
     module.id=0;module.started.store(0,std::memory_order_release);
 }
+static bool strongly_imported(const Resident& provider);
 extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
     // Retail 4.93 0x81358..0x81480: options are checked before ID lookup.
     if (!ctx->gpr[5] || (int32_t)ctx->gpr[3] <= 0) return (int32_t)CELL_EINVAL;
@@ -1268,9 +1269,11 @@ extern "C" int64_t ps3_native_prx_start(ppu_context* ctx) {
     const uint64_t result = vm_read64(opt + 0x18);
     if(result==1) {
         // Retail 4.93 0x87A68..0x87A80 -> 0x879E0: nonresident start
-        // removes linkage/backing and returns the original initializer result.
-        if(!module->module->execution_tracked || module->active ||
-           module->module->data_export_count || module->module->data_import_count || module->module->static_data_import_count)
+        // removes linkage (0x87790) and backing (0x87594) as stop and unload do,
+        // and returns the original initializer result. Exported variables go
+        // with the image, so no resident module may import them.
+        if(!module->module->execution_tracked || module->active || strongly_imported(*module) ||
+           module->module->data_import_count || module->module->static_data_import_count)
             prx_blocked("nonresident start requires inactive code and audited data teardown");
         if(!ppu_prx_unlink_libraries(module->exports_begin,module->exports_end))
             prx_blocked("nonresident start export unlink failed");

@@ -586,6 +586,30 @@ int main(int argc, char** argv) {
         if(ps3_native_spurs_round_busy(nullptr,nullptr)) return 9;
         puts("Original SPURS observation: running, ready, pending, signals, 128 task bits, waiting, identity, removal and process isolation");return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"virtual_memory_backing")) {
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
+        ppu_context c{};
+        auto call=[&](u64 number,std::initializer_list<u64> values) {
+            unsigned next=3;for(u64 value:values) c.gpr[next++]=value;
+            c.gpr[11]=number;lv2_syscall(&c);return (u32)c.gpr[3];
+        };
+        const u32 attribute=0x31000,out=0x32000;
+        vm_write32(attribute,2);vm_write32(attribute+4,0x20);vm_write32(attribute+8,0x200);vm_write32(attribute+12,0x2000);
+        if(call(100,{0x60001000,attribute})!=(u32)CELL_EFAULT) return 2;
+        if(call(300,{0x2000000,0x100000,0xFFFFFFFF,0x200,1,out})) return 3;
+        const u32 base=vm_read32(out),end=base+0x2000000;
+        // A mutex handle is written straight into the mapping.
+        if(call(100,{base+0x1000,attribute}) || !vm_read32(base+0x1000)) return 4;
+        if(call(101,{vm_read32(base+0x1000)})) return 5;
+        if(!ps3_native_guest_range_backed(base,0x2000000) || !ps3_native_guest_range_backed(end-4,4)) return 6;
+        if(ps3_native_guest_range_backed(end-4,8) || ps3_native_guest_range_backed(end,4) || ps3_native_guest_range_backed(base-4,8)) return 7;
+        // Page attributes: 64 KiB pages open to every accessor but handlers.
+        if(call(351,{base+0x1234,0x32100}) || vm_read64(0x32100)!=0x40000 || vm_read64(0x32108)!=0xB || vm_read32(0x32110)!=0x10000) return 10;
+        if(call(301,{base})) return 8;
+        if(ps3_native_guest_range_backed(base,4) || call(100,{base+0x1000,attribute})!=(u32)CELL_EFAULT) return 9;
+        vm_shutdown();puts("LV2 virtual memory: mapped outputs, exact bounds and unmapping");return 0;
+    }
     if(argc==2 && !strncmp(argv[1],"memory_page",11)) {
         if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;lv2_init_syscalls();
@@ -3468,6 +3492,7 @@ int main(int argc, char** argv) {
         lv2_init_syscalls(); ppu_thread_register_main();
         const uint8_t control[32]={};
         if (!ppu_process_set_control(control,sizeof control)) return 7;
+        ppu_process_set_authority(0x1070000400000001ull);
         auto invoke=[](u32 n,u64 a,u64 b=0,u64 d=0) {
             ppu_context c{};c.thread_id=1;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;lv2_syscall(&c);return (s32)(u32)c.gpr[3];
         };
@@ -3485,6 +3510,22 @@ int main(int argc, char** argv) {
             invoke(722,0x36,0x31200)!=-22 || invoke(722,0xC,0x31200)!=-22) return 4;
         // Command 0x35 binds the thread's notification pair and may replace it.
         if (invoke(722,0x35,0x31200) || invoke(722,0x35,0x31200)) return 5;
+        // Command 0x34 stores the resolver text that command 9 returns; the names
+        // behind 0x39..0x3C need privilege and are cut to the caller's size.
+        memcpy(vm_base+0x31500,"retry:1",8);
+        vm_write64(0x31220,0x31520);vm_write32(0x31228,8);vm_write64(0x31240,0x31500);vm_write64(0x31260,0x3FFFF);
+        vm_write8(0x3FFFF,'x');
+        if (invoke(722,9,0x31220)!=-22 || invoke(722,0x34,0x31240) || invoke(722,9,0x31220) ||
+            memcmp(vm_base+0x31520,"retry:1",8)) return 8;
+        vm_write32(0x31228,7); if (invoke(722,9,0x31220)!=-22 || invoke(722,0x39,0x31240)!=-22) return 9;
+        if (invoke(722,0x34,0x31260)!=-12) return 10;
+        vm_write32(0x31228,8); if (invoke(722,9,0x31220)!=-22) return 11;
+        const uint8_t root[32]={0x40};
+        if (!ppu_process_set_control(root,sizeof root)) return 7;
+        memset(vm_base+0x31520,0,8); vm_write32(0x31228,3);
+        if (invoke(722,0x3B,0x31220)!=-22 || invoke(722,0x39,0x31240) || invoke(722,0x3B,0x31220) ||
+            memcmp(vm_base+0x31520,"ret",4) || invoke(722,0x3C,0x31220)!=-22) return 12;
+        if (!ppu_process_set_control(control,sizeof control)) return 7;
         // Syscall 725 (0x12674C): size, name length, name words, then the family.
         // Without an interface the interface list and the routes are empty.
         auto sysctl=[](u64 name,u64 words,u64 size,u64 set=0) {
@@ -3498,16 +3539,17 @@ int main(int argc, char** argv) {
             sysctl(0x31300,6,0x31340,0x31300)!=-1 || sysctl(0x31300,5,0x31340)!=-22 || vm_read64(0x31340)!=0x1234) return 8;
         for (u32 operation : {1u,2u,4u}) {
             vm_write32(0x31310,operation);vm_write64(0x31340,0x1234);
-            if (sysctl(0x31300,6,0x31340) || vm_read64(0x31340)) return 9;
+            // Without a buffer only lo0's link record is announced, a tenth larger.
+            if (sysctl(0x31300,6,0x31340) || vm_read64(0x31340)!=(operation==4 ? 774 : 0)) return 9;
         }
         vm_write32(0x31310,3);if (sysctl(0x31300,6,0x31340)!=-22) return 10;
         vm_write32(0x31304,2);if (sysctl(0x31300,6,0x31340)!=-42) return 11;
         vm_write32(0x31300,1);if (sysctl(0x31300,6,0x31340)!=-45) return 12;
         if (!strcmp(argv[1],"net_infoctl_missing")) { vm_write32(0x31204,cid+1); invoke(722,0x35,0x31200); return 6; }
-        if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x34,0x31200); return 6; }
+        if (!strcmp(argv[1],"net_infoctl_unaudited")) { invoke(722,0x64,0x31200); return 6; }
         vm_shutdown(); puts("Offline sys_net infoctl: copy-in fault, command table bounds, notification pair binding"); return 0;
     }
-    if (argc==2 && (!strcmp(argv[1],"net_eurus") || !strcmp(argv[1],"net_eurus_link") || !strcmp(argv[1],"net_abort_selector"))) {
+    if (argc==2 && (!strcmp(argv[1],"net_eurus") || !strcmp(argv[1],"net_eurus_link"))) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
         g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
         lv2_init_syscalls();
@@ -3535,8 +3577,208 @@ int main(int argc, char** argv) {
             ppu_context c{};c.thread_id=1;c.gpr[11]=721;c.gpr[3]=selector;lv2_syscall(&c);return (u32)c.gpr[3];
         };
         if (abort_net(4) || abort_net(0x100000004ull) || abort_net(5)!=(u32)-22) return 8;
-        if (!strcmp(argv[1],"net_abort_selector")) { abort_net(0); return 9; }
         vm_shutdown(); puts("Offline Eurus post: admission, null buffer, copy faults, absent wireless device; socket abort"); return 0;
+    }
+    if (argc==2 && (!strcmp(argv[1],"net_socket") || !strcmp(argv[1],"net_socket_send"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_thread_register_main();
+        const uint8_t control[32]={};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto net=[](u32 n,u64 a=0,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 g=0) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=g;
+            lv2_syscall(&c);return (s32)(u32)c.gpr[3];
+        };
+        auto elapsed=[&](auto call) {
+            const auto start=std::chrono::steady_clock::now(); call();
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        };
+        // 4.93 0x122974 hands descriptors out in order and does not reuse one at once.
+        if (net(713,2,2) || net(713,2,1)!=1 || net(714,0) || net(714,0)!=-9 || net(713,2,2)!=2) return 3;
+        // Interface requests: descriptor, copy-in, then no interface (ENXIO).
+        memset(vm_base+0x31000,0,0x1000);
+        if (net(724,9,0xC0206911u,0x31000)!=-9 || net(724,2,0xC0206911u,0x3FFF0)!=-14 ||
+            net(724,2,0xC0206911u,0x31000)!=-6 || net(724,2,0x80206910u,0x31000)!=-6 ||
+            net(724,2,0xDFFF6911u,0x31000)!=-25) return 4;
+        // Peer-to-peer settings are kept without a network.
+        if (net(713,2,6)!=3 || net(724,3,0x200050C8u) || net(724,3,0xC00250D0u,0x31700) || vm_read16(0x31700)!=3658) return 29;
+        vm_write64(0x31730,0x1122334455667788ull); vm_write64(0x31738,1);
+        if (net(724,3,0x802450C9u,0x31720) || net(724,3,0xC02450CAu,0x31760) || vm_read64(0x31770)!=0x1122334455667788ull ||
+            net(724,3,0x200050C8u) || net(724,3,0xC02450CAu,0x31760) || vm_read64(0x31770) || net(714,3)) return 30;
+        // lo0 has no address yet: every valid binding and connection is EADDRNOTAVAIL.
+        vm_write8(0x31001,2);
+        if (net(701,2,0,16)!=-22 || net(701,2,0x31000,15)!=-22 || net(701,0,0x31000,16)!=-9 ||
+            net(701,2,0x3FFF8,16)!=-14 || net(701,2,0x31000,16)!=-49 || net(702,1,0x31000,16)!=-49 ||
+            net(702,2,0x31000,16)!=-49 || net(702,2,0x31000,17)!=-22) return 5;
+        vm_write8(0x31001,3); if (net(702,2,0x31000,16)!=-47) return 6;
+        // Options: SO_NBIO, unknown names, a buffer over the maximum, multicast TTL and membership.
+        vm_write32(0x31100,1);
+        if (net(711,2,0xFFFF,0x1100,0x31100,4) || net(711,2,0xFFFF,0x1100,0x31100,3)!=-22 ||
+            net(711,2,0xFFFF,2,0x31100,4)!=-42 || net(711,2,0,10,0x31100,4) || net(711,0,0,10,0x31100,4)!=-9) return 7;
+        vm_write32(0x31100,0x90001); if (net(711,2,0xFFFF,0x1001,0x31100,4)!=-55) return 8;
+        vm_write32(0x31100,0xE0000001); vm_write32(0x31104,0); if (net(711,2,0,12,0x31100,8)!=-49) return 9;
+        // poll: argument rules, an unknown descriptor, a sendable datagram socket, a real timeout.
+        vm_write32(0x31200,2); vm_write32(0x31204,0x00050000);
+        vm_write32(0x31208,77); vm_write32(0x3120C,0x00010000);
+        if (net(715,0,1,0)!=-22 || net(715,0x31200,0,0)!=-22 || net(715,0x31200,2,1000)!=2 ||
+            vm_read32(0x31204)!=0x00050004 || vm_read32(0x3120C)!=0x00010020) return 10;
+        vm_write32(0x31204,0x00010000);
+        s32 result=-1;
+        if (elapsed([&]{result=net(715,0x31200,1,60);})<59 || result || vm_read32(0x31204)!=0x00010000) return 11;
+        // select: count and timeout rules, one writable datagram socket, a real timeout.
+        vm_write32(0x31300,1u<<2); vm_write32(0x31304,1u<<2|1u<<1);
+        vm_write64(0x31400,0); vm_write64(0x31408,60000);
+        if (net(716,0)!=-22 || net(716,1025)!=-22 || net(716,3,0,0,0,0x3FFF8)!=-14 ||
+            net(716,3,0x31300,0x31304,0,0x31400)!=1 || vm_read32(0x31300) || vm_read32(0x31304)!=1u<<2) return 12;
+        vm_write32(0x31300,1u<<2);
+        if (elapsed([&]{result=net(716,3,0x31300,0,0,0x31400);})<59 || result || vm_read32(0x31300)) return 13;
+        vm_write32(0x31300,1u<<5); if (net(716,6,0x31300,0,0,0x31400)!=-9) return 14;
+        if (!strcmp(argv[1],"net_socket_send")) { net(709,2,0x31000,0); return 15; }
+        // Datagrams: no source address to send from, nothing to receive, an unbound name.
+        vm_write8(0x31001,2);
+        if (net(711,2,0,4,0x31100,4) || net(711,2,0,4,0x31100,1)!=-22 || net(711,1,6,1,0x31100,4)) return 22;
+        if (net(710,2,0,4)!=-22 || net(710,0,0x31000,4)!=-9 || net(710,2,0x31000,4)!=-39 || net(710,1,0x31000,4)!=-57 ||
+            net(710,2,0x31000,4,0,0x31000,16)!=-49 || net(710,2,0x31000,0x2401,0,0x31000,16)!=-40 ||
+            net(710,2,0x31000,4,0,0x31000,11)!=-22 || net(710,2,0x3FFFE,4,0,0x31000,16)!=-14) return 23;
+        if (net(707,2,0x31000,0)!=-22 || net(707,2,0x31000,4)!=-35 || net(707,1,0x31000,4)!=-57) return 24;  // SO_NBIO is set
+        vm_write32(0x31100,0); if (net(711,2,0xFFFF,0x1100,0x31100,4)) return 25;
+        if (net(707,2,0x31000,4,0x80)!=-35 || net(711,2,0xFFFF,0x1006,0x31400,16) ||
+            elapsed([&]{result=net(707,2,0x31000,4);})<59 || result!=-35) return 26;
+        vm_write32(0x31500,16);
+        if (net(704,2,0x31510,0x31500) || vm_read32(0x31510)!=0x10020000 || vm_read32(0x31514)) return 27;
+        if (net(713,2,2)!=4 || net(712,4,3)!=-22 || net(712,4,2) || net(707,4,0x31000,4) ||
+            net(710,4,0x31000,4,0,0x31000,16)!=-32 || net(714,4)) return 28;
+        // Device control: no device answers, and an unreadable buffer is found first.
+        if (net(723,0,0x80080005u,0x31000,4)!=-1 || net(723,0,0x80080005u,0x3FFFE,4)!=-14 || net(723,0,16,0,0)!=-1) return 17;
+        if (net(713,0,2)!=-43 || net(713,17,3)!=6 || net(714,6)) return 18;
+        // Syscall 721: an abort ends the current wait and, once, the next one.
+        if (net(721,0,77)!=-9 || net(721,0,1)!=-14 || net(721,1,99)!=-14 || net(721,1,1,1)!=-2 || net(721,2,1) ||
+            net(721,1,1) || net(721,2,1)!=8 || net(721,2,1)) return 19;
+        vm_write32(0x31204,0x00010000);
+        std::thread waker([&]{
+            ppu_context c{};c.thread_id=2;c.gpr[11]=721;c.gpr[3]=1;c.gpr[4]=1;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)); lv2_syscall(&c);
+        });
+        result=net(715,0x31200,1,(u64)-1); waker.join();
+        if (result!=-4 || net(721,1,1) || net(716,3,0,0,0,0)!=-4) return 20;
+        // Selector 3 releases the thread's network context.
+        if (net(721,3,1)!=1 || net(721,3,1)) return 21;
+        // Selector 4 of syscall 721 closes what the process still holds.
+        if (net(721,4)!=2 || net(714,1)!=-9 || net(721,4)) return 16;
+        vm_shutdown(); puts("Offline sockets: descriptors, absent interface and address errors, readiness, poll/select timeouts"); return 0;
+    }
+    if (argc==2 && (!strcmp(argv[1],"net_loopback") || !strcmp(argv[1],"net_loopback_traffic"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_thread_register_main();
+        uint8_t control[32]={0x40};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto net=[](u32 n,u64 a=0,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 g=0) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=g;
+            lv2_syscall(&c);return (s32)(u32)c.gpr[3];
+        };
+        auto name=[](u32 at,u32 address,u32 port=0) { vm_write32(at,0x10020000|port); vm_write32(at+4,address); };
+        memset(vm_base+0x31000,0,0x1000);
+        const u32 block=0x31000, list=0x31400, size=0x31200;
+        vm_write32(block,0x6C6F3000);  // "lo0", the interface the kernel attaches itself
+        if (net(713,2,2) || net(724,0,0xC0206911u,block) || vm_read16(block+16)!=0x8008 ||
+            net(724,0,0xC0206921u,block)!=-49 || net(724,0,0x80206919u,block)!=-49) return 3;
+        // The interface list for index 1 (sysctl 4.17.0.0.4.1): one link record until lo0 has its address.
+        const u32 mib[6]={4,17,0,0,4,1}; for (u32 i=0;i<6;++i) vm_write32(0x31100+i*4,mib[i]);
+        vm_write64(size,0);
+        if (net(725,0x31100,6,0,size) || vm_read64(size)!=193) return 4;
+        if (net(725,0x31100,6,list,size) || vm_read64(size)!=176 || vm_read32(list)!=0x00B0030F || vm_read32(list+4)!=0x10 ||
+            vm_read32(list+8)!=0xFFFF8008u || vm_read16(list+12)!=1 || vm_read32(list+28)!=0x8170 ||
+            vm_read32(list+152)!=0x18120001 || vm_read32(list+160)!=0x6C6F3000) return 5;
+        // What the original VSH sends: raise lo0, give it 127.0.0.1/8, reject the rest of the network.
+        vm_write16(block+16,0x8009);
+        if (net(724,0,0x80206910u,block) || net(724,0,0xC0206911u,block) || vm_read16(block+16)!=0x8009) return 6;
+        name(block+16,0x7F000001); vm_write64(block+32,0); vm_write64(block+40,0); name(block+48,0xFF000000);
+        if (net(724,0,0x8040691Au,block) || net(724,0,0xC0206921u,block) || vm_read32(block+20)!=0x7F000001 ||
+            net(724,0,0xC0206925u,block) || vm_read32(block+20)!=0xFF000000) return 7;
+        const u32 route=0x31600;
+        memset(vm_base+route,0,168); vm_write32(route,168u<<16|0x301); vm_write32(route+8,0x80B); vm_write32(route+12,7);
+        name(route+120,0x7F000000); name(route+136,0x7F000001); name(route+152,0xFF000000);
+        if (net(713,17,3)!=1 || net(710,1,route,168)!=168 || net(710,1,route,168)!=-17 || net(714,1)) return 8;
+        vm_write64(size,200);
+        if (net(725,0x31100,6,list,size)!=-12 || vm_read64(size)!=176) return 9;
+        vm_write64(size,0x200);
+        if (net(725,0x31100,6,list,size) || vm_read64(size)!=236 || vm_read32(list+176)!=0x003C030C ||
+            vm_read32(list+180)!=0xA4 || vm_read32(list+196)!=0x05020000 || vm_read32(list+200)!=0xFF000000 ||
+            vm_read32(list+208)!=0x7F000001 || vm_read32(list+224)!=0x7F000001) return 10;
+        // Local names: any or loopback only, one owner per port, an ephemeral port on request.
+        name(block,0,15740); name(block+32,0x0A000001,15740); name(block+48,0x7F000001);
+        if (net(713,2,1)!=2 || net(701,2,block+32,16)!=-49 || net(701,2,block,16) || net(701,2,block,16)!=-22 ||
+            net(713,2,1)!=3 || net(701,3,block,16)!=-48 || net(701,3,block+48,16)) return 11;
+        vm_write32(size,16);
+        if (net(704,2,list,size) || vm_read32(list)!=(0x10020000|15740) || net(704,3,list,size) ||
+            vm_read16(list+2)<0xC00F || vm_read32(list+4)!=0x7F000001) return 12;
+        // A listening stream has no client; another destination still has no source address.
+        if (net(700,2,list,size)!=-22 || net(706,2,0)!=-22 || net(706,2,5) || net(700,0,list,size)!=-45) return 13;
+        vm_write32(0x31300,1); if (net(711,2,0xFFFF,0x1100,0x31300,4) || net(700,2,list,size)!=-35) return 14;
+        vm_write32(0x31300,1u<<2); vm_write64(0x31500,0); vm_write64(0x31508,1000);
+        if (net(716,3,0x31300,0,0,0x31500) || vm_read32(0x31300)) return 15;
+        if (net(710,0,block,4,0,block+32,16)!=-49 || net(713,2,1)!=4 || net(702,4,block+32,16)!=-49) return 16;
+        if (!strcmp(argv[1],"net_loopback_traffic")) { name(block+32,0x7F000001,80); net(702,4,block+32,16); return 17; }
+        vm_shutdown(); puts("Loopback interface: list, address, route, local names, listening without a client"); return 0;
+    }
+    if (argc==2 && (!strcmp(argv[1],"net_ethernet") || !strcmp(argv[1],"net_ethernet_address") || !strcmp(argv[1],"net_ethernet_control"))) {
+        if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        g_ppu_main_stack_addr=0x30000; g_ppu_main_stack_size=0x10000;
+        lv2_init_syscalls(); ppu_thread_register_main();
+        uint8_t control[32]={0x40};
+        if (!ppu_process_set_control(control,sizeof control)) return 2;
+        auto net=[](u32 n,u64 a=0,u64 b=0,u64 d=0,u64 e=0,u64 f=0,u64 g=0) {
+            ppu_context c{};c.thread_id=1;c.gpr[11]=n;c.gpr[3]=a;c.gpr[4]=b;c.gpr[5]=d;c.gpr[6]=e;c.gpr[7]=f;c.gpr[8]=g;
+            lv2_syscall(&c);return (s32)(u32)c.gpr[3];
+        };
+        memset(vm_base+0x31000,0,0x1000);
+        const u32 block=0x31000, list=0x31400, size=0x31200, word=0x31240;
+        // A port without a cable: 4.93 names it eth0 to eth2 and knows no other.
+        vm_write32(block,0x65746830);
+        if (net(713,2,2) || net(724,0,0xC0206911u,block) || vm_read16(block+16)!=0x8802) return 3;
+        vm_write32(block,0x65746833); if (net(724,0,0xC0206911u,block)!=-6) return 4;
+        vm_write32(block,0x65746830);
+        if (!strcmp(argv[1],"net_ethernet_address")) { vm_write8(block+17,2); net(724,0,0x8040691Au,block); return 5; }
+        if (!strcmp(argv[1],"net_ethernet_control")) { net(723,block,0x80010000u,word,4); return 5; }
+        // Raised it runs; lowered it keeps running (0x11FC78). It never has an address.
+        vm_write16(block+16,0x8803);
+        if (net(724,0,0x80206910u,block) || net(724,0,0xC0206911u,block) || vm_read16(block+16)!=0x8843) return 6;
+        vm_write16(block+16,0x8842);
+        if (net(724,0,0x80206910u,block) || net(724,0,0xC0206911u,block) || vm_read16(block+16)!=0x8842 ||
+            net(724,0,0xC0206921u,block)!=-49 || net(724,0,0x80206919u,block)!=-49) return 7;
+        // Hardware address: locally administered, never a real console's.
+        if (net(724,0,0xC020698Cu,block) || vm_read16(block+16)!=0x0612 || (vm_read8(block+18)&3)!=2) return 8;
+        const u64 address=vm_read64(block+16)<<16;
+        vm_write32(block+16,1501); if (net(724,0,0x8020697Fu,block)!=-22) return 9;
+        vm_write32(block+16,1400); if (net(724,0,0x8020697Fu,block)) return 10;
+        // Its link record (index 2): type, address and header lengths, frame size, name and address.
+        const u32 mib[6]={4,17,0,0,4,2}; for (u32 i=0;i<6;++i) vm_write32(0x31100+i*4,mib[i]);
+        vm_write64(size,0x200);
+        if (net(725,0x31100,6,list,size) || vm_read64(size)!=176 || vm_read16(list+12)!=2 || vm_read32(list+16)!=0x06060E00 ||
+            vm_read32(list+28)!=1400 || vm_read32(list+44)!=10000000 || vm_read32(list+152)!=0x18120002 ||
+            vm_read32(list+156)!=0x06040600 || vm_read32(list+160)!=0x65746830 ||
+            vm_read32(list+164)!=(u32)(address>>32) || vm_read16(list+168)!=(u16)(address>>16)) return 11;
+        // Traffic profiles: version, slot and limits, then the lock on the active one.
+        const u32 profile=0x31800; memset(vm_base+profile,0,528); vm_write32(profile,0x65746830);
+        if (net(724,0,0x8210698Fu,profile)!=-2) return 12;
+        vm_write16(profile+16,0x101); vm_write16(profile+18,4); if (net(724,0,0x8210698Fu,profile)!=-22) return 13;
+        vm_write16(profile+18,0); vm_write32(profile+48,0x3FF); if (net(724,0,0x8210698Fu,profile)!=-22) return 14;
+        vm_write32(profile+48,0x400); if (net(724,0,0x8210698Fu,profile)) return 15;
+        vm_write32(profile+24,0x10000);
+        if (net(724,0,0x8210698Fu,profile) || net(724,0,0x8210698Fu,profile)!=-17) return 16;
+        // Device control: no link, a valid mode, a wrong size, another device.
+        vm_write32(word,77);
+        if (net(723,block,0x80020001u,word,4) || vm_read32(word) || net(723,block,0x80020001u,word,2)!=(s32)0x80010002u) return 17;
+        vm_write32(word,3); if (net(723,block,0x81020000u,word,4)!=(s32)0x80010002u) return 18;
+        vm_write32(word,0); if (net(723,block,0x81020000u,word,4) || net(723,0,0x80020001u,word,4)!=-1) return 19;
+        // One event queue follows an interface at a time.
+        const u32 queue=sys_event_queue_create_direct(0,4), watch=0x31260;
+        vm_write64(watch,queue); vm_write64(watch+8,7); vm_write64(watch+16,block);
+        if (!queue || net(722,0x38,watch) || net(722,0x37,watch) || net(722,0x37,watch)!=-22 || net(722,0x38,watch) ||
+            net(722,0x37,watch)) return 20;
+        vm_write64(watch+16,0); if (net(722,0x38,watch)!=-22) return 21;
+        vm_shutdown(); puts("Ethernet port without a cable: flags, addresses, list, profiles, control, events"); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"hw_config_flag")) {
         if (vm_init() || vm_commit(0x30000,0x10000)) return 1;
@@ -4775,8 +5017,7 @@ int main(int argc, char** argv) {
         };
         if(!strncmp(argv[2],"virtual",7)) {
             if(!ps3_native_sm_begin() || !ppu_process_set_control(control,sizeof control))return 20;
-            if(!strcmp(argv[2],"virtual_identity")) {query(0x19003,0x31008);return 21;}
-            if(!strcmp(argv[2],"virtual_openpsid")) {query(0x19005,0x31008);return 22;}
+            if(!strcmp(argv[2],"virtual_type")) {query(0x19002,0x31008);return 21;}
             control[0]=0x3F;memset(control+1,0xFF,7);
             if(!ppu_process_set_control(control,sizeof control) ||
                query(0x19004,0x31008)!=u64(int64_t(int32_t(CELL_ENOSYS))))return 23;
@@ -4788,6 +5029,11 @@ int main(int argc, char** argv) {
             for(unsigned i=0;i<32;++i)if(vm_read8(0x31000+i)!=0xA5)return 27;
             if(query(0x19004,0x31008) || vm_read64(0x31008)!=0x0001008F00130006ull)return 28;
             for(unsigned i=0;i<32;++i)if((i<8 || i>=16) && vm_read8(0x31000+i)!=0xA5)return 29;
+            // The virtual console holds no identity; the output stays untouched.
+            for(u64 package:{u64(0x19003),u64(0x19005)})
+                if(query(package,0x31010)!=u64(int64_t(int32_t(0x8001050F))) || vm_read64(0x31010)!=0xA5A5A5A5A5A5A5A5ull)return 22;
+            ctx.gpr[11]=872;ctx.gpr[3]=0x31010;lv2_syscall(&ctx);
+            if((u32)ctx.gpr[3]!=0x8001000Cu || vm_read64(0x31010)!=0xA5A5A5A5A5A5A5A5ull)return 37;
             if(secondary) {
                 const auto child=guest_process_current();
                 if(!guest_process_bind(0))return 30;

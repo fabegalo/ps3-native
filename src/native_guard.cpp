@@ -19,6 +19,7 @@ extern "C" const char* ps3_hle_symbol_name(uint32_t);
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" void ps3_native_diagnostic_pause(const void*,const char*,uint64_t);
 extern "C" int sys_memory_range_backed(uint32_t, uint32_t);
+extern "C" int sys_vm_range_backed(uint32_t, uint32_t);
 extern "C" int ps3_sysprx_heap_range_backed(uint32_t, uint32_t);
 extern "C" int ppu_thread_stack_range_backed(uint32_t, uint32_t);
 extern "C" int ppu_callback_stack_range_backed(uint32_t, uint32_t);
@@ -48,6 +49,9 @@ static bool guest_backed(uint32_t address, uint32_t size) {
     const uint64_t end = (uint64_t)address + size;
     if (end > 0x100000000ull) return false;
     if (address >= g_ppu_main_stack_addr && end <= (uint64_t)g_ppu_main_stack_addr + g_ppu_main_stack_size) return true;
+    // LV2 copies results into sys_vm mappings too: the 4.93 VSH keeps its
+    // per-thread C library state in one and creates mutexes there (0x18C40).
+    if (address >= VM_SYS_VM_BASE && address < VM_SYS_VM_BASE + VM_SYS_VM_SIZE) return sys_vm_range_backed(address, size) != 0;
     // Keep infrequent providers out of the image/allocation access path.
     if (end <= VM_HLE_HEAP_BASE && sys_memory_range_backed(address, size)) return true;
     return guest_backed_other(address, size);
@@ -434,7 +438,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
         if(n==70 || n==71 || (n>=73 && n<=76)) return;
         if(n==300 || n==301) return;
         if(n==14 || n==141 || n==142 || n==147) return;
-        if(n==867 || n==871 || n==873 || n==512) return;
+        if(n==867 || n==871 || n==872 || n==873 || n==512) return;
         if((n>=500 && n<=503) || (n>=508 && n<=511) || n==513 || n==514) return;
         if(n>=516 && n<=522) return;
         if(n==530 || n==531 || n==532 || n==535 || n==540 || n==563) return;
@@ -454,7 +458,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     }
     const auto number = ctx->gpr[11];
     if (number==70 || number==71 || (number>=73 && number<=76)) return;
-    if (number == 865 || number == 867 || number == 873) return;
+    if (number == 865 || number == 867 || number == 872 || number == 873) return;
     if (number == 1 || number == 462) return;
     // Retail 4.93 0x1A3A0 ignores r4 only when the parent payload size is zero.
     if (number == 22 && !ctx->gpr[5]) return;
@@ -473,7 +477,7 @@ extern "C" void ps3_native_syscall_gate(ppu_context* ctx) {
     if (number == 621) return;
     if ((number >= 600 && number <= 602) || (number >= 609 && number <= 612) || number == 616) return;
     if (number >= 367 && number <= 370) return;
-    if (number == 119 || number == 143 || number == 146 || number == 375 || number == 561 || number == 863 || number == 874 || number == 875 || (number >= 721 && number <= 722) || number == 725 || number == 726) return;
+    if (number == 119 || number == 143 || number == 146 || number == 375 || number == 561 || number == 863 || number == 874 || number == 875 || (number >= 700 && number <= 716) || (number >= 721 && number <= 726)) return;
     if (number == 380 || number == 382 || number == 386 || number == 392 || number == 393 || number == 398 || number == 27 || number == 866) return;
     if (number == 530 || number == 531 || number == 532 || number == 535 || number == 540 || number == 563) return;
     if (number == 324 || number == 325 || number == 343 || number == 350) return;

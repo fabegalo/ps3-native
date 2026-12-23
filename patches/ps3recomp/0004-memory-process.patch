@@ -1,18 +1,19 @@
 --- a/runtime/syscalls/sys_memory.c
 +++ b/runtime/syscalls/sys_memory.c
-@@ -1,9 +1,11 @@
+@@ -1,9 +1,12 @@
 +_Noreturn void ps3_native_stop(void);
  /*
   * ps3recomp - Memory management syscalls (implementation)
   */
  
  #include "sys_memory.h"
++#include "../memory/guest_process.h"   /* sys_memory_known */
  #include <stdio.h>
 +#include <stdlib.h>
  #include <string.h>
  #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
  
-@@ -30,40 +32,311 @@
+@@ -30,40 +33,314 @@
  #define SYS_MAPPER_BASE     0x40000000u
  #define SYS_MAPPER_END      0xC0000000u
  static uint32_t s_mapper_bump_ptr = SYS_MAPPER_BASE;
@@ -54,6 +55,8 @@
 +static image_charge s_image_charges[SYS_MEMORY_ALLOC_MAX];
 +static int s_root_quota_known = 1;
  static uint64_t (*s_image_query)(uint64_t addr, uint64_t end);
++/* Advances with every table or image change; odd while the tables may change. */
++uint64_t g_sys_memory_generation;
  
  void sys_memory_set_image_query(uint64_t (*query)(uint64_t addr, uint64_t end))
  {
@@ -62,6 +65,8 @@
 -
 -/* Guest threads are real host threads; serialize the bump allocator. */
 +    __atomic_store_n(&s_image_query,query,__ATOMIC_RELEASE);
++    /* Two steps keep the generation even: no table lock is held here. */
++    __atomic_fetch_add(&g_sys_memory_generation, 2, __ATOMIC_SEQ_CST);
 +}
 +static uint64_t image_overlap_end(uint64_t address,uint64_t end)
 +{
@@ -72,7 +77,6 @@
 +/* Guest threads are real host threads; serialize the bump allocator.
 + * Every exclusive section advances the backing generation on entry and exit,
 + * so it is odd while the tables may change. Range queries only read them. */
-+static uint64_t s_backing_generation;
  #ifdef _WIN32
  static SRWLOCK s_bump_lock = SRWLOCK_INIT;
 -static void bump_lock(void)   { AcquireSRWLockExclusive(&s_bump_lock); }
@@ -96,11 +100,11 @@
 +static void bump_lock(void)
 +{
 +    bump_lock_raw();
-+    __atomic_fetch_add(&s_backing_generation, 1, __ATOMIC_SEQ_CST);
++    __atomic_fetch_add(&g_sys_memory_generation, 1, __ATOMIC_SEQ_CST);
 +}
 +static void bump_unlock(void)
 +{
-+    __atomic_fetch_add(&s_backing_generation, 1, __ATOMIC_RELEASE);
++    __atomic_fetch_add(&g_sys_memory_generation, 1, __ATOMIC_RELEASE);
 +    bump_unlock_raw();
 +}
 +
@@ -341,7 +345,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -83,7 +356,7 @@
+@@ -83,7 +360,7 @@
      for (;;) {
          candidate = (candidate + alignment - 1u) & ~(uint64_t)(alignment - 1u);
          if (candidate + size > SYS_MEM_ALLOC_END) return 0;
@@ -350,7 +354,7 @@
          uint64_t injected = VM_HLE_INJECT_BASE;
          if (candidate < injected + VM_HLE_INJECT_SIZE && injected < candidate + size &&
              injected + VM_HLE_INJECT_SIZE > next)
-@@ -94,7 +367,7 @@
+@@ -94,7 +371,7 @@
          for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
              const sys_mem_alloc_info* a = &g_sys_mem_allocs[i];
              uint64_t end = (uint64_t)a->addr + a->size;
@@ -359,7 +363,7 @@
                  next = end;
          }
          if (next == candidate) return (uint32_t)candidate;
-@@ -106,42 +379,46 @@
+@@ -106,42 +383,46 @@
   * is the process's main pool. A container's memory already came out of that
   * pool when it was created, so its allocations are charged to the container
   * alone (its used_size), checked against its total. */
@@ -425,7 +429,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -158,10 +435,9 @@
+@@ -158,10 +439,9 @@
  {
      uint32_t cid = LV2_ARG_U32(ctx, 1);
      if (cid == SYS_MEMORY_CONTAINER_DEFAULT)
@@ -439,7 +443,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -174,14 +450,18 @@
+@@ -174,14 +454,18 @@
      uint32_t addr = LV2_ARG_U32(ctx, 0);
      bump_lock();
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; i++) {
@@ -463,7 +467,7 @@
              g_sys_mem_allocs[i].active = 0;
              bump_unlock(); return CELL_OK;
          }
-@@ -197,16 +477,13 @@
+@@ -197,16 +481,13 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
  {
@@ -487,7 +491,7 @@
      return CELL_OK;
  }
  
-@@ -226,15 +503,59 @@
+@@ -226,15 +507,61 @@
   * construct a sub-object when page_size == 0x100000; the stub made it take the
   * failure path, leaving that sub-object NULL -> later null-deref crash.
   * -----------------------------------------------------------------------*/
@@ -511,6 +515,7 @@
 +     * read/write mappings open to every accessor, with the allocation's page
 +     * size or the 64 KiB pages that PRX images are charged in. */
 +    extern int ps3_native_prx_writable_page(uint32_t);
++    extern uint32_t sys_vm_page(uint32_t,uint32_t*);
 +    uint32_t page=0;
 +    bump_lock();
 +    for (int i=0;i<SYS_MEMORY_ALLOC_MAX && !page;++i) {
@@ -520,7 +525,8 @@
 +    }
 +    bump_unlock();
 +    if (!page && ps3_native_prx_writable_page(address)) page=0x10000;
-+    const uint32_t access=page ? 0xF : 8;
++    uint32_t access=page ? 0xF : 8;
++    if (!page) page=sys_vm_page(address,&access);
 +    if (!page && !memory_stack_backed(address,1)) {
 +        fprintf(stderr,"[native-blocked] page attributes require verified metadata outside PPU stacks address=0x%08X\n",address);
 +        fflush(stderr);ps3_native_stop();
@@ -548,7 +554,7 @@
              addr >= g_sys_mem_allocs[i].addr &&
              addr <  g_sys_mem_allocs[i].addr + g_sys_mem_allocs[i].size) {
              page_size = g_sys_mem_allocs[i].page_size ? g_sys_mem_allocs[i].page_size : 0x10000;
-@@ -251,6 +572,7 @@
+@@ -251,6 +578,7 @@
          write_be32(attr_out + 0x14, 0);          /* pad */
      }
      return CELL_OK;
@@ -556,7 +562,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -265,106 +587,76 @@
+@@ -265,106 +593,76 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_memory_container_create(ppu_context* ctx)
  {
@@ -719,7 +725,7 @@
      return CELL_OK;
  }
  
-@@ -382,26 +674,36 @@
+@@ -382,26 +680,36 @@
  {
      if (!requested || requested > UINT32_MAX || !alignment ||
          alignment > UINT32_MAX || (alignment & (alignment - 1u))) return 0;
@@ -760,7 +766,7 @@
      s_mapper_bump_ptr = (uint32_t)(addr + size);
      return (uint32_t)addr;
  }
-@@ -411,9 +713,14 @@
+@@ -411,9 +719,14 @@
      uint64_t size = LV2_ARG_U64(ctx, 0);
      uint64_t alignment = LV2_ARG_U64(ctx, 2);
      uint32_t out = LV2_ARG_PTR(ctx, 3);
@@ -778,7 +784,7 @@
      bump_lock();
      int slot = -1;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
-@@ -422,6 +729,8 @@
+@@ -422,6 +735,8 @@
      if (addr) {
          mapper_reservation* r = &s_mapper_reservations[slot];
          r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -787,7 +793,7 @@
      }
      bump_unlock();
      if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
-@@ -439,7 +748,7 @@
+@@ -439,7 +754,7 @@
      mapper_reservation* found = NULL;
      for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
          mapper_reservation* r = &s_mapper_reservations[i];
@@ -796,7 +802,7 @@
              found = r; if (start) break;
          }
      }
-@@ -450,7 +759,7 @@
+@@ -450,7 +765,7 @@
      if (start > addr) addr = start;
      addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
      uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
@@ -805,7 +811,7 @@
          bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
      }
      found->next = (uint32_t)end;
-@@ -465,10 +774,37 @@
+@@ -465,10 +780,37 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_mmapper_free_address(ppu_context* ctx)
  {
@@ -843,7 +849,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -479,25 +815,107 @@
+@@ -479,25 +821,107 @@
   * r5 = flags
   * r6 = pointer to receive shared mem ID (u32*)
   * -----------------------------------------------------------------------*/
@@ -961,7 +967,7 @@
  
      uint32_t shm_id = (uint32_t)(slot + 1);
      if (id_out != 0) {
-@@ -505,6 +923,164 @@
+@@ -505,6 +929,163 @@
      }
  
      return CELL_OK;
@@ -1061,13 +1067,13 @@
 +}
 +#endif
 +
-+/* One allocation or mapping that held a whole range, per thread. Its
-+ * answer stands while no exclusive section has begun since it was read. */
-+typedef struct range_backing { uint64_t generation, process, start, end; } range_backing;
-+static _Thread_local range_backing s_range_backing;
-+static void remember_backing(uint64_t generation, uint64_t process, uint64_t start, uint64_t end)
++/* One allocation, mapping or image that held a whole range, per thread and
++ * page. A thread alternates between its stack, its heap and image data. */
++__thread sys_memory_known g_sys_memory_known[SYS_MEMORY_KNOWN];
++static void remember_backing(uint32_t address, uint64_t generation, uint64_t process, uint64_t start, uint64_t end)
 +{
-+    s_range_backing = (range_backing){generation, process, start, end};
++    if (!(generation & 1u))
++        g_sys_memory_known[(address >> 16) & (SYS_MEMORY_KNOWN - 1u)] = (sys_memory_known){generation, process, start, end};
 +}
 +/* Only an index hint, one per thread: live ownership and bounds are
 + * rechecked under bump_lock. The query only reads the tables, so concurrent
@@ -1078,17 +1084,16 @@
 +    uint64_t cursor = address, end = cursor + size;
 +    if (!size || end > 0x100000000ull) return 0;
 +    const uint64_t process = memory_process();
-+    const range_backing* known = &s_range_backing;
-+    if (known->end && known->process == process && known->start <= cursor && end <= known->end &&
-+        __atomic_load_n(&s_backing_generation, __ATOMIC_ACQUIRE) == known->generation) return 1;
++    if (sys_memory_range_known(process, address, size)) return 1;
++    uint64_t generation = __atomic_load_n(&g_sys_memory_generation, __ATOMIC_ACQUIRE);
 +    uint64_t covered = image_overlap_end(cursor,cursor+1);
-+    if (covered >= end) return 1;
++    if (covered >= end) { remember_backing(address, generation, process, address, covered); return 1; }
 +    bump_lock_shared();
-+    const uint64_t generation = __atomic_load_n(&s_backing_generation, __ATOMIC_ACQUIRE);
++    generation = __atomic_load_n(&g_sys_memory_generation, __ATOMIC_ACQUIRE);
 +    const sys_mem_alloc_info* hint = &g_sys_mem_allocs[s_range_alloc_hint];
 +    if (hint->active && hint->process == process && hint->addr <= cursor &&
 +        end <= (uint64_t)hint->addr + hint->size) {
-+        remember_backing(generation, process, hint->addr, (uint64_t)hint->addr + hint->size);
++        remember_backing(address, generation, process, hint->addr, (uint64_t)hint->addr + hint->size);
 +        bump_unlock_shared(); return 1;
 +    }
 +    while (cursor < end) {
@@ -1098,7 +1103,7 @@
 +            if (a->active && a->process == process && a->addr <= cursor && cursor < limit && limit > covered) {
 +                covered = limit;
 +                s_range_alloc_hint = (unsigned)i;
-+                if (cursor == address && limit >= end) remember_backing(generation, process, a->addr, limit);
++                if (cursor == address && limit >= end) remember_backing(address, generation, process, a->addr, limit);
 +            }
 +        }
 +#ifdef PS3_NATIVE_STRICT
@@ -1108,7 +1113,7 @@
 +            const uint64_t limit=(uint64_t)map->address+g_sys_mmapper_shared[map->object-1].size;
 +            if(map->address<=cursor && cursor<limit && limit>covered) {
 +                covered=limit;
-+                if(cursor==address && limit>=end) remember_backing(generation,process,map->address,limit);
++                if(cursor==address && limit>=end) remember_backing(address,generation,process,map->address,limit);
 +            }
 +        }
 +#else
@@ -1126,7 +1131,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -572,28 +1148,240 @@
+@@ -572,28 +1153,240 @@
   * r4 = shared mem ID
   * r5 = flags
   * -----------------------------------------------------------------------*/
@@ -1379,7 +1384,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -601,12 +1389,60 @@
+@@ -601,12 +1394,60 @@
   * -----------------------------------------------------------------------*/
  void sys_memory_init(lv2_syscall_table* tbl)
  {
@@ -1442,7 +1447,7 @@
      s_mapper_bump_ptr = SYS_MAPPER_BASE;
      memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));
      bump_unlock();
-@@ -623,6 +1459,11 @@
+@@ -623,6 +1464,11 @@
      lv2_syscall_register(tbl, SYS_MMAPPER_FREE_ADDRESS,        sys_mmapper_free_address);
      lv2_syscall_register(tbl, SYS_MMAPPER_ALLOCATE_SHARED_MEMORY, sys_mmapper_allocate_shared_memory);
      lv2_syscall_register(tbl, SYS_MMAPPER_MAP_SHARED_MEMORY,  sys_mmapper_map_shared_memory);
@@ -1502,7 +1507,7 @@
  } sys_mmapper_shared_info;
  
  extern sys_mem_alloc_info       g_sys_mem_allocs[SYS_MEMORY_ALLOC_MAX];
-@@ -68,7 +83,25 @@
+@@ -68,14 +83,48 @@
  int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t* out);
  int64_t sys_mmapper_free_address(ppu_context* ctx);
  int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx);
@@ -1528,9 +1533,11 @@
  
  /* Optional loader-owned image query: return addr unchanged when [addr, end)
   * is clear, otherwise the greatest exclusive end of an overlapping PT_LOAD.
-@@ -76,6 +109,21 @@
+  * Install before guest threads start. The callback and its ranges must outlive
   * allocations; sys_memory_init preserves it because ELF loading precedes LV2
-  * initialization in the boot harness. NULL restores the no-loader behavior. */
+- * initialization in the boot harness. NULL restores the no-loader behavior. */
++ * initialization in the boot harness. NULL restores the no-loader behavior.
++ * Install it again once a range stops answering, so remembered answers end. */
  void sys_memory_set_image_query(uint64_t (*query)(uint64_t addr, uint64_t end));
 +int sys_memory_reserve_spu_contexts(uint32_t size);
 +/* Saved SPU contexts of a group created from a memory container (type 0x4). */
@@ -1643,7 +1650,7 @@
  }
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,76 @@
 +/* ps3recomp - isolated guest address spaces in the existing host runtime. */
 +#ifndef PS3RECOMP_GUEST_PROCESS_H
 +#define PS3RECOMP_GUEST_PROCESS_H
@@ -1704,6 +1711,18 @@
 +uint32_t guest_process_function_count(void);
 +uint64_t guest_process_function_generation(void);
 +uint32_t guest_process_resolve_host(void* address);
++/* Ranges this thread already found backed, by 64 KiB page. An answer stands
++ * while no table or image change has begun since it was read. */
++typedef struct sys_memory_known { uint64_t generation, process, start, end; } sys_memory_known;
++#define SYS_MEMORY_KNOWN 16u
++extern __thread sys_memory_known g_sys_memory_known[SYS_MEMORY_KNOWN];
++extern uint64_t g_sys_memory_generation;
++static inline int sys_memory_range_known(uint64_t process, uint64_t address, uint32_t size)
++{
++    const sys_memory_known* known = &g_sys_memory_known[(address >> 16) & (SYS_MEMORY_KNOWN - 1u)];
++    return known->start <= address && address + size <= known->end && known->process == process &&
++        __atomic_load_n(&g_sys_memory_generation, __ATOMIC_ACQUIRE) == known->generation;
++}
 +#ifdef __cplusplus
 +}
 +#endif

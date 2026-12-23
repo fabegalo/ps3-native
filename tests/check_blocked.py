@@ -539,11 +539,14 @@ if result.returncode != 86 or b'config listener requires verified' not in result
     raise AssertionError(('USB audio listener with a device route', result.returncode, result.stderr[-2000:]))
 
 for mode, message in (('net_infoctl_missing', b'notification pair names a missing object'),
-                      ('net_infoctl_unaudited', b'control command requires audit command=0x34'),
+                      ('net_infoctl_unaudited', b'control command requires audit command=0x64'),
                       ('net_eurus_link', b'Eurus link state notification requires audit'),
                       ('av_manager_ytrap', b'Y-trap filter setting requires audit'),
                       ('av_manager_mute', b'AV MULTI audio mute state requires audit'),
-                      ('net_abort_selector', b'abort selector requires audit command=0x0'),
+                      ('net_socket_send', b'socket call requires audit command=0x2C5'),
+                      ('net_loopback_traffic', b'loopback traffic requires audit command=0x7F000001'),
+                      ('net_ethernet_address', b'Ethernet request requires audit command=0x8040691A'),
+                      ('net_ethernet_control', b'Ethernet control requires audit command=0x80010000'),
                       ('time_rtc_eeprom', b'syscon EEPROM offset 0x48C06 requires audit')):
     result = subprocess.run([sys.argv[1], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or message not in result.stderr:

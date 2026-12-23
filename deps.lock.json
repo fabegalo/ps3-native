@@ -169,16 +169,16 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "644884645420edb0f459b63cb69526fbb7cbd1e38e15575672cfda979f5d2025",
+        "sha256": "3368b112e7023b2d9b44c8c09411434244d95caa11c892ed953e1508c7c553ba",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
             "before": "64825657ab4b0ec7979fe6edaa74a1d759f50b96956dd3377e737b2778d653c4",
-            "after": "c049387fcabaa69b0eb2880d2a66c58f43bf74c3eba607545196b5a3f20447b0"
+            "after": "265340cebb54d80e6c52e2b80849c7a9b40d685bef2b065dc394736d286f144e"
           },
           "runtime/syscalls/sys_memory.h": {
             "before": "0d06b51a16bb3447592213412a8224ce80c06c0018a8a07caa9cb9175eeecec9",
-            "after": "fb88e49ab0d40d1de86e4d84f2dd0ceb7bf5864b54fd656c5655f9d5b3a29e4b"
+            "after": "395fd00bb9598dd65ea880fc1e49ed568274bea6078e3aac42575c5adbfb59b1"
           },
           "runtime/memory/vm.h": {
             "before": "b6b9bc0ad4b5211324ade84a94a51e668aef0b7ce0bb8aea185eef45f38976ae",
@@ -186,7 +186,7 @@
           },
           "runtime/memory/guest_process.h": {
             "before": null,
-            "after": "4337a039db12fa48d6ccc0e0e3a7d247bfe3be5c21a42017bc79a0c5b7a9c455"
+            "after": "45f3fa836e4ac53ac87490d2993412a7c05e28261e82b09c89d7d50bc3cf935f"
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
@@ -200,7 +200,7 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "64108e06e28c2918d3ca3e07e6f649c98ce9b479227c38c1eddb05b5538b9689",
+        "sha256": "ad24024d79b0daaf00627b07e90cc0f919419fbd25619b4e0fa66e67893e17cd",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
@@ -213,7 +213,7 @@
           },
           "runtime/syscalls/lv2_register.c": {
             "before": "572d330f81cfe7a15a8b8ae43311c120e49f545bd1f17d7e9c9048ad14d31e4c",
-            "after": "2e0539a4cf36fd6e9ee643d751d7e7ec23f279cc7f8fcd133d70cd559ed2249d"
+            "after": "1fc2b672646e82c637cc04d1be6e8c753c5ff82a8cd5e87035eb909a1e5e8a25"
           },
           "runtime/syscalls/sys_event.c": {
             "before": "03034b604e99302f205458b01e1866c3e136fd4bb73c43d39bd34dfd8a80ae32",
@@ -266,6 +266,14 @@
           "runtime/syscalls/sys_cond.h": {
             "before": "0124600415877d6493d6e827a377e421789c4e44fcdfc713bece263a896c0811",
             "after": "1e900d98aebc85b209fd030e1c574200cd1f4504b788e92b65b572471ae2851f"
+          },
+          "runtime/syscalls/sys_vm.c": {
+            "before": "d263eedf16519b265fce2730ecb372d974ed723e4dce2c66f849758d39101bb0",
+            "after": "a1c013ac9b5831bf187b907b45542b4ecd4758f0274274ebcad6432cdbc2f9c1"
+          },
+          "runtime/syscalls/sys_vm.h": {
+            "before": "6b781cae204e1d183f09984a1d5e888420187653b8ed0422bd7753431a607244",
+            "after": "65870abc418c6394cc09c4497b079751ec4da410bd1a2d197b1f3bf1a7312571"
           }
         }
       },
