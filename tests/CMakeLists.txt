@@ -10,7 +10,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/system_service/service.elf" "${gen}/system_service/audio_boot_recomp.cpp" "${gen}/system_service/audio_boot_recomp.h"
     "${gen}/system_service/ui_crt.cpp" "${gen}/system_service/ui_crt.h"
     "${gen}/external_calls/caller.c" "${gen}/external_calls/provider.c" "${gen}/external_calls/other.c"
-    "${gen}/external_calls/registry.c" "${gen}/external_calls/meta.h"
+    "${gen}/external_calls/registry.c" "${gen}/external_calls/meta.h" "${gen}/spu_regions.c"
     "${gen}/spu_recomp.c" "${gen}/spu_recomp.h"
     "${gen}/spu_bytes.h"
     "${gen}/reloc/spu_recomp.c" "${gen}/reloc/spu_recomp.h" "${gen}/reloc/bytes.h"
@@ -25,7 +25,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
-    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py spu_external_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py spu_external_fixture.py spu_regions_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
@@ -46,6 +46,12 @@ add_executable(ps3-native-spu-external spu_external_calls.c "${gen}/external_cal
 target_include_directories(ps3-native-spu-external PRIVATE "${gen}")
 target_compile_definitions(ps3-native-spu-external PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-spu-external PRIVATE fixture_ppu)
+# Registers kept across random branches, loops, entries and exits, against the plain sequence.
+add_executable(ps3-native-spu-regions "${gen}/spu_regions.c")
+target_compile_definitions(ps3-native-spu-regions PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-spu-regions PRIVATE fixture_ppu)
+add_test(NAME spu.aot.register_regions COMMAND ps3-native-spu-regions)
+set_tests_properties(spu.aot.register_regions PROPERTIES TIMEOUT 30)
 add_test(NAME spu.aot.external_calls COMMAND ps3-native-spu-external normal)
 add_test(NAME spu.aot.external_calls.other COMMAND ps3-native-spu-external other)
 set_tests_properties(spu.aot.external_calls spu.aot.external_calls.other PROPERTIES TIMEOUT 10)

@@ -111,7 +111,10 @@ static int store_blocks(int attack,int loop)
                 }
             }
             if(mode==3) g_spu_ls_wdiag=1;
-            if(mode==5) c->dcache_residency=UINT32_MAX-3;
+            if(mode==5) { /* reclaimed code whose store count wraps, then the residency */
+                spu_ls_write32(c,0x18000,0);
+                c->dcache_rewrites=UINT32_MAX-3;c->dcache_residency=UINT32_MAX;
+            }
             if(loop==2 && mode==4) {
                 u128 last=spu_zero();
                 if(!spu_ls_copy128_range(c,0x22000,0x20000,128,&last) ||
@@ -148,6 +151,7 @@ static int store_blocks(int attack,int loop)
         }
         if(memcmp(grouped.gpr,observed.gpr,sizeof grouped.gpr) ||
            memcmp(grouped.ls,observed.ls,SPU_LS_SIZE) ||
+           grouped.dcache_rewrites!=observed.dcache_rewrites ||
            grouped.dcache_residency!=observed.dcache_residency) return 93;
         if(mode==5 && (grouped.dcache_id || observed.dcache_id)) return 95;
     }
@@ -882,7 +886,7 @@ int main(int argc, char** argv) {
         spu_code_enter(&ctx, &segment, 0);
         return 73;
     }
-    /* A segment is compared once; a reported write that meets it ends the proof. */
+    /* A segment is compared once; a reported write that meets it ends its proof alone. */
     const uint8_t other_code[4] = {0, 0, 0, 0};
     const spu_overlay_code_segment other = {0x5000, 4, other_code};
     spu_code_enter_inline(&ctx, &segment, 0);
@@ -899,9 +903,35 @@ int main(int argc, char** argv) {
     spu_ls_write32(&ctx, 0x4000, 1);
     if (ctx.code_store.first != 0x3010 || ctx.code_store.end != 0x5000) return 101;
     spu_ls_write32(&ctx, 0x3000, argc > 1 && !strcmp(argv[1], "code_known_mutation") ? 0 : 0x40800383);
-    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] || ctx.code_known_used) return 99;
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 99;
+    /* The written quadwords are free again; the other segment still ends the range. */
+    spu_ls_write32(&ctx, 0x4000, 2);
+    if (ctx.code_store.end != 0x5000) return 102;
     spu_code_enter_inline(&ctx, &segment, 0);
     if (argc > 1 && !strcmp(argv[1], "code_known_mutation")) return 100;
+    /* A dropped comparison takes the marks of its other quadwords along, but not those a
+     * kept neighbour still needs. */
+    static const uint8_t stub_code[0x48];
+    const spu_overlay_code_segment stub = {0x5800, sizeof stub_code, stub_code}, beside_stub = {0x5848, 8, stub_code};
+    spu_code_enter_inline(&ctx, &stub, 0);
+    spu_code_enter_inline(&ctx, &beside_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
+    if ((ctx.code_known_map[0x5800 >> 10] & 0x1F) != 0x1F) return 103;
+    spu_ls_write32(&ctx, 0x5810, 1);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5800)] || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub ||
+        (ctx.code_known_map[0x5800 >> 10] & 0x1F) != 0x10) return 104;
+    spu_ls_write32(&ctx, 0x5810, 0);
+    /* A copy as long as the whole slot window still ends only the comparisons it meets. */
+    memset(ctx.ls + 0x10000, 0, 0x10000);
+    spu_code_write_check(&ctx, 0x10000, 0x10000);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] != &segment) return 105;
+    const spu_overlay_code_segment high_stub = {0x10040, 64, stub_code};
+    spu_code_enter_inline(&ctx, &high_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
+    spu_code_write_check(&ctx, 0x10000, 0x10000);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] || ctx.code_known_map[0x10040 >> 10] ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub) return 106;
     if (argc > 1 && !strcmp(argv[1], "code_mutation")) {
         spu_ls_write32(&ctx, 0x3000, 0);
         return 5;

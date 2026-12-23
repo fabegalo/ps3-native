@@ -108,6 +108,29 @@ static int depth_storage_probe(const char* mode)
                 }
             }
         }
+        /* One batch at a time was in flight: those extents shared a few blocks
+         * of memory. A view placed on a used block shows only its own source. */
+        if(!s_view_heaps_made || s_view_heaps_made>2*FRAME_COUNT) {
+            fprintf(stderr,"conversion view heaps=%u\n",s_view_heaps_made);
+            return 31;
+        }
+        for(u32 i=0;i<8;++i) {
+            const u32 width=i&1?90u:80u,value=i<4?first:second;
+            if(i==4) {
+                method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);
+                method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,first<<8|first_stencil);method(NV4097_CLEAR_SURFACE,3);
+                method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,second<<8|second_stencil);method(NV4097_CLEAR_SURFACE,3);
+            }
+            if(!i) { method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,first<<8|first_stencil);method(NV4097_CLEAR_SURFACE,3); }
+            method(NV4097_SET_TEXTURE_IMAGE_RECT,width<<16|64u);
+            draw();
+            if(!report(&timestamp,&count) || !texture_pixel(0xA00000,pixel)) return 29;
+            const u8 wanted=(u8)(((u64)value*255+0x7fffff)/0xffffff);
+            if(pixel[0]!=wanted) {
+                fprintf(stderr,"alternating width %u turn %u got %u expected %u\n",width,i,pixel[0],wanted);
+                return 30;
+            }
+        }
         return 0;
     }
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0xC00000);

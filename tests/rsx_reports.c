@@ -1667,7 +1667,7 @@ static int depth_prefix_invariant(int wrong)
     return 0;
 }
 
-/* Up to 32 texture-read releases share a batch and publish in FIFO order,
+/* Up to BATCH_RELEASES texture-read releases share a batch and publish in FIFO order,
  * repeated stores to one label included, only after the batch fence. */
 static int release_batches(int wrong)
 {
@@ -1677,7 +1677,7 @@ static int release_batches(int wrong)
     word(label,0);word(other,0);
     method(0x1A4,0x66606660);
     const u64 frames=s_d3d.frame_count;
-    for(u32 i=1;i<=31;++i) {
+    for(u32 i=1;i<BATCH_RELEASES;++i) {
         draw();
         method(0x1D6C,i&1?0x90:0xA0);
         if(!rsx_queue_texture_release(&state,i)) return 3;
@@ -1685,18 +1685,18 @@ static int release_batches(int wrong)
     if(s_d3d.open_bounds.first!=label || s_d3d.open_bounds.end!=(u64)other+4 ||
        !may_observe_release(&s_d3d.open_bounds,other+3,1) ||
        !may_observe_release(&s_d3d.open_bounds,0,0)) return 63;
-    if(s_d3d.frame_count!=frames || s_d3d.draw_count!=31 || s_d3d.open_releases!=31 ||
+    if(s_d3d.frame_count!=frames || s_d3d.draw_count!=BATCH_RELEASES-1 || s_d3d.open_releases!=BATCH_RELEASES-1 ||
        guest_word(label) || guest_word(other)) return 4;
     /* A release that observes no new draw still follows the earlier ones;
-     * the 32nd ends the batch: one submission, nothing visible yet. */
+     * the last that fits ends the batch: one submission, nothing visible yet. */
     method(0x1D6C,0xA0);
-    if(!rsx_queue_texture_release(&state,32)) return 5;
+    if(!rsx_queue_texture_release(&state,BATCH_RELEASES)) return 5;
     const u32 slot=previous_slot();
     if(s_d3d.frame_count!=frames+1 || s_d3d.draw_count || s_d3d.open_releases ||
-       s_d3d.batches[slot].releases!=32 || guest_word(label) || guest_word(other)) return 6;
+       s_d3d.batches[slot].releases!=BATCH_RELEASES || guest_word(label) || guest_word(other)) return 6;
     if(wrong) { /* publishing in reverse leaves the first stores last */
         QueuedRelease* q=s_d3d.batches[slot].release;
-        for(u32 i=0;i<16;++i) { const QueuedRelease t=q[i];q[i]=q[31-i];q[31-i]=t; }
+        for(u32 i=0,n=BATCH_RELEASES;i<n/2;++i) { const QueuedRelease t=q[i];q[i]=q[n-1-i];q[n-1-i]=t; }
     }
     /* Never waits: the fence signals the event, then the completed batch
      * publishes on the next call. */
@@ -1707,7 +1707,7 @@ static int release_batches(int wrong)
     if(pending) pending=s_d3d12_backend.publish_releases(NULL,wake);
     CloseHandle(wake);
     if(pending || s_d3d.batches[slot].releases || s_d3d.batches[slot].fence) return 9;
-    if(guest_word(label)!=31 || guest_word(other)!=32) {
+    if(guest_word(label)!=BATCH_RELEASES-1 || guest_word(other)!=BATCH_RELEASES) {
         fprintf(stderr,"release order label=%u other=%u\n",guest_word(label),guest_word(other));
         return 1;
     }
@@ -1719,7 +1719,7 @@ static int release_batches(int wrong)
     draw();method(0x1D6C,0xA0);
     if(!rsx_queue_texture_release(&state,200)) return 12;
     s_d3d12_backend.finish_releases(NULL,0,label,4);
-    if(guest_word(label)!=100 || guest_word(other)!=32 || s_d3d.open_releases!=1 || s_d3d.draw_count!=1) return 13;
+    if(guest_word(label)!=100 || guest_word(other)!=BATCH_RELEASES || s_d3d.open_releases!=1 || s_d3d.draw_count!=1) return 13;
     s_d3d12_backend.finish_releases(NULL,0,other,4);
     if(guest_word(other)!=200 || s_d3d.open_releases || s_d3d.draw_count ||
        s_d3d12_backend.releases_outstanding(NULL)) return 14;
@@ -1754,7 +1754,7 @@ static int release_batches(int wrong)
     if(!rsx_queue_texture_release(&state,502)) return 25;
     b->finish_releases(NULL,0,0,0);
     if(guest_word(label)!=502 || s_d3d.queue_dirty) return 26;
-    puts("texture releases: 32 per batch, published in FIFO order after the fence, ranged observers split only their batch");
+    puts("texture releases: a full list per batch, published in FIFO order after the fence, ranged observers split only their batch");
     return 0;
 }
 
@@ -1981,19 +1981,32 @@ int main(int argc, char** argv)
         u8* fp=vm_base+0x10090000;
         const u64 initial=s_d3d.frame_count;
         const u32 mov=RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_END;
-        for(u32 i=0;i<32;++i) {
+        /* Alternating programs take an entry each; the last one ends the batch. */
+        for(u32 i=0;i<MAIN_FP_RETAINED;++i) {
             method(NV4097_SET_SURFACE_COLOR_AOFFSET,i&1?0x90000:0x80000);
             rsx_test_fp_instr(fp,mov,((i&1)?RSX_TEST_FP_SRC_INPUT:2u)|RSX_TEST_FP_SWZ_IDENT);
             for(u32 c=0;c<4;++c) rsx_test_fp_put_word(fp+16+4*c,c==0 || c==3?0x3f800000u:0);
             draw();
             memset(fp,0,32);
-            if(i<31 && (s_d3d.draw_count!=i+1 || s_d3d.frame_count!=initial)) return 3;
+            if(i+1<MAIN_FP_RETAINED && (s_d3d.draw_count!=i+1 || s_d3d.frame_count!=initial)) return 3;
         }
         if(s_d3d.draw_count || s_d3d.frame_count!=initial+1) return 4;
         u64 stamp;u32 count;u8 a[4],b[4];
         if(!report(&stamp,&count) || !texture_pixel(0x80000,a) || !texture_pixel(0x90000,b)) return 5;
         fprintf(stderr,"main FP batch red=%u,%u WPOS=%u,%u\n",a[0],a[1],b[0],b[1]);
         if(a[0]!=255 || a[1]!=0 || b[0]!=255 || b[1]!=255) return 6;
+        /* One repeated program: the draws themselves bound the batch. */
+        rsx_test_fp_instr(fp,mov,2u|RSX_TEST_FP_SWZ_IDENT);
+        for(u32 c=0;c<4;++c) rsx_test_fp_put_word(fp+16+4*c,c?0x3f800000u:0);
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x80000);
+        const u64 repeated=s_d3d.frame_count;
+        for(u32 i=0;i<MAIN_CAPTURED_DRAWS;++i) {
+            draw();
+            if(i+1<MAIN_CAPTURED_DRAWS && (s_d3d.draw_count!=i+1 || s_d3d.frame_count!=repeated)) return 7;
+        }
+        memset(fp,0,32);
+        if(s_d3d.draw_count || s_d3d.frame_count!=repeated+1) return 8;
+        if(!report(&stamp,&count) || !texture_pixel(0x80000,a) || a[0] || a[1]!=255 || a[2]!=255) return 9;
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
     }
     if (argc==2 && !strcmp(argv[1],"batch_capacity")) {
