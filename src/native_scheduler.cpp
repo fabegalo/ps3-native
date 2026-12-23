@@ -1,5 +1,6 @@
 #include "native_scheduler.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_ppu_thread.h"
+#include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -9,7 +10,6 @@
 #include <span>
 #include <thread>
 extern "C" [[noreturn]] void ps3_native_stop(void);
-extern "C" uint64_t guest_process_current(void);
 extern "C" void ppu_thread_note_block(uint64_t);
 // Only a thread with an execution permit can hold a lwarx reservation (ppu_loader.cpp).
 extern "C" void ppu_resv_resume(void);
@@ -37,6 +37,7 @@ struct Binding { uint64_t current, process; bool permit; };
 thread_local Binding binding{};
 void permit(bool granted) {
     binding.permit=granted;
+    ppu_host.permit_key=0; // the next checkpoint renews it
     if (granted) ppu_resv_resume(); else ppu_resv_suspend();
 }
 [[noreturn]] void stop(const char* reason) {
@@ -90,7 +91,7 @@ extern "C" int ppu_scheduler_enabled(void) { return enabled.load(std::memory_ord
 extern "C" void ppu_scheduler_begin(void) {
     std::lock_guard lock(mutex);
     if (enabled.load()) stop("session already owns a scheduler");
-    threads={}; slots=0; sequence=0; binding={};
+    threads={}; slots=0; sequence=0; binding={}; ppu_host.permit_key=0;
     enabled.store(true,std::memory_order_release);
 }
 extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
@@ -147,7 +148,13 @@ extern "C" void ppu_scheduler_checkpoint(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
     if (binding.current && binding.process!=guest_process_current()) stop("guest thread crossed process ownership");
     if (!id || id>threads.size()) stop("unregistered thread identity");
-    if (binding.current==id && binding.permit && !preempt[id-1].load(std::memory_order_acquire)) return;
+    if (binding.current==id && binding.permit && !preempt[id-1].load(std::memory_order_acquire)) {
+        // Lifted code repeats only the preemption test (ppu_aot_host.h) until
+        // the permit goes, the process is rebound or another thread asks.
+        static_assert(sizeof(preempt[0])==1 && std::atomic<bool>::is_always_lock_free);
+        ppu_host.preempt=reinterpret_cast<const unsigned char*>(&preempt[id-1]);
+        ppu_host.permit_key=~id; return;
+    }
     checkpoint_slow(id);
 }
 extern "C" void ppu_scheduler_block_current(void) {

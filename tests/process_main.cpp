@@ -483,9 +483,15 @@ int main(int argc, char** argv) {
         CHECK(vm_commit(0x40003020,24)==CELL_OK && vm_base[0x40003010]==0x6C);
         CHECK(guest_process_bind(child) && guest_process_map_shared(shared,0x50000000,0,0x10000));
         auto* private_bytes=guest_process_base()+0x50000000;
+        // One view: nothing can hide a store, so lifted code stores inline.
+        const auto checked_store=[](uint32_t address) { return (g_ppu_store_map[address >> 10] >> (address >> 7 & 7)) & 1; };
+        CHECK(!checked_store(0x50000000) && !checked_store(0x5000FF80));
         private_bytes[0]=0xA5;private_bytes[0xFFFF]=0xC3;
         CHECK(guest_process_bind(0) && guest_process_map_shared(shared,0x41000000,0,0x10000));
+        CHECK(checked_store(0x50000000) && checked_store(0x5000FF80));
+        CHECK(checked_store(0x41000000) && checked_store(0x4100FF80) && !checked_store(0x41010000) && !checked_store(0x42000000));
         CHECK(guest_process_map_shared(shared,0x42000000,0,0x10000));
+        CHECK(checked_store(0x42000000) && checked_store(0x4200FF80));
         CHECK(vm_base[0x41000000]==0xA5 && vm_base[0x4200FFFF]==0xC3);
         CHECK(!guest_process_map_shared(shared,0x41000000,0,0x10000));
         CHECK(vm_commit(0x41000000,0x10000)==CELL_OK && vm_base[0x41000000]==0xA5);

@@ -1,6 +1,8 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include "../external/ps3recomp/runtime/memory/guest_process.h"
 
 struct ppu_context;
 struct NativeLleFunction { uint32_t address; void (*entry)(ppu_context*); };
@@ -39,12 +41,33 @@ struct NativeLleModule {
     size_t static_data_import_count = 0;
     const char* original_sha256 = nullptr;
 };
+// Lifted functions of one image call each other constantly. The outermost frame
+// of a thread holds the image active, which excludes stop and unload, so nested
+// frames only count here while no lifecycle has changed since it was checked.
+// Frames nest, so an image another one displaced keeps its own full count.
+struct NativeLleHeld { void* resident; uint32_t base,depth; uint64_t process,generation; };
+extern __thread NativeLleHeld native_lle_held[16];
+extern std::atomic<uint64_t> native_lle_generation;
 class NativeLleExecution {
     void* resident;
     uint64_t process;
+    const uint32_t base;
+    // Static, by value: a frame whose address never escapes stays in registers.
+    static void* enter(uint32_t);
+    static void leave(uint32_t,void*,uint64_t);
+    static NativeLleHeld& held(uint32_t base) { return native_lle_held[(base>>16 ^ base>>20)%16]; }
 public:
-    explicit NativeLleExecution(uint32_t);
-    ~NativeLleExecution();
+    __attribute__((always_inline)) explicit NativeLleExecution(uint32_t image) : process(ppu_host.process),base(image) {
+        auto& h=held(image);
+        if (__builtin_expect(h.depth && h.base==image && h.process==process &&
+            h.generation==native_lle_generation.load(std::memory_order_acquire),1)) { ++h.depth; resident=h.resident; }
+        else resident=enter(image);
+    }
+    __attribute__((always_inline)) ~NativeLleExecution() {
+        auto& h=held(base);
+        if (__builtin_expect(h.depth>1 && h.resident==resident && process==ppu_host.process,1)) --h.depth;
+        else leave(base,resident,process);
+    }
     NativeLleExecution(const NativeLleExecution&) = delete;
     NativeLleExecution& operator=(const NativeLleExecution&) = delete;
 };

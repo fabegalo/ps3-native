@@ -994,7 +994,7 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +653,186 @@
+@@ -624,8 +653,254 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -1085,25 +1085,93 @@
 +                written.append(target[1])
 +        if references < len(incoming) + len(written) + 2:
 +            return None
-+        stores = any('spu_ls_write128(' in c for c in lines)
++        ranges, accesses = SPULifter._block_ranges(lines)
 +        fast = []
-+        for line in lines:
++        for index, line in enumerate(lines):
 +            c = line.strip()
 +            if c.startswith('/*'):
 +                continue
-+            store = c.startswith('spu_ls_write128(')
++            value = re.search(r'(ctx->gpr\[\d+\])\);$', c)
++            if index in accesses and c.startswith('spu_ls_write128('):
++                n, offset = accesses[index]
++                c = f'spu_ls_store128_bytes(ctx->ls_store + _a{n} + {offset}, {value[1]});'
++            elif index in accesses:
++                n, offset = accesses[index]
++                c = f'{c.split(" = ")[0]} = spu_ls_load128_bytes(_ls + _a{n} + {offset});'
 +            c = reference.sub(r'_r\1', c).replace('spu_ls_read128(ctx,', 'spu_ls_read128_local(_ls,')
-+            fast.append('    ' + (c.replace('spu_ls_write128(ctx,', '_stores = spu_ls_write128_local(ctx, _stores,', 1)
-+                                  if store else c))
++            fast.append('    ' + c.replace('spu_ls_write128(ctx,', 'spu_ls_write128_local(ctx,'))
 +        fresh = [f'_r{r}' for r in written if r not in incoming]
-+        return ['    if (SPU_LS_PLAIN(ctx)) {',
++        opening, closing = ['    if (SPU_LS_PLAIN(ctx)) {'], []
++        if ranges:
++            # One proof for every access at a constant distance from the same address.
++            proofs = ''.join(f' && _a{n} <= SPU_LS_SIZE - {size}' + (
++                f' && spu_ls_stores_proved(ctx, _a{n} + {first}, {last - first + 16})' if last is not None else '')
++                for n, (_, size, first, last) in enumerate(ranges))
++            count = sum(lines[index].strip().startswith('spu_ls_write128(') for index in accesses)
++            opening = ['    {', *[f'    const uint32_t _a{n} = ({start}) & SPU_LS_MASK & ~0xFu;'
++                                  for n, (start, *_) in enumerate(ranges)],
++                       f'    if (SPU_LS_PLAIN(ctx){proofs}) {{',
++                       *([f'    spu_ls_stores_begin(ctx, {count});'] if count else [])]
++            closing = ['    }']
++        return [*opening,
 +                '    const uint8_t* const _ls = ctx->ls_store; (void)_ls;',
-+                *(['    spu_ls_store_block _stores = spu_ls_store_block_cached(ctx);'] if stores else []),
-+                *([f'    u128 {", ".join(f"_r{r} = ctx->gpr[{r}]" for r in incoming)};'] if incoming else []),
++                *([f'    u128 {", ".join(f"_r{r} = spu_reg_get(ctx, {r})" for r in incoming)};'] if incoming else []),
 +                *([f'    u128 {", ".join(fresh)};'] if fresh else []),
 +                *fast,
-+                *[f'    ctx->gpr[{r}] = _r{r};' for r in written],
-+                '    } else {', *lines, '    }']
++                *[f'    spu_reg_put(ctx, {r}, _r{r});' for r in written],
++                '    } else {', *lines, '    }', *closing]
++
++    @staticmethod
++    def _block_ranges(lines):
++        """Group a block's local-store accesses by the address they are a constant
++        distance from: the sum of at most two registers as the block found them.
++
++        Returns the groups as (start expression, size, first and last store offset or
++        None) and, per line index, the group and the offset from its start."""
++        known, groups = {}, {}
++        register = re.compile(r'ctx->gpr\[(\d+)\](?:\._u32\[0\])?')
++
++        def add(terms):
++            found, constant = (), 0
++            for term in terms:
++                r = register.fullmatch(term)
++                value = known.get(r[1], ((r[1],), 0)) if r else ((), int(term, 0))
++                if value is None:
++                    return None
++                found, constant = found + value[0], constant + value[1]
++            return (tuple(sorted(found, key=int)), constant) if len(found) <= 2 else None
++
++        for index, line in enumerate(lines):
++            c = line.strip()
++            access = (re.fullmatch(r'spu_ls_write128\(ctx, (.*), ctx->gpr\[\d+\]\);', c) or
++                      re.fullmatch(r'ctx->gpr\[\d+\] = spu_ls_read128\(ctx, (.*)\);', c))
++            if access and re.fullmatch(r'(?:-?(?:0x[0-9A-Fa-f]+|\d+)|ctx->gpr\[\d+\]\._u32\[0\])'
++                                       r'(?: \+ (?:-?(?:0x[0-9A-Fa-f]+|\d+)|ctx->gpr\[\d+\]\._u32\[0\]))*', access[1]):
++                address = add(access[1].split(' + '))
++                if address is not None and (address[0] or c.startswith('spu_ls_write128(')):
++                    # An unaligned register keeps only distances of whole quadwords.
++                    offset = address[1] if address[0] else address[1] & 0x3FFF0
++                    groups.setdefault((address[0], offset % 16), []).append((index, offset))
++            target = re.fullmatch(r'ctx->gpr\[(\d+)\] = (.*);', c)
++            if target:
++                # Only the preferred word matters: it is what an address reads.
++                sum_ = (re.fullmatch(r'spu_ai\((ctx->gpr\[\d+\]), (-?\d+)\)', target[2]) or
++                        re.fullmatch(r'spu_a\((ctx->gpr\[\d+\]), (ctx->gpr\[\d+\])\)', target[2]) or
++                        re.fullmatch(r'spu_(?:ori|shlqbyi)\((ctx->gpr\[\d+\]), 0\)', target[2]) or
++                        re.fullmatch(r'spu_ila?\((-?(?:0x[0-9A-Fa-f]+|\d+))\)', target[2]))
++                known[target[1]] = add(sum_.groups()) if sum_ else None
++        ranges, accesses = [], {}
++        for (registers, _), entries in groups.items():
++            offsets = [offset for _, offset in entries]
++            stored = [offset for index, offset in entries if lines[index].strip().startswith('spu_ls_write128(')]
++            low, size = min(offsets), max(offsets) - min(offsets) + 16
++            if size > 0x8000 or (len(entries) == 1 and not stored):
++                continue
++            start = ' + '.join([*(f'ctx->gpr[{r}]._u32[0]' for r in registers), f'({low})'])
++            for index, offset in entries:
++                accesses[index] = (len(ranges), offset - low)
++            ranges.append((start, size, min(stored) - low if stored else None, max(stored) - low if stored else None))
++        return ranges, accesses
 +
 +    @staticmethod
 +    def _register_store_loop(label, body, branch):
@@ -1117,8 +1185,8 @@
 +            return None
 +        def local(text):
 +            return re.sub(r'ctx->gpr\[(\d+)\]',lambda m:f'_spu_r{m[1]}' if int(m[1])>=2 else m[0],text)
-+        publish=[f'ctx->gpr[{r}] = _spu_r{r};' for r in registers]
-+        reload=[f'_spu_r{r} = ctx->gpr[{r}];' for r in registers]
++        publish=[f'spu_reg_put(ctx, {r}, _spu_r{r});' for r in registers]
++        reload=[f'_spu_r{r} = spu_reg_get(ctx, {r});' for r in registers]
 +        fast=[]
 +        for line in body:
 +            c=line.strip()
@@ -1139,7 +1207,7 @@
 +                fast.append(local(line))
 +        return ['#ifdef PS3_NATIVE_STRICT',
 +                'if (ctx->ls == ctx->ls_store && !g_spu_ls_rdiag && !g_spu_ls_wdiag) {',
-+                *[f'u128 _spu_r{r} = ctx->gpr[{r}];' for r in registers],
++                *[f'u128 _spu_r{r} = spu_reg_get(ctx, {r});' for r in registers],
 +                'spu_ls_store_block stores = spu_ls_store_block_cached(ctx);',f'store_{label}:',*fast,
 +                local(branch).replace(label,'store_'+label),*publish,'} else','#endif','{',
 +                label+':',*body,branch,'}']
@@ -1181,7 +1249,7 @@
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +888,7 @@
+@@ -681,7 +956,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1190,7 +1258,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +901,11 @@
+@@ -694,11 +969,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1207,7 +1275,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1114,10 @@
+@@ -907,10 +1182,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1220,7 +1288,7 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1206,12 @@
+@@ -999,11 +1274,12 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1236,7 +1304,7 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1238,11 @@
+@@ -1030,11 +1306,11 @@
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1250,7 +1318,7 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1066,12 +1274,13 @@
+@@ -1066,12 +1342,13 @@
              # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1267,7 +1335,7 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1295,7 @@
+@@ -1086,7 +1363,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1276,7 +1344,7 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1122,6 +1331,14 @@
+@@ -1122,6 +1399,14 @@
              "ihz": f"{half} == 0",      "ihnz": f"{half} != 0",
          }
          return table.get(mn, f"{word} != 0")
@@ -1291,7 +1359,59 @@
  
      def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
          if tgt is None:
-@@ -1225,7 +1442,7 @@
+@@ -1155,10 +1440,29 @@
+ 
+     def emit_source(self,header_name: str) -> str:
+         lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
+-        weak = "__attribute__((weak)) " if getattr(self, "weak_emit", False) else ""
++        # A weak definition may be replaced at link time: only a final one is called directly.
++        local = not getattr(self, "weak_emit", False)
++        weak = "" if local else "__attribute__((weak)) "
++        defined = {f.start_addr for f in self.functions}
++        externs = sorted((self.call_targets | self.branch_targets) - defined)
++        if local:
++            for name in [f.name for f in self.functions] + [f"{self.prefix}spu_func_{t:08X}" for t in externs]:
++                lines.append(f"SPU_LOCAL_CODE void {name}_l(spu_context* ctx);")
++            lines.append("")
++
++        def body(line):
++            if not local:
++                return line
++            line = re.sub(r"(ctx->host_depth\+\+; \w*spu_func_[0-9A-F]{8})\(ctx\);", r"\1_l(ctx);", line)
++            return line.replace("SPU_DIRECT(ctx, ", "SPU_DIRECT_LOCAL(ctx, ")
++
+         for f in self.functions:
+-            lines.append(f"void {weak}{f.name}(spu_context* ctx) {{")
+-            for b in f.body_lines:
++            if local:
++                lines.append(f"void {f.name}(spu_context* ctx) {{ {f.name}_l(ctx); }}")
++                lines.append(f"SPU_LOCAL_CODE void {f.name}_l(spu_context* ctx) {{")
++            else:
++                lines.append(f"void {weak}{f.name}(spu_context* ctx) {{")
++            for b in map(body, f.body_lines):
+                 lines.append(b if b.endswith(":") else f"    {b}")
+             lines.append("}")
+             lines.append("")
+@@ -1169,14 +1473,15 @@
+         # at runtime we route through spu_indirect_branch which either lands
+         # on a registered mid-function entry (if one was emitted) or halts
+         # cleanly with a "PC X not registered" diagnostic.
+-        defined = {f.start_addr for f in self.functions}
+-        externs = sorted((self.call_targets | self.branch_targets) - defined)
+         if externs:
+             lines.append("/* Indirect-dispatch stubs for cross-function targets the")
+             lines.append(" * function detector did not seed (typically conditional")
+             lines.append(" * branches that escape a function's range). */")
+             for t in externs:
+-                lines.append(f"void {self.prefix}spu_func_{t:08X}(spu_context* ctx) {{")
++                name = f"{self.prefix}spu_func_{t:08X}"
++                if local:
++                    lines.append(f"void {name}(spu_context* ctx) {{ {name}_l(ctx); }}")
++                lines.append(f"{'SPU_LOCAL_CODE ' if local else ''}void {name}{'_l' if local else ''}(spu_context* ctx) {{")
+                 pc = self._pc(t) if self.reloc else f"0x{t:X}u"
+                 lines.append(f"    ctx->pc = {pc}; "
+                              f"g_spu_trampoline_fn = spu_indirect_branch; return;")
+@@ -1225,7 +1530,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1300,7 +1420,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +1496,15 @@
+@@ -1279,13 +1584,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1317,7 +1437,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +1561,14 @@
+@@ -1342,6 +1649,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1332,7 +1452,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,7 +1619,7 @@
+@@ -1392,7 +1707,7 @@
  
      insns = disassemble_spu(data, base)
  
@@ -1341,7 +1461,7 @@
      lifter.reloc = args.reloc
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
-@@ -1415,6 +1642,7 @@
+@@ -1415,6 +1730,7 @@
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
@@ -1349,7 +1469,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +1665,9 @@
+@@ -1437,8 +1753,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:
@@ -1362,47 +1482,14 @@
  
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -109,6 +109,47 @@ typedef struct ppu_context {
+@@ -109,6 +109,14 @@
      uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
  } ppu_context;
  
 +#ifdef PS3_NATIVE_STRICT
-+#define PPU_AOT_SCHEDULER_VERSION 1
-+#ifdef __cplusplus
-+extern "C" void ppu_scheduler_checkpoint(uint64_t);
-+#else
-+void ppu_scheduler_checkpoint(uint64_t);
-+#endif
-+#define PPU_SCHEDULE(ctx) ppu_scheduler_checkpoint((ctx)->thread_id)
++#include "ppu_aot_host.h"   /* permit, frame and process checks (runtime/ppu) */
 +#else
 +#define PPU_SCHEDULE(ctx) ((void)0)
-+#endif
-+#if defined(__cplusplus) && defined(PS3_NATIVE_STRICT)
-+struct ppu_aot_frame;
-+struct ppu_aot_transfer {
-+    ppu_aot_frame* destination;
-+    ppu_context* context;
-+    uint64_t thread, stack;
-+    uint32_t pc;
-+};
-+struct ppu_aot_frame {
-+    ppu_aot_frame* previous;
-+    ppu_context* context;
-+    uint64_t thread;
-+    const uint32_t* pcs;
-+    uint64_t* stacks;
-+    unsigned count;
-+    ppu_aot_frame(ppu_context*, const uint32_t*, uint64_t*, unsigned);
-+    ~ppu_aot_frame();
-+    void note(unsigned);
-+    void after(unsigned);
-+    bool accepts(const ppu_aot_transfer&) const;
-+    ppu_aot_frame(const ppu_aot_frame&) = delete;
-+    ppu_aot_frame& operator=(const ppu_aot_frame&) = delete;
-+};
-+#define PPU_AOT_NOTE(frame, slot) (frame).note(slot)
-+#define PPU_AOT_AFTER(frame, slot) (frame).after(slot)
-+#else
 +#define PPU_AOT_NOTE(frame, slot) ((void)0)
 +#define PPU_AOT_AFTER(frame, slot) ((void)0)
 +#endif
@@ -1410,13 +1497,11 @@
  /* Memory access helpers (provided by runtime) */
  #ifdef __cplusplus
  extern "C" {
-@@ -148,12 +189,22 @@ extern uint8_t* vm_base;
+@@ -148,12 +156,20 @@
  /* Raw (guest byte order) accesses for the byte-reversed and vector forms:
   * aligned ones single-copy atomic, as on Cell -- the same rule as
   * runtime/memory/guest_mem_atomic.h, which the generated code cannot include. */
 +#ifdef PS3_NATIVE_STRICT
-+uint64_t guest_process_current(void);
-+uint8_t* guest_process_base(void);
 +uint64_t ppu_raw_load(uint64_t address, uint32_t size);
 +void ppu_raw_store(uint64_t address, uint64_t value, uint32_t size);
 +void ppu_cache_zero(uint64_t address);
@@ -1433,25 +1518,133 @@
  static inline void vm_raw_ld16(void* dst, uint64_t ea) {   /* quadword-aligned */
      uint64_t lo = VM_RAW_LD(uint64_t, ea), hi = VM_RAW_LD(uint64_t, ea + 8);
      memcpy(dst, &lo, 8); memcpy((uint8_t*)dst + 8, &hi, 8); }
-@@ -206,6 +257,14 @@ static inline ppu_mm ppu_mm_take(void)
-     m.st_span = (vm_inline_ok && vm_inline_st_ok) ? span : 0;
-     m.poll = ppu_hle_inject_base + 0x2008u;   /* the gcm ref-poll word: vm_read32 */
-     m.put  = ppu_hle_inject_base + 0x2000u;   /* the gcm put word: vm_write32 */
+@@ -174,7 +190,15 @@
+  * wake the FIFO walker. */
+ extern uint32_t             g_barrier_sync_watch;
+ extern uint32_t             g_null_sweep_hi;
 +#ifdef PS3_NATIVE_STRICT
-+    /* The legacy span describes only the root mapping. Private mappings can
-+     * have holes and must use the owning runtime's validation/coherence. */
-+    if (guest_process_current()) {
-+        m.vb = guest_process_base();
-+        m.ld_span = m.st_span = 0;
-+    }
++/* Lines whose stores need the runtime. Not the RSX IO lines that g_spu_coh_bits
++ * also marks: a store there is a plain one. */
++extern unsigned char g_ppu_store_map[];
++#define PPU_STORE_BITS g_ppu_store_map
++#else
+ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until the first */
++#define PPU_STORE_BITS g_spu_coh_bits
 +#endif
+ #ifdef __cplusplus
+ }
+ #endif
+@@ -195,6 +219,15 @@
+  * word, special only to vm_write32 (a store there can wake the FIFO walker,
+  * as the hardware sees put whoever writes it), so only the 32-bit store tests
+  * that. */
++#ifdef PS3_NATIVE_STRICT
++/* The runtime takes the copy once per host thread and process
++ * (guest_process.h); a function then only copies that. */
++static inline __attribute__((always_inline)) ppu_mm ppu_mm_take(void)
++{
++    if (__builtin_expect(!ppu_host.mm.vb, 0)) ppu_mm_refresh();
++    return ppu_host.mm;
++}
++#else
+ typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
+ static inline ppu_mm ppu_mm_take(void)
+ {
+@@ -208,6 +241,7 @@
+     m.put  = ppu_hle_inject_base + 0x2000u;   /* the gcm put word: vm_write32 */
      return m;
  }
++#endif
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
-@@ -383,6 +442,37 @@ static inline uint64_t ppu_f2i64(double v, int rn)
-     return (uint64_t)(int64_t)r;
+  * subtraction wraps past any span. Signed, so span - n is computed once per
+  * function and a span of 0 still turns everything away. */
+@@ -224,7 +258,7 @@
+     if (!__builtin_expect(vm_mm_in(m->st_span, ea, n), 1) ||
+         __builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0))
+         return 0;
+-    const unsigned char* bits = g_spu_coh_bits;
++    const unsigned char* bits = PPU_STORE_BITS;
+     if (bits) { const uint32_t line = ea >> 7; if ((bits[line >> 3] >> (line & 7)) & 1u) return 0; }
+     return 1;
  }
- 
+@@ -300,6 +334,71 @@
+         return; }
+     vm_write64(a, v);
+ }
++#ifdef PS3_NATIVE_STRICT
++/* Raw accesses of the byte-reversed and vector forms. A strict build reads and
++ * writes them only where the runtime knows the range is backed; the ranges a
++ * thread found before are recognised here, everything else asks the runtime. */
++static inline __attribute__((always_inline)) int vm_mm_raw(const ppu_mm* m, uint64_t ea, uint32_t n)
++{
++    const ppu_raw_range* known = &ppu_host.raw[(ea >> 16) & (PPU_RAW_KNOWN - 1u)];
++    (void)m;
++    return ea >= known->start && ea + n <= known->end &&
++        known->generation == __atomic_load_n(&g_sys_memory_generation, __ATOMIC_ACQUIRE);
++}
++static inline __attribute__((always_inline)) void vm_raw_ld16_mm(const ppu_mm* m, void* dst, uint64_t ea)
++{
++    if (__builtin_expect(vm_mm_raw(m, ea, 16), 1)) memcpy(dst, m->vb + (uint32_t)ea, 16);
++    else vm_raw_ld16(dst, ea);
++}
++static inline __attribute__((always_inline)) void vm_raw_st16_mm(const ppu_mm* m, uint64_t ea, const void* src)
++{
++    if (__builtin_expect(vm_mm_raw(m, ea, 16), 1) && __builtin_expect(vm_mm_st_ok(m, (uint32_t)ea, 16), 1))
++        memcpy(m->vb + (uint32_t)ea, src, 16);
++    else vm_raw_st16(ea, src);
++}
++static inline __attribute__((always_inline)) uint64_t vm_raw_ld_mm(const ppu_mm* m, uint64_t ea, uint32_t n)
++{
++    if (__builtin_expect(vm_mm_raw(m, ea, n), 1) && __builtin_expect(n != 4 || (uint32_t)ea != m->poll, 1)) {
++        const uint8_t* p = m->vb + (uint32_t)ea;
++        if (n == 1) return *p;
++        if (n == 2) { uint16_t v; memcpy(&v, p, 2); return v; }
++        if (n == 4) { uint32_t v; memcpy(&v, p, 4); return v; }
++        { uint64_t v; memcpy(&v, p, 8); return v; }
++    }
++    return ppu_raw_load(ea, n);
++}
++static inline __attribute__((always_inline)) void vm_raw_st_mm(const ppu_mm* m, uint64_t ea, uint64_t raw, uint32_t n)
++{
++    if (__builtin_expect(vm_mm_raw(m, ea, n), 1) && __builtin_expect(vm_mm_st_ok(m, (uint32_t)ea, n), 1) &&
++        __builtin_expect(n != 4 || (uint32_t)ea != m->put, 1)) {
++        uint8_t* p = m->vb + (uint32_t)ea;
++        if (n == 1) { *p = (uint8_t)raw; return; }
++        if (n == 2) { const uint16_t v = (uint16_t)raw; memcpy(p, &v, 2); return; }
++        if (n == 4) { const uint32_t v = (uint32_t)raw; memcpy(p, &v, 4); return; }
++        memcpy(p, &raw, 8); return;
++    }
++    ppu_raw_store(ea, raw, n);
++}
++/* lvlx / lvrx: the part of the quadword at and after ea, or before it, the rest
++ * zero. Every byte read is in the one quadword, so its range check covers them. */
++static inline void vm_lvlx_mm(const ppu_mm* m, void* dst, uint64_t ea)
++{
++    uint8_t q[32] = {0};
++    const uint32_t sh = (uint32_t)(ea & 15);
++    if (__builtin_expect(vm_mm_raw(m, ea & ~15ULL, 16), 1)) memcpy(q, m->vb + (uint32_t)(ea & ~15ULL), 16);
++    else for (uint32_t i = sh; i < 16; ++i) q[i] = VM_RAW_LD(uint8_t, (ea & ~15ULL) + i);
++    memcpy(dst, q + sh, 16);
++}
++static inline void vm_lvrx_mm(const ppu_mm* m, void* dst, uint64_t ea)
++{
++    uint8_t q[32] = {0};
++    const uint32_t sh = (uint32_t)(ea & 15);
++    if (!sh) { memset(dst, 0, 16); return; }
++    if (__builtin_expect(vm_mm_raw(m, ea & ~15ULL, 16), 1)) memcpy(q + 16, m->vb + (uint32_t)(ea & ~15ULL), 16);
++    else for (uint32_t i = 0; i < sh; ++i) q[16 + i] = VM_RAW_LD(uint8_t, (ea & ~15ULL) + i);
++    memcpy(dst, q + sh, 16);
++}
++#endif
+ /* Outside a lifted function: a fresh copy per access. */
+ static inline uint8_t  vm_read8_inl (uint64_t a) { const ppu_mm m = ppu_mm_take(); return vm_read8_mm(&m, a); }
+ static inline uint16_t vm_read16_inl(uint64_t a) { const ppu_mm m = ppu_mm_take(); return vm_read16_mm(&m, a); }
+@@ -381,6 +480,37 @@
+     if (r >= 9223372036854775807.0)  return 0x7FFFFFFFFFFFFFFFULL;
+     if (r <= -9223372036854775808.0) return 0x8000000000000000ULL;
+     return (uint64_t)(int64_t)r;
++}
++
 +/* Power ISA Book I: single-precision transfers preserve the signaling
 + * bit. A host FP conversion would quiet an sNaN even without arithmetic.
 + * Map NaNs by field, retaining the normal numeric path for finite values. */
@@ -1481,12 +1674,25 @@
 +    uint32_t word;
 +    memcpy(&word, &single, 4);
 +    return word;
-+}
-+
+ }
+ 
  /* PPC FP NaN semantics (Book I 4.6.5.2): a propagated input NaN keeps its
-  * sign and payload and is QUIETED, selected in operand order; an invalid
-  * operation with no NaN inputs produces the DEFAULT QNaN
-@@ -1124,6 +1214,34 @@ class PPULifter:
+@@ -619,6 +749,14 @@
+ #define vm_read16(a) vm_read16_mm(&_mm, a)
+ #define vm_read32(a) vm_read32_mm(&_mm, a)
+ #define vm_read64(a) vm_read64_mm(&_mm, a)
++#ifdef PS3_NATIVE_STRICT
++#undef VM_RAW_LD
++#undef VM_RAW_ST
++#define VM_RAW_LD(T, ea) ((T)vm_raw_ld_mm(&_mm, (ea), sizeof(T)))
++#define VM_RAW_ST(T, ea, val) vm_raw_st_mm(&_mm, (ea), (uint64_t)(T)(val), sizeof(T))
++#define vm_raw_ld16(dst, ea) vm_raw_ld16_mm(&_mm, dst, ea)
++#define vm_raw_st16(ea, src) vm_raw_st16_mm(&_mm, ea, src)
++#endif
+ #endif
+ #if !defined(PPU_NO_INLINE_LOADS) && !defined(PPU_NO_INLINE_STORES)
+ #undef vm_write8
+@@ -1124,6 +1262,34 @@
          # Instructions in [start, end), located via a cached sorted index so
          # this is O(log N + span) rather than a full O(N) scan per call.
          range_insns = self._range_insns(instructions, start, end)
@@ -1521,7 +1727,27 @@
  
          # Collect branch targets within the function for labels
          internal_targets: set[int] = set()
-@@ -1985,14 +2103,14 @@ class PPULifter:
+@@ -1434,16 +1600,16 @@
+         **{m: "ab" for m in ("vrlb vrlh vrlw vslb vslh vslw vsrb vsrh vsrw vsrab vsrah vsraw "
+                              "vavgub vavguh vavguw vavgsb vavgsh vavgsw vaddcuw vsubcuw "
+                              "vmuleub vmuloub vmulesb vmulosb vmuleuh vmulouh vmulesh vmulosh "
+-                             "vsl vsr vslo vsro").split()},
++                             "vsl vsr vslo vsro vand vandc vor vxor vnor").split()},
+         **{m: "abS" for m in ("vaddubs vadduhs vadduws vaddsbs vaddshs vaddsws vsububs vsubuhs vsubuws "
+                               "vsubsbs vsubshs vsubsws vsum4ubs vsum4sbs vsum4shs vsum2sws vsumsws "
+                               "vpkuhum vpkuwum vpkuhus vpkuwus vpkshus vpkswus vpkshss vpkswss vpkpx").split()},
+         **{m: "abF" for m in "vaddfp vsubfp vmaxfp vminfp".split()},
+-        **{m: "abc" for m in "vmladduhm vmsumubm vmsummbm vmsumuhm vmsumshm".split()},
++        **{m: "abc" for m in "vmladduhm vmsumubm vmsummbm vmsumuhm vmsumshm vperm vsel".split()},
+         **{m: "abcS" for m in "vmhaddshs vmhraddshs vmsumuhs vmsumshs".split()},
+         **{m: "abcF" for m in "vmaddfp vnmsubfp".split()},
+         **{m: "bF" for m in "vrefp vrsqrtefp vexptefp vlogefp vrfin vrfiz vrfip vrfim".split()},
+-        **{m: "u" for m in "vcfux vcfsx".split()},
++        **{m: "u" for m in "vcfux vcfsx vspltw".split()},
+         **{m: "uS" for m in "vctuxs vctsxs".split()},
+         "vupkhpx": ("up", "vmx_vupkpx", 0), "vupklpx": ("up", "vmx_vupkpx", 1),
+         "vupkhsb": ("up", "vmx_vupksb", 0), "vupklsb": ("up", "vmx_vupksb", 1),
+@@ -1985,14 +2151,14 @@
              frd, ra_i, rb_i = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
              single = mn in ("lfsx", "lfsux")
              if mn.endswith("ux") and ra_i != "0":
@@ -1538,7 +1764,7 @@
              else:
                  return f"{{ uint64_t tmp = vm_read64({ea}); memcpy(&ctx->fpr[{frd}], &tmp, 8); }}"
  
-@@ -2001,14 +2119,14 @@ class PPULifter:
+@@ -2001,14 +2167,14 @@
              # stfdx also contains 's' -- match single explicitly [fork eb5451b3]
              single = mn in ("stfsx", "stfsux")
              if mn.endswith("ux") and ra_i != "0":
@@ -1555,7 +1781,7 @@
              else:
                  return f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); vm_write64({ea}, tmp); }}"
  
-@@ -2093,7 +2211,8 @@ class PPULifter:
+@@ -2093,7 +2259,8 @@
          # stack). LR holds the target (set by the preceding mtlr); dispatch like
          # bctrl, then CONTINUE (link = call).
          if mn == "blrl":
@@ -1565,7 +1791,7 @@
  
          if mn == "b":
              target = ops[0]
-@@ -2367,8 +2486,7 @@ class PPULifter:
+@@ -2367,8 +2534,7 @@
              disp, base = _disp_base(ops[1])
              if disp is not None:
                  if mn in ("lfs", "lfsu"):
@@ -1575,7 +1801,7 @@
                  else:
                      line = (f"{{ uint64_t tmp = vm_read64(ctx->gpr[{base}] + {disp}); "
                              f"memcpy(&ctx->fpr[{frd}], &tmp, 8); }}")
-@@ -2386,8 +2504,7 @@ class PPULifter:
+@@ -2386,8 +2552,7 @@
                  # store, corrupting the double (breaks fctidz+stfd+ld float->GPR
                  # idioms and any stored double). [ps3recomp fork JonathanDC64 eb5451b3]
                  if mn in ("stfs", "stfsu"):
@@ -1585,7 +1811,7 @@
                  else:
                      line = (f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); "
                              f"vm_write64(ctx->gpr[{base}] + {disp}, tmp); }}")
-@@ -2777,11 +2894,15 @@ class PPULifter:
+@@ -2777,11 +2942,15 @@
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -1603,7 +1829,7 @@
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2885,8 +3006,9 @@ class PPULifter:
+@@ -2885,8 +3054,9 @@
          if mn == "dcbz":
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
@@ -1615,14 +1841,12 @@
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -2995,21 +3117,27 @@ class PPULifter:
+@@ -2995,21 +3165,23 @@
              vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
              ra = _reg_idx(ops[1])
              rb = _reg_idx(ops[2])
 -            return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
-+            return (f"#ifdef PS3_NATIVE_STRICT\n{{ uint64_t ea = {_xea(ra,rb)}; uint32_t sh = (uint32_t)(ea & 15); "
-+                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
-+                    f"for (uint32_t i = 0; i < 16; ++i) d[i] = i + sh < 16 ? (uint8_t)ppu_raw_load(ea + i, 1) : 0; }}\n#else\n"
++            return (f"#ifdef PS3_NATIVE_STRICT\nvm_lvlx_mm(&_mm, &ctx->vr[{vd}], {_xea(ra,rb)});\n#else\n"
 +                    f"{{ uint64_t ea = {_xea(ra,rb)}; "
                      f"uint32_t sh = (uint32_t)(ea & 0xF); "
                      f"uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); "
@@ -1635,9 +1859,7 @@
              ra = _reg_idx(ops[1])
              rb = _reg_idx(ops[2])
 -            return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
-+            return (f"#ifdef PS3_NATIVE_STRICT\n{{ uint64_t ea = {_xea(ra,rb)}; uint32_t sh = (uint32_t)(ea & 15); "
-+                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
-+                    f"for (uint32_t i = 0; i < 16; ++i) d[i] = i >= 16 - sh ? (uint8_t)ppu_raw_load((ea & ~15ULL) + i - (16 - sh), 1) : 0; }}\n#else\n"
++            return (f"#ifdef PS3_NATIVE_STRICT\nvm_lvrx_mm(&_mm, &ctx->vr[{vd}], {_xea(ra,rb)});\n#else\n"
 +                    f"{{ uint64_t ea = {_xea(ra,rb)}; "
                      f"uint32_t sh = (uint32_t)(ea & 0xF); "
                      f"uint8_t* m = vm_base + (uint32_t)(ea & ~0xFULL); "
@@ -1647,7 +1869,41 @@
  
          if mn == "lvebx" or mn == "lvehx" or mn == "lvewx":
              vd = int(ops[0][1:]) if ops[0].startswith("v") else _reg_idx(ops[0])
-@@ -4196,9 +4324,36 @@ class PPULifter:
+@@ -3019,6 +3191,9 @@
+             # rounded down to that element's natural alignment. Other
+             # destination elements are undefined; keep our zero-fill policy.
+             size = {"lvebx": 1, "lvehx": 2, "lvewx": 4}[mn]
++            if size == 4:
++                return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~3ULL; "
++                        f"vmx_lvewx(&ctx->vr[{vd}], ea, VM_RAW_LD(uint32_t, ea)); }}")
+             return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
+                     f"ea &= ~{size - 1}ULL; "
+                     f"memset(&ctx->vr[{vd}], 0, 16); "
+@@ -3030,6 +3205,9 @@
+             ra = _reg_idx(ops[1])
+             rb = _reg_idx(ops[2])
+             size = {"stvebx": 1, "stvehx": 2, "stvewx": 4}[mn]
++            if size == 4:
++                return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~3ULL; uint32_t _e; "
++                        f"memcpy(&_e, (const uint8_t*)&ctx->vr[{vs}] + (ea & 12), 4); VM_RAW_ST(uint32_t, ea, _e); }}")
+             return (f"{{ uint64_t ea = {_xea(ra,rb)}; "
+                     f"ea &= ~{size - 1}ULL; "
+                     f"{{ uint{size*8}_t _e; memcpy(&_e, (const uint8_t*)&ctx->vr[{vs}] + (ea & 15), {size}); "
+@@ -3043,11 +3221,9 @@
+             # lvsl: for byte offset b, generates {b, b+1, b+2, ..., b+15}
+             # lvsr: generates {16-b, 17-b, ..., 31-b}
+             if mn == "lvsl":
+-                return (f"{{ uint8_t b = (uint8_t)(({_xea(ra,rb)}) & 0xF); "
+-                        f"for (int i = 0; i < 16; i++) ((uint8_t*)&ctx->vr[{vd}])[i] = b + i; }}")
++                return f"vmx_lvsl(&ctx->vr[{vd}], {_xea(ra,rb)});"
+             else:
+-                return (f"{{ uint8_t b = (uint8_t)(16 - (({_xea(ra,rb)}) & 0xF)); "
+-                        f"for (int i = 0; i < 16; i++) ((uint8_t*)&ctx->vr[{vd}])[i] = b + i; }}")
++                return f"vmx_lvsr(&ctx->vr[{vd}], {_xea(ra,rb)});"
+ 
+         # VMX permute (vperm) — critical for unaligned loads
+         if mn == "vperm":
+@@ -4196,9 +4372,36 @@
              lines += ["#ifdef __cplusplus", f'extern "C" int {g};', "#else",
                        f"extern int {g};", "#endif"]
          lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
@@ -1671,7 +1927,7 @@
 +            body = [b for b in body if b not in snapshots]
 +            lines.extend(snapshots)
 +            lines += ["#ifdef PS3_NATIVE_STRICT",
-+                      "    const uint32_t _aot_pcs[] = {" + ",".join(f"0x{pc:08X}u" for pc in resumes) + "};",
++                      "    static const uint32_t _aot_pcs[] = {" + ",".join(f"0x{pc:08X}u" for pc in resumes) + "};",
 +                      f"    uint64_t _aot_stacks[{len(resumes)}] = {{}};",
 +                      f"    ppu_aot_frame _aot(ctx, _aot_pcs, _aot_stacks, {len(resumes)});",
 +                      "    uint32_t _aot_resume = 0;",
@@ -1685,7 +1941,7 @@
  
          # If a function doesn't end with blr/b/bctr (a return or unconditional
          # branch), PPC execution falls through to the next address. The lifter
-@@ -4232,6 +4387,13 @@ class PPULifter:
+@@ -4232,6 +4435,13 @@
                        f"0x{func.fallthrough_to:08X}; emitting halt", flush=True)
                  lines.append(f"        /* missing continuation 0x{func.fallthrough_to:08X}: halt */ return;")
  
@@ -1699,7 +1955,7 @@
          lines.append("}")
          lines.append("")
          return lines
-@@ -4621,6 +4783,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4621,6 +4831,7 @@
          # dispatcher only changes when the old pick validated strictly fewer
          # targets.
          _bases = []         # [(r_base, disp, base_is_ld, disp2, disp2_is_ld)]
@@ -1707,7 +1963,7 @@
          # Prefer the lwzx operand that the `add ..., base` feeding mtctr combines
          # with the loaded offset. Both operands are often TOC-loaded, so "first
          # candidate with a TOC-load definition" can pick an unrelated index reg
-@@ -4685,6 +4848,22 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4685,6 +4896,22 @@
                  if w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r2)' in a[1]:
                      disp = mem_disp(a[1]); r_base = cand
                      base_is_ld = (w.mnemonic == 'ld')
@@ -1730,7 +1986,7 @@
                  elif w.mnemonic in ('lwz', 'ld') and len(a) == 2 and '(r1)' in a[1]:
                      # SPILLED base: the table address was TOC-loaded earlier,
                      # stored to a stack slot, and reloaded at the dispatch
-@@ -4753,9 +4932,9 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4753,9 +4980,9 @@
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
          _dbg(all_insns[i].addr, f"bases={_bases} toc={toc}")
@@ -1742,7 +1998,7 @@
          best = []
          best_key = (0, 0)
          for r_base, disp, base_is_ld, disp2, disp2_is_ld in _bases:
-@@ -4841,7 +5020,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4841,7 +5068,7 @@
              # and keep the one whose table decodes to the most in-text case
              # targets (a wrong TOC reads unrelated data and validates 0 targets).
              for cand in toc_candidates:
@@ -1751,7 +2007,7 @@
                      continue
                  def _read_ptr(_ea, _is_ld):
                      # ELFv1 TOC entries are 64-bit; a table address always fits the
-@@ -4852,7 +5031,7 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4852,7 +5079,7 @@
                      if read_u32(_ea):
                          return None
                      return read_u32((_ea + 4) & 0xFFFFFFFF)

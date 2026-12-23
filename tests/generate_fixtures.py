@@ -185,10 +185,10 @@ for kind in ('grouped','observed'):
         *(['--trace'] if kind=='observed' else []))
     for name in ('spu_recomp.h','spu_recomp.c'):
         p=destination/name;p.write_text(p.read_text().replace('../../runtime/spu/',''),encoding='utf-8')
-assert 'spu_ls_write128_local(' in (stores/'grouped/spu_recomp.c').read_text()
+assert 'spu_ls_stores_proved(' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'goto loc_00010100;' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'spu_ls_copy128_range(ctx,' in (stores/'grouped/spu_recomp.c').read_text()
-assert 'spu_ls_write128_block' not in (stores/'observed/spu_recomp.c').read_text()
+assert 'spu_ls_stores_proved(' not in (stores/'observed/spu_recomp.c').read_text()
 
 # Independent LV2 thread: wait for a mailbox word, publish it as the exit status.
 thread_words = [(0x00d << 21) | (29 << 7) | 7, (0x10d << 21) | (28 << 7) | 7, 0x102, 0x40200000]

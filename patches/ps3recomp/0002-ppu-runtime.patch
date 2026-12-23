@@ -1072,7 +1072,7 @@
      /* PPU_WWATCH covers the 64-bit store too. It did not, which made the watch
       * blind to exactly the code that matters most for it: every bignum and
       * every 64-bit struct field is written with std, so a watch on one would
-@@ -2229,6 +2687,57 @@
+@@ -2229,6 +2687,84 @@
      if (vm_oob((uint32_t)a,8) || vm_null_store((uint32_t)a, (uint32_t)(v >> 32), 8, __builtin_return_address(0))) return;
      v = __builtin_bswap64(v); VM_WRITE_COH(a, &v, 8); }
  }
@@ -1083,16 +1083,41 @@
 +    static const bool on=getenv("PPU_HOTMAP") || getenv("PPU_RVAL64") || getenv("PPU_SPINBT") || getenv("PPU_RWATCH");
 +    return on;
 +}
-+static void ppu_raw_range(uint64_t address,uint32_t size) {
++extern "C" uint32_t g_ppu_main_stack_addr, g_ppu_main_stack_size;
++static bool vm_read_diagnostics(void);
++/* Keep the backed range around address for the inline accesses (vm_mm_raw). */
++static void ppu_raw_remember(uint64_t address,uint32_t size) {
++    if (guest_process_current() || !vm_inline_ok || vm_read_diagnostics() || address<0x10000) return;
++    const uint64_t generation=__atomic_load_n(&g_sys_memory_generation,__ATOMIC_ACQUIRE);
++    uint64_t start=g_ppu_main_stack_addr,end=start+g_ppu_main_stack_size;
++    if (address<start || address+size>end) {
++        const sys_memory_known* known=&g_sys_memory_known[(address >> 16) & (SYS_MEMORY_KNOWN-1u)];
++        if (!sys_memory_range_known(0,address,size) || known->generation!=generation) return;
++        start=known->start<0x10000 ? 0x10000 : known->start;
++        // The RSX window's tiles may be protected: those stay with the checked path.
++        end=known->end<0xC0000000u ? known->end : 0xC0000000u;
++        if (address+size>end) return;
++    }
++    if (!(generation & 1u)) ppu_host.raw[(address >> 16) & (PPU_RAW_KNOWN-1u)]={start,end,generation,0};
++}
++static void ppu_raw_check(uint64_t address,uint32_t size) {
 +    if(address>UINT32_MAX || !size || size>UINT64_C(0x100000000)-address ||
 +       !ps3_native_guest_range_backed((uint32_t)address,size)) {
 +        fprintf(stderr,"[native-blocked] raw PPU memory range address=0x%llX size=%u\n",
 +            (unsigned long long)address,size);fflush(stderr);ps3_native_stop();
 +    }
++    ppu_raw_remember(address,size);
 +}
-+/* Vector loads and stores reach here twice each. Most are to memory this thread
-+ * already found backed, below the RSX window whose tiles may be protected. */
-+extern "C" uint32_t g_ppu_main_stack_addr, g_ppu_main_stack_size;
++extern "C" void ppu_mm_refresh(void) {
++    const uint32_t hi=(ppu_vm_size!=0 && ppu_vm_size<0xE0000000u) ? ppu_vm_size : 0xE0000000u;
++    // The span describes only the root mapping. Private mappings can have holes
++    // and use the owning runtime's validation and coherence.
++    const int64_t span=!guest_process_current() && vm_inline_ok && hi>0x10000u ? (int64_t)(hi-0x10000u) : 0;
++    ppu_host.mm={guest_process_current() ? guest_process_base() : vm_base,span,vm_inline_st_ok ? span : 0,
++        VM_HLE_INJECT_BASE+0x2008u,VM_HLE_INJECT_BASE+0x2000u};
++}
++/* Accesses the inline path did not take. Most of these too are to memory this
++ * thread already found backed. */
 +static inline bool ppu_raw_known(uint64_t address,uint32_t size) {
 +    if (guest_process_current()) return false;
 +    if (address>=g_ppu_main_stack_addr && address+size<=uint64_t(g_ppu_main_stack_addr)+g_ppu_main_stack_size) return true;
@@ -1100,8 +1125,9 @@
 +}
 +extern "C" uint64_t ppu_raw_load(uint64_t address,uint32_t size) {
 +    if (__builtin_expect(ppu_raw_known(address,size),1)) {
++        ppu_raw_remember(address,size);
 +        if (size==8 && !vm_read_diagnostics()) { uint64_t v; memcpy(&v,vm_base+(uint32_t)address,8); return v; }
-+    } else ppu_raw_range(address,size);
++    } else ppu_raw_check(address,size);
 +    switch(size) {
 +    case 1:return vm_read8(address);
 +    case 2:return __builtin_bswap16(vm_read16(address));
@@ -1111,7 +1137,8 @@
 +    }
 +}
 +extern "C" void ppu_raw_store(uint64_t address,uint64_t value,uint32_t size) {
-+    if (__builtin_expect(!ppu_raw_known(address,size),0)) ppu_raw_range(address,size);
++    if (__builtin_expect(!ppu_raw_known(address,size),0)) ppu_raw_check(address,size);
++    else ppu_raw_remember(address,size);
 +    switch(size) {
 +    case 1:vm_write8(address,(uint8_t)value);break;
 +    case 2:vm_write16(address,__builtin_bswap16((uint16_t)value));break;
@@ -1122,7 +1149,7 @@
 +}
 +extern "C" void ppu_cache_zero(uint64_t address) {
 +    address&=~UINT64_C(127);
-+    ppu_raw_range(address,128);
++    ppu_raw_check(address,128);
 +    // CBE Handbook 6.1.6.4: one 128-byte L2 zero, with store ordering.
 +    ppu_memset_coherent((uint32_t)address,0,128);
 +}
@@ -1130,7 +1157,7 @@
  
  /* ---- malloc allocation tracker (PS3_ALLOCTAG) -------------------------------
   * Records recent guest malloc results {ptr,size,lr,id} in a ring so we can ask,
-@@ -2264,6 +2773,77 @@
+@@ -2264,6 +2800,58 @@
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
  extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx = nullptr;
@@ -1146,26 +1173,11 @@
 +
 +#ifdef PS3_NATIVE_STRICT
 +extern "C" int ps3_native_guest_range_backed(uint32_t, uint32_t);
-+static PPU_THREAD_LOCAL ppu_aot_frame* s_aot_frame;
 +
-+ppu_aot_frame::ppu_aot_frame(ppu_context* ctx, const uint32_t* points, uint64_t* saved, unsigned n)
-+    : previous(s_aot_frame), context(ctx), thread(ctx->thread_id), pcs(points), stacks(saved), count(n)
++extern "C" void ppu_aot_frame_mismatch(void)
 +{
-+    guest_process_execution_enter();
-+    s_aot_frame = this;
-+}
-+ppu_aot_frame::~ppu_aot_frame()
-+{
-+    if (s_aot_frame != this) {
-+        fprintf(stderr, "[native-blocked] AOT frame lifetime is inconsistent\n");
-+        fflush(stderr); ps3_native_stop();
-+    }
-+    s_aot_frame = previous;
-+    guest_process_execution_leave();
-+}
-+void ppu_aot_frame::note(unsigned slot)
-+{
-+    stacks[slot] = context->gpr[1];
++    fprintf(stderr, "[native-blocked] AOT frame lifetime is inconsistent\n");
++    fflush(stderr); ps3_native_stop();
 +}
 +bool ppu_aot_frame::accepts(const ppu_aot_transfer& transfer) const
 +{
@@ -1185,7 +1197,7 @@
 +    const uint64_t sp = context->gpr[1], pc = context->lr;
 +    if (thread && context->thread_id == thread && sp <= UINT32_MAX && !(sp & 15) &&
 +        pc <= UINT32_MAX && !(pc & 3) && ps3_native_guest_range_backed((uint32_t)sp, 8)) {
-+        for (ppu_aot_frame* target = s_aot_frame; target; target = target->previous) {
++        for (ppu_aot_frame* target = ppu_host.frame; target; target = target->previous) {
 +            if (target->context != context || target->thread != thread) continue;
 +            for (unsigned i = 0; i < target->count; ++i) {
 +                if (target->pcs[i] == pc && target->stacks[i] == sp) {
@@ -1200,15 +1212,11 @@
 +        (uint32_t)expected_pc, (unsigned long long)expected_stack);
 +    fflush(stderr); ps3_native_stop();
 +}
-+void ppu_aot_frame::after(unsigned slot)
-+{
-+    ppu_aot_check_return(context, pcs[slot], stacks[slot], thread);
-+}
 +#endif
  
  /* Caller LR of the guest function currently in an HLE call (for HLE-side
   * diagnostics: pin which lifted function invoked us). 0 if none. */
-@@ -2293,10 +2873,16 @@
+@@ -2293,10 +2881,16 @@
  static ppu_fn   g_fn[PPU_HASH_SIZE];
  static uint32_t g_fn_count = 0;
  static uint32_t g_fn_gen = 0;   /* bumped by every registration; see ppu_lookup_icall */
@@ -1225,7 +1233,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      /* Bounded probe: never loop past the whole table. A full table (function
       * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
-@@ -2323,6 +2909,8 @@
+@@ -2323,6 +2917,8 @@
  static uint32_t ppu_prof_resolve_host_slow(void* ra);
  extern "C" uint32_t ppu_prof_resolve_host(void* ra)
  {
@@ -1234,7 +1242,7 @@
      /* Every lv2 syscall and HLE call stamps its caller for the sampling
       * profiler, and the binary search below missed the cache on most of its
       * steps: in God of War HD gameplay it was a third of lv2_syscall. Call
-@@ -2367,18 +2955,21 @@
+@@ -2367,18 +2963,21 @@
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -1260,7 +1268,7 @@
      uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
      for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
          if (g_fn[i] == nullptr) return nullptr;
-@@ -2388,7 +2979,231 @@
+@@ -2388,7 +2987,231 @@
      return nullptr;
  }
  
@@ -1493,7 +1501,7 @@
  
  /* Correct native memmove override for the game's hand-optimized memmove at
   * guest 0x0036FA74. The lifted 1306-instruction version is mis-lifted (flagged
-@@ -2406,14 +3221,14 @@
+@@ -2406,14 +3229,14 @@
      /* Diagnostic: if this copy covers 0x400240A8 (the clobbered vtable slot),
       * log dst/src/size + the source value landing there, so we can tell a
       * legitimate copy (src already holds 0x520BE4) from a size overrun. */
@@ -1511,7 +1519,7 @@
      /* r3 (dst) is preserved as the return value. */
  }
  
-@@ -2463,8 +3278,14 @@
+@@ -2463,8 +3286,14 @@
   * read into a commit; on POSIX it is a SIGSEGV, and the diagnostic takes the
   * title down with it. Off Windows, ask the kernel first: write() from an
   * unreadable page fails with EFAULT instead of faulting. */
@@ -1526,7 +1534,7 @@
      if (vm_oob(ea, n)) return false;
  #ifdef _WIN32
      return true;
-@@ -2473,8 +3294,8 @@
+@@ -2473,8 +3302,8 @@
      static const bool s_have_probe = pipe(s_probe) == 0;
      if (!s_have_probe) return true;           /* cannot probe: read as before */
      const uintptr_t pg    = (uintptr_t)vm_host_page_size();
@@ -1537,7 +1545,7 @@
      for (uintptr_t a = first; a <= last; a += pg) {
          char c;
          if (write(s_probe[1], (const void*)a, 1) != 1) return false;
-@@ -2486,7 +3307,7 @@
+@@ -2486,7 +3315,7 @@
  
  extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
  {
@@ -1546,7 +1554,7 @@
      uint32_t sp = (uint32_t)ctx->gpr[1];
      /* also show cia/lr and a few key regs (r3/r31 = likely 'this'/object) + raw stack */
      /* r13 too: it is the thread pointer, so it says WHICH TLS block this
-@@ -2514,7 +3335,7 @@
+@@ -2514,7 +3343,7 @@
            fprintf(stderr, "%s\n", gr);
        } }
      if (ppu_dump_readable(sp,4)) { char rw[600]; int rp=snprintf(rw,sizeof rw,"      rawstk:");
@@ -1555,7 +1563,7 @@
          fprintf(stderr,"%s\n",rw); }
      /* Identify the worker's dispatched method: func_000750A8 vcalls
       * [[arg+0xC]+0] (code) with toc [[arg+0xC]+4]. Dump for the known thread
-@@ -2524,11 +3345,11 @@
+@@ -2524,11 +3353,11 @@
        for (int j=0;j<2;j++){ uint32_t o=args[j];
          if (!ppu_dump_readable(o+0xC,8)) continue;
          uint32_t vt, code, toc; { uint32_t t;
@@ -1570,7 +1578,7 @@
            fprintf(stderr,"      ARG[0x%08X] vtbl=0x%08X -> method code=0x%08X toc=0x%08X (worker body?)\n", o, vt, code, toc); }
        } }
      /* The real frame chain FIRST, then the scan.
-@@ -2547,10 +3368,10 @@
+@@ -2547,10 +3376,10 @@
        uint32_t f = sp;
        for (int d = 0; d < 24 && bp < 820; d++) {
            if (!ppu_dump_readable(f, 8)) break;
@@ -1583,7 +1591,7 @@
            uint32_t ra = __builtin_bswap32(t);
            if (ra >= 0x10000 && ra < ppu_code_hi()) {
                uint32_t bg = 0;
-@@ -2566,7 +3387,7 @@
+@@ -2566,7 +3395,7 @@
      uint32_t last = 0;
      for (int i = 0; i < 700 && gp < 1100; i++) {
          uint32_t a = sp + i*4; if (!ppu_dump_readable(a,4)) break;
@@ -1592,7 +1600,7 @@
          if (w < 0x10000 || w >= ppu_code_hi()) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2593,14 +3414,14 @@
+@@ -2593,14 +3422,14 @@
      ppu_context* ctx = (ppu_context*)vctx;
      fprintf(stderr, "\n[ALLOCPROBE] size=0x%08X (%d) obj=0x%08X sp=0x%08X lr=0x%08X bswap(size)=0x%08X\n",
              size, (int)size, obj, sp, (uint32_t)ctx->lr, __builtin_bswap32(size));
@@ -1609,7 +1617,7 @@
          if (w < 0x10000 || w >= 0x900000) continue;
          uint32_t bg = 0;
          for (uint64_t k = 0; k < function_table_count; k++) { uint32_t aa = function_table[k].addr; if (aa <= w && aa > bg) bg = aa; }
-@@ -2749,6 +3570,9 @@
+@@ -2749,6 +3578,9 @@
  static PPU_THREAD_LOCAL uint32_t g_icall_target;
  static PPU_THREAD_LOCAL int      g_icall_target_set;
  extern "C" void ps3_indirect_call(ppu_context* ctx);
@@ -1619,8 +1627,40 @@
  extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
  {
      g_icall_target = target;
-@@ -2758,6 +3582,12 @@
+@@ -2756,8 +3588,45 @@
+     ps3_indirect_call(ctx);
+ }
  
++#ifdef PS3_NATIVE_STRICT
++/* Call a prepared target when none of the probes of ps3_indirect_call and
++ * ps3_indirect_call_impl is armed; those handle everything else. */
++static bool ps3_indirect_call_prepared(ppu_context* ctx)
++{
++    static const bool probes = [] {
++        for (const char* name : {"PPU_CSCHECK", "PS3_ICALL_GATE", "BCTRL_RING", "PS3_BREADCRUMB", "PPU_TOCWATCH", "PS3_CALLTRACE",
++                                 "FLOW_FORCE_RTCFG", "SPURS_TRACE", "PS3_PRX_CALLTRACE", "PPU_TOCFIX", "PPU_RETWATCH"})
++            if (getenv(name)) return true;
++        return false;
++    }();
++    if (probes || g_icall_target_set || g_dispatch_depth > 4000) return false;
++    const uint32_t addr = (uint32_t)ctx->ctr;
++    const ppu_fn fn = ppu_lookup_icall(addr);
++    if (!fn) return false;
++    ppu_active_context_scope active(ctx);
++    ps3_native_lle_crt_target(ctx, addr);
++    struct dispatch_scope {
++        int depth, calls;
++        ~dispatch_scope() { g_dispatch_depth = depth; g_vcall_sp = calls; }
++    } dispatch_state{g_dispatch_depth, g_vcall_sp};
++    g_dispatch_depth++;
++    if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
++    g_vcall_sp++;
++    fn(ctx);
++    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(ctx); }
++    return true;
++}
++#endif
++
  extern "C" void ps3_indirect_call(ppu_context* ctx)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -1628,11 +1668,12 @@
 +        fprintf(stderr, "[native-blocked] null indirect PPU call lr=0x%08X\n", (uint32_t)ctx->lr);
 +        fflush(stderr); ps3_native_stop();
 +    }
++    if (ps3_indirect_call_prepared(ctx)) return;
 +#endif
      static int on = -1;
      if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
      { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
-@@ -2785,7 +3615,7 @@
+@@ -2785,7 +3654,7 @@
  
  static void ps3_indirect_call_impl(ppu_context* ctx)
  {
@@ -1641,7 +1682,7 @@
      /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
       * anything that can name a moment dump them. A render path built out of
       * function pointers and vtables -- a scene graph -- cannot be mapped from
-@@ -2811,6 +3641,9 @@
+@@ -2811,6 +3680,9 @@
  #endif
      uint32_t addr = (uint32_t)ctx->ctr;
      if (g_icall_target_set) { addr = g_icall_target; g_icall_target_set = 0; }
@@ -1651,7 +1692,7 @@
      /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
       * generic visibility into vtable/callback dispatch (e.g. which job body a
       * JobManager worker runs). */
-@@ -2875,7 +3708,7 @@
+@@ -2875,7 +3747,7 @@
         * A probe, not a fix: pass the config the object already holds and see
         * whether the engine then binds a screen target and draws. Scoped to the
         * exact call (target + null arg) so nothing else can be affected. */
@@ -1660,7 +1701,7 @@
            static int _ff = -1;
            static uint32_t _fixed = 0;
            if (_ff < 0) { const char* e = getenv("FLOW_FORCE_RTCFG");
-@@ -2887,14 +3720,14 @@
+@@ -2887,14 +3759,14 @@
                               _fixed = (uint32_t)strtoul(e, 0, 16); }
            if (_ff) {
                uint32_t obj = (uint32_t)ctx->gpr[29];
@@ -1677,7 +1718,7 @@
                      m += snprintf(b+m, sizeof b-m, " %08X", w);
                  }
                  snprintf(b+m, sizeof b-m, "\n"); fputs(b, stderr); fflush(stderr); }
-@@ -2975,8 +3808,8 @@
+@@ -2975,8 +3847,8 @@
          {   static int _rec = -1;
              if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
              uint32_t _opd = (uint32_t)ctx->gpr[12];
@@ -1688,7 +1729,7 @@
                  if (_c && (_c & 3) == 0) {
                      static int _n2 = 0;
                      if (PS3_LOG_FIRST(_n2, 8))
-@@ -2998,7 +3831,7 @@
+@@ -2998,7 +3870,7 @@
               * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
               * import was never resolved or was resolved and later clobbered. */
              uint32_t opd = (uint32_t)ctx->gpr[12];
@@ -1697,7 +1738,7 @@
              fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
                      "(r3=0x%08X r4=0x%08X "
                      "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
-@@ -3037,6 +3870,27 @@
+@@ -3037,6 +3909,27 @@
      }
  
      ppu_fn fn = ppu_lookup_icall(addr);
@@ -1725,7 +1766,7 @@
      if (!fn) {
          /* OPD-swap clobber fixup: a malformed memcpy (game func_0036FA74) writes
           * some handler/vtable OPDs as {TOC, func} (code & toc SWAPPED), so lifted
-@@ -3065,6 +3919,12 @@
+@@ -3065,6 +3958,12 @@
                  fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
              return;
          }
@@ -1738,7 +1779,7 @@
          s_depth++;
          /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
           * called with. Tail-call trampoline links (`b target`) are intra-module, so
-@@ -3244,9 +4104,9 @@
+@@ -3244,9 +4143,9 @@
          /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
           * see where each link points (heap object vs game image vs garbage) and
           * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
@@ -1750,7 +1791,7 @@
              };
              uint32_t obj = (uint32_t)ctx->gpr[3];
              uint32_t vt  = g32(obj);
-@@ -3350,6 +4210,10 @@
+@@ -3350,6 +4249,10 @@
   * continue (the result is undefined, but it won't crash the link). */
  extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
  {
@@ -1761,7 +1802,7 @@
      (void)ctx;
      static int logged = 0;
      if (logged < 20) {
-@@ -3368,9 +4232,10 @@
+@@ -3368,9 +4271,10 @@
   * rest are dispatched to the real lv2 table, and only genuinely-unregistered
   * numbers fall through to the return-CELL_OK stub. */
  extern "C" void ppu_prof_stamp(void* ctx, unsigned lr);
@@ -1775,7 +1816,7 @@
  #if defined(_MSC_VER)   /* MSVC and clang-cl: link.exe/lld-link */
  extern "C" void ppu_gcm_pump(void);
  extern "C" void ppu_gcm_pump_absent(void) {}
-@@ -3388,8 +4253,17 @@
+@@ -3388,8 +4292,17 @@
  /* GPIO device pin state (sys_gpio_set / sys_gpio_get). */
  static uint64_t s_gpio_dev[8] = { 0 };
  
@@ -1793,7 +1834,7 @@
      /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
       * waiting for a store watch to fire. Armed here because lv2_syscall runs
       * early and unconditionally; used to measure how far a guest block clear
-@@ -3407,7 +4281,9 @@
+@@ -3407,7 +4320,9 @@
       * writes it) and then spins in 0x13ACE8 on the ref register with
       * sys_timer_usleep only; it used to be rescued by another thread's HLE
       * call, and hung once that thread had nothing left to poll. */
@@ -1804,7 +1845,7 @@
      /* Milestone: which lv2 calls this title makes, in first-occurrence order.
       * Formatting the key each time is noise next to the profiler stamp below,
       * which resolves a host return address to a guest function. */
-@@ -3461,13 +4337,19 @@
+@@ -3461,13 +4376,19 @@
          fprintf(stderr,"[sc-caller] port_send(port=1) from func_%08X+0x%llX data=0x%08X/0x%08X/0x%08X\n",
                  bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
      switch (num) {
@@ -1829,7 +1870,7 @@
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
                     * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
-@@ -3481,6 +4363,11 @@
+@@ -3481,6 +4402,11 @@
                     * the allocate_memory bookkeeping (PSL1GHT maps its heap
                     * blocks this way; the old stub returned OK without writing
                     * alloc_addr -> the guest used a garbage pointer). */
@@ -1841,7 +1882,7 @@
          extern uint32_t ps3_mmapper_block_size(uint32_t mem_id);
          uint32_t start  = (uint32_t)ctx->gpr[3];
          uint32_t mem_id = (uint32_t)ctx->gpr[4];
-@@ -3500,6 +4387,11 @@
+@@ -3500,6 +4426,11 @@
      case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
                     * use this instead of 403. Same ABI. */
      case 403: {   /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
@@ -1853,7 +1894,7 @@
          uint32_t ch   = (uint32_t)ctx->gpr[3];
          uint32_t buf  = (uint32_t)ctx->gpr[4];
          uint32_t len  = (uint32_t)ctx->gpr[5];
-@@ -3523,7 +4415,7 @@
+@@ -3523,7 +4454,7 @@
          { static char last[128]; static unsigned long long run_len = 0;
            static int dedupe = -1;
            if (dedupe < 0) dedupe = getenv("TTY_NO_DEDUPE") ? 0 : 1;
@@ -1862,7 +1903,7 @@
                char cur[128]; uint32_t cn = wlen;
                for (uint32_t i = 0; i < cn; i++) cur[i] = (char)vm_read8(buf + i);
                cur[cn] = 0;
-@@ -3555,7 +4447,7 @@
+@@ -3555,7 +4486,7 @@
           *
           * The host chain is the useful half: link with /MAP and every RVA maps
           * straight back to a func_XXXXXXXX, i.e. a guest address. */
@@ -1871,7 +1912,7 @@
              static const char* pat = (const char*)1;
              if (pat == (const char*)1) pat = getenv("TTY_BT");
              if (pat && *pat) {
-@@ -3575,7 +4467,7 @@
+@@ -3575,7 +4506,7 @@
          /* POOL CORRUPTION TRACE: dump the host->guest call chain the first few
           * times the game's debug allocator reports a bad block / wrong pool /
           * zeroed sentinel, to locate who passed/corrupted the block. */
@@ -1880,7 +1921,7 @@
              char pt[260]; uint32_t pn = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < pn; i++) pt[i] = (char)vm_read8(buf + i);
              pt[pn] = 0;
-@@ -3590,7 +4482,7 @@
+@@ -3590,7 +4521,7 @@
           * PhyreEngine init-failure fragment, dump the HOST backtrace (RVAs vs
           * the exe base) so we can map the error-reporter's call chain through
           * build_boot/flow.map and locate the failing function. */
@@ -1889,7 +1930,7 @@
              char t[260]; uint32_t n = wlen < 255 ? wlen : 255;
              for (uint32_t i = 0; i < n; i++) t[i] = (char)vm_read8(buf + i);
              t[n] = 0;
-@@ -3694,6 +4586,10 @@
+@@ -3694,6 +4625,10 @@
                  return;
              }
          }
@@ -1900,7 +1941,7 @@
          static int logged = 0;
          if (logged < 30) {
              fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
-@@ -3723,32 +4619,133 @@
+@@ -3723,32 +4658,133 @@
  
  /* Loaded image ranges remain live during entry-stack construction and later
   * allocations. BSS is owned too, even though it has no file-backed bytes. */
@@ -2053,7 +2094,7 @@
      if (sz < 64 || memcmp(file, "\x7F""ELF", 4) != 0 || file[4] != 2 /*ELFCLASS64*/ || file[5] != 2 /*MSB*/) {
          fprintf(stderr, "[ppu] not a 64-bit big-endian ELF\n"); free(file); return 0;
      }
-@@ -3758,9 +4755,13 @@
+@@ -3758,9 +4794,13 @@
      uint16_t phentsize = be16(file + 54);
      uint16_t phnum = be16(file + 56);
  
@@ -2067,7 +2108,7 @@
      for (uint16_t i = 0; i < phnum; i++) {
          uint64_t ph_off = phoff + (uint64_t)i * phentsize;
          if (ph_off + 56 > fsz) break;   /* program header itself out of the file */
-@@ -3775,22 +4776,43 @@
+@@ -3775,22 +4815,43 @@
                  const uint8_t* param = file + offset;
                  uint32_t declared = be32(param);
                  int32_t priority = (int32_t)be32(param + 0x10);
@@ -2118,7 +2159,7 @@
              fprintf(stderr, "[ppu] PT_TLS template vaddr=0x%08X filesz=0x%X memsz=0x%X\n",
                      g_tls_vaddr, g_tls_filesz, g_tls_memsz);
              continue;
-@@ -3816,11 +4838,43 @@
+@@ -3816,11 +4877,43 @@
                      i, (unsigned long long)p_vaddr, (unsigned long long)p_memsz, ppu_vm_size);
              continue;
          }
@@ -2164,7 +2205,7 @@
      }
      free(file);
      fprintf(stderr, "[ppu] loaded %d PT_LOAD segments, entry OPD 0x%08X\n", loaded, entry);
-@@ -3851,7 +4905,7 @@
+@@ -3851,7 +4944,7 @@
       * gates behaviour on is often one byte inside a struct, and a 32-bit poke
       * would trample its neighbours. */
      { const char* pk8 = getenv("PPU_POKE8");
@@ -2173,7 +2214,7 @@
            static uint32_t ea8[8]; static uint8_t v8[8]; static int n8;
            const char* c = pk8;
            while (*c && n8 < 8) {
-@@ -3871,14 +4925,14 @@
+@@ -3871,14 +4964,14 @@
                  if (d && *d) Sleep((unsigned long)strtoul(d, 0, 0)); }
                for (;;) {
                    for (int i = 0; i < n8; i++)
@@ -2190,7 +2231,7 @@
            static uint32_t ea[8], val[8]; static int n;
            const char* c = pk;
            while (*c && n < 8) {
-@@ -3899,7 +4953,7 @@
+@@ -3899,7 +4992,7 @@
        } }
  
      { const char* ke = getenv("PPU_KEEP_EA");
@@ -2199,7 +2240,7 @@
            uint32_t kea = (uint32_t)strtoul(ke, 0, 16);
            const char* c = strchr(ke, ':');
            uint32_t klen = c ? (uint32_t)strtoul(c + 1, 0, 0) : 4096u;
-@@ -3907,14 +4961,14 @@
+@@ -3907,14 +5000,14 @@
                static uint8_t* keep; static uint32_t keep_ea, keep_len;
                keep = (uint8_t*)malloc(klen);
                if (keep) {
@@ -2217,7 +2258,7 @@
                                static int n = 0;
                                if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[keep] restored 0x%08X%c", keep_ea, 10);
                            }
-@@ -3925,6 +4979,27 @@
+@@ -3925,6 +5018,27 @@
            }
        } }
      return entry;
@@ -2245,7 +2286,7 @@
  }
  
  /* Resolve an OPD descriptor {u32 func, u32 toc}. */
-@@ -3969,6 +5044,34 @@
+@@ -3969,6 +5083,34 @@
   * exits, but the 1 MB window holds about 250 page-sized blocks (for a small
   * TLS image) and titles create their threads at boot and keep them. Reuse a
   * free list if a title ever churns threads. */
@@ -2280,7 +2321,7 @@
  static uint32_t ppu_tls_new_block(void)
  {
      if (!g_tls_memsz) return 0;                 /* no PT_TLS: nothing to copy */
-@@ -3976,28 +5079,39 @@
+@@ -3976,28 +5118,39 @@
       * (the guest addresses TLS as r13 - 0x7000 + off with off < memsz), not
       * storage: counting the 0x7000 in the size made every block 0x8000, so the
       * 1 MB window held 31 threads and the 32nd onwards shared the main block. */
@@ -2327,7 +2368,7 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve((uint32_t)ctx->cia, &code, &toc);
      if (toc) ctx->gpr[2] = toc;
-@@ -4007,11 +5121,28 @@
+@@ -4007,11 +5160,28 @@
      if (!fn) {
          fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                  code, (uint32_t)ctx->cia);
@@ -2349,7 +2390,7 @@
 +        while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(ctx); }
 +#ifdef PS3_NATIVE_STRICT
 +    } catch (const ppu_aot_thread_exit& exit) {
-+        if (exit.context!=ctx || exit.thread!=thread || ctx->thread_id!=thread || s_aot_frame) {
++        if (exit.context!=ctx || exit.thread!=thread || ctx->thread_id!=thread || ppu_host.frame) {
 +            fprintf(stderr,"[native-blocked] thread exit crossed AOT ownership\n"); fflush(stderr); ps3_native_stop();
 +        }
 +        g_trampoline_fn=nullptr;
@@ -2358,7 +2399,7 @@
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4027,6 +5158,9 @@
+@@ -4027,6 +5197,9 @@
  extern "C" void ppu_install_thread_trampoline(void)
  {
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -2368,7 +2409,7 @@
  }
  
  /* Call a guest function by OPD with up to 4 integer args, on a private scratch
-@@ -4071,11 +5205,24 @@
+@@ -4071,11 +5244,24 @@
   * several per movie -- never runs out: only more than 64 host threads making
   * callbacks AT ONCE share a slot. */
  static std::atomic<uint64_t> s_cb_slots_used{0};
@@ -2394,7 +2435,7 @@
      }
  };
  static thread_local cb_slot_owner t_cb_slot;
-@@ -4103,11 +5250,18 @@
+@@ -4103,11 +5289,18 @@
              s_hi = s_lo + VM_CB_STACK_SIZE;
          } else {
              /* Out of slots: share the last one, and say so. */
@@ -2413,7 +2454,7 @@
      }
      if (active) {
          uint32_t sp = (uint32_t)active->gpr[1];
-@@ -4126,6 +5280,12 @@
+@@ -4126,6 +5319,12 @@
      uint32_t code = 0, toc = 0;
      ppu_opd_resolve(opd_addr, &code, &toc);
      ppu_fn fn = ppu_lookup(code);
@@ -2426,7 +2467,7 @@
      if (!fn) {  /* OPD code clobbered? fall back to a captured fixup */
          for (int i = 0; i < s_opd_fixup_n; i++)
              if (s_opd_fixups[i].opd == opd_addr) {
-@@ -4148,7 +5308,13 @@
+@@ -4148,7 +5347,13 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -2441,7 +2482,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4176,14 +5342,6 @@
+@@ -4176,14 +5381,6 @@
   * callbacks whose OPD is captured at registration time and may later be
   * clobbered in guest memory (e.g. the GCM flip/vblank handler OPDs). Same
   * scratch-stack + trampoline-drain behaviour as ppu_guest_call. */
@@ -2456,7 +2497,7 @@
  
  extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
                                        uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-@@ -4194,7 +5352,12 @@
+@@ -4194,7 +5391,12 @@
      *result = 0;
      if (!code) return 0;
      ppu_fn fn = ppu_lookup(code);
@@ -2470,7 +2511,7 @@
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
-@@ -4202,7 +5365,12 @@
+@@ -4202,7 +5404,12 @@
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -2484,7 +2525,7 @@
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4241,6 +5409,29 @@
+@@ -4241,6 +5448,29 @@
  }
  
  extern "C" ppu_context* volatile g_ppu_main_ctx = nullptr;
@@ -2514,7 +2555,7 @@
  
  extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
  {
-@@ -4256,12 +5447,23 @@
+@@ -4256,12 +5486,23 @@
      ps3_stdio_init();
  
      g_ppu_thread_entry_trampoline = ppu_thread_entry_trampoline;
@@ -2538,7 +2579,7 @@
      memset(&ctx, 0, sizeof(ctx));
      ctx.gpr[1] = stack_top;   /* stack pointer */
      ctx.gpr[2] = toc;         /* TOC base (r2) */
-@@ -4271,16 +5473,31 @@
+@@ -4271,16 +5512,31 @@
       * owner stamps (0 -> LWM_TID collided with tid 1) and read as "free" in
       * sys_mutex -- LBP's main + bringup threads both held the GCM lock at once
       * and concurrently-emitted fences vanished (the boot-loading stall). */
@@ -2576,7 +2617,7 @@
  
      /* PS3 process-entry ABI: the loader hands _start register state the CRT
       * (_initialize) consumes directly:
-@@ -4292,7 +5509,7 @@
+@@ -4292,7 +5548,7 @@
       *             (observed: cellmark's memalign returns NULL, no sys_memory
       *             call is ever made). Values come from the ELF PT_TLS captured
       *             by ppu_load_elf. */
@@ -2585,7 +2626,7 @@
      ctx.gpr[8]  = g_tls_vaddr;     /* TLS segment vaddr  */
      ctx.gpr[9]  = g_tls_filesz;    /* TLS segment filesz */
      ctx.gpr[10] = g_tls_memsz;     /* TLS segment memsz  */
-@@ -4301,10 +5518,8 @@
+@@ -4301,10 +5557,8 @@
      /* Main-thread TLS: copy the PT_TLS template into the TLS image (zeroing the
       * BSS tail) and point r13 at TP. The CRT accesses thread-locals relative to
       * r13; without this they hit address ~0 and corrupt the boot. */
@@ -2598,7 +2639,7 @@
          ctx.gpr[13] = PPU_TLS_TP;
          fprintf(stderr, "[ppu] TLS image 0x%08X (r13/TP=0x%08X)\n", PPU_TLS_IMG, PPU_TLS_TP);
      }
-@@ -4318,7 +5533,8 @@
+@@ -4318,7 +5572,8 @@
           * (disc vs hdd). RPCS3 oracle: real argv[0]=/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN.
           * The old /dev_hdd0/NPUA80001 (another game's id) failed the compare ->
           * wrong boot branch -> init divergence/deadlock. $PS3_BOOT_PATH overrides. */
@@ -2608,7 +2649,7 @@
          if (!boot_path || !*boot_path) boot_path = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
  
          /* PS3_ARGV=<arg1>;<arg2>;... -- the arguments AFTER argv[0].
-@@ -4331,10 +5547,10 @@
+@@ -4331,10 +5586,10 @@
           * slots, NULL-terminated, then a NULL envp, strings 16-byte aligned after
           * the slots), verified against RPCS3 ppu_load_exe. For a single argument it
           * is byte-identical to what this produced before, so no port moves. */
@@ -2621,7 +2662,7 @@
          if (extra && *extra) {
              snprintf(argbuf, sizeof argbuf, "%s", extra);
              char* s = argbuf;
-@@ -4401,19 +5617,40 @@
+@@ -4401,19 +5656,40 @@
          /* Read back: demand-committed pages can swallow a write, and a silently
           * empty argv is hard to recognise from the guest side. */
          for (uint32_t a = 0; a < argc_n; a++) {
@@ -2655,7 +2696,7 @@
      while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
 +#ifdef PS3_NATIVE_STRICT
 +    } catch(const ppu_aot_thread_exit& exit) {
-+        if(exit.context!=&ctx || exit.thread!=main_thread || ctx.thread_id!=main_thread || s_aot_frame) {
++        if(exit.context!=&ctx || exit.thread!=main_thread || ctx.thread_id!=main_thread || ppu_host.frame) {
 +            fprintf(stderr,"[native-blocked] main exit crossed AOT ownership\n");
 +            fflush(stderr);ps3_native_stop();
 +        }
@@ -4601,3 +4642,494 @@
  extern "C" void ppu_fs_register(void)
  {
      ps3_hle_register_ctx(ps3_compute_nid("cellFsOpen"),     "cellFsOpen",     cellFsOpen);
+--- a/runtime/ppu/ppu_vmx.h
++++ b/runtime/ppu/ppu_vmx.h
+@@ -18,6 +18,12 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <math.h>
++#if defined(__SSE4_1__) && defined(__SSSE3__) && !defined(VMX_SCALAR)
++#include <immintrin.h>
++#define VMX_SIMD 1
++#else
++#define VMX_SIMD 0
++#endif
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -77,6 +83,152 @@
+ }
+ 
+ /* ======================================================================
++ * whole-register forms for x86
++ *
++ * The lane loops in this file are the reference. The operations lifted code
++ * uses most also have a form that works on the four lanes at once; both give
++ * the same 128 bits for every input, NaNs included (tests/test_vmx_simd.c
++ * compares them). VMX_SCALAR keeps the lane loops. As in the loops, the host
++ * rounds to nearest and does not flush: only SPU runs change MXCSR, and they
++ * restore it before PPU code continues.
++ * ==================================================================== */
++#if VMX_SIMD
++#define VMX_HOT static inline __attribute__((always_inline))
++#define VMX_I(p) _mm_loadu_si128((const __m128i*)(p))
++VMX_HOT __m128i vmx_swap4(__m128i v) { return _mm_shuffle_epi8(v, _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3)); }
++VMX_HOT __m128i vmx_ld4(const void* p) { return vmx_swap4(VMX_I(p)); }
++VMX_HOT void vmx_st4(void* p, __m128i v) { _mm_storeu_si128((__m128i*)p, vmx_swap4(v)); }
++VMX_HOT __m128i vmx_flush4(__m128i x, uint32_t vscr) {
++    const __m128i tiny = _mm_cmpeq_epi32(_mm_and_si128(x, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128());
++    const __m128i drop = _mm_and_si128(tiny, _mm_set1_epi32((vscr & VMX_NJ) ? 0x7FFFFFFF : 0));
++    return _mm_andnot_si128(drop, x);
++}
++VMX_HOT __m128i vmx_pick(__m128i no, __m128i yes, __m128 mask) {
++    return _mm_castps_si128(_mm_blendv_ps(_mm_castsi128_ps(no), _mm_castsi128_ps(yes), mask));
++}
++VMX_HOT __m128i vmx_fix4(__m128 r) { return vmx_pick(_mm_castps_si128(r), _mm_set1_epi32(0x7FC00000), _mm_cmpunord_ps(r, r)); }
++VMX_HOT __m128i vmx_nan4(__m128i r, __m128i x) {   /* a NaN operand, quieted, replaces the result */
++    const __m128 f = _mm_castsi128_ps(x);
++    return vmx_pick(r, _mm_or_si128(x, _mm_set1_epi32(0x7FC00000)), _mm_cmpunord_ps(f, f));
++}
++#define VMX_FBIN4(name, op, flush_in) \
++VMX_HOT void name(VMX_D, VMX_A, VMX_B, uint32_t vscr) { __m128i xi = vmx_ld4(a_), yi = vmx_ld4(b_); \
++    if (flush_in) { xi = vmx_flush4(xi, vscr); yi = vmx_flush4(yi, vscr); } \
++    const __m128 x = _mm_castsi128_ps(xi), y = _mm_castsi128_ps(yi); \
++    vmx_st4(d_, vmx_flush4(vmx_nan4(vmx_nan4(vmx_fix4(op), yi), xi), vscr)); }
++VMX_FBIN4(vmx_vaddfp, _mm_add_ps(x, y), 1)
++VMX_FBIN4(vmx_vsubfp, _mm_sub_ps(x, y), 1)
++/* Equal operands are the same bits, or two zeros: max takes +0 if either is, min -0. */
++VMX_FBIN4(vmx_vmaxfp, _mm_blendv_ps(_mm_max_ps(x, y), _mm_and_ps(x, y), _mm_cmpeq_ps(x, y)), 0)
++VMX_FBIN4(vmx_vminfp, _mm_blendv_ps(_mm_min_ps(x, y), _mm_or_ps(x, y), _mm_cmpeq_ps(x, y)), 0)
++#ifdef __FMA__
++#define VMX_SIMD_FMA 1
++VMX_HOT void vmx_vmaddfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) {
++    const __m128 x = _mm_castsi128_ps(vmx_flush4(vmx_ld4(a_), vscr)), y = _mm_castsi128_ps(vmx_flush4(vmx_ld4(b_), vscr)),
++                 z = _mm_castsi128_ps(vmx_flush4(vmx_ld4(c_), vscr));
++    vmx_st4(d_, vmx_flush4(vmx_fix4(_mm_fmadd_ps(x, z, y)), vscr));
++}
++VMX_HOT void vmx_vnmsubfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) {   /* -(x*z - y): negated after rounding */
++    const __m128 x = _mm_castsi128_ps(vmx_flush4(vmx_ld4(a_), vscr)), y = _mm_castsi128_ps(vmx_flush4(vmx_ld4(b_), vscr)),
++                 z = _mm_castsi128_ps(vmx_flush4(vmx_ld4(c_), vscr));
++    vmx_st4(d_, vmx_flush4(vmx_fix4(_mm_xor_ps(_mm_fmsub_ps(x, z, y), _mm_set1_ps(-0.0f))), vscr));
++}
++#endif
++#define VMX_FUN4(name, op, flush_in) \
++VMX_HOT void name(VMX_D, VMX_B, uint32_t vscr) { __m128i yi = vmx_ld4(b_); if (flush_in) yi = vmx_flush4(yi, vscr); \
++    const __m128 f = _mm_castsi128_ps(yi); vmx_st4(d_, vmx_flush4(vmx_nan4(vmx_fix4(op), yi), vscr)); }
++VMX_FUN4(vmx_vrefp, _mm_div_ps(_mm_set1_ps(1.0f), f), 1)
++VMX_FUN4(vmx_vrsqrtefp, _mm_div_ps(_mm_set1_ps(1.0f), _mm_sqrt_ps(f)), 1)
++VMX_FUN4(vmx_vrfin, _mm_round_ps(f, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), 0)
++VMX_FUN4(vmx_vrfiz, _mm_round_ps(f, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC), 0)
++VMX_FUN4(vmx_vrfip, _mm_round_ps(f, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC), 1)
++VMX_FUN4(vmx_vrfim, _mm_round_ps(f, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC), 1)
++VMX_HOT void vmx_vcfsx(VMX_D, VMX_B, unsigned uimm) {
++    const __m128 s = _mm_castsi128_ps(_mm_set1_epi32((int)(127u - (uimm & 31u)) << 23));
++    vmx_st4(d_, _mm_castps_si128(_mm_mul_ps(_mm_cvtepi32_ps(vmx_ld4(b_)), s)));
++}
++#define VMX_CMP4(name, get, test) \
++VMX_HOT uint32_t name(VMX_D, VMX_A, VMX_B) { const __m128i x = get(a_), y = get(b_), t = (test); \
++    const unsigned m = (unsigned)_mm_movemask_epi8(t); _mm_storeu_si128((__m128i*)d_, t); \
++    return (m == 0xFFFFu ? 8u : 0u) | (m == 0 ? 2u : 0u); }
++#define VMX_FCMP4(name, op) \
++VMX_HOT uint32_t name(VMX_D, VMX_A, VMX_B) { \
++    const __m128i t = vmx_swap4(_mm_castps_si128(op(_mm_castsi128_ps(vmx_ld4(a_)), _mm_castsi128_ps(vmx_ld4(b_))))); \
++    const unsigned m = (unsigned)_mm_movemask_epi8(t); _mm_storeu_si128((__m128i*)d_, t); \
++    return (m == 0xFFFFu ? 8u : 0u) | (m == 0 ? 2u : 0u); }
++VMX_CMP4(vmx_vcmpequb, VMX_I, _mm_cmpeq_epi8(x, y))
++VMX_CMP4(vmx_vcmpequh, VMX_I, _mm_cmpeq_epi16(x, y))
++VMX_CMP4(vmx_vcmpequw, VMX_I, _mm_cmpeq_epi32(x, y))
++VMX_CMP4(vmx_vcmpgtsb, VMX_I, _mm_cmpgt_epi8(x, y))
++VMX_CMP4(vmx_vcmpgtsw, vmx_ld4, vmx_swap4(_mm_cmpgt_epi32(x, y)))
++VMX_CMP4(vmx_vcmpgtuw, vmx_ld4, vmx_swap4(_mm_cmpgt_epi32(_mm_xor_si128(x, _mm_set1_epi32((int)0x80000000u)), _mm_xor_si128(y, _mm_set1_epi32((int)0x80000000u)))))
++VMX_FCMP4(vmx_vcmpeqfp, _mm_cmpeq_ps)
++VMX_FCMP4(vmx_vcmpgefp, _mm_cmpge_ps)
++VMX_FCMP4(vmx_vcmpgtfp, _mm_cmpgt_ps)
++#ifdef __AVX2__
++#define VMX_SIMD_SHIFT 1
++#define VMX_SHIFT4(name, op) VMX_HOT void name(VMX_D, VMX_A, VMX_B) { \
++    vmx_st4(d_, op(vmx_ld4(a_), _mm_and_si128(vmx_ld4(b_), _mm_set1_epi32(31)))); }
++VMX_SHIFT4(vmx_vslw, _mm_sllv_epi32)
++VMX_SHIFT4(vmx_vsrw, _mm_srlv_epi32)
++VMX_SHIFT4(vmx_vsraw, _mm_srav_epi32)
++#endif
++VMX_HOT void vmx_vperm(VMX_D, VMX_A, VMX_B, VMX_C) {
++    const __m128i c = _mm_and_si128(VMX_I(c_), _mm_set1_epi8(0x1F));   /* pshufb clears a byte whose selector has bit 7 */
++    const __m128i a = _mm_shuffle_epi8(VMX_I(a_), _mm_add_epi8(c, _mm_set1_epi8(0x70)));
++    const __m128i b = _mm_shuffle_epi8(VMX_I(b_), _mm_sub_epi8(c, _mm_set1_epi8(0x10)));
++    _mm_storeu_si128((__m128i*)d_, _mm_or_si128(a, b));
++}
++VMX_HOT void vmx_vspltw(VMX_D, VMX_B, unsigned uimm) {
++    uint32_t w; memcpy(&w, (const uint8_t*)b_ + 4 * (uimm & 3u), 4); _mm_storeu_si128((__m128i*)d_, _mm_set1_epi32((int)w));
++}
++VMX_HOT void vmx_lvsl(VMX_D, uint64_t ea) {
++    _mm_storeu_si128((__m128i*)d_, _mm_add_epi8(_mm_set1_epi8((char)(ea & 15)), _mm_set_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)));
++}
++VMX_HOT void vmx_lvsr(VMX_D, uint64_t ea) {
++    _mm_storeu_si128((__m128i*)d_, _mm_sub_epi8(_mm_set_epi8(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16), _mm_set1_epi8((char)(ea & 15))));
++}
++/* One loaded element, zeros elsewhere: in one store, so the next vector read of the register forwards. */
++VMX_HOT void vmx_lvewx(VMX_D, uint64_t ea, uint32_t raw) {
++    static const uint8_t at[28] = {128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3,
++                                   128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128};
++    _mm_storeu_si128((__m128i*)d_, _mm_shuffle_epi8(_mm_cvtsi32_si128((int)raw), VMX_I(at + 12 - (ea & 12))));
++}
++#else
++#define VMX_HOT VMX_INL
++VMX_INL void vmx_vperm(VMX_D, VMX_A, VMX_B, VMX_C) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
++    for (int i = 0; i < 16; i++) { const uint8_t sel = c[i] & 0x1F; r[i] = sel < 16 ? a[sel] : b[sel - 16]; } VMX_OUT; }
++VMX_INL void vmx_vspltw(VMX_D, VMX_B, unsigned uimm) { uint32_t w; memcpy(&w, (const uint8_t*)b_ + 4 * (uimm & 3u), 4);
++    for (int i = 0; i < 4; i++) memcpy((uint8_t*)d_ + 4 * i, &w, 4); }
++VMX_INL void vmx_lvsl(VMX_D, uint64_t ea) { for (int i = 0; i < 16; i++) ((uint8_t*)d_)[i] = (uint8_t)((ea & 15) + i); }
++VMX_INL void vmx_lvsr(VMX_D, uint64_t ea) { for (int i = 0; i < 16; i++) ((uint8_t*)d_)[i] = (uint8_t)(16 - (ea & 15) + i); }
++VMX_INL void vmx_lvewx(VMX_D, uint64_t ea, uint32_t raw) { memset(d_, 0, 16); memcpy((uint8_t*)d_ + (ea & 12), &raw, 4); }
++#endif
++
++/* ---- bitwise: 16 bytes at once, element order does not matter ---- */
++#if defined(__GNUC__)
++typedef uint64_t vmx_v2 __attribute__((vector_size(16)));
++#define VMX_LOGIC(name, expr) VMX_HOT void name(VMX_D, VMX_A, VMX_B, VMX_C) { vmx_v2 a, b, c, r; \
++    memcpy(&a, a_, 16); memcpy(&b, b_, 16); memcpy(&c, c_, 16); (void)c; r = (expr); memcpy(d_, &r, 16); }
++#else
++#define VMX_LOGIC(name, expr) VMX_INL void name(VMX_D, VMX_A, VMX_B, VMX_C) { uint64_t r[2]; \
++    for (int i = 0; i < 2; i++) { uint64_t a, b, c; memcpy(&a, (const uint8_t*)a_ + 8 * i, 8); \
++        memcpy(&b, (const uint8_t*)b_ + 8 * i, 8); memcpy(&c, (const uint8_t*)c_ + 8 * i, 8); (void)c; r[i] = (expr); } \
++    memcpy(d_, r, 16); }
++#endif
++VMX_LOGIC(vmx_and3, a & b)
++VMX_LOGIC(vmx_andc3, a & ~b)
++VMX_LOGIC(vmx_or3, a | b)
++VMX_LOGIC(vmx_xor3, a ^ b)
++VMX_LOGIC(vmx_nor3, ~(a | b))
++VMX_LOGIC(vmx_vsel, (a & ~c) | (b & c))
++VMX_HOT void vmx_vand(VMX_D, VMX_A, VMX_B) { vmx_and3(d_, a_, b_, b_); }
++VMX_HOT void vmx_vandc(VMX_D, VMX_A, VMX_B) { vmx_andc3(d_, a_, b_, b_); }
++VMX_HOT void vmx_vor(VMX_D, VMX_A, VMX_B) { vmx_or3(d_, a_, b_, b_); }
++VMX_HOT void vmx_vxor(VMX_D, VMX_A, VMX_B) { vmx_xor3(d_, a_, b_, b_); }
++VMX_HOT void vmx_vnor(VMX_D, VMX_A, VMX_B) { vmx_nor3(d_, a_, b_, b_); }
++
++/* ======================================================================
+  * integer element-wise
+  * ==================================================================== */
+ 
+@@ -92,13 +244,19 @@
+ VMX_BIN(vmx_vrlw, 4, vmx_w, vmx_sw, (uint32_t)((x << (y & 31)) | (x >> ((32 - (y & 31)) & 31))))
+ VMX_BIN(vmx_vslb, 16, vmx_b, vmx_sb, (uint8_t)(x << (y & 7)))
+ VMX_BIN(vmx_vslh, 8, vmx_h, vmx_sh, (uint16_t)(x << (y & 15)))
++#if !defined(VMX_SIMD_SHIFT)
+ VMX_BIN(vmx_vslw, 4, vmx_w, vmx_sw, (uint32_t)(x << (y & 31)))
++#endif
+ VMX_BIN(vmx_vsrb, 16, vmx_b, vmx_sb, (uint8_t)(x >> (y & 7)))
+ VMX_BIN(vmx_vsrh, 8, vmx_h, vmx_sh, (uint16_t)(x >> (y & 15)))
++#if !defined(VMX_SIMD_SHIFT)
+ VMX_BIN(vmx_vsrw, 4, vmx_w, vmx_sw, (uint32_t)(x >> (y & 31)))
++#endif
+ VMX_BIN(vmx_vsrab, 16, vmx_b, vmx_sb, (uint8_t)((int8_t)x >> (y & 7)))
+ VMX_BIN(vmx_vsrah, 8, vmx_h, vmx_sh, (uint16_t)((int16_t)x >> (y & 15)))
++#if !defined(VMX_SIMD_SHIFT)
+ VMX_BIN(vmx_vsraw, 4, vmx_w, vmx_sw, (uint32_t)((int32_t)x >> (y & 31)))
++#endif
+ 
+ /* averages: (a + b + 1) >> 1 without overflow */
+ VMX_BIN(vmx_vavgub, 16, vmx_b, vmx_sb, (uint8_t)((x + y + 1) >> 1))
+@@ -270,10 +428,12 @@
+     if (x == 0 && y == 0) return signbit(x) ? x : y;      /* min(-0,+0) = -0 */
+     return x < y ? x : y;
+ }
++#if !VMX_SIMD
+ VMX_FBIN(vmx_vaddfp, vmx_f(x) + vmx_f(y), 1)
+ VMX_FBIN(vmx_vsubfp, vmx_f(x) - vmx_f(y), 1)
+ VMX_FBIN(vmx_vmaxfp, vmx_maxf(vmx_f(x), vmx_f(y)), 0)
+ VMX_FBIN(vmx_vminfp, vmx_minf(vmx_f(x), vmx_f(y)), 0)
++#endif
+ 
+ /* Fused multiply-add without a libm call per lane. Without -mfma, fmaf is a
+  * software routine on MinGW, and vmaddfp/vnmsubfp called it once per lane. The
+@@ -282,8 +442,8 @@
+  * unless s sits exactly on a float rounding midpoint (low 29 bits 0x10000000)
+  * or outside the normal float range (zero, subnormal, overflow, inf, NaN).
+  * Those rare cases still call fmaf, so every lane is bit-identical to fmaf.
+- * ASSUMPTION: the host rounding mode is round-to-nearest (nothing in the
+- * runtime changes MXCSR). */
++ * ASSUMPTION: the host rounding mode is round-to-nearest (only SPU runs change
++ * MXCSR, and they restore it on the way out). */
+ VMX_INL float vmx_fmaf(float x, float z, float y) {
+ #if defined(__FMA__) || defined(__ARM_FEATURE_FMA)
+     return fmaf(x, z, y);   /* one instruction with -mfma / arm64 fmadd */
+@@ -296,6 +456,7 @@
+     return fmaf(x, z, y);
+ #endif
+ }
++#if !defined(VMX_SIMD_FMA)
+ VMX_INL void vmx_vmaddfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
+     for (int i = 0; i < 4; i++) {
+         float x = vmx_f(vmx_flush(vmx_w(a, i), vscr)), y = vmx_f(vmx_flush(vmx_w(b, i), vscr)),
+@@ -306,20 +467,25 @@
+         float x = vmx_f(vmx_flush(vmx_w(a, i), vscr)), y = vmx_f(vmx_flush(vmx_w(b, i), vscr)),
+               z = vmx_f(vmx_flush(vmx_w(c, i), vscr));
+         vmx_sw(r, i, vmx_flush(vmx_fix(vmx_u(-vmx_fmaf(x, z, -y))), vscr)); } VMX_OUT; }
++#endif
+ 
+ #define VMX_FUN(name, expr, flush_in, nanmode) \
+ VMX_INL void name(VMX_D, VMX_B, uint32_t vscr) { const uint8_t* b = (const uint8_t*)b_; uint8_t r[16]; \
+     for (int i = 0; i < 4; i++) { uint32_t y = vmx_w(b, i); if (flush_in) y = vmx_flush(y, vscr); \
+         float f = vmx_f(y); uint32_t z = vmx_u(expr); \
+         vmx_sw(r, i, nanmode == 2 ? vmx_flush(vmx_vnan1(z, y), vscr) : vmx_fix(z)); } VMX_OUT; }
++#if !VMX_SIMD
+ VMX_FUN(vmx_vrefp, 1.0f / f, 1, 2)
+ VMX_FUN(vmx_vrsqrtefp, 1.0f / sqrtf(f), 1, 2)
++#endif
+ VMX_FUN(vmx_vexptefp, exp2f(f), 0, 1)
+ VMX_FUN(vmx_vlogefp, log2f(f), 0, 1)
++#if !VMX_SIMD
+ VMX_FUN(vmx_vrfin, nearbyintf(f), 0, 2)      /* host default rounding: to nearest even */
+ VMX_FUN(vmx_vrfiz, truncf(f), 0, 2)
+ VMX_FUN(vmx_vrfip, ceilf(f), 1, 2)
+ VMX_FUN(vmx_vrfim, floorf(f), 1, 2)
++#endif
+ 
+ /* int <-> float with a 2^uimm scale. uimm is 5 bits, so 2^-uimm and 2^uimm are
+  * normal floats and the scaling is exact: the same results as ldexpf, without
+@@ -328,9 +494,11 @@
+ VMX_INL void vmx_vcfux(VMX_D, VMX_B, unsigned uimm) { const uint8_t* b = (const uint8_t*)b_; uint8_t r[16];
+     const float s = vmx_pow2(-(int)(uimm & 31u));
+     for (int i = 0; i < 4; i++) vmx_sw(r, i, vmx_u((float)vmx_w(b, i) * s)); VMX_OUT; }
++#if !VMX_SIMD
+ VMX_INL void vmx_vcfsx(VMX_D, VMX_B, unsigned uimm) { const uint8_t* b = (const uint8_t*)b_; uint8_t r[16];
+     const float s = vmx_pow2(-(int)(uimm & 31u));
+     for (int i = 0; i < 4; i++) vmx_sw(r, i, vmx_u((float)(int32_t)vmx_w(b, i) * s)); VMX_OUT; }
++#endif
+ VMX_INL void vmx_vctsxs(VMX_D, VMX_B, unsigned uimm, uint32_t* vscr) { const uint8_t* b = (const uint8_t*)b_; uint8_t r[16];
+     for (int i = 0; i < 4; i++) { float f = vmx_f(vmx_w(b, i)) * vmx_pow2((int)(uimm & 31u)); int32_t v;
+         if (f != f) v = 0;
+@@ -354,18 +522,36 @@
+ VMX_INL void vmx_sb64(uint8_t* v, int i, uint64_t x) { v[i] = (uint8_t)x; }
+ VMX_INL void vmx_sh64(uint8_t* v, int i, uint64_t x) { vmx_sh(v, i, (uint16_t)x); }
+ VMX_INL void vmx_sw64(uint8_t* v, int i, uint64_t x) { vmx_sw(v, i, (uint32_t)x); }
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpequb, 16, vmx_b, vmx_sb64, x == y)
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpequh, 8, vmx_h, vmx_sh64, x == y)
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpequw, 4, vmx_w, vmx_sw64, x == y)
++#endif
+ VMX_CMP(vmx_vcmpgtub, 16, vmx_b, vmx_sb64, x > y)
+ VMX_CMP(vmx_vcmpgtuh, 8, vmx_h, vmx_sh64, x > y)
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpgtuw, 4, vmx_w, vmx_sw64, x > y)
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpgtsb, 16, vmx_b, vmx_sb64, (int8_t)x > (int8_t)y)
++#endif
+ VMX_CMP(vmx_vcmpgtsh, 8, vmx_h, vmx_sh64, (int16_t)x > (int16_t)y)
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpgtsw, 4, vmx_w, vmx_sw64, (int32_t)x > (int32_t)y)
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpeqfp, 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) == vmx_f((uint32_t)y))
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpgefp, 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) >= vmx_f((uint32_t)y))
++#endif
++#if !VMX_SIMD
+ VMX_CMP(vmx_vcmpgtfp, 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) > vmx_f((uint32_t)y))
++#endif
+ /* vcmpbfp: bit 31 = !(a <= b), bit 30 = !(a >= -b); CR6 EQ = every lane in bounds */
+ VMX_INL uint32_t vmx_vcmpbfp(VMX_D, VMX_A, VMX_B) { VMX_ARGS_PREP; int inb = 1;
+     for (int i = 0; i < 4; i++) { float x = vmx_f(vmx_w(a, i)), y = vmx_f(vmx_w(b, i));
+--- /dev/null
++++ b/runtime/ppu/ppu_aot_host.h
+@@ -0,0 +1,82 @@
++/* ppu_aot_host.h -- the host side of a strict lifted PPU function.
++ *
++ * A strict build checks its execution permit at every function entry and loop
++ * head, tracks each frame that can be the target of a nonlocal return, and
++ * reads vectors only from memory known to be backed. Guest code runs these
++ * checks millions of times a second, nearly always with the answer of the time
++ * before. That answer is kept in one per-thread record (ppu_host in
++ * runtime/memory/guest_process.h) and tested here, inline; everything else
++ * still goes to the runtime function that owns the rule. */
++#ifndef PPU_AOT_HOST_H
++#define PPU_AOT_HOST_H
++#include <stdint.h>
++#include "../memory/guest_process.h"
++
++/* Included where ppu_context is already complete (after its definition in the
++ * generated header). */
++#define PPU_AOT_SCHEDULER_VERSION 1
++#define PPU_AOT_INL static inline __attribute__((always_inline))
++#ifdef __cplusplus
++extern "C" {
++#endif
++void ppu_scheduler_checkpoint(uint64_t);
++void ppu_mm_refresh(void);
++#ifdef __cplusplus
++[[noreturn]] void ppu_aot_frame_mismatch(void);
++void ppu_aot_check_return(struct ppu_context*, uint64_t pc, uint64_t stack, uint64_t thread);
++}
++#endif
++
++/* permit_key names the one guest thread that holds an execution permit on this
++ * host thread. The scheduler writes it only after all of its own checks passed
++ * and clears it when the permit goes or another process is bound. */
++PPU_AOT_INL void ppu_aot_schedule(uint64_t thread)
++{
++    if (__builtin_expect(ppu_host.permit_key == ~thread, 1) &&
++        __builtin_expect(!__atomic_load_n(ppu_host.preempt, __ATOMIC_ACQUIRE), 1)) return;
++    ppu_scheduler_checkpoint(thread);
++}
++#define PPU_SCHEDULE(ctx) ppu_aot_schedule((ctx)->thread_id)
++
++#ifdef __cplusplus
++struct ppu_aot_frame;
++struct ppu_aot_transfer {
++    ppu_aot_frame* destination;
++    ppu_context* context;
++    uint64_t thread, stack;
++    uint32_t pc;
++};
++struct ppu_aot_frame {
++    ppu_aot_frame* previous;
++    ppu_context* context;
++    uint64_t thread;
++    const uint32_t* pcs;
++    uint64_t* stacks;
++    unsigned count;
++    __attribute__((always_inline)) ppu_aot_frame(ppu_context* ctx, const uint32_t* points, uint64_t* saved, unsigned n)
++        : previous(ppu_host.frame), context(ctx), thread(ctx->thread_id), pcs(points), stacks(saved), count(n)
++    {
++        ++ppu_host.execution_depth;
++        ppu_host.frame = this;
++    }
++    __attribute__((always_inline)) ~ppu_aot_frame()
++    {
++        if (__builtin_expect(ppu_host.frame != this || !ppu_host.execution_depth, 0)) ppu_aot_frame_mismatch();
++        ppu_host.frame = previous;
++        --ppu_host.execution_depth;
++    }
++    bool accepts(const ppu_aot_transfer&) const;
++    ppu_aot_frame(const ppu_aot_frame&) = delete;
++    ppu_aot_frame& operator=(const ppu_aot_frame&) = delete;
++};
++/* On the caller's own ctx: read back from the frame it could be any pointer. */
++#define PPU_AOT_NOTE(aot, slot) ((aot).stacks[slot] = ctx->gpr[1])
++#define PPU_AOT_AFTER(aot, slot) do { \
++    if (__builtin_expect(ctx->thread_id != (aot).thread || ctx->lr != (aot).pcs[slot] || ctx->gpr[1] != (aot).stacks[slot], 0)) \
++        ppu_aot_check_return(ctx, (aot).pcs[slot], (aot).stacks[slot], (aot).thread); \
++} while (0)
++#else
++#define PPU_AOT_NOTE(aot, slot) ((void)0)
++#define PPU_AOT_AFTER(aot, slot) ((void)0)
++#endif
++#endif
+--- /dev/null
++++ b/tests/test_vmx_simd.c
+@@ -0,0 +1,108 @@
++/* The whole-register forms of runtime/ppu/ppu_vmx.h against its lane loops.
++ *
++ * Compiled twice: with VMX_SCALAR (the lane loops) it only exports its table of
++ * wrappers, without it the table holds the forms this host builds and main
++ * compares the two. Every result byte, the compares' CR6 nibble and VSCR must
++ * match for random words, for every combination of the special values below and
++ * for both settings of VSCR[NJ]. The destination aliases a source in every
++ * other round.
++ *
++ *   test_vmx_simd [rounds]     default 400 thousand rounds of every operation
++ */
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "../runtime/ppu/ppu_vmx.h"
++
++typedef uint32_t (*vmx_fn)(uint8_t* d, const uint8_t* a, const uint8_t* b, const uint8_t* c, uint32_t imm, uint32_t vscr);
++typedef struct vmx_op { const char* name; vmx_fn fn; } vmx_op;
++#define W(name, expr) static uint32_t w_##name(uint8_t* d, const uint8_t* a, const uint8_t* b, const uint8_t* c, uint32_t n, uint32_t s) \
++    { (void)a; (void)b; (void)c; (void)n; (void)s; expr; return 0; }
++#define C(name) static uint32_t w_##name(uint8_t* d, const uint8_t* a, const uint8_t* b, const uint8_t* c, uint32_t n, uint32_t s) \
++    { (void)c; (void)n; (void)s; return 1u + vmx_##name(d, a, b); }
++#define OPS(F2, F3, F1, AB, ABC, CMP, U) \
++    F2(vaddfp) F2(vsubfp) F2(vmaxfp) F2(vminfp) F3(vmaddfp) F3(vnmsubfp) \
++    F1(vrefp) F1(vrsqrtefp) F1(vrfin) F1(vrfiz) F1(vrfip) F1(vrfim) \
++    AB(vslw) AB(vsrw) AB(vsraw) AB(vand) AB(vandc) AB(vor) AB(vxor) AB(vnor) ABC(vperm) ABC(vsel) \
++    CMP(vcmpequb) CMP(vcmpequh) CMP(vcmpequw) CMP(vcmpgtsb) CMP(vcmpgtsw) CMP(vcmpgtuw) \
++    CMP(vcmpeqfp) CMP(vcmpgefp) CMP(vcmpgtfp) U(vcfsx) U(vspltw)
++#define D_F2(name) W(name, vmx_##name(d, a, b, s))
++#define D_F3(name) W(name, vmx_##name(d, a, b, c, s))
++#define D_F1(name) W(name, vmx_##name(d, b, s))
++#define D_AB(name) W(name, vmx_##name(d, a, b))
++#define D_ABC(name) W(name, vmx_##name(d, a, b, c))
++#define D_U(name) W(name, vmx_##name(d, b, n))
++OPS(D_F2, D_F3, D_F1, D_AB, D_ABC, C, D_U)
++W(lvsl, vmx_lvsl(d, n)) W(lvsr, vmx_lvsr(d, n)) W(lvewx, uint32_t e; memcpy(&e, a, 4); vmx_lvewx(d, n & ~3u, e))
++#define ROW(name) {#name, w_##name},
++#ifdef VMX_SCALAR
++extern const vmx_op vmx_scalar_table[];
++const vmx_op vmx_scalar_table[]
++#else
++static const vmx_op vmx_table[]
++#endif
++    = {OPS(ROW, ROW, ROW, ROW, ROW, ROW, ROW) ROW(lvsl) ROW(lvsr) ROW(lvewx) {0, 0}};
++
++#ifndef VMX_SCALAR
++extern const vmx_op vmx_scalar_table[];
++static uint64_t st = 88172645463325252ull;
++static uint32_t rnd(void) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (uint32_t)(st >> 11); }
++static const uint32_t special[] = {
++    0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u, 0x007FFFFFu, 0x807FFFFFu, 0x00800000u, 0x80800000u, 0x00800001u,
++    0x3F800000u, 0xBF800000u, 0x3F000000u, 0xBF000000u, 0x3FC00000u, 0x40200000u, 0x4B000001u, 0x4EFFFFFFu, 0x4F000000u,
++    0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u, 0xFF800000u, 0x7FC00000u, 0xFFC00000u, 0x7F800001u, 0xFFBFFFFFu, 0x7FFFFFFFu, 0x0000001Fu};
++#define SPECIALS (sizeof special / sizeof *special)
++static void put(uint8_t* v, int i, uint32_t x) { vmx_sw(v, i, x); }
++static unsigned long long done, bad;
++
++static void compare(const uint8_t in[3][16], uint32_t imm, uint32_t vscr, int alias)
++{
++    for (int op = 0; vmx_table[op].name; op++) {
++        uint8_t reg[2][4][16];
++        uint32_t cr[2];
++        for (int k = 0; k < 2; k++) {
++            memset(reg[k][3], 0xCD, 16);
++            memcpy(reg[k], in, 48);
++            uint8_t* d = reg[k][alias ? (int)(imm % 3) : 3];
++            cr[k] = (k ? vmx_scalar_table : vmx_table)[op].fn(d, reg[k][0], reg[k][1], reg[k][2], imm, vscr);
++        }
++        done++;
++        if (cr[0] == cr[1] && !memcmp(reg[0], reg[1], sizeof reg[0])) continue;
++        if (bad++ < 8) {
++            printf("differs: %s imm=%u vscr=%05x cr=%u/%u\n", vmx_table[op].name, imm, vscr, cr[0], cr[1]);
++            for (int r = 0; r < 4; r++) for (int k = 0; k < 2; k++) {
++                printf("  %s r%d ", k ? "lanes" : "whole", r);
++                for (int i = 0; i < 16; i++) printf("%02x", reg[k][r][i]);
++                printf("\n");
++            }
++        }
++    }
++}
++
++int main(int argc, char** argv)
++{
++    const long rounds = argc > 1 ? atol(argv[1]) : 400000L;
++    uint8_t in[3][16];
++    /* Every pair of special values, with a third running through them. */
++    for (unsigned x = 0; x < SPECIALS; x++) for (unsigned y = 0; y < SPECIALS; y++) for (unsigned z = 0; z < SPECIALS; z += 4) {
++        for (int l = 0; l < 4; l++) {
++            put(in[0], l, special[x]); put(in[1], l, special[y]); put(in[2], l, special[(z + (unsigned)l) % SPECIALS]);
++        }
++        for (uint32_t nj = 0; nj < 2; nj++) compare((const uint8_t(*)[16])in, x + y, nj ? VMX_NJ : 0, 0);
++    }
++    for (long n = 0; n < rounds; n++) {
++        const uint32_t kind = rnd();
++        for (int r = 0; r < 3; r++) for (int l = 0; l < 4; l++) {
++            uint32_t v = rnd() ^ rnd() << 16;
++            if (kind & 1) v = (v & 0x807FFFFFu) | (0x70u + rnd() % 0x20u) << 23;   /* sums and products near one */
++            if ((kind >> 1 & 7) == 0 && !(rnd() & 3)) v = special[rnd() % SPECIALS];
++            put(in[r], l, v);
++        }
++        if ((kind >> 4 & 7) == 0) memcpy(in[1], in[0], 8);   /* equal lanes for the compares */
++        compare((const uint8_t(*)[16])in, rnd() & 31u, kind & 0x100u ? VMX_NJ : 0, (int)(n & 1));
++    }
++    printf("%s forms: %llu comparisons, %llu differ\n", VMX_SIMD ? "whole-register" : "lane", done, bad);
++    return bad != 0;
++}
++#endif

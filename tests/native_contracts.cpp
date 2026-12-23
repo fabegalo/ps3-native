@@ -8124,7 +8124,44 @@ int main(int argc, char** argv) {
                 const u32 changed=attribute(id,0x300,0,0,0);
                 handler.join();
                 if (changed || vm_read32(reports+0x10) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020) return 103;
-                puts("RSX flip by surface offset: vertical sync latch, routed head geometry, events and head completion state");
+                // Behind the next flip the RSX passes the acquire and a label release before the
+                // guest can learn of the flip, and the guest learns of it before more rendering.
+                static u32 order[4];
+                static ppu_context* caller;caller=&memory;
+                static int (*queued)(u64*);
+                queued=[](u64* flags) {
+                    ppu_context poll=*caller;
+                    poll.gpr[11]=131;poll.gpr[3]=order[3];poll.gpr[4]=0x31240;poll.gpr[5]=1;poll.gpr[6]=0x31280;
+                    vm_write32(0x31280,0);lv2_syscall(&poll);
+                    *flags=vm_read32(0x31280)?vm_read64(0x31250):0;return (int)vm_read32(0x31280);
+                };
+                order[3]=queue;
+                semaphore_backend.finish_releases=[](void*,int,u32,u32) {};
+                semaphore_backend.queue_release=[](void*,u32 address,u32 value,int) {
+                    u64 flags=0;order[0]=1+(u32)queued(&flags);vm_write32(address,value);return 1;
+                };
+                semaphore_backend.clear=[](void*,u32,u32,float,u8) {
+                    u64 flags=0;order[1]=1+(u32)queued(&flags);order[2]=(u32)flags;
+                };
+                const u32 behind[]={0x4E924,0x20000,0x40060,0x66616661,0x40064,0x10,0x40068,0,
+                    0x41D6C,0x90,0x41D70,0x00120034,0x41D94,0xF0};
+                for (u32 i=0;i<14;++i) vm_write32(mapped+0x1020+i*4,behind[i]);
+                vm_write32(reports+0x10,1);
+                vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1020+sizeof behind);
+                cellGcm_rsx_process_fifo();
+                if (!receive(0x40) || order[0]) return 104;
+                for (unsigned frame=0;shown[0]==1 && frame<240;++frame) {
+                    if (!cellGcmVideoNext(ppu_timebase_now()+period,&edge)) return 105;
+                    cellGcmVideoTick(edge);
+                    if (!receive(2)) return 106;
+                    cellGcm_rsx_process_fifo();
+                }
+                if (shown[0]!=2 || order[0]!=1 || order[1]!=2 || order[2]!=0x10 ||
+                    vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020+sizeof behind) {
+                    fprintf(stderr,"flip order shown=%u release=%u clear=%u flags=%X get=%X\n",shown[0],order[0],order[1],order[2],
+                        vm_read32(VM_RSX_CONTEXT_BASE+0x44));return 107;
+                }
+                puts("RSX flip by surface offset: vertical sync latch, routed head geometry, events, head completion state and order of the event");
                 return 0;
             }
             if (cellGcmVideoNext(epoch, &edge) || attribute(id, 1, flip_base, flip_put)) return 39;

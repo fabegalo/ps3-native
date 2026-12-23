@@ -352,8 +352,16 @@ def prepare_prx(root, source, cache, base, library, firmware=None, module_start=
         code,count=re.subn(r'ps3_hle_call\(0x([A-Fa-f0-9]+)u, ctx\);',import_call,code)
         if count!=len(import_nids): raise ValueError('Original PRX import dispatch is incomplete')
         code=code.replace('#include "ppu_recomp.h"','#include "ppu_recomp.h"\n#include "native_lle.h"',1)
-        code,tracked=re.subn(r'(void func_[A-Fa-f0-9_]+\(ppu_context\* ctx\) \{)',
-                            lambda m:m[1]+f'\n    NativeLleExecution _execution(0x{base:08X}u);',code)
+        # Every way in from outside holds the image resident. A direct call inside
+        # the image is made by a frame that already does, so it takes the body.
+        definition=re.compile(r'^void (func_[A-Fa-f0-9_]+)\(ppu_context\* ctx\) \{',re.M)
+        bodies=definition.findall(code); tracked=len(bodies); known=set(bodies)
+        code=definition.sub(lambda m:f'static void {m[1]}_in(ppu_context* ctx) {{',code)
+        code=re.sub(r'(ctx->lr = 0x[0-9A-F]+; )(func_[A-Fa-f0-9_]+)\(ctx\);',
+                    lambda m:f'{m[1]}{m[2]}_in(ctx);' if m[2] in known else m[0],code)
+        first_body=re.search(r'^static void func_\w+_in\(',code,re.M).start()
+        code=(code[:first_body]+''.join(f'static void {name}_in(ppu_context* ctx);\n' for name in bodies)+code[first_body:]+'\n'+
+              ''.join(f'void {name}(ppu_context* ctx) {{ NativeLleExecution _execution(0x{base:08X}u); {name}_in(ctx); }}\n' for name in bodies))
         table = code.split('const func_entry function_table[] = {', 1)[1].split('\n};', 1)[0]
         functions = sorted((int(address, 16), name) for address, name in re.findall(
             r'\{\s*0x([0-9A-Fa-f]+)ULL,\s*(func_[0-9A-Fa-f_]+),', table))

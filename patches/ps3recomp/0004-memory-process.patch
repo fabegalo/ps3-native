@@ -1650,7 +1650,7 @@
  }
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,98 @@
 +/* ps3recomp - isolated guest address spaces in the existing host runtime. */
 +#ifndef PS3RECOMP_GUEST_PROCESS_H
 +#define PS3RECOMP_GUEST_PROCESS_H
@@ -1711,10 +1711,32 @@
 +uint32_t guest_process_function_count(void);
 +uint64_t guest_process_function_generation(void);
 +uint32_t guest_process_resolve_host(void* address);
++/* What this host thread runs, for the checks lifted PPU code makes inline
++ * (runtime/ppu/ppu_aot_host.h). Each field has one owner, which keeps it true:
++ * process follows guest_process_bind; permit_key is ~id of the guest thread
++ * whose last full scheduler check passed, 0 when the next check must be full;
++ * preempt is that thread's preemption flag, set while permit_key is; mm is the
++ * memory-model snapshot of ppu_recomp.h, taken when vb is null; raw holds the
++ * ranges found backed for vector and byte-reversed accesses, by 64 KiB page:
++ * root memory below the RSX window only, and none while a diagnostic is armed. */
++struct ppu_aot_frame;
++typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
++typedef struct ppu_raw_range { uint64_t start, end, generation, unused; } ppu_raw_range;
++#define PPU_RAW_KNOWN 256u   /* image, heap, stack and shared pages rarely collide */
++typedef struct ppu_host_state {
++    guest_process_id process;
++    uint64_t permit_key;
++    const unsigned char* preempt;
++    struct ppu_aot_frame* frame;
++    uint64_t execution_depth;
++    ppu_mm mm;
++    ppu_raw_range raw[PPU_RAW_KNOWN];
++} ppu_host_state;
++extern __thread ppu_host_state ppu_host;
 +/* Ranges this thread already found backed, by 64 KiB page. An answer stands
 + * while no table or image change has begun since it was read. */
 +typedef struct sys_memory_known { uint64_t generation, process, start, end; } sys_memory_known;
-+#define SYS_MEMORY_KNOWN 16u
++#define SYS_MEMORY_KNOWN 256u
 +extern __thread sys_memory_known g_sys_memory_known[SYS_MEMORY_KNOWN];
 +extern uint64_t g_sys_memory_generation;
 +static inline int sys_memory_range_known(uint64_t process, uint64_t address, uint32_t size)
@@ -1729,7 +1751,7 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,657 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
 +#include <algorithm>
@@ -1757,6 +1779,8 @@
 +uint32_t guest_memory_alias_low=UINT32_MAX;
 +uint64_t guest_memory_alias_high=0;
 +void spu_coh_mark_shared_range_locked(uint32_t,uint64_t);
++void spu_coh_mark_view_locked(uint32_t,uint64_t);
++__thread ppu_host_state ppu_host;
 +void spu_lockline_lock(void);
 +void spu_lockline_unlock(void);
 +}
@@ -1848,7 +1872,6 @@
 +thread_local Process* current_process = &root;
 +struct Binding {
 +    std::shared_ptr<Process> process;
-+    unsigned execution_depth = 0;
 +    ~Binding() { if (process) --process->bindings; }
 +};
 +thread_local Binding binding;
@@ -2083,7 +2106,7 @@
 +    --it->second->references;return 1;
 +}
 +extern "C" int guest_process_bind(guest_process_id id) {
-+    if (binding.execution_depth) return 0;
++    if (ppu_host.execution_depth) return 0;
 +    std::lock_guard lock(objects_mutex);
 +    std::shared_ptr<Process> next;
 +    if (id) {
@@ -2094,6 +2117,10 @@
 +    if (binding.process) --binding.process->bindings;
 +    binding.process = std::move(next);
 +    current_process = binding.process ? binding.process.get() : &root;
++    ppu_host.process = id;
++    ppu_host.permit_key = 0;   /* the scheduler checks the new owner in full */
++    ppu_host.mm = {};
++    for (auto& range : ppu_host.raw) range = {};
 +    return 1;
 +}
 +extern "C" guest_process_id guest_process_current(void) { return current().id; }
@@ -2119,10 +2146,10 @@
 +    }
 +    return state.get();
 +}
-+extern "C" void guest_process_execution_enter(void) { ++binding.execution_depth; }
++extern "C" void guest_process_execution_enter(void) { ++ppu_host.execution_depth; }
 +extern "C" void guest_process_execution_leave(void) {
-+    if (!binding.execution_depth) std::abort();
-+    --binding.execution_depth;
++    if (!ppu_host.execution_depth) std::abort();
++    --ppu_host.execution_depth;
 +}
 +extern "C" int guest_process_map_private(uint32_t address, uint64_t size) {
 +    auto& p = current();
@@ -2336,7 +2363,9 @@
 +        backing->handle, off_t(offset)) == MAP_FAILED) return 0;
 +#endif
 +    uint32_t key;
++    bool viewed;
 +    { std::lock_guard lock(backings_mutex);
++      viewed=backing->reservation_assigned;
 +      if(!backing->reservation_assigned) {
 +          backing->reservation_base=address-uint32_t(offset);backing->reservation_assigned=true;
 +      }
@@ -2346,7 +2375,13 @@
 +      aliases.emplace(std::make_pair(p.id,address),Alias{size,key,id,offset});
 +      if(address<guest_memory_alias_low) __atomic_store_n(&guest_memory_alias_low,address,__ATOMIC_RELEASE);
 +      if(uint64_t(address)+size>guest_memory_alias_high) __atomic_store_n(&guest_memory_alias_high,uint64_t(address)+size,__ATOMIC_RELEASE); }
-+    spu_coh_mark_shared_range_locked(key,size);
++    // Only another view can hide a store from the thread whose reservation it
++    // breaks. The first view keeps plain stores until a second one is mapped;
++    // from then on both take the checked path, by key and by this address.
++    if(viewed) {
++        spu_coh_mark_shared_range_locked(key,size);
++        spu_coh_mark_view_locked(address,size);
++    }
 +    p.regions.at(address) = Region{size, true, std::move(backing)};
 +    invalidate_cache(p.memory_generation); return 1;
 +}

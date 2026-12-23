@@ -40,6 +40,8 @@ static int color_blit_probe(const char* mode)
     method(NV4097_SET_TEXTURE_IMAGE_RECT,width<<16|height);method(NV4097_SET_TEXTURE_CONTROL3,1u<<20|row);
     method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
     method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
+    /* Binding the FIFO completes prior work; the draw has to come after it. */
+    cellGcm_syscall_set_fifo(0,0);
     UINT before=0,after=0;
     if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 241;
     draw();
@@ -48,7 +50,7 @@ static int color_blit_probe(const char* mode)
         if(!d3d12_submit(NULL)) return 242;
         for(u32 i=0;i<row*height;i+=4) local_word(target+i,0x11223344u+i);
     }
-    if(!strcmp(mode,"no_backend")) s_d3d12_backend.read_local_color=NULL;
+    if(!strcmp(mode,"no_backend")) {s_d3d12_backend.read_local_color=NULL;s_d3d12_backend.queue_local_copy=NULL;}
     const u32 pixels=half?64:512;
     fifo_emit((3u<<13)|0x184,main_memory?0xFEED0001:0xFEED0000);fifo_emit((3u<<13)|0x188,main_memory?0xFEED0001:0xFEED0000);
     fifo_emit((3u<<13)|0x300,0xA);
@@ -60,7 +62,32 @@ static int color_blit_probe(const char* mode)
     fifo_emit((6u<<13)|0x318,0x100000);fifo_emit((6u<<13)|0x31C,0x100000);
     fifo_emit((6u<<13)|0x400,height<<16|pixels);fifo_emit((6u<<13)|0x404,0x20000|target_pitch);
     fifo_emit((6u<<13)|0x408,target+skip*16);fifo_emit((6u<<13)|0x40C,0);
-    cellGcm_syscall_set_fifo(fifo_size,0);cellGcm_rsx_process_fifo();
+    /* A label behind the copy: whoever sees it may read the copied bytes. */
+    const int label=!strcmp(mode,"label");
+    if(label) {
+        fifo_emit(0x1A4,0x66606660);fifo_emit(0x1D6C,0x90);
+        fifo_emit(0x1D74,7);
+    }
+    word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+    /* GET only tracks reading; the copy itself completes with its batch. */
+    const int blocking=main_memory || rewritten || !strcmp(mode,"no_backend");
+    if(s_local_copy.queued==blocking || (blocking && rsx_local_copies)) return 246;
+    if(rsx_local_copies) {
+        const u32 slot=previous_slot();
+        if(s_d3d.batches[slot].release[0].kind!=QUEUED_COPY || (label &&
+           (s_d3d.batches[slot].releases!=2 || s_d3d.batches[slot].release[1].kind!=QUEUED_RELEASE))) return 247;
+        /* Neighbouring bytes are not part of the copy. */
+        rsx_observe_local(destination-16,16);rsx_observe_local(destination+pitch*height,16);
+        if(!rsx_local_copies) return 248;
+    }
+    if(!strcmp(mode,"texture")) {
+        method(NV4097_SET_TEXTURE_OFFSET,destination);rsx_observe_primitive(&state,0);
+    } else if(!strcmp(mode,"vertex")) {
+        method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,destination);rsx_observe_vertices(&state,1,2);
+    } else if(!strcmp(mode,"surface")) {
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,destination);rsx_observe_primitive(&state,1);
+    } else s_d3d12_backend.finish_releases(&s_d3d,0,0,0);
+    if(rsx_local_copies) return 249;
     for(u32 y=0;y<height;++y) for(u32 x=0;x<pitch;x+=4) {
         u32 expected=x>=row?0xA5A5A5A5u:rewritten?0x11223344u+y*pitch+x:
             guest_word(0xC0000000u+table+y*row+(skip+x/(words*4))/step*(words*4)+x%(words*4));

@@ -39,7 +39,8 @@ extern void cellGcm_rsx_process_fifo(void);
 extern void* cellGcm_fifo_kick_event(void);
 static int queued_completions(void)
 {
-    return s_d3d.open_releases || s_d3d.batches[0].releases || s_d3d.batches[1].releases;
+    for(u32 i=0;i<FRAME_COUNT;++i) if(s_d3d.batches[i].releases) return 1;
+    return s_d3d.open_releases!=0;
 }
 /* Queued completions publish once their fence wakes the walker host. Poll
  * like a guest would: wait for the kick, then let the host drain again. */
@@ -906,14 +907,14 @@ static int tiled_main_probe(const char* mode)
     if(!rsx_queue_texture_release(&state,2) || guest_word(label)) return 65;
     s_d3d12_backend.finish_releases(NULL,0,(label&~127u)+128,128);
     if(guest_word(label)) return 68;
-    if(s_d3d.batches[0].fence || s_d3d.batches[1].fence || s_d3d.draw_count!=2 || s_d3d.open_releases!=2) return 53;
+    if(batches_in_flight() || s_d3d.draw_count!=2 || s_d3d.open_releases!=2) return 53;
     word(ea+sample,0xFFFF0000);
     method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1B0000);
     draw();
     if(guest_word(label) || !rsx_queue_texture_release(&state,3)) return 66;
     if(s_d3d.draw_count!=3 || s_d3d.open_releases!=3 || s_d3d.vp_parity!=first) return 54;
     word(ea+sample,0xFF123456);
-    if(!report(&stamp,&count) || count!=3*4096 || s_d3d.batches[0].fence || s_d3d.batches[1].fence) return 55;
+    if(!report(&stamp,&count) || count!=3*4096 || batches_in_flight()) return 55;
     if(guest_word(label)!=3) return 67;
     const u8 red[]={255,0,0,255};
     if(!texture_pixel(0x1C0000,sampled) || memcmp(sampled,green,4) ||
@@ -959,7 +960,7 @@ static int tiled_main_probe(const char* mode)
     rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
     draw();draw();
     /* Captured main reads keep both draws in the next group as well. */
-    if(s_d3d.draw_count!=2 || !d3d12_report(NULL,0x17C8,1,NULL,NULL) || (s_d3d.null_srvs[group^1][0]&1) ||
+    if(s_d3d.draw_count!=2 || !d3d12_report(NULL,0x17C8,1,NULL,NULL) || (s_d3d.null_srvs[previous_slot()][0]&1) ||
        !report(&stamp,&count) || count || !texture_pixel(0x1E0000,sampled) || memcmp(sampled,green,4)) return 60;
     /* A backend exposing only the original completion contract must receive
      * the same draws and produce identical pixels and query totals. */
@@ -987,7 +988,7 @@ static int tiled_main_probe(const char* mode)
         word(ea+sample,colors[i]);
         method(NV4097_SET_SURFACE_COLOR_AOFFSET,targets[i]);
         draw();
-        if(s_d3d.draw_count || s_d3d.batches[0].fence || s_d3d.batches[1].fence ||
+        if(s_d3d.draw_count || batches_in_flight() ||
            s_d3d.report_value!=(i+1)*4096) return 61;
     }
     backend->capture_reads=capture;
@@ -1687,7 +1688,7 @@ static int release_batches(int wrong)
      * the 32nd ends the batch: one submission, nothing visible yet. */
     method(0x1D6C,0xA0);
     if(!rsx_queue_texture_release(&state,32)) return 5;
-    const u32 slot=s_d3d.vp_parity^1u;
+    const u32 slot=previous_slot();
     if(s_d3d.frame_count!=frames+1 || s_d3d.draw_count || s_d3d.open_releases ||
        s_d3d.batches[slot].releases!=32 || guest_word(label) || guest_word(other)) return 6;
     if(wrong) { /* publishing in reverse leaves the first stores last */
@@ -1726,6 +1727,30 @@ static int release_batches(int wrong)
        guest_word(label)!=300) return 15;
     s_d3d12_backend.finish_releases(NULL,0,0,0);
     if(guest_word(label)!=300 || rsx_queue_texture_release(&state,301)) return 16;
+    /* Only the newest queued store of a label can answer a wait for it, whether
+     * its draws are encoded or not; one already published cannot. */
+    const rsx_backend* b=&s_d3d12_backend;
+    if(b->release_ahead(NULL,label,300)) return 17;
+    for(u32 i=0;i<2;++i) {
+        draw();method(0x1D6C,0x90);
+        if(!rsx_queue_texture_release(&state,400+i)) return 18;
+        if(!b->release_ahead(NULL,label,400+i) || b->release_ahead(NULL,label,401-i) || b->release_ahead(NULL,label,300) ||
+           b->release_ahead(NULL,other,400+i) || guest_word(label)!=300) return 19;
+        if(!i && (!b->flush(NULL) || s_d3d.draw_count || s_d3d.open_releases)) return 20;
+        if(!i && s_d3d.batches[previous_slot()].releases!=1) return 21;
+    }
+    b->finish_releases(NULL,0,0,0);
+    if(guest_word(label)!=401 || b->release_ahead(NULL,label,401)) return 22;
+    /* A flip leaves only the host's presentation queued: a release after it is
+     * stored at once, and the next draws still wait for that presentation. */
+    s_d3d.queue_dirty=QUEUE_SCANOUT;
+    if(!rsx_queue_texture_release(&state,500) || guest_word(label)!=500 || s_d3d.queue_dirty!=QUEUE_SCANOUT) return 23;
+    s_d3d.queue_dirty=QUEUE_PRESENT;
+    if(rsx_queue_texture_release(&state,501) || guest_word(label)!=500) return 24;
+    draw();
+    if(!rsx_queue_texture_release(&state,502)) return 25;
+    b->finish_releases(NULL,0,0,0);
+    if(guest_word(label)!=502 || s_d3d.queue_dirty) return 26;
     puts("texture releases: 32 per batch, published in FIFO order after the fence, ranged observers split only their batch");
     return 0;
 }
@@ -2463,7 +2488,7 @@ int main(int argc, char** argv)
         for(int n=0;n<50 && guest_word(0x10280000)!=0x1234ABCD;++n) {
             WaitForSingleObject(kick,100);cellGcm_rsx_process_fifo();
         }
-        if(guest_word(0x10280000)!=0x1234ABCD || s_d3d.batches[0].releases || s_d3d.batches[1].releases ||
+        if(guest_word(0x10280000)!=0x1234ABCD || queued_completions() ||
            guest_word(cellGcm_control_guest_addr()+4)!=fifo_size) return 129;
         puts("Verified real GPU IO unmap completion, preserved pending FIFO and semaphore order, remapped bindings, ZPASS 4096 then 0, no implicit present");
         rsx_d3d12_backend_shutdown();vm_shutdown();return 0;

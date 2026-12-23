@@ -96,6 +96,7 @@ using InputClock=std::chrono::steady_clock;
 struct AutomatedInput {
     bool configured=false;
     bool ldd=false;
+    bool virtual_pad=false; // port 0 is a pad with no USB identity, driven only by the command file
     std::filesystem::path path;
     uint16_t buttons=0;
     bool active=false,axes_present=false;
@@ -107,8 +108,9 @@ void input_automation_configure() {
     auto& automation=automated_input;if(automation.configured) return;
     automation.configured=true;
     const auto* mode=std::getenv("PS3_NATIVE_INPUT_MODE");
-    if(mode && std::strcmp(mode,"physical") && std::strcmp(mode,"ldd")) input_blocked("unknown automated input source");
+    if(mode && std::strcmp(mode,"physical") && std::strcmp(mode,"ldd") && std::strcmp(mode,"virtual")) input_blocked("unknown automated input source");
     automation.ldd=mode && !std::strcmp(mode,"ldd");
+    automation.virtual_pad=mode && !std::strcmp(mode,"virtual");
 #ifdef _WIN32
     const auto* path=_wgetenv(L"PS3_NATIVE_INPUT_FILE");
 #else
@@ -119,7 +121,7 @@ void input_automation_configure() {
         if(!automation.path.is_absolute() || automation.path.filename().empty()) input_blocked("automated input path must be absolute");
         automation.path=std::filesystem::canonical(automation.path.parent_path())/automation.path.filename();
     }
-    if(automation.ldd && automation.path.empty()) input_blocked("LDD automation requires an explicit command file");
+    if((automation.ldd || automation.virtual_pad) && automation.path.empty()) input_blocked("LDD and virtual automation require an explicit command file");
 }
 void input_transition() {
     if(automated_input.generation==UINT64_MAX) input_blocked("automated input generation overflow");
@@ -323,9 +325,13 @@ extern "C" void ps3_native_input_poll(void) {
     if(automated_input.ldd) { input_ldd_retire();return; }
     for (uint32_t port=0;port<pads.size();++port) {
         CellPadHostState sample{}; uint64_t generation=0;
-        if (!cellPadHostSnapshot(port,&sample,&generation)) input_blocked("host sample is unavailable");
+        const bool virtual_pad=!port && automated_input.virtual_pad;
+        if (virtual_pad) {
+            sample.connected=1;
+            sample.analog_lx=sample.analog_ly=sample.analog_rx=sample.analog_ry=128;
+        } else if (!cellPadHostSnapshot(port,&sample,&generation)) input_blocked("host sample is unavailable");
         auto& device=pads[port];
-        if (sample.connected && !device.registered) {
+        if (sample.connected && !device.registered && !virtual_pad) {
             uint16_t vendor=0,product=0;uint8_t route[8];
             if (cellPadHostIdentity(port,&vendor,&product)!=1 ||
                 ps3_native_pad_usb_route(vendor,product,route)!=1)

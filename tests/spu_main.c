@@ -445,14 +445,14 @@ int main(int argc, char** argv) {
         if(!strcmp(argv[1],"inline_guard_empty")) spu_code_enter_inline(&ctx,&empty,0);
         spu_code_enter_inline(&ctx,&code,0x2000);
         if(ctx.active_code!=&code || ctx.active_code_delta!=0x2000 ||
-            ctx.active_code_first!=0x12000 || ctx.active_code_end!=0x12010) return 84;
+            ctx.active_code->lsa+ctx.active_code_delta!=0x12000) return 84;
         if(!strcmp(argv[1],"inline_guard_reentry")) {
             ctx.ls[0x1200F]^=1;spu_code_enter_inline(&ctx,&code,0x2000);
             return 85;
         }
         memcpy(ctx.ls+SPU_LS_SIZE-16,bytes,sizeof bytes);
         spu_code_enter_inline(&ctx,&edge,0);
-        if(ctx.active_code!=&edge || ctx.active_code_end!=SPU_LS_SIZE) return 85;
+        if(ctx.active_code!=&edge || ctx.active_code_delta) return 85;
         puts("Inline SPU entry preserves exact bytes, relocation, bounds and active-code metadata");
         return 0;
     }
@@ -882,6 +882,26 @@ int main(int argc, char** argv) {
         spu_code_enter(&ctx, &segment, 0);
         return 73;
     }
+    /* A segment is compared once; a reported write that meets it ends the proof. */
+    const uint8_t other_code[4] = {0, 0, 0, 0};
+    const spu_overlay_code_segment other = {0x5000, 4, other_code};
+    spu_code_enter_inline(&ctx, &segment, 0);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] != &segment) return 90;
+    spu_code_enter_inline(&ctx, &other, 0);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 91;
+    for (unsigned twice = 0; twice < 2; ++twice)
+        for (uint32_t beside = 0x2FF0; beside <= 0x5010; beside += beside == 0x2FF0 || beside == 0x4FF0 ? 0x20 : 0x1FE0)
+            spu_ls_write32(&ctx, beside, beside);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] != &segment ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 98;
+    /* The range later stores skip the report for ends at both kept segments. */
+    (void)spu_lifted_lookup(&ctx, 0x3000); /* a dispatched context has a store range */
+    spu_ls_write32(&ctx, 0x4000, 1);
+    if (ctx.code_store.first != 0x3010 || ctx.code_store.end != 0x5000) return 101;
+    spu_ls_write32(&ctx, 0x3000, argc > 1 && !strcmp(argv[1], "code_known_mutation") ? 0 : 0x40800383);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] || ctx.code_known_used) return 99;
+    spu_code_enter_inline(&ctx, &segment, 0);
+    if (argc > 1 && !strcmp(argv[1], "code_known_mutation")) return 100;
     if (argc > 1 && !strcmp(argv[1], "code_mutation")) {
         spu_ls_write32(&ctx, 0x3000, 0);
         return 5;

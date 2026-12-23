@@ -15,13 +15,16 @@ static void own_opd_jump(ppu_context* ctx) {
     ps3_native_call_opd(ctx, 0xD0103000);
     ++resumed_bridge;
 }
+// The checks as lifted code runs them: on its own ctx.
+static void note(ppu_aot_frame& frame, ppu_context* ctx, unsigned slot) { PPU_AOT_NOTE(frame, slot); }
+static void after(ppu_aot_frame& frame, ppu_context* ctx, unsigned slot) { PPU_AOT_AFTER(frame, slot); }
 int main(int argc, char** argv) {
     if (vm_init() || vm_commit(0xD0100000, 0x20000)) return 1;
     g_ppu_main_stack_addr = 0xD0100000; g_ppu_main_stack_size = 0x20000;
     ppu_context ctx{}; ctx.thread_id = 1; ctx.gpr[1] = 0xD011F000;
     if (argc == 2) {
         const uint32_t pcs[] = {0x1004, 0x1010}; uint64_t stacks[2]{};
-        ppu_aot_frame outer(&ctx, pcs, stacks, 2); outer.note(0);
+        ppu_aot_frame outer(&ctx, pcs, stacks, 2); note(outer, &ctx, 0);
         ctx.lr = 0x1004;
         if (!strcmp(argv[1], "pc")) ctx.lr = 0x1234;
         if (!strcmp(argv[1], "stack")) ctx.gpr[1] -= 16;
@@ -30,13 +33,13 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[1], "unvisited")) ctx.lr = pcs[1];
         if (!strcmp(argv[1], "expired")) {
             const uint32_t old_pc = 0x1234; uint64_t old_sp{};
-            { ppu_aot_frame old(&ctx, &old_pc, &old_sp, 1); old.note(0); }
+            { ppu_aot_frame old(&ctx, &old_pc, &old_sp, 1); note(old, &ctx, 0); }
             ctx.lr = old_pc;
         }
         if (!strcmp(argv[1], "context")) {
             ppu_context other = ctx; const uint32_t other_pc = 0x2004; uint64_t other_sp{};
-            ppu_aot_frame inner(&other, &other_pc, &other_sp, 1); inner.note(0); inner.after(0);
-        } else outer.after(0);
+            ppu_aot_frame inner(&other, &other_pc, &other_sp, 1); note(inner, &other, 0); after(inner, &other, 0);
+        } else after(outer, &ctx, 0);
         return 2;
     }
     ppu_register_function(0x30300, own_opd_jump);

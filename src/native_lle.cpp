@@ -42,7 +42,8 @@ extern "C" void spu_set_report_observer(void (*)(const spu_context*,uint32_t,con
 
 // Every lifecycle change of a resident starts a new generation. Static bindings
 // verified in the current one cannot have lost their provider.
-static std::atomic<uint64_t> lifecycle_generation{1};
+std::atomic<uint64_t> native_lle_generation{1};
+#define lifecycle_generation native_lle_generation
 template<class T> struct Lifecycle {
     std::atomic<T> value{};
     T load(std::memory_order order=std::memory_order_seq_cst) const { return value.load(order); }
@@ -124,23 +125,9 @@ static LleProcessState& lle_state() {
 #define loaded_count (lle_state().count)
 #define process_boot (lle_state().boot)
 static bool static_data_ready(const NativeLleModule*, bool, bool);
-// Lifted functions of one image call each other constantly. The outermost frame
-// of a thread holds the image active, which excludes stop and unload, so nested
-// frames only count here while no lifecycle has changed since it was checked.
-// Frames nest, so an image another one displaced keeps its own full count.
-struct HeldImage {
-    Resident* resident=nullptr;
-    uint32_t base=0,depth=0;
-    uint64_t process=0,generation=0;
-};
-static thread_local std::array<HeldImage,16> held_images;
-static HeldImage& held_image(uint32_t base) { return held_images[(base>>16 ^ base>>20)%held_images.size()]; }
-NativeLleExecution::NativeLleExecution(uint32_t base) : resident(nullptr),process(guest_process_current()) {
-    auto& held=held_image(base);
-    if (held.depth && held.base==base && held.process==process &&
-        held.generation==lifecycle_generation.load(std::memory_order_acquire)) {
-        ++held.depth; resident=held.resident; return;
-    }
+__thread NativeLleHeld native_lle_held[16];
+void* NativeLleExecution::enter(uint32_t base) {
+    auto& held=NativeLleExecution::held(base); const auto process=guest_process_current();
     auto& state=lle_state(); std::lock_guard lock(state.mutex);
     const size_t count = state.count.load(std::memory_order_acquire);
     for (size_t i=0;i<count;++i) if (state.modules[i].module->base==base) {
@@ -156,23 +143,22 @@ NativeLleExecution::NativeLleExecution(uint32_t base) : resident(nullptr),proces
             std::fflush(stderr);ps3_native_stop();
         }
         module.bindings_verified=generation;
-        resident=&module;
         // A stop routine is checked at every entry: only its own thread may run.
         const auto current=stage==4 ? 0 : generation;
         if (!held.depth) held={&module,base,1,process,current};
-        else if (held.resident==&module) { held.generation=current; ++held.depth; return; }
-        ++module.active; return;
+        else if (held.resident==&module) { held.generation=current; ++held.depth; return &module; }
+        ++module.active; return &module;
     }
     std::fprintf(stderr,"[native-blocked] AOT call to inactive original PRX base=0x%08X\n",base);
     std::fflush(stderr); ps3_native_stop();
 }
-NativeLleExecution::~NativeLleExecution() {
+void NativeLleExecution::leave(uint32_t base,void* resident,uint64_t process) {
     if (process!=guest_process_current()) {
         std::fprintf(stderr,"[native-blocked] original PRX frame crossed guest process ownership\n"); std::fflush(stderr); ps3_native_stop();
     }
     auto* module=static_cast<Resident*>(resident);
     if (module) {
-        auto& held=held_image(module->module->base);
+        auto& held=NativeLleExecution::held(base);
         if (held.depth && held.resident==module && --held.depth) return;
     }
     auto& state=lle_state(); std::lock_guard lock(state.mutex);
@@ -1079,8 +1065,7 @@ extern "C" void ps3_native_prx_import(const char* library,uint16_t version,uint3
     const uint64_t sp=ctx->gpr[1], toc=ctx->gpr[2];
     if (sp>UINT32_MAX-0x30u || (sp&15) || !ps3_native_guest_range_backed((uint32_t)sp+0x28,8))
         prx_blocked("original import requires a valid caller frame");
-    uint8_t bytes[8]; for (unsigned i=0;i<8;++i) bytes[i]=uint8_t(toc>>(56-i*8));
-    ppu_write_coherent((uint32_t)sp+0x28,bytes,8);
+    vm_write64((uint32_t)sp+0x28,toc);
     const NativeLleModule* module=nullptr;
     if(!std::strcmp(library,"sys_io")) for(size_t i=0;i<loaded_count.load();++i)
         if(opd>=loaded[i].module->base && uint64_t(opd)+8<=uint64_t(loaded[i].module->base)+loaded[i].module->size) { module=loaded[i].module;break; }

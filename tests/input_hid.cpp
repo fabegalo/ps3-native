@@ -73,6 +73,26 @@ int ps3_native_pad_usb_route(uint16_t vendor,uint16_t product,uint8_t route[8]) 
     const uint8_t own_route[]={1,2,3,0,0,0,0,0};if (route_result==1) std::memcpy(route,own_route,8);return route_result;
 }
 int main(int argc,char** argv) {
+    if(argc==3 && !std::strcmp(argv[1],"virtual")) {
+#ifdef _WIN32
+        // The virtual pad is present without a host controller and holds no USB identity.
+        const auto path=std::filesystem::absolute(std::filesystem::path(argv[2]));
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file)); }
+        CHECK(!_putenv_s("PS3_NATIVE_INPUT_MODE","virtual"));
+        CHECK(!_wputenv_s(L"PS3_NATIVE_INPUT_FILE",path.c_str()));
+        CHECK(ps3_native_hid_open(1,0,0x404)==CELL_OK);const auto handle=read32(0x404);
+        CHECK(ps3_native_hid_open(1,1,0x408)==int32_t(CELL_EINVAL) && host_snapshot_count>=3);
+        CHECK(pads[0].registered && !pads[0].vendor && !pads[0].product && !pads[1].registered);
+        CHECK(pads[0].sample.analog_lx==128 && pads[0].sample.analog_ry==128 && !pads[0].sample.buttons);
+        { std::ofstream file(path,std::ios::binary|std::ios::trunc);CHECK(bool(file<<"0x0008 500\n")); }
+        const auto deadline=InputClock::now()+std::chrono::seconds(5);
+        do ps3_native_input_poll(); while(!pads[0].sample.buttons && InputClock::now()<deadline);
+        CHECK(pads[0].sample.buttons==CELL_PAD_CTRL_START && std::filesystem::file_size(path)==0);
+        CHECK(ps3_native_hid_read(handle,2,0x700,16)==16 && read32(0x704)==0x00080000);
+        std::filesystem::remove(path);std::puts("Virtual pad: connected, neutral, no identity, command consumed and read back");
+#endif
+        return 0;
+    }
     if(argc==3 && (!std::strcmp(argv[1],"ldd") || !std::strcmp(argv[1],"ldd_stale"))) {
 #ifdef _WIN32
         const auto path=std::filesystem::absolute(std::filesystem::path(argv[2]));

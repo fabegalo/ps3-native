@@ -5,9 +5,9 @@ if(NOT lifted OR NOT EXISTS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp.h")
     message(FATAL_ERROR "Local AOT output is missing")
 endif()
 file(STRINGS "${PS3_NATIVE_RECOMP_DIR}/ppu_recomp.h" scheduler_version
-    REGEX "^#define PPU_AOT_SCHEDULER_VERSION[ \t]+1([ \t]|$)")
+    REGEX "^#include \"ppu_aot_host.h\"")
 if(NOT scheduler_version)
-    message(FATAL_ERROR "PPU AOT predates scheduler checkpoints; regenerate before building")
+    message(FATAL_ERROR "PPU AOT predates the inline scheduler and frame checks; regenerate before building")
 endif()
 
 set_source_files_properties(${lifted} PROPERTIES LANGUAGE CXX)
@@ -289,6 +289,11 @@ if(PS3_NATIVE_SPU_DIR)
             target_sources(ps3-native-module PRIVATE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c")
             set_property(SOURCE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c" APPEND PROPERTY
                 COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
+            if(native_isa_v3)
+                # Lifted SPU code only runs below spu_run_with_halt, which sets the SPU float mode.
+                set_property(SOURCE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c" APPEND PROPERTY
+                    COMPILE_DEFINITIONS SPU_FLOAT_RZ_CODE)
+            endif()
             # This original SPURS loader entry resets r1, abandoning the old guest stack.
             if(name STREQUAL "spu_5b62b86c8979609c33633d53cb0074d1b31a519d5222dec892f5a19da00dfb38")
                 string(JSON image_id GET "${spu_inventory}" programs ${i} image_id)
@@ -320,6 +325,11 @@ else()
     target_compile_options(ps3-native-module PRIVATE -ffp-contract=off)
 endif()
 target_link_libraries(ps3-native-module PRIVATE ps3recomp_runtime)
+if(native_isa_v3)
+    target_sources(ps3-native-module PRIVATE src/native_isa.c)
+    set_property(SOURCE src/native_isa.c APPEND PROPERTY COMPILE_OPTIONS
+        -mno-avx2 -mno-avx -mno-fma -mno-bmi -mno-bmi2 -mno-lzcnt -mno-movbe -mno-f16c)
+endif()
 if(WIN32)
     target_link_libraries(ps3-native-module PRIVATE dbghelp user32 gdi32 winmm shlwapi synchronization psapi)
     target_link_options(ps3-native-module PRIVATE /STACK:268435456)

@@ -39,10 +39,10 @@ class CodegenTests(unittest.TestCase):
         for boundary in ('loc_00010000:', 'ctx->gpr[7] = spu_rdch(ctx, 0);',
                          'spu_wrch(ctx, 21, ctx->gpr[4]);', 'spu_trace_pc(ctx, 0x10000);'):
             result=SPULifter._data_store_blocks(block+[boundary]+block)
-            self.assertEqual(sum('spu_ls_store_block _stores' in line for line in result),2)
+            self.assertEqual(sum('spu_ls_stores_proved(' in line for line in result),2)
             middle=result.index(boundary)
-            self.assertEqual(result[middle-1].strip(),'}')
-            self.assertEqual(result[middle+1].strip(),'if (SPU_LS_PLAIN(ctx)) {')
+            self.assertEqual([line.strip() for line in result[middle-2:middle]],['}','}'])
+            self.assertEqual(result[middle+1].strip(),'{')
 
     def test_spu_register_block_publishes_every_written_register(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
@@ -54,14 +54,32 @@ class CodegenTests(unittest.TestCase):
                'ctx->gpr[3] = spu_ai(ctx->gpr[3], 16);']
         result=[line.strip() for line in SPULifter._data_store_blocks(block)]
         split=result.index('} else {')
-        fast,plain=result[:split],result[split+1:-1]
+        fast,plain=result[:split],result[split+1:-2]
         self.assertEqual(plain,block)
-        self.assertIn('u128 _r3 = ctx->gpr[3], _r6 = ctx->gpr[6];',fast)
+        self.assertIn('u128 _r3 = spu_reg_get(ctx, 3), _r6 = spu_reg_get(ctx, 6);',fast)
         self.assertIn('u128 _r4, _r5;',fast)
-        self.assertEqual(fast[-3:],[f'ctx->gpr[{r}] = _r{r};' for r in (4,5,3)])
-        self.assertFalse([line for line in fast[1:-3] if 'ctx->gpr' in line and not line.startswith('u128 ')])
+        self.assertEqual(fast[-3:],[f'spu_reg_put(ctx, {r}, _r{r});' for r in (4,5,3)])
+        self.assertFalse([line for line in fast[3:-3] if 'ctx->gpr' in line and not line.startswith('u128 ')])
         # One operation gains nothing: keep its plain form.
         self.assertEqual(SPULifter._data_store_blocks(block[4:]),block[4:])
+
+    def test_spu_register_block_proves_an_address_once(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        store='spu_ls_write128(ctx, {}, ctx->gpr[9]);'.format
+        ranges,accesses=SPULifter._block_ranges([
+            store('ctx->gpr[1]._u32[0] + -0x10'),
+            'ctx->gpr[1] = spu_ai(ctx->gpr[1], -160);',
+            'ctx->gpr[4] = spu_ls_read128(ctx, ctx->gpr[1]._u32[0] + 0x20);',
+            store('ctx->gpr[1]._u32[0] + 0x30'),
+            'ctx->gpr[7] = spu_il(64);',
+            store('ctx->gpr[1]._u32[0] + ctx->gpr[7]._u32[0]'),
+            store('ctx->gpr[4]._u32[0] + 0x10'),        # a loaded base has no known address
+            store('ctx->gpr[1]._u32[0] + 0x18'),        # half a quadword away: rounds on its own
+            'ctx->gpr[8] = spu_ls_read128(ctx, 0x9C40);'])
+        self.assertEqual(ranges,[('ctx->gpr[1]._u32[0] + (-128)',128,16,112),
+                                 ('ctx->gpr[1]._u32[0] + (-136)',16,0,0)])
+        self.assertEqual(accesses,{0:(0,112),2:(0,0),3:(0,16),5:(0,32),7:(1,0)})
 
     def test_spu_call_keeps_its_code_unless_the_return_entry_verifies(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
