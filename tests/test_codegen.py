@@ -39,10 +39,41 @@ class CodegenTests(unittest.TestCase):
         for boundary in ('loc_00010000:', 'ctx->gpr[7] = spu_rdch(ctx, 0);',
                          'spu_wrch(ctx, 21, ctx->gpr[4]);', 'spu_trace_pc(ctx, 0x10000);'):
             result=SPULifter._data_store_blocks(block+[boundary]+block)
-            self.assertEqual(sum('spu_ls_store_block stores' in line for line in result),2)
+            self.assertEqual(sum('spu_ls_store_block _stores' in line for line in result),2)
             middle=result.index(boundary)
             self.assertEqual(result[middle-1].strip(),'}')
-            self.assertEqual(result[middle+1].strip(),'{')
+            self.assertEqual(result[middle+1].strip(),'if (SPU_LS_PLAIN(ctx)) {')
+
+    def test_spu_register_block_publishes_every_written_register(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        block=['ctx->gpr[4] = spu_ls_read128(ctx, ctx->gpr[3]._u32[0]);',
+               '/* branch hint (ignored) */;',
+               'ctx->gpr[5] = spu_a(ctx->gpr[4], ctx->gpr[6]);',
+               'spu_ls_write128(ctx, ctx->gpr[3]._u32[0], ctx->gpr[5]);',
+               'ctx->gpr[3] = spu_ai(ctx->gpr[3], 16);']
+        result=[line.strip() for line in SPULifter._data_store_blocks(block)]
+        split=result.index('} else {')
+        fast,plain=result[:split],result[split+1:-1]
+        self.assertEqual(plain,block)
+        self.assertIn('u128 _r3 = ctx->gpr[3], _r6 = ctx->gpr[6];',fast)
+        self.assertIn('u128 _r4, _r5;',fast)
+        self.assertEqual(fast[-3:],[f'ctx->gpr[{r}] = _r{r};' for r in (4,5,3)])
+        self.assertFalse([line for line in fast[1:-3] if 'ctx->gpr' in line and not line.startswith('u128 ')])
+        # One operation gains nothing: keep its plain form.
+        self.assertEqual(SPULifter._data_store_blocks(block[4:]),block[4:])
+
+    def test_spu_call_keeps_its_code_unless_the_return_entry_verifies(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        from spu_disasm import disassemble_spu
+        code=bytes.fromhex('33020000'+'40800083'+'35000000')
+        for bounds,kept in ({},True),({0x1000:0x1004,0x1004:0x100C},False):
+            lifter=SPULifter(); lifter.original_bounds=bounds
+            body='\n'.join(lifter.lift_function(disassemble_spu(code,0x1000),0x1000,0x100C).body_lines)
+            self.assertEqual('SPU_CODE_RESTORE(ctx)' in body,kept)
+            self.assertEqual('SPU_CODE_SAVE(ctx)' in body,kept)
+            self.assertEqual(body.count('spu_code_enter_inline('),1 if kept else 2)
 
     def test_spu_single_constructor_and_destructor_tables(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))

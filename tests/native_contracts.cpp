@@ -183,6 +183,8 @@ u32 ps3_spu_printf_callback(u32);
 void ppu_resv_register(ppu_context*);
 int ppu_stwcx32(uint64_t, uint32_t, uint32_t);
 void ppu_write_coherent(uint32_t, const void*, uint32_t);
+void ppu_resv_resume(void);
+void ppu_resv_suspend(void);
 }
 static unsigned callbacks;
 static int own_audio_output = 1;
@@ -6956,6 +6958,55 @@ int main(int argc, char** argv) {
         if(!guest_process_bind(0) || call(352,0x31030) || vm_read32(0x31034)!=before ||
            !guest_process_destroy(producer) || !guest_process_destroy(consumer)) return 15;
         vm_shutdown();puts("LV2 mapper unmap: process-local handles, exact views, fault preservation, copyout before unmap, aliases and final-reference quota release");return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"reservation_running")) {
+        // A scheduler reports which threads may run; breaks visit only those.
+        if(vm_init() || vm_commit(0x30000,0x10000)) return 1;
+        constexpr uint64_t none=UINT64_C(0x100000000);
+        static ppu_context contexts[2]{};
+        ppu_context& local=contexts[0];
+        ppu_resv_register(&local);ppu_resv_resume();
+        auto peer_store=[](uint32_t address) {
+            std::thread([&] { const uint32_t value=7;ppu_write_coherent(address,&value,sizeof value); }).join();
+        };
+        local.reserve_addr=0x30040;peer_store(0x300C0);
+        if(local.reserve_addr!=0x30040) return 2;
+        peer_store(0x30044);
+        if(local.reserve_addr!=none) return 3;
+        // Losing the permit ends the reservation, as a context switch does.
+        local.reserve_addr=0x30040;ppu_resv_suspend();
+        if(local.reserve_addr!=none) return 4;
+        ppu_resv_resume();local.reserve_addr=0x30040;
+        // Stores to a line reachable through a shared view take the lock-free path.
+        spu_lockline_lock();spu_coh_mark_shared_range_locked(0x30000,0x10000);spu_lockline_unlock();
+        std::thread([] { vm_write32(0x30048,9); }).join();
+        if(local.reserve_addr!=none) return 5;
+        // A thread that resumes and reserves either reads the peer's store or loses
+        // the reservation to it, however its permit changes interleave with stores.
+        std::atomic<bool> stop{false},missed{false};
+        std::thread writer([&] { for(uint32_t value=1;!stop;++value) vm_write32(0x30084,value); });
+        auto reserve=[&](ppu_context& context,unsigned step) {
+            for(unsigned i=0;i<40000 && !missed;++i) {
+                if(i%step==0) {ppu_resv_suspend();ppu_resv_resume();}
+                context.reserve_addr=0x30080;
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                const uint32_t seen=vm_read32(0x30084);
+                while(vm_read32(0x30084)==seen) std::this_thread::yield();
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+                while(static_cast<volatile uint64_t&>(context.reserve_addr)!=none)
+                    if(std::chrono::steady_clock::now()>until) {missed=true;break;}
+            }
+        };
+        std::thread worker([&] {
+            ppu_resv_register(&contexts[1]);ppu_resv_resume();reserve(contexts[1],3);ppu_resv_suspend();
+        });
+        reserve(local,5);worker.join();stop=true;writer.join();
+        if(missed) return 6;
+        // A second context on one host thread cannot be reported: visit them all.
+        static ppu_context second{};ppu_resv_register(&second);
+        second.reserve_addr=0x30040;peer_store(0x30040);
+        if(second.reserve_addr!=none) return 7;
+        vm_shutdown();puts("PPU reservations: running threads, permit loss, shared-view stores and concurrent resumes");return 0;
     }
     if (argc==2 && !strcmp(argv[1],"reservation_zero")) {
         if(vm_init()) return 1;

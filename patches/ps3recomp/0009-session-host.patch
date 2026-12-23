@@ -311,7 +311,16 @@
  
  /* ppu_loader.cpp - PPU reservation bookkeeping. The ppu_memory.h inlines call
   * these on every store so lwarx/stwcx reservations can be broken; with no PPU
-@@ -62,6 +90,12 @@
+@@ -29,6 +57,8 @@
+  * stwcx can break its reservation. With g_resv_store_active off there is
+  * nothing to register into. */
+ void ppu_resv_register(void* ctx) { (void)ctx; }
++void ppu_resv_resume(void) {}
++void ppu_resv_suspend(void) {}
+ 
+ /* ppu_loader.cpp - the size of the guest address space the loader mapped.
+  * This host calloc's its own VM and passes bounds explicitly, so the bounds
+@@ -62,6 +92,12 @@
  
  /* ppu_loader.cpp - out-of-line big-endian guest loads. The loader's version
   * bounds-checks against the mapped image; this host owns the whole arena. */
@@ -324,7 +333,7 @@
  uint32_t vm_read32(uint64_t addr)
  {
      uint32_t v;
-@@ -71,6 +105,22 @@
+@@ -71,6 +107,22 @@
  
  /* ppu_fs.cpp - VFS root consulted by cellGame/cellFs path mapping. */
  const char* ppu_vfs_root = ".";
@@ -347,7 +356,7 @@
  
  /* ---------------------------------------------------------------------------
   * Title-diagnostic hooks the HLE modules call into the PPU loader.
-@@ -126,6 +176,61 @@
+@@ -126,6 +178,61 @@
  uint32_t g_spu_image_src_ea = 0;
  uint32_t g_spu_image_ls_start = 0;
  uint32_t g_spu_image_span = 0;

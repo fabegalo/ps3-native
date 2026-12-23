@@ -11,6 +11,9 @@
 extern "C" [[noreturn]] void ps3_native_stop(void);
 extern "C" uint64_t guest_process_current(void);
 extern "C" void ppu_thread_note_block(uint64_t);
+// Only a thread with an execution permit can hold a lwarx reservation (ppu_loader.cpp).
+extern "C" void ppu_resv_resume(void);
+extern "C" void ppu_resv_suspend(void);
 namespace {
 enum State { vacant, dormant, ready, running, blocked, diagnostic_paused, exited };
 struct Thread {
@@ -32,6 +35,10 @@ std::array<std::condition_variable,PPU_THREAD_MAX> turn;
 uint64_t sequence=0;
 struct Binding { uint64_t current, process; bool permit; };
 thread_local Binding binding{};
+void permit(bool granted) {
+    binding.permit=granted;
+    if (granted) ppu_resv_resume(); else ppu_resv_suspend();
+}
 [[noreturn]] void stop(const char* reason) {
     std::fprintf(stderr,"[native-blocked] PPU scheduler: %s\n",reason);
     std::fflush(stderr); ps3_native_stop();
@@ -129,12 +136,12 @@ static void checkpoint_slow(uint64_t id) {
     if (t.state==running && rank(t)<2) return;
     if (t.state==dormant) stop("unstarted worker executed AOT code");
     if (t.state==blocked) t.sequence=++sequence;
-    t.state=ready; binding.permit=false; update();
+    t.state=ready; permit(false); update();
     turn[id-1].wait(lock,[&] {
         unsigned count=0; for (const auto& other:known()) count+=other.state==running;
         return count<2 && rank(t)<2;
     });
-    t.state=running; binding.permit=true; update();
+    t.state=running; permit(true); update();
 }
 extern "C" void ppu_scheduler_checkpoint(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
@@ -148,7 +155,7 @@ extern "C" void ppu_scheduler_block_current(void) {
     std::lock_guard lock(mutex); auto& t=get(binding.current); owner(t,binding.current);
     if (t.state==blocked) return;
     if (!((t.state==running && binding.permit) || (t.state==ready && !binding.permit))) stop("blocking without an execution permit");
-    t.state=blocked; binding.permit=false; update();
+    t.state=blocked; permit(false); update();
 }
 extern "C" void ppu_scheduler_wake(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
@@ -161,7 +168,7 @@ extern "C" void ppu_scheduler_diagnostic_pause(uint64_t id,const char* operation
     std::unique_lock lock(mutex);auto& t=get(id);owner(t,id);
     if(t.state!=running && t.state!=ready && t.state!=blocked) stop("invalid diagnostic pause state");
     ppu_thread_note_block(id);
-    t.state=diagnostic_paused;binding.permit=false;update();
+    t.state=diagnostic_paused;permit(false);update();
     std::fprintf(stderr,"[native-paused] tid=%llu operation=%s value=%llX cia=%08X lr=%08X args=%llX,%llX,%llX,%llX,%llX,%llX\n",
         (unsigned long long)id,operation,(unsigned long long)value,(unsigned)cia,(unsigned)lr,
         (unsigned long long)args[0],(unsigned long long)args[1],(unsigned long long)args[2],
@@ -179,7 +186,7 @@ extern "C" void ppu_scheduler_yield_current(void) {
     if (!ppu_scheduler_enabled() || !binding.current) return;
     {
         std::lock_guard lock(mutex); auto& t=get(binding.current); owner(t,binding.current);
-        t.sequence=++sequence; t.state=ready; binding.permit=false; update();
+        t.sequence=++sequence; t.state=ready; permit(false); update();
     }
     ppu_scheduler_checkpoint(binding.current);
 }
@@ -187,7 +194,7 @@ extern "C" void ppu_scheduler_finish(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;
     std::lock_guard lock(mutex); auto& t=get(id); owner(t,id);
     for (const auto& other:known()) if (other.waits_for==id) stop("thread exited while owning an inherited dependency");
-    t.state=exited; t.waits_for=0; binding.current=0; binding.permit=false; update();
+    t.state=exited; t.waits_for=0; binding.current=0; permit(false); update();
 }
 extern "C" int ppu_scheduler_thread_finished(uint64_t id) {
     if(!ppu_scheduler_enabled()) return 1;

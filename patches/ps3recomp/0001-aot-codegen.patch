@@ -960,16 +960,18 @@
                  internal.add(tgt)
  
          # Chunks merged into this function (--merge-chunks) are otherwise entered
-@@ -570,7 +595,7 @@
+@@ -570,7 +595,9 @@
          # every transfer. As gotos they would not, and a job waiting in a loop
          # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
          # each merged chunk entry hands back to the drain when one is pending.
 -        merged_starts = {a for a in getattr(self, "func_starts", ()) if start < a < end}
 +        merged_starts = {a for a in self.original_bounds if start < a < end} if original_end < end else set()
++        # A call that ends its chunk continues at an entry which verifies its own bytes.
++        self._verified_entries = merged_starts | ({end} & set(getattr(self, "func_starts", ())))
          last_insn = None
          for insn in insns:
              if insn.addr < start or insn.addr >= end:
-@@ -578,10 +603,12 @@
+@@ -578,10 +605,12 @@
              if insn.addr in internal or insn.addr in merged_starts:
                  func.body_lines.append(f"loc_{insn.addr:08X}:")
              if insn.addr in merged_starts:
@@ -983,7 +985,7 @@
              c = self._translate(insn, func)
              if c:
                  if self.trace:
-@@ -601,7 +628,7 @@
+@@ -601,7 +630,7 @@
          if (last_insn is not None
                  and (last_insn.mnemonic not in _TERMINATORS
                       or (last_insn.mnemonic == "stop"
@@ -992,7 +994,7 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +651,143 @@
+@@ -624,8 +653,186 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -1012,7 +1014,7 @@
 +
 +        def pure(line):
 +            c = line.strip()
-+            if c == '/* nop */;':
++            if c in ('/* nop */;', '/* branch hint (ignored) */;'):
 +                return True
 +            allowed = bool(re.fullmatch(r'ctx->gpr\[\d+\] = spu_\w+\([^;]*\);', c) or
 +                           re.fullmatch(r'spu_ls_write128\(ctx, [^;]*, ctx->gpr\[\d+\]\);', c))
@@ -1024,7 +1026,10 @@
 +            return [c.replace('spu_ls_write128(ctx,', 'spu_ls_write128_block(ctx, &stores,', 1) for c in lines]
 +
 +        def flush():
-+            if len(pending) >= 8 and sum('spu_ls_write128(' in c for c in pending) >= 2:
++            promoted = SPULifter._register_block(pending)
++            if promoted is not None:
++                result.extend(promoted)
++            elif len(pending) >= 8 and sum('spu_ls_write128(' in c for c in pending) >= 2:
 +                result.extend(['    {','    spu_ls_store_block stores = spu_ls_store_block_cached(ctx);',*stores(pending),'    }'])
 +            else:
 +                result.extend(pending)
@@ -1059,6 +1064,46 @@
 +            i += 1
 +        flush()
 +        return result
++
++    @staticmethod
++    def _register_block(lines):
++        """Keep a pure straight-line block's registers in host registers.
++
++        Every register the block writes is published once, at its end: nothing
++        between two pure lines can observe ctx->gpr. A repointed local store may
++        alias it and an armed diagnostic prints it: both select the plain form."""
++        reference = re.compile(r'ctx->gpr\[(\d+)\]')
++        incoming, written, references = [], [], 0
++        for line in lines:
++            c = line.strip()
++            references += len(reference.findall(c))
++            target = re.match(r'ctx->gpr\[(\d+)\] = ', c)
++            for r in reference.findall(c[target.end():] if target else c):
++                if r not in written and r not in incoming:
++                    incoming.append(r)
++            if target and target[1] not in written:
++                written.append(target[1])
++        if references < len(incoming) + len(written) + 2:
++            return None
++        stores = any('spu_ls_write128(' in c for c in lines)
++        fast = []
++        for line in lines:
++            c = line.strip()
++            if c.startswith('/*'):
++                continue
++            store = c.startswith('spu_ls_write128(')
++            c = reference.sub(r'_r\1', c).replace('spu_ls_read128(ctx,', 'spu_ls_read128_local(_ls,')
++            fast.append('    ' + (c.replace('spu_ls_write128(ctx,', '_stores = spu_ls_write128_local(ctx, _stores,', 1)
++                                  if store else c))
++        fresh = [f'_r{r}' for r in written if r not in incoming]
++        return ['    if (SPU_LS_PLAIN(ctx)) {',
++                '    const uint8_t* const _ls = ctx->ls_store; (void)_ls;',
++                *(['    spu_ls_store_block _stores = spu_ls_store_block_cached(ctx);'] if stores else []),
++                *([f'    u128 {", ".join(f"_r{r} = ctx->gpr[{r}]" for r in incoming)};'] if incoming else []),
++                *([f'    u128 {", ".join(fresh)};'] if fresh else []),
++                *fast,
++                *[f'    ctx->gpr[{r}] = _r{r};' for r in written],
++                '    } else {', *lines, '    }']
 +
 +    @staticmethod
 +    def _register_store_loop(label, body, branch):
@@ -1136,7 +1181,7 @@
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +843,7 @@
+@@ -681,7 +888,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1145,7 +1190,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +856,11 @@
+@@ -694,11 +901,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1162,7 +1207,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1069,10 @@
+@@ -907,10 +1114,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1175,21 +1220,23 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1161,11 @@
+@@ -999,11 +1206,12 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
 -                return (f"{link} {{ int32_t _si = (int32_t)ctx->image_id; {rs}"
-+                return (f"{link} {{ SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
++                save, restore = self._call_code(addr + 4)
++                return (f"{link} {{ {save}int32_t _si = (int32_t)ctx->image_id; {rs}"
                          f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                          f"ctx->host_depth++; {self.prefix}spu_func_{tgt:08X}(ctx); "
-                         f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; "
+-                        f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; "
 -                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
-+                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
++                        f"spu_drain_return(ctx, {self._pc(addr + 4)}); ctx->host_depth--; "
++                        f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr}{restore} }}")
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1192,11 @@
+@@ -1030,11 +1238,11 @@
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1203,21 +1250,24 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1067,11 +1229,11 @@
+@@ -1066,12 +1274,13 @@
+             # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
++            save, restore = self._call_code(addr + 4)
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
 -                    f"int32_t _si = (int32_t)ctx->image_id; {rs}"
-+                    f"SPU_CODE_SAVE(ctx); int32_t _si = (int32_t)ctx->image_id; {rs}"
++                    f"{save}int32_t _si = (int32_t)ctx->image_id; {rs}"
                      f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                      f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
-                     f"spu_indirect_branch(ctx); spu_drain_call(ctx, {self._pc(addr + 4)}); "
+-                    f"spu_indirect_branch(ctx); spu_drain_call(ctx, {self._pc(addr + 4)}); "
 -                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
-+                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} SPU_CODE_RESTORE(ctx); }}")
++                    f"spu_indirect_branch(ctx); spu_drain_return(ctx, {self._pc(addr + 4)}); "
++                    f"ctx->host_depth--; {_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr}{restore} }}")
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1248,7 @@
+@@ -1086,7 +1295,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1226,7 +1276,22 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1225,7 +1387,7 @@
+@@ -1122,6 +1331,14 @@
+             "ihz": f"{half} == 0",      "ihnz": f"{half} != 0",
+         }
+         return table.get(mn, f"{word} != 0")
++
++    def _call_code(self, return_address):
++        """Save and restore of the caller's verified code around a call. The entry
++        at the return address verifies and publishes its own chunk; the caller's
++        finished one need not be compared again first."""
++        if return_address in getattr(self, "_verified_entries", ()):
++            return "", ""
++        return "SPU_CODE_SAVE(ctx); ", " SPU_CODE_RESTORE(ctx);"
+ 
+     def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
+         if tgt is None:
+@@ -1225,7 +1442,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1235,7 +1300,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +1441,15 @@
+@@ -1279,13 +1496,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1252,7 +1317,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +1506,14 @@
+@@ -1342,6 +1561,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1267,7 +1332,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,7 +1564,7 @@
+@@ -1392,7 +1619,7 @@
  
      insns = disassemble_spu(data, base)
  
@@ -1276,7 +1341,7 @@
      lifter.reloc = args.reloc
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
-@@ -1415,6 +1587,7 @@
+@@ -1415,6 +1642,7 @@
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
@@ -1284,7 +1349,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +1610,9 @@
+@@ -1437,8 +1665,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:
@@ -2227,4 +2292,15 @@
 +                           None if execution_domain == "isolated" else LV2_RESUMING_STOPS)
          if end > start:
              funcs.append((start, end))
+ 
+--- a/tools/test_spu_lifter_call_bracket.py
++++ b/tools/test_spu_lifter_call_bracket.py
+@@ -33,7 +33,7 @@
+     assert publish in line, f"bracket does not publish {pc}: {line}"
+     assert line.index(publish) < line.index(call), f"published after the call: {line}"
+     restore = "ctx->drain_ret_pc = _dr;"
+-    assert restore in line and line.index(restore) > line.index("spu_drain_call"), (
++    assert restore in line and line.index(restore) > line.index("spu_drain_return"), (
+         f"outer return pc not restored after the drain: {line}")
+ 
  

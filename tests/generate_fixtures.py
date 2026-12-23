@@ -185,7 +185,7 @@ for kind in ('grouped','observed'):
         *(['--trace'] if kind=='observed' else []))
     for name in ('spu_recomp.h','spu_recomp.c'):
         p=destination/name;p.write_text(p.read_text().replace('../../runtime/spu/',''),encoding='utf-8')
-assert 'spu_ls_write128_block(' in (stores/'grouped/spu_recomp.c').read_text()
+assert 'spu_ls_write128_local(' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'goto loc_00010100;' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'spu_ls_copy128_range(ctx,' in (stores/'grouped/spu_recomp.c').read_text()
 assert 'spu_ls_write128_block' not in (stores/'observed/spu_recomp.c').read_text()

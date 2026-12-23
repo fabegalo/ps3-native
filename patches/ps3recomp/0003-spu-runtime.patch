@@ -2334,15 +2334,20 @@
  }
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
-@@ -16,6 +16,7 @@
+@@ -14,8 +14,12 @@
+ #include "../../include/ps3emu/log_first.h"
+ #include <stdint.h>
  #include <string.h>
++#if defined(__SSE2__) || defined(_M_X64)
++#include <emmintrin.h>
++#endif
  #include <stdio.h>
  #include <stdlib.h>
 +#include "spu_overlay_residency.h"
  
  #ifdef __cplusplus
  extern "C" {
-@@ -28,18 +29,19 @@
+@@ -28,18 +32,19 @@
  #  define SPU_ALIGN16 __attribute__((aligned(16)))
  #endif
  
@@ -2368,7 +2373,7 @@
  
  /* ---------------------------------------------------------------------------
   * Reusable env-driven LS watchpoint (mini-debugger, no rebuild to retarget).
-@@ -306,11 +308,15 @@
+@@ -306,11 +311,15 @@
           * (spu_overlay_register_region_reloc): its functions are registered at
           * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
          uint32_t canon;
@@ -2385,7 +2390,7 @@
  
      /* Dispatch cache (spu_lifted_lookup, spu_channels.c). dcache_id names this
       * context's current lifetime: 0 after spu_context_init (or a zeroed
-@@ -439,7 +445,81 @@
+@@ -439,7 +448,97 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -2417,6 +2422,22 @@
 +#endif
 +
 +#ifdef PS3_NATIVE_STRICT
++/* Same answer as memcmp()==0, kept inline: clang calls the library for a
++ * constant size above two vectors, at every lifted entry and return point. */
++SPU_STORE_INLINE int spu_code_bytes_equal(const uint8_t* a,const uint8_t* b,uint32_t size)
++{
++#if defined(__SSE2__) || defined(_M_X64)
++    if(size>=16) {
++        __m128i different=_mm_xor_si128(_mm_loadu_si128((const __m128i*)(a+size-16)),
++                                        _mm_loadu_si128((const __m128i*)(b+size-16)));
++        for(uint32_t i=0;i+16<size;i+=16)
++            different=_mm_or_si128(different,_mm_xor_si128(_mm_loadu_si128((const __m128i*)(a+i)),
++                                                           _mm_loadu_si128((const __m128i*)(b+i))));
++        return _mm_movemask_epi8(_mm_cmpeq_epi8(different,_mm_setzero_si128()))==0xFFFF;
++    }
++#endif
++    return !memcmp(a,b,size);
++}
 +/* Constant descriptors let the compiler specialize every byte comparison.
 + * No verification cache: a direct LS mutation must fail at the next entry. */
 +SPU_STORE_INLINE void spu_code_enter_inline(spu_context* ctx,const spu_overlay_code_segment* code,int32_t delta)
@@ -2426,7 +2447,7 @@
 +    if(address<0 || address>=SPU_LS_SIZE || code->size>SPU_LS_SIZE-address) {
 +        spu_code_enter(ctx,code,delta); return;
 +    }
-+    if(memcmp(ctx->ls+address,code->bytes,code->size)) {
++    if(!spu_code_bytes_equal(ctx->ls+address,code->bytes,code->size)) {
 +        spu_code_enter_mismatch(ctx,code,delta); return;
 +    }
 +    ctx->active_code=code;ctx->active_code_delta=delta;
@@ -2467,7 +2488,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +599,25 @@
+@@ -519,14 +618,25 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -2499,7 +2520,7 @@
  }
  
  /* Local-store quadword access.
-@@ -655,13 +746,9 @@
+@@ -655,13 +765,9 @@
      g_spu_ls_rdiag = g_spu_ls_probe || spu_ls_wws_probe_on() || g_spu_ls_watch_n != 0;
  }
  
@@ -2514,7 +2535,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));     /* ldr q; rev32 */
  #elif SPU_LS_VEC
-@@ -682,14 +769,19 @@
+@@ -682,14 +788,19 @@
  #endif
      return v;
  }
@@ -2537,7 +2558,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +829,7 @@
+@@ -737,7 +848,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -2546,7 +2567,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +841,7 @@
+@@ -749,7 +860,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -2555,7 +2576,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +849,8 @@
+@@ -757,10 +868,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -2568,7 +2589,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +869,138 @@
+@@ -779,8 +888,168 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -2672,6 +2693,36 @@
 +    return 0;
 +#endif
 +}
++/* Local-store access of a block whose registers live in host registers
++ * (spu_lifter.py _register_block), entered only with no diagnostic armed and the
++ * managed local store, which cannot alias ctx->gpr as a repointed one may. */
++#define SPU_LS_PLAIN(ctx) __builtin_expect((ctx)->ls == (ctx)->ls_store && !(g_spu_ls_rdiag | g_spu_ls_wdiag), 1)
++SPU_STORE_INLINE u128 spu_ls_read128_local(const uint8_t* ls, uint32_t lsa)
++{
++    return spu_ls_load128_bytes(ls+(lsa & SPU_LS_MASK & ~0xFu));
++}
++static SPU_NOINLINE_COLD spu_ls_store_block spu_ls_write128_local_slow(spu_context* ctx, uint32_t lsa, u128 val)
++{
++    spu_ls_write128(ctx,lsa,val);
++    return spu_ls_store_block_begin(ctx,lsa);
++}
++SPU_STORE_INLINE spu_ls_store_block spu_ls_write128_local(spu_context* ctx, spu_ls_store_block block,
++                                                          uint32_t lsa, u128 val)
++{
++    lsa &= SPU_LS_MASK & ~0xFu;
++#ifdef PS3_NATIVE_STRICT
++    if (__builtin_expect(block.valid && lsa >= block.first && (uint64_t)lsa+16 <= block.end &&
++        (!block.invalidate || ctx->dcache_residency != UINT32_MAX),1)) {
++        if (block.invalidate) g_spu_code_store_cache.generation=++ctx->dcache_residency;
++        spu_ls_store128_bytes(ctx->ls_store+lsa,val);
++        return block;
++    }
++    return spu_ls_write128_local_slow(ctx,lsa,val);
++#else
++    spu_ls_store128_bytes(ctx->ls+lsa,val);
++    return block;
++#endif
++}
 +static SPU_NOINLINE_COLD void spu_ls_write128_block_slow(spu_context* ctx, spu_ls_store_block* block,
 +                                                        uint32_t lsa, u128 val)
 +{
@@ -2708,7 +2759,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1100,11 @@
+@@ -880,7 +1149,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -2721,7 +2772,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1119,6 @@
+@@ -895,11 +1168,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -2733,11 +2784,13 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1148,13 @@
+@@ -929,6 +1197,15 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
 +#ifdef PS3_NATIVE_STRICT
++/* No workload module overrides the image here, so the restore is one store. */
++#define spu_img_restore(ctx, saved_img) ((void)((ctx)->image_id = (saved_img)))
 +#define SPU_CODE_SAVE(ctx) const spu_overlay_code_segment* _sc = (ctx)->active_code; const int32_t _sd = (ctx)->active_code_delta
 +#define SPU_CODE_RESTORE(ctx) spu_code_enter((ctx), _sc, _sd)
 +#else
@@ -2747,7 +2800,27 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -1052,7 +1278,9 @@
+@@ -962,7 +1239,19 @@
+ void spu_irqwait_diag(spu_context* ctx);
+ 
+ /* Drain a translated call up to its explicit architectural return PC. */
++extern volatile int g_spu_direct;                /* spu_drain.c: -1 unread, 0 off, 1 on */
+ void spu_drain_call(spu_context* ctx, uint32_t return_pc);
++/* After a direct call: the callee that came straight back to return_pc with no
++ * transfer pending leaves the drain nothing to do. Anything else, and the depth
++ * guard's upper half, takes the loop. */
++static inline void spu_drain_return(spu_context* ctx, uint32_t return_pc)
++{
++#ifndef PS3_NATIVE_JOB_REPLAY
++    if (__builtin_expect(!g_spu_trampoline_fn && !((ctx->pc ^ return_pc) & SPU_LS_MASK) &&
++        g_spu_direct >= 0 && ctx->host_depth < g_spu_depth_guard_limit / 2, 1)) return;
++#endif
++    spu_drain_call(ctx, return_pc);
++}
+ /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
+  *
+  * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
+@@ -1052,12 +1341,13 @@
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -2758,7 +2831,12 @@
   * clang's musttail; other compilers always take the trampoline.
   * PS3_SPU_DIRECT=0 = always the trampoline; the diagnostics that watch each
   * drain step (SPU_LOCKSTEP, SPU_STEPTRACE, SPURS_PM_FLOW, ...) turn it off
-@@ -1071,6 +1299,8 @@
+  * too (spu_drain.c). */
+-extern volatile int g_spu_direct;                /* spu_drain.c: -1 unread, 0 off, 1 on */
+ extern uint8_t g_spu_stack_reset_hint[1024];     /* spu_channels.c, by (entry >> 2) & 1023 */
+ void spu_direct_init(void);
+ #if defined(__clang__) && defined(__has_attribute)
+@@ -1071,6 +1361,8 @@
          (ctx)->pc = _dpc;                                                     \
          if (__builtin_expect(g_spu_direct > 0, 1) && (_dpc & SPU_LS_MASK) &&  \
              (ctx)->steps && !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&    \
@@ -2954,8 +3032,11 @@
  #include <setjmp.h>
  /* setjmp/longjmp also save and restore the signal mask on POSIX: one
   * sigprocmask system call per halt, stack reset or task resume. These frames
-@@ -256,7 +257,11 @@
+@@ -254,9 +255,14 @@
+  * adopted inside the callee cannot leak into the caller's continuation. A
+  * persistent LS-0xA00 workload module (module_img_a00) is re-applied since the
   * plain restore would undo it. */
++#undef spu_img_restore
  void spu_img_restore(spu_context* ctx, int32_t saved_img)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -2966,7 +3047,7 @@
  }
  
  /* spu_ch_wake now has its real body in spu_channels.c (milestone 3). */
-@@ -325,7 +330,9 @@
+@@ -325,7 +331,9 @@
  {
      ctx->irq_saved = 1;
      ctx->irq_resume_pc = ctx->srr0;
@@ -2976,7 +3057,7 @@
  }
  
  /* Called from spu_indirect_branch on every dispatch. Restores + clears when
-@@ -345,7 +352,11 @@
+@@ -345,7 +353,11 @@
          if (ctx->irq_saved) {
              if ((ctx->pc & SPU_LS_MASK) == (ctx->irq_resume_pc & SPU_LS_MASK) &&
                  ctx->int_enable) {
@@ -2988,7 +3069,7 @@
                  ctx->irq_saved = 0;
                  /* The iret completed below the frame that took the interrupt:
                   * abandon the handler's host frames and resume there. */
-@@ -483,28 +494,38 @@
+@@ -483,28 +495,38 @@
       * not "where are we" but "what cycle got us here" -- one pc names a point,
       * a ring names the loop. */
      enum { RING = 24 };
@@ -3034,7 +3115,7 @@
          fflush(stderr);
      }
      { extern void spu_halt(spu_context*); spu_halt(ctx); }
-@@ -540,6 +561,12 @@ extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
+@@ -540,6 +562,12 @@
  extern spu_drain_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa);
  
  
@@ -3047,7 +3128,7 @@
  void spu_drain_call(spu_context* ctx, uint32_t return_pc)
  {
      if (__builtin_expect(g_spu_direct < 0, 0)) spu_direct_init();
-@@ -567,10 +594,13 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -567,10 +595,13 @@
  #define SPU_DRAIN_POP_IRQ() do { if (ctx->irq_frame == &f) ctx->irq_frame = f.prev; ctx->drain_ret_pc = outer_ret_pc; } while (0)
      for (;;) {
          while (*tramp) {
@@ -3063,7 +3144,7 @@
                  return;
              }
              void (*fn)(spu_context*) = *tramp;
-@@ -606,6 +636,7 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -606,6 +637,7 @@
          }
          if ((ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
              SPU_DRAIN_POP_IRQ();
@@ -3135,7 +3216,7 @@
  
  #ifdef __cplusplus
  extern "C" {
-@@ -29,46 +36,26 @@ extern "C" {
+@@ -29,46 +36,26 @@
   * Moved here from spu_channels.c, where it was a file-static and so could
   * serialize SPU against SPU but not SPU against PPU -- which left the PPU free
   * to write a line in the middle of a PUTLLC's compare-and-commit. Same
@@ -3159,11 +3240,7 @@
 - * A normal wait is far under a microsecond and never gets here.
 - * SPU_LOCKLINE_SLEEP=0 keeps the plain spin. */
 -void spu_lockline_lock(void)
-+#if defined(_WIN32)
-+#include <windows.h>
-+static SRWLOCK g_lockline = SRWLOCK_INIT;
-+static inline void spu_lockline_acquire(int shared)
- {
+-{
 -    static int s_sleep = -1;
 -    unsigned spins = 0, rounds = 0;
 -    while (_InterlockedExchange(&g_lockline, 1)) {
@@ -3175,16 +3252,8 @@
 -                if (rounds++ < 6 || !s_sleep) SwitchToThread(); else Sleep(1);
 -            }
 -        } while (g_lockline);
-+    /* Most owners only copy a cache line. Space out retries, then park if
-+     * the owner was preempted. Readers and writers still use the same SRW. */
-+    for (unsigned delay = 8; delay <= 512; delay *= 2) {
-+        if (shared ? TryAcquireSRWLockShared(&g_lockline)
-+                   : TryAcquireSRWLockExclusive(&g_lockline)) return;
-+        for (unsigned i = 0; i < delay; ++i) YieldProcessor();
-     }
-+    if (shared) AcquireSRWLockShared(&g_lockline);
-+    else AcquireSRWLockExclusive(&g_lockline);
- }
+-    }
+-}
 -void spu_lockline_unlock(void) { _InterlockedExchange(&g_lockline, 0); }
 -#elif defined(_WIN32)
 -/* Non-MSVC Windows keeps the plain spin, without a pthread dependency. */
@@ -3192,15 +3261,31 @@
 -static atomic_flag g_lockline = ATOMIC_FLAG_INIT;
 -void spu_lockline_lock(void)   { while (atomic_flag_test_and_set_explicit(&g_lockline, memory_order_acquire)) { } }
 -void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_order_release); }
++#if defined(_WIN32)
++#include <windows.h>
++static SRWLOCK g_lockline = SRWLOCK_INIT;
++static inline void spu_lockline_acquire(int shared)
++{
++    /* Most owners only copy a cache line. Space out retries, then park if
++     * the owner was preempted. Readers and writers still use the same SRW. */
++    for (unsigned delay = 8; delay <= 512; delay *= 2) {
++        if (shared ? TryAcquireSRWLockShared(&g_lockline)
++                   : TryAcquireSRWLockExclusive(&g_lockline)) return;
++        for (unsigned i = 0; i < delay; ++i) YieldProcessor();
++    }
++    if (shared) AcquireSRWLockShared(&g_lockline);
++    else AcquireSRWLockExclusive(&g_lockline);
++}
 +void spu_lockline_lock(void) { spu_lockline_acquire(0); }
 +void spu_lockline_unlock(void) { ReleaseSRWLockExclusive(&g_lockline); }
  #else
  #include <pthread.h>
  #include <time.h>
-@@ -117,6 +104,77 @@ void spu_lockline_lock(void)
+@@ -116,6 +103,77 @@
+ }
  void spu_lockline_unlock(void) { if (pthread_mutex_unlock(&g_lockline)) abort(); }
  #endif
- 
++
 +/* Each bit is one padded stripe. Large ranges take the exclusive barrier.
 + * Keys are resolved under the barrier, including both sides of a retargeted
 + * reservation. No reader can change lines while a writer invalidates either. */
@@ -3271,19 +3356,19 @@
 +#endif
 +    spu_lockline_unlock();
 +}
-+
+ 
  /* ===========================================================================
   * The reserved-line bitmap
-  *
-@@ -133,6 +191,7 @@ void spu_lockline_unlock(void) { if (pthread_mutex_unlock(&g_lockline)) abort();
+@@ -133,6 +191,8 @@
  #define SPU_COH_BITMAP_SZ   (SPU_COH_LINES / 8)                 /* 4 MiB */
  
  static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
 +static unsigned char s_coh_notify_bitmap[SPU_COH_BITMAP_SZ]; /* spu_coh_line_notified */
++static unsigned char s_coh_shared_bitmap[SPU_COH_BITMAP_SZ]; /* spu_coh_store_class */
  
  /* g_spu_coh_bits (spu_coh_bitmap.h) stays NULL until the first GETLLAR
   * anywhere. That keeps the PPU fast path off the bitmap entirely for a title
-@@ -149,19 +208,21 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
+@@ -149,19 +209,21 @@
   * the line held, and a list's scattered nodes were a cache miss per holder on
   * top of the one on each holder's resv_valid, which the walk now prefetches a
   * few entries ahead. */
@@ -3308,7 +3393,7 @@
   *
   * Marks are sticky, so once any SPU has reserved a line every later write to
   * it -- PPU stores and store-conditionals, MFC puts, PUTLLC commits -- walks
-@@ -202,7 +263,11 @@ int spu_coh_live_enabled(void)
+@@ -202,7 +264,11 @@
      int on = __atomic_load_n(&s_coh_live_on, __ATOMIC_RELAXED);
      if (__builtin_expect(on < 0, 0)) {
          const char* e = getenv("PS3RECOMP_SPU_LIVE_HOLDERS");
@@ -3320,7 +3405,7 @@
          __atomic_store_n(&s_coh_live_on, on, __ATOMIC_RELAXED);
          if (on) { fprintf(stderr, "[spu-coh] live reservation holder counts on\n"); fflush(stderr); }
      }
-@@ -225,7 +290,7 @@ void spu_coh_live_end(spu_context* c)
+@@ -225,7 +291,7 @@
  static void spu_coh_live_begin(spu_context* c, uint32_t ea)
  {
      if (!c || spu_coh_live_enabled() <= 0) return;
@@ -3329,7 +3414,7 @@
      if (c->coh_live_counted && c->coh_live_line == line) return;
      spu_coh_live_end(c);
      __atomic_fetch_add(spu_coh_live_slot(line), 1u, __ATOMIC_SEQ_CST);
-@@ -242,26 +307,47 @@ static inline int spu_coh_live_idle(uint32_t line)
+@@ -242,26 +308,50 @@
      return 1;
  }
  
@@ -3365,7 +3450,10 @@
 +}
 +void spu_coh_mark_shared_range_locked(uint32_t key,uint64_t size)
 +{
-+    for(uint64_t offset=0;offset<size;offset+=128) spu_coh_mark_key(key+(uint32_t)offset);
++    for(uint64_t offset=0;offset<size;offset+=128) {
++        spu_coh_mark_bit(s_coh_shared_bitmap,&g_spu_coh_shared_bits,key+(uint32_t)offset);
++        spu_coh_mark_bit(s_coh_bitmap,&g_spu_coh_bits,key+(uint32_t)offset);
++    }
 +}
 +void spu_coh_reserve(spu_context* ctx, uint32_t ea)
 +{
@@ -3385,7 +3473,7 @@
          if (!grown) {
              fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
              fflush(stderr);
-@@ -270,7 +356,7 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
+@@ -270,7 +360,7 @@
          s_coh_ctxs = grown;
          s_coh_cap = cap;
      }
@@ -3394,7 +3482,7 @@
      __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
  }
  
-@@ -281,6 +367,7 @@ void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
+@@ -281,6 +371,7 @@
       * the same serialized commit/notify path as SPU reservations. */
      spu_coh_reserve(NULL, ea);
      watch->line = ea & ~127u;
@@ -3402,7 +3490,7 @@
      watch->wake = wake;
      watch->opaque = opaque;
      watch->next = s_coh_watches;
-@@ -297,10 +384,14 @@ void spu_coh_watch_remove(spu_coh_watch* watch)
+@@ -297,10 +388,14 @@
      }
  }
  
@@ -3419,7 +3507,7 @@
  }
  
  /* Drop a context from the reserving set.
-@@ -323,7 +414,7 @@ void spu_coh_unregister(spu_context* ctx)
+@@ -323,7 +418,7 @@
       * spu_coh_notify_write, reading a freed thread stack. */
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n; i++) {
@@ -3428,7 +3516,7 @@
          s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* order does not matter */
          break;
      }
-@@ -342,12 +433,12 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
+@@ -342,12 +437,12 @@
  {
      spu_lockline_lock();
      for (unsigned i = 0; i < s_coh_n;) {
@@ -3443,7 +3531,7 @@
              s_coh_ctxs[i] = s_coh_ctxs[--s_coh_n];   /* re-check slot i */
          } else {
              i++;
-@@ -385,6 +476,22 @@ void ppu_resv_break_line_absent(uint32_t ea) { (void)ea; }
+@@ -385,6 +480,22 @@
  __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
  #endif
  
@@ -3466,7 +3554,7 @@
  /* ===========================================================================
   * GETLLAR without the lock-line lock
   *
-@@ -414,8 +521,9 @@ __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
+@@ -414,8 +525,9 @@
   * always followed by that writer's notify, so the reservation is ended.
   *
   * Two preconditions keep every writer of the line on that right-hand side:
@@ -3478,11 +3566,14 @@
   *  - ctx is already in s_coh_ctxs (coh_listed). The entry was added under the
   *    lock by an earlier GETLLAR of this same thread, so any writer whose
   *    critical section could overlap this read walks past it.
-@@ -429,16 +537,84 @@ __attribute__((weak)) void ppu_resv_break_line(uint32_t ea) { (void)ea; }
+@@ -429,16 +541,84 @@
   * ===========================================================================*/
  static inline void spu_coh_writer_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
  
 -static inline int spu_coh_holds(const spu_context* c, uint32_t line)
+-{
+-    return __atomic_load_n(&c->resv_valid, __ATOMIC_RELAXED) &&
+-           (__atomic_load_n(&c->resv_ea, __ATOMIC_RELAXED) & ~127u) == line;
 +void spu_coh_notify_write_range(uint32_t first, uint64_t size)
 +{
 +    if (!size) return;
@@ -3518,9 +3609,7 @@
 +}
 +
 +static inline int spu_coh_holds(const coh_holder* holder, uint32_t ea)
- {
--    return __atomic_load_n(&c->resv_valid, __ATOMIC_RELAXED) &&
--           (__atomic_load_n(&c->resv_ea, __ATOMIC_RELAXED) & ~127u) == line;
++{
 +    const spu_context* c=holder->context;
 +    uint32_t address=__atomic_load_n(&c->resv_ea,__ATOMIC_RELAXED);
 +    if(!__atomic_load_n(&c->resv_valid,__ATOMIC_RELAXED)) return 0;
@@ -3567,7 +3656,7 @@
          return 0;
      /* Retire any older reservation before retargeting it. The fence is what
       * the argument above rests on, and what orders the live count (raised
-@@ -453,20 +629,20 @@ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
+@@ -453,20 +633,20 @@
  
  void spu_coh_notify_write_except(uint32_t ea, const void* self)
  {
@@ -3593,7 +3682,7 @@
              spu_ch_wake(c);
          }
      }
-@@ -474,17 +650,17 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
+@@ -474,17 +654,17 @@
  
  void spu_coh_notify_write(uint32_t ea)
  {
@@ -3615,7 +3704,7 @@
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);   /* reservation lost, PUTLLC must fail */
              /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
-@@ -496,7 +672,7 @@ void spu_coh_notify_write(uint32_t ea)
+@@ -496,7 +676,7 @@
                    if ((++n % 200000) == 1)
                        fprintf(stderr, "[resv-lost] %llu: line 0x%08X taken from img=%d ctx=%p\n",
                                n, line, c->image_id, (void*)c); } }
@@ -3626,7 +3715,7 @@
               * straggling store costs latency and not the wakeup itself. */
 --- a/runtime/spu/spu_coherency.h
 +++ b/runtime/spu/spu_coherency.h
-@@ -36,10 +36,11 @@ extern "C" {
+@@ -36,10 +36,11 @@
  /* SPU external event: lock-line reservation lost. */
  #define SPU_EVENT_LR  0x400u
  
@@ -3642,11 +3731,13 @@
  void spu_lockline_lock(void);
  void spu_lockline_unlock(void);
  
-@@ -50,6 +51,12 @@ void spu_lockline_unlock(void);
+@@ -50,6 +51,14 @@
   * reserved again microseconds later, so unmarking would buy nothing; a stale
   * mark costs one locked PPU store to a line the kernel owns anyway. */
  void spu_coh_reserve(spu_context* ctx, uint32_t ea);
-+/* Shared views use the serialized path even before their first reservation. */
++/* Shared views: every store leaves the inline path to break PPU reservations
++ * held through another view. It takes the lock-line lock only once an SPU
++ * reservation or a watch covers the line, as in private memory. Lock held. */
 +void spu_coh_mark_shared_range_locked(uint32_t key, uint64_t size);
 +/* RSX-visible lines: SPU line commits there take the lock-line lock so the
 + * RSX reads whole lines, but PPU stores notify only once a reservation or
@@ -3655,7 +3746,7 @@
  
  /* GETLLAR fast path: publish ctx's reservation of ea WITHOUT the lock-line
   * lock, when ctx is already a registered holder and ea's line already marked.
-@@ -78,6 +85,9 @@ extern unsigned long g_spu_coh_live_skips;   /* notifies that skipped the walk *
+@@ -78,6 +87,9 @@
   * Expects the lock-line lock held, so that the store this is reporting and the
   * reservation state it clears are seen by an SPU's PUTLLC as one transaction. */
  void spu_coh_notify_write(uint32_t ea);
@@ -3665,7 +3756,7 @@
  /* Remove a context from the reserving set. MUST be called before a
   * transient (stack-allocated) spu_context goes out of scope. */
  void spu_coh_unregister(spu_context* ctx);
-@@ -95,6 +105,7 @@ typedef struct spu_coh_watch {
+@@ -95,6 +107,7 @@
      void (*wake)(void* opaque);
      void* opaque;
      struct spu_coh_watch* next;
@@ -3685,15 +3776,15 @@
  
  /* selectany (a COMDAT "any": one definition kept, every object sees the same
   * variable) under MSVC and MinGW. MinGW's weak definition is a PE weak external
-@@ -42,6 +45,27 @@ static inline int spu_coh_line_reserved(uint32_t addr)
+@@ -42,8 +45,48 @@
  {
      const unsigned char* bits = g_spu_coh_bits;
      if (!bits) return 0;
 +#ifdef PS3_NATIVE_STRICT
 +    addr=guest_process_current_memory_key(addr);
 +#endif
-+    const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
-+    return (bits[line >> 3] >> (line & 7)) & 1;
+     const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
+     return (bits[line >> 3] >> (line & 7)) & 1;
 +}
 +
 +/* The subset of marked lines whose writers must notify: lines an SPU has
@@ -3710,9 +3801,30 @@
 +#ifdef PS3_NATIVE_STRICT
 +    addr=guest_process_current_memory_key(addr);
 +#endif
-     const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
-     return (bits[line >> 3] >> (line & 7)) & 1;
++    const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
++    return (bits[line >> 3] >> (line & 7)) & 1;
++}
++
++/* Marked lines of shared views. A PPU thread may hold the line through another
++ * view, which no address comparison at the store site can see. */
++SPU_COH_SHARED const unsigned char* g_spu_coh_shared_bits = 0;
++
++#define SPU_COH_STORE_NOTIFY 1 /* locked store, SPU and watch notification */
++#define SPU_COH_STORE_SHARED 2 /* plain store, then break PPU reservations */
++static inline int spu_coh_store_class(uint32_t addr)
++{
++    const unsigned char* notify = g_spu_coh_notify_bits;
++    const unsigned char* shared = g_spu_coh_shared_bits;
++    if (!notify && !shared) return 0;
++#ifdef PS3_NATIVE_STRICT
++    addr=guest_process_current_memory_key(addr);
++#endif
++    const uint32_t line = addr >> SPU_COH_LINE_SHIFT, bit = 1u << (line & 7);
++    if (notify && (notify[line >> 3] & bit)) return SPU_COH_STORE_NOTIFY;
++    return shared && (shared[line >> 3] & bit) ? SPU_COH_STORE_SHARED : 0;
  }
+ 
+ #ifdef __cplusplus
 --- a/runtime/spu/tests/test_spu_lifted_start.c
 +++ b/runtime/spu/tests/test_spu_lifted_start.c
 @@ -415,7 +415,7 @@
