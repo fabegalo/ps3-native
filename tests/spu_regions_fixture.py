@@ -18,6 +18,13 @@ def body(rng):
         if rng.random() < .35:
             name, operands = rng.choice((('fa', 2), ('fs', 2), ('fm', 2), ('fma', 3), ('fms', 3), ('fnms', 3)))
             return f'{reg()} = spu_{name}({", ".join(reg() for _ in range(operands))});'
+        if rng.random() < .25:
+            # r7 and r8 mostly hold an insertion control, and sometimes something else.
+            control = f'ctx->gpr[{rng.choice((7, 8))}]'
+            return rng.choice((f'{control} = spu_c{rng.choice("bhwd")}d({reg()}, {rng.randint(-64, 63)});',
+                               f'{control} = spu_c{rng.choice("bhwd")}x({reg()}, {reg()});',
+                               *[f'{reg()} = spu_shufb({reg()}, {reg()}, {control});'] * 5,
+                               f'{control} = spu_{rng.choice(("a", "xor"))}({reg()}, {reg()});'))
         kind, address = rng.randrange(10), f'ctx->gpr[{rng.choice(addresses)}]'
         where = f'{address}._u32[0] + {rng.choice((0, 0x10, 0x20, -0x10, 0x18, 0x100)):#x}'
         if rng.random() < .15:
@@ -77,7 +84,7 @@ def generate(root, out, seed=1, count=80):
         regions += sum(line.startswith('goto done') for line in kept)
         for name, text in (('plain', lines), ('kept', kept)):
             source += [f'static void {name}_{n}(spu_context* ctx) {{', *text, '}']
-    assert regions > count // 2
+    assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz('))
     names = lambda kind: ','.join(f'{kind}_{n}' for n in range(count))
     Path(out).write_text(HARNESS.replace('@CODE@', hex(CODE)).replace('@SIZE@', str(CODE_SIZE))
                          .replace('@FUNCTIONS@', '\n'.join(source)).replace('@PLAIN@', names('plain')).replace('@KEPT@', names('kept')))

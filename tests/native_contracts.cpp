@@ -5719,7 +5719,7 @@ int main(int argc, char** argv) {
         std::thread peer(turn,0x30080,0x30000);
         turn(0x30000,0x30080);
         peer.join();
-        // A wide PUT over marked lines waits for the busy line's own group only: the
+        // A wide PUT over marked lines waits for the busy line's own 1 KiB only: the
         // lines before it land and stay usable, and only peers lose reservations.
         {
             static spu_context issuer{},rival{};
@@ -5738,10 +5738,10 @@ int main(int argc, char** argv) {
                 spu_wrch(&issuer,MFC_Cmd,spu_splat_u32(MFC_PUT_CMD));
             });
             until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            while(__atomic_load_n(vm_base+0x35cff,__ATOMIC_ACQUIRE)!=issuer.ls[0x9CFF] &&
+            while(__atomic_load_n(vm_base+0x35bff,__ATOMIC_ACQUIRE)!=issuer.ls[0x9BFF] &&
                   std::chrono::steady_clock::now()<until) std::this_thread::yield();
             auto free_line=spu_lockline_range(0x34100,1);
-            const bool partial=!memcmp(vm_base+0x34000,issuer.ls+0x8000,0x1d00) && !vm_base[0x35f81];
+            const bool partial=!memcmp(vm_base+0x34000,issuer.ls+0x8000,0x1c00) && !vm_base[0x35f81];
             spu_lockline_release(free_line,0);spu_lockline_release(last,0);
             transfer.join();
             if(!partial || memcmp(vm_base+0x34000,issuer.ls+0x8000,0x2000)) return 5;

@@ -207,7 +207,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_
    NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
     set_property(SOURCE ../src/native_isa.c APPEND PROPERTY COMPILE_OPTIONS
         -mno-avx2 -mno-avx -mno-fma -mno-bmi -mno-bmi2 -mno-lzcnt -mno-movbe -mno-f16c)
-    foreach(contract float_est float_exact float_vector_scalar)
+    foreach(contract float_est float_exact float_vector_scalar int_x86)
         add_executable(ps3-native-spu-${contract}-v3 "${PS3RECOMP_DIR}/runtime/spu/tests/test_spu_${contract}.c" ../src/native_isa.c)
         target_include_directories(ps3-native-spu-${contract}-v3 PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
         target_compile_options(ps3-native-spu-${contract}-v3 PRIVATE -UNDEBUG $<$<BOOL:${MSVC}>:/clang:>-ffp-contract=off
@@ -220,6 +220,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_
     endforeach()
     add_test(NAME spu.float_est.v3.rz COMMAND ps3-native-spu-float_est-v3 rz)
     set_tests_properties(spu.float_est.v3.rz PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 120)
+    # The rounding mode and the forms prepared SPU code runs with.
+    get_target_property(options ps3-native-spu-float_vector_scalar-v3 COMPILE_OPTIONS)
+    add_executable(ps3-native-spu-float_vector_scalar-rz "${PS3RECOMP_DIR}/runtime/spu/tests/test_spu_float_vector_scalar.c" ../src/native_isa.c)
+    target_include_directories(ps3-native-spu-float_vector_scalar-rz PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
+    target_compile_options(ps3-native-spu-float_vector_scalar-rz PRIVATE ${options})
+    target_compile_definitions(ps3-native-spu-float_vector_scalar-rz PRIVATE SPU_FLOAT_RZ_CODE)
+    if(NOT MSVC)
+        target_link_libraries(ps3-native-spu-float_vector_scalar-rz PRIVATE m)
+    endif()
+    add_test(NAME spu.float_vector_scalar.v3.rz COMMAND ps3-native-spu-float_vector_scalar-rz)
+    set_tests_properties(spu.float_vector_scalar.v3.rz PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 300)
 endif()
 # The vector forms lifted PPU code uses, against their lane loops.
 set(vmx_variants "")
