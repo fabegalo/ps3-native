@@ -1683,8 +1683,8 @@ static int release_batches(int wrong)
         if(!rsx_queue_texture_release(&state,i)) return 3;
     }
     if(s_d3d.open_bounds.first!=label || s_d3d.open_bounds.end!=(u64)other+4 ||
-       !may_observe_release(&s_d3d.open_bounds,other+3,1) ||
-       !may_observe_release(&s_d3d.open_bounds,0,0)) return 63;
+       !may_observe_release(&s_d3d.open_bounds,0,other+3,1) ||
+       !may_observe_release(&s_d3d.open_bounds,0,0,0)) return 63;
     if(s_d3d.frame_count!=frames || s_d3d.draw_count!=BATCH_RELEASES-1 || s_d3d.open_releases!=BATCH_RELEASES-1 ||
        guest_word(label) || guest_word(other)) return 4;
     /* A release that observes no new draw still follows the earlier ones;
@@ -1876,6 +1876,133 @@ static int report_vertex_reads(int wrong)
     return 0;
 }
 
+/* Inline transfers to main memory behind queued releases: a patched fragment
+ * constant and stored vertices serve the next draw before they are visible. */
+static void inline_store(u32 io,const u32* words,u32 count)
+{
+    fifo_emit(0x630C,io);fifo_emit(0xA304,0);
+    word(0x10000000u+fifo_size,count<<18|0xA400u);
+    for(u32 i=0;i<count;++i) word(0x10000004u+fifo_size+i*4,words[i]);
+    fifo_size+=4+count*4;
+}
+static void inline_store_pass(void)
+{
+    static const u32 rgb[4]={0x3f800000u,0,0,0x3f800000u};
+    u32 quad[32];
+    for(u32 i=0;i<32;++i) quad[i]=guest_word(0xC00A0000u+i*4);
+    memset(vm_base+0x10120000,0,sizeof quad);
+    rsx_test_fp_instr(vm_base+0x10110000,RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_END,
+                      2u|RSX_TEST_FP_SWZ_IDENT);
+    for(u32 c=0;c<4;++c) rsx_test_fp_put_word(vm_base+0x10110010+4*c,rgb[c]);
+    fifo_emit(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,0xA0000);
+    fifo_emit(NV4097_SET_SHADER_PROGRAM,0x110002);
+    fifo_emit(0x6188,0xFEED0001u);fifo_emit(0x6300,0xBu);fifo_emit(0x6304,0x10001000u);
+    fifo_emit(0xA000,0x31337808u);fifo_emit(0xA300,4);
+    for(u32 i=0;i<4;++i) {
+        fifo_emit(NV4097_SET_SURFACE_COLOR_AOFFSET,0x80000+i*0x10000);
+        if(i==3) {
+            inline_store(0x120000,quad,32);
+            fifo_emit(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET,0x80120000u);
+        }
+        probe_draw(fifo_emit);
+        fifo_emit(0x1D6C,0x90);fifo_emit(0x1D70,i+1);
+        /* Red, green, blue, then green again: the halves of a word are swapped. */
+        u32 next[4];
+        for(u32 c=0;c<4;++c) {
+            const u32 value=c==3 || c==(i==1?2u:1u)?0x3f800000u:0;
+            next[c]=value>>16|value<<16;
+        }
+        if(i!=3) inline_store(0x110010,next,4);
+    }
+    word(cellGcm_control_guest_addr(),fifo_size);cellGcm_rsx_process_fifo();
+}
+static int inline_stores(int wrong)
+{
+    if (cellGcm_syscall_bringup(0x200000) != 0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE, VM_RSX_CONTEXT_SIZE) ||
+        !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE + 0x40, VM_RSX_CONTEXT_BASE + 0x200000)) return 3;
+    if (vm_commit(0x10100000, 0x100000)) return 4;
+    cellGcm_syscall_iomap(0x10100000,0x100000,0x100000);
+    zcull_probe_scene(fifo_emit,local_word,0x80000);
+    fifo_emit(NV4097_SET_DEPTH_TEST_ENABLE,0);fifo_emit(0x1A4,0x66606660);
+    rsx_backend* backend=rsx_get_backend();
+    int (*queue)(void*,u32,const u8*,u32)=backend->queue_main_store;
+    u64 frames[2];
+    for(u32 run=0;run<2;++run) {
+        backend->queue_main_store=run?NULL:queue;
+        const u64 start=s_d3d.frame_count;
+        inline_store_pass();
+        frames[run]=s_d3d.frame_count-start;
+        await_queued_completions();
+        if(rsx_queued_stores || queued_completions()) return 5;
+        static const u8 expected[4][3]={{255,0,0},{0,255,0},{0,0,255},{0,255,0}};
+        for(u32 i=0;i<4;++i) {
+            u8 p[4];
+            if(!texture_pixel(0x80000+i*0x10000,p)) return 6;
+            if(memcmp(p,expected[wrong?(i+1)&3:i],3)) {
+                fprintf(stderr,"run %u target %u: %u,%u,%u\n",run,i,p[0],p[1],p[2]);
+                return 1;
+            }
+        }
+        if(guest_word(0x10120000)!=guest_word(0xC00A0000u) || guest_word(0x10110014)!=0x00003f80u) return 7;
+    }
+    backend->queue_main_store=queue;
+    fprintf(stderr,"[inline-stores] submissions queued=%llu blocking=%llu\n",(unsigned long long)frames[0],(unsigned long long)frames[1]);
+    if(frames[0]>=frames[1]) return 8;
+    /* The store lies between two releases and reaches memory with them. */
+    zcull_probe_scene(probe_emit,local_word,0x80000);
+    method(NV4097_SET_DEPTH_TEST_ENABLE,0);method(0x1A4,0x66606660);method(0x1D6C,0x90);
+    const u32 label=(u32)(uintptr_t)cellGcmGetLabelAddress(9),at=0x10130000;
+    const u8 first[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},second[4]={0xA1,0xA2,0xA3,0xA4};
+    memset(vm_base+at-16,0xEE,64);
+    if(queue(NULL,at,first,16)) return 9; /* nothing to follow */
+    draw();
+    if(!rsx_queue_texture_release(&state,70) || !queue(NULL,at,first,16) || !queue(NULL,at+4,second,4) ||
+       !rsx_queue_texture_release(&state,71) || !queue(NULL,at+32,second,4)) return 10;
+    if(s_d3d.open_releases!=4 || s_d3d.open_release[0].kind!=QUEUED_RELEASE || s_d3d.open_release[1].kind!=QUEUED_STORES ||
+       s_d3d.open_release[1].value!=2 || s_d3d.open_release[2].kind!=QUEUED_RELEASE || s_d3d.open_release[3].value!=1 ||
+       rsx_queued_stores!=3) return 11;
+    u8 copy[24];memcpy(copy,vm_base+at-8,24);
+    static const u8 merged[24]={0xEE,0xEE,0xEE,0xEE,0xEE,0xEE,0xEE,0xEE,1,2,3,4,0xA1,0xA2,0xA3,0xA4,9,10,11,12,13,14,15,16};
+    if(!backend->forward_stores(NULL,at-8,copy,24) || memcmp(copy,merged,24) || backend->forward_stores(NULL,at+16,NULL,16)) return 12;
+    /* A forwarded or unrelated read leaves them queued; any other waits. */
+    backend->finish_releases(NULL,RSX_FINISH_MAIN|RSX_FINISH_FORWARDED,at,16);
+    backend->finish_releases(NULL,RSX_FINISH_MAIN|RSX_FINISH_NO_REPORTS,0,0);
+    backend->finish_releases(NULL,0,at+16,16);
+    if(s_d3d.open_releases!=4 || guest_word(at)!=0xEEEEEEEEu || guest_word(label)==70) return 13;
+    backend->finish_releases(NULL,0,at+15,1);
+    if(s_d3d.draw_count || rsx_queued_stores || guest_word(label)!=71 || memcmp(vm_base+at-8,merged,24) ||
+       guest_word(at+32)!=0xA1A2A3A4u) return 14;
+    /* One store seen through two mappings: a reader forwards the addresses the
+     * store names, and waits when its range also reaches the other view. */
+    const guest_shared_id shared=guest_shared_create(0x100000);
+    const u32 view=0x50000000,other=0x50100000;
+    if(!shared || !guest_process_map_shared(shared,view,0,0x100000) || !guest_process_map_shared(shared,other,0,0x100000)) return 19;
+    static const struct { u32 start,bytes; int waits; } reads[]={
+        {0x50000000,0x20000,0},{0x50010004,8,0},{0x5010F000,0x1000,0},{0x50110008,4,1},{0x50010000,0x100010,1},{0x50008000,0x100000,0}};
+    for(u32 i=0;i<sizeof reads/sizeof *reads;++i) {
+        draw();
+        if(!rsx_queue_texture_release(&state,80+i) || !queue(NULL,view+0x10000,first,16)) return 20;
+        backend->finish_releases(NULL,RSX_FINISH_MAIN|RSX_FINISH_FORWARDED,reads[i].start,reads[i].bytes);
+        if((rsx_queued_stores==0)!=reads[i].waits) { fprintf(stderr,"shared view read %u\n",i);return 21; }
+        backend->finish_releases(NULL,0,0,0);
+        if(rsx_queued_stores || memcmp(vm_base+other+0x10000,first,16)) return 22;
+        memset(vm_base+view+0x10000,0,16);
+    }
+    guest_shared_close(shared);
+    /* A batch without room for another transfer ends there; none is lost. */
+    draw();
+    if(!rsx_queue_texture_release(&state,72)) return 15;
+    for(u32 i=0;i<BATCH_STORES;++i) {
+        u8 value[4]={0,0,(u8)(i>>8),(u8)i};
+        if(!queue(NULL,at+(i&1)*4,value,4)) return 16;
+    }
+    if(s_d3d.draw_count || s_d3d.open_releases) return 17;
+    backend->finish_releases(NULL,0,0,0);
+    if(rsx_queued_stores || guest_word(at)!=BATCH_STORES-2 || guest_word(at+4)!=BATCH_STORES-1) return 18;
+    puts("inline transfers: forwarded to fragment constants and vertices, visible in order with the queued releases");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
@@ -1959,6 +2086,12 @@ int main(int argc, char** argv)
     if (argc==2 && !strncmp(argv[1],"report_vertex_reads",19)) {
         const int wrong=!strcmp(argv[1],"report_vertex_reads_wrong_oracle");
         const int rc=report_vertex_reads(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && !strncmp(argv[1],"inline_stores",13)) {
+        const int wrong=!strcmp(argv[1],"inline_stores_wrong_oracle");
+        const int rc=inline_stores(wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();
         return wrong?(rc==1?0:2):rc;
     }

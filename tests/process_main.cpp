@@ -610,6 +610,19 @@ int main(int argc, char** argv) {
     CHECK(guest_process_map_shared(shared,0x48000000,0,0x10000));
     CHECK(guest_process_memory_overlaps(a,0x40000000,128,b,0x48000000,128));
     CHECK(guest_process_memory_overlaps(b,0x47FFFFFF,2,b,0x50000000,1));
+    // Two processes and two addresses show the shared bytes; private ones, gaps and other sections have one view.
+    CHECK(!guest_process_range_sole_view(a,0x40000000,4) && !guest_process_range_sole_view(b,0x4800FFFC,4));
+    CHECK(guest_process_range_sole_view(b,0x48010000,0x1000) && !guest_process_range_sole_view(b,0x4800FFFC,8));
+    CHECK(guest_process_range_sole_view(b,0x47FFFFFC,4) && !guest_process_range_sole_view(b,0x47FFFFFC,8));
+    CHECK(guest_process_range_sole_view(b,0x10000,0x1000) && !guest_process_range_sole_view(b,0x48010000,0) &&
+        !guest_process_range_sole_view(b,0xFFFFFFFF,2));
+    const auto lone=guest_shared_create(0x20000);
+    CHECK(lone && guest_process_map_shared(lone,0x48010000,0,0x10000) && guest_process_range_sole_view(b,0x48010000,0x11000));
+    CHECK(guest_process_map_shared(lone,0x49000000,0x10000,0x10000) && guest_process_range_sole_view(b,0x48010000,0x11000));
+    CHECK(guest_process_unmap(0x49000000,0x10000) && guest_process_map_shared(lone,0x49000000,0,0x10000));
+    CHECK(!guest_process_range_sole_view(b,0x48010000,4) && !guest_process_range_sole_view(b,0x49000000,4));
+    CHECK(guest_process_unmap(0x49000000,0x10000) && guest_process_range_sole_view(b,0x48010000,4));
+    CHECK(guest_process_unmap(0x48010000,0x10000) && guest_shared_close(lone));
     CHECK(guest_process_unmap(0x48000000,0x10000));
     CHECK(!guest_process_memory_overlaps(a,0x40000000,128,b,0x48000000,128));
     CHECK(!guest_process_memory_overlaps(a,0x10000,4,b,0x10000,4));
