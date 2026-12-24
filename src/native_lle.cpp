@@ -243,7 +243,7 @@ static int report_pending() {
     using Clock=std::chrono::steady_clock;
     for(auto& set:state.spurs_tasksets) {
         if(!set.report || set.destroying || !ps3_native_guest_range_backed(set.address,128)) continue;
-        spu_lockline_lock();
+        const auto stripe=spu_lockline_pair(set.address,set.address,1);
         const auto line=guest_process_base()+set.address;
         bool busy=false;
         if(!be32(line+CSTS_SPURS) && be32(line+CSTS_SPURS+4)==set.spurs) {
@@ -254,7 +254,7 @@ static int report_pending() {
                 busy|=set.recipients[i]!=0;
             }
         }
-        spu_lockline_unlock();
+        spu_lockline_release(stripe,1);
         // Yield one drain pass at a time. Bound the scheduling opportunity
         // in case a recipient needs this FIFO to progress. Never acknowledge
         // completion or change guest state on its behalf.
@@ -306,8 +306,8 @@ extern "C" int ps3_native_spurs_round_busy(uint32_t* taskset,uint32_t* task) {
         if(!ps3_native_guest_range_backed(address,128)) {
             std::fputs("[native-blocked] original SPURS taskset lost its backing\n",stderr);ps3_native_stop();
         }
-        uint8_t snapshot[128];spu_lockline_lock();
-        std::memcpy(snapshot,guest_process_base()+address,sizeof snapshot);spu_lockline_unlock();
+        uint8_t snapshot[128];const auto stripe=spu_lockline_pair(address,address,1);
+        std::memcpy(snapshot,guest_process_base()+address,sizeof snapshot);spu_lockline_release(stripe,1);
         if(be32(snapshot+CSTS_SPURS) || be32(snapshot+CSTS_SPURS+4)!=spurs) {
             std::fputs("[native-blocked] original SPURS taskset identity changed\n",stderr);ps3_native_stop();
         }

@@ -5719,6 +5719,37 @@ int main(int argc, char** argv) {
         std::thread peer(turn,0x30080,0x30000);
         turn(0x30000,0x30080);
         peer.join();
+        // A wide PUT over marked lines waits for the busy line's own group only: the
+        // lines before it land and stay usable, and only peers lose reservations.
+        {
+            static spu_context issuer{},rival{};
+            spu_context_init(&issuer,2);spu_context_init(&rival,3);
+            spu_lockline_lock();spu_coh_mark_device_locked(0x34000,0x2000);
+            spu_coh_reserve(&issuer,0x34000);spu_coh_reserve(&rival,0x34080);
+            issuer.resv_ea=0x34000;issuer.resv_valid=1;rival.resv_ea=0x34080;rival.resv_valid=1;
+            static ppu_context inside{},outside{};
+            ppu_resv_register(&inside);ppu_resv_register(&outside);
+            inside.reserve_addr=0x34644;outside.reserve_addr=0x36000;
+            spu_lockline_unlock();
+            for(unsigned i=0;i<0x2000;++i) issuer.ls[0x8000+i]=uint8_t(i*7+(i>>7));
+            auto last=spu_lockline_range(0x35f80,1);
+            std::thread transfer([&]{
+                issuer.mfc_lsa=0x8000;issuer.mfc_eal=0x34000;issuer.mfc_size=0x2000;
+                spu_wrch(&issuer,MFC_Cmd,spu_splat_u32(MFC_PUT_CMD));
+            });
+            until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(__atomic_load_n(vm_base+0x35cff,__ATOMIC_ACQUIRE)!=issuer.ls[0x9CFF] &&
+                  std::chrono::steady_clock::now()<until) std::this_thread::yield();
+            auto free_line=spu_lockline_range(0x34100,1);
+            const bool partial=!memcmp(vm_base+0x34000,issuer.ls+0x8000,0x1d00) && !vm_base[0x35f81];
+            spu_lockline_release(free_line,0);spu_lockline_release(last,0);
+            transfer.join();
+            if(!partial || memcmp(vm_base+0x34000,issuer.ls+0x8000,0x2000)) return 5;
+            if(!issuer.resv_valid || rival.resv_valid || !(rival.event_status & SPU_EVENT_LR)) return 6;
+            if(inside.reserve_addr!=UINT64_C(0x100000000) || outside.reserve_addr!=0x36000) return 7;
+            outside.reserve_addr=UINT64_C(0x100000000);
+            spu_coh_unregister(&issuer);spu_coh_unregister(&rival);
+        }
         static spu_context owner{};
         spu_context_init(&owner,1);
         owner.mfc_lsa=0x8000;owner.mfc_eal=0x30080;
@@ -7480,6 +7511,32 @@ int main(int argc, char** argv) {
                 if(vm_read32(reports+0x60)!=7 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1080) return 148;
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("FIFO GET exposes fetched bytes while pending execution retains them across backing reuse");return 0;
+            }
+            if (!strcmp(argv[1],"rsx_context_read_ahead")) {
+                rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
+                // Lines may be fetched together, but never past a wait, nor a
+                // control word that is still ahead.
+                memset(vm_base+mapped+0x1000,0,0x400);
+                auto put=[&](u32 at,std::initializer_list<u32> words) {
+                    for(u32 w:words) {vm_write32(mapped+at,w);at+=4;}
+                };
+                put(0x1000,{0x40060,0x66616661});
+                put(0x1090,{0x40064,0x50,0x40068,1});
+                put(0x1120,{0x40064,0x60,0x4006C,7});
+                put(0x1200,{0x20001200});                 // branch to itself
+                put(0x1290,{0x40064,0x70,0x4006C,5});
+                vm_write32(reports+0x50,0);vm_write32(reports+0x60,0);vm_write32(reports+0x70,0);
+                const u32 get=VM_RSX_CONTEXT_BASE+0x44;
+                cellGcm_syscall_set_fifo(0x1300,0x1000);cellGcm_rsx_process_fifo();
+                if(vm_read32(reports+0x60) || vm_read32(get)>0x1100) return 150;
+                vm_write32(mapped+0x112C,9);              // behind the wait
+                vm_write32(reports+0x50,1);cellGcm_rsx_process_fifo();
+                if(vm_read32(reports+0x60)!=9 || vm_read32(reports+0x70) || vm_read32(get)!=0x1200) return 151;
+                vm_write32(mapped+0x129C,6);              // behind the branch
+                vm_write32(mapped+0x1200,0);cellGcm_rsx_process_fifo();
+                if(vm_read32(reports+0x70)!=6 || vm_read32(get)!=0x1300) return 152;
+                rsx_set_backend(nullptr);vm_shutdown();
+                puts("FIFO read-ahead stops at waits and control words, and GET follows the executing line");return 0;
             }
             if (!strncmp(argv[1],"rsx_context_acquire",19)) {
                 rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
