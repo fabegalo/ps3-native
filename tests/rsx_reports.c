@@ -2003,6 +2003,60 @@ static int inline_stores(int wrong)
     return 0;
 }
 
+/* A quad over the whole 64x64 target that samples one linear A8R8G8B8 main-memory texture. */
+static void main_texture_scene(void)
+{
+    zcull_probe_scene(probe_emit,local_word,0);
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1E0000);
+    method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+    u8 vp[32];rsx_test_vp_mov_out(vp,0,RSX_TEST_VP_SWZ_IDENT,0,0);
+    rsx_test_vp_mov_out(vp+16,3,RSX_TEST_VP_SWZ_IDENT,7,1);
+    method(NV4097_SET_TRANSFORM_PROGRAM_LOAD,0);
+    for(u32 i=0;i<sizeof vp;i+=4) method(NV4097_SET_TRANSFORM_PROGRAM+i,(u32)vp[i]|(u32)vp[i+1]<<8|(u32)vp[i+2]<<16|(u32)vp[i+3]<<24);
+    rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+    for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,0x3EC00000);local_word(0x20014+i*32,0x3EC00000);}
+    method(NV4097_SET_TEXTURE_FORMAT,2u|(2u<<4)|(0xA5u<<8)|(1u<<16));
+    method(NV4097_SET_TEXTURE_IMAGE_RECT,64u<<16|64u);method(NV4097_SET_TEXTURE_CONTROL3,256);
+    method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
+    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
+}
+static int reuse_draw(u32 io,u32 expected)
+{
+    method(NV4097_SET_TEXTURE_OFFSET,io);
+    draw();
+    if(!d3d12_submit(NULL)) return -1;
+    u8 rgba[4];
+    if(!texture_pixel(0x1E0000,rgba) || ((u32)rgba[0]<<16|(u32)rgba[1]<<8|rgba[2])!=expected) return -1;
+    for(int i=0;i<VP_TEX_SLOTS;++i) if(s_d3d.vp_tex[i].res && s_d3d.vp_tex[i].source_io==io) return i;
+    return -1;
+}
+/* A texture nothing sampled for a while gives its storage to a new one of the
+ * same shape; recent ones, and the bytes each address shows, stay as they are. */
+static int texture_reuse(int wrong)
+{
+    enum { A=0x40000,B=0x50000,C=0x60000 };
+    main_texture_scene();
+    for(u32 i=0;i<64*64;++i) {
+        word(0x10000000u+A+i*4,0xFFFF0000);word(0x10000000u+B+i*4,0xFF00FF00);word(0x10000000u+C+i*4,0xFF0000FF);
+    }
+    const int a=reuse_draw(A,0xFF0000),b=reuse_draw(B,0x00FF00);
+    if(a<0 || b<0 || a==b) return 2;
+    ID3D12Resource* storage=s_d3d.vp_tex[a].res;
+    s_d3d.frame_count+=TEX_IDLE_BATCHES+1u;
+    const int c=reuse_draw(C,wrong?0x0000FE:0x0000FF);
+    if(c<0) return wrong?1:3;
+    if(c!=a || s_d3d.vp_tex[c].res!=storage) return 4;
+    if(reuse_draw(B,0x00FF00)!=b) return 5;
+    const int again=reuse_draw(A,0xFF0000);
+    if(again<0 || again==b || again==c) return 6;
+    /* Over the byte limit, the least recently used one leaves first. */
+    s_d3d.vp_tex[c].bytes=VP_TEX_BYTES;
+    tex_make_room(-1,1);
+    if(s_d3d.vp_tex[c].res || !s_d3d.vp_tex[b].res || !s_d3d.vp_tex[again].res) return 7;
+    if(reuse_draw(C,0x0000FF)<0 || reuse_draw(B,0x00FF00)!=b || reuse_draw(A,0xFF0000)!=again) return 8;
+    puts("GPU texture storage: idle reuse, recent textures kept, old address uploaded again, byte limit drops the oldest");
+    return 0;
+}
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
@@ -2098,6 +2152,12 @@ int main(int argc, char** argv)
     if (argc==2 && !strncmp(argv[1],"report_queue",12)) {
         const int wrong=!strcmp(argv[1],"report_queue_wrong_oracle");
         const int rc=report_queue_matches_blocking(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && !strncmp(argv[1],"texture_reuse",13)) {
+        const int wrong=!strcmp(argv[1],"texture_reuse_wrong_oracle");
+        const int rc=texture_reuse(wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();
         return wrong?(rc==1?0:2):rc;
     }

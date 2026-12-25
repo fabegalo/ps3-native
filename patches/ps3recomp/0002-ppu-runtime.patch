@@ -1160,7 +1160,7 @@
 +}
 +extern "C" void ppu_cache_zero(uint64_t address) {
 +    address&=~UINT64_C(127);
-+    ppu_raw_check(address,128);
++    if (__builtin_expect(!ppu_raw_known(address,128),0)) ppu_raw_check(address,128);
 +    // CBE Handbook 6.1.6.4: one 128-byte L2 zero, with store ordering.
 +    ppu_memset_coherent((uint32_t)address,0,128);
 +}
