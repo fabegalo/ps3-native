@@ -4,6 +4,7 @@
 #include "rsx_test_programs.h"
 #include "spu/spu_coherency.h"
 #include "rsx_fp_units.h"
+#include "rsx_vp_decompiler.h"
 #include "cellGcmSys.h"
 #include "rsx_context.h"
 #include "vm.h"
@@ -870,7 +871,7 @@ static int tiled_main_probe(const char* mode)
     if(main_texture_blocks(tile.offset,64,61,tile.pitch,packed)!=56 ||
        main_texture_blocks(tile.offset,63,61,tile.pitch,packed)!=0) return 73;
     MainTextureSource snap;
-    main_texture_snapshot(64,61,0xA5,0,1,tile.pitch,tile.offset,&snap);
+    main_texture_snapshot(64,61,1,0xA5,0,1,tile.pitch,tile.offset,&snap);
     if(snap.size!=sizeof packed || memcmp(snap.bytes,packed,56*256)) return 74;
     for(u32 y=0;y<61;++y) for(u32 x=0;x<256;++x) {
         const u32 at=rsx_tile_address(&tile,tile.offset+y*tile.pitch+x)-tile.offset;
@@ -1025,7 +1026,7 @@ static int mrt_probe(const char* mode)
         if(strstr(mode,"texture_initial_unknown")) local_word(0x1B0000,1);
         if(cellGcm_syscall_tile(2,0,0x180000,strstr(mode,"four_clear")?0x80000:0x40000,512,7,16,0,1)) return 40;
         if(strstr(mode,"upload_guard")) {
-            vp_upload_tex_slot_data(strstr(mode,"cross")?0xC017FF80u:0xC0180000u,64,64,0xA5,0,1,512,NULL);
+            vp_upload_tex_slot_data(strstr(mode,"cross")?0xC017FF80u:0xC0180000u,64,64,1,0xA5,0,1,512,NULL);
             return 70;
         }
         method(NV4097_SET_SURFACE_FORMAT,0x108);
@@ -1293,7 +1294,7 @@ static int mrt_probe(const char* mode)
             wait_for_gpu();const u32 fi=s_d3d.frame_index;
             if(FAILED(s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi])) ||
                FAILED(s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list,s_d3d.cmd_allocators[fi],NULL))) return 23;
-            const int cached=vp_upload_tex_slot(ea,64,64,0xA5,0,1,pitch,0x80000,NULL);if(cached<0) return 24;
+            const int cached=vp_upload_tex_slot(ea,64,64,1,0xA5,0,1,pitch,0x80000,NULL);if(cached<0) return 24;
             if(FAILED(s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list))) return 25;
             ID3D12CommandList* lists[]={(ID3D12CommandList*)s_d3d.cmd_list};
             queue_execute(lists[0]);wait_for_gpu();
@@ -2117,8 +2118,115 @@ static int texture_reuse(int wrong)
     puts("GPU texture storage: idle reuse, recent textures kept, old address uploaded again, byte limit drops the oldest");
     return 0;
 }
+/* A 3D texture is sampled at its third coordinate: slice after slice when
+ * linear (rows padded to the pitch), one Morton block when swizzled. */
+static int volume_texture(int wrong)
+{
+    enum { IO=0x40000,LOCAL=0x160000,W=8,H=8,D=4,PITCH=64 };
+    /* Compressed volumes: 4x4 blocks of up to four layers follow each other. */
+    rsx_tex_layout dxt;u8 blocks[6*4*8]={0},slice[4*8];u32 at=0;
+    rsx_texture_layout(0x86,8,8,&dxt);
+    for(u32 group=0;group<6;group+=4) for(u32 i=0;i<4;++i) for(u32 z=group;z<6 && z<group+4;++z,at+=8) blocks[at]=(u8)(z*16+i);
+    for(u32 z=0;z<6;++z) {
+        const u8* rows=rsx_texture_volume_slice(blocks,8,8,6,z,&dxt,slice);
+        for(u32 i=0;i<4;++i) if(rows[i*8]!=z*16+i) return 15;
+    }
+    main_texture_scene();
+    for(u32 i=0;i<4;++i) local_word(0x20018+i*32,0x3F200000);   /* r = 0.625: slice 2 of 4 */
+    method(NV4097_SET_TEXTURE_IMAGE_RECT,W<<16|H);
+    for(u32 swizzled=0;swizzled<2;++swizzled) for(u32 local=0;local<2;++local) {
+        const u32 base=local?0xC0000000u+LOCAL:0x10000000u+IO;
+        for(u32 step=0;step<2;++step) {
+            /* The second step rewrites the sampled slice alone. */
+            for(u32 z=step?2:0;z<(step?3u:(u32)D);++z) for(u32 y=0;y<H;++y) for(u32 x=0;x<W;++x)
+                word(base+(swizzled?rsx_swizzle_offset_3d(x,y,z,3,3,2)*4:z*H*PITCH+y*PITCH+x*4),
+                     0xFF000000u|(z*64+step*32)<<16|(x*32)<<8|y*16);
+            method(NV4097_SET_TEXTURE_OFFSET,local?LOCAL:IO);
+            method(NV4097_SET_TEXTURE_CONTROL3,D<<20|(swizzled?0:PITCH));
+            method(NV4097_SET_TEXTURE_FORMAT,(local?1u:2u)|(3u<<4)|((swizzled?0x85u:0xA5u)<<8)|(1u<<16));
+            if(!transfer_is(swizzled?"swizzled slice":"linear slice",wrong?0:128+step*32,96,48)) return wrong?1:3+(int)(swizzled*4+local*2+step);
+        }
+    }
+    /* Slices rendered as consecutive surfaces and then read as one volume, the
+     * sampled one drawn again within the batch and in the next. */
+    enum { SLICES=0x100000,SIDE=64 };
+    method(NV4097_SET_TEXTURE_OFFSET,SLICES);
+    method(NV4097_SET_TEXTURE_IMAGE_RECT,SIDE<<16|SIDE);
+    method(NV4097_SET_TEXTURE_CONTROL3,D<<20|SIDE*4);
+    method(NV4097_SET_TEXTURE_FORMAT,1u|(3u<<4)|(0xA5u<<8)|(1u<<16));
+    for(u32 step=0;step<3;++step) {
+        for(u32 z=step?2:0;z<(step?3u:(u32)D);++z) {
+            method(NV4097_SET_SURFACE_COLOR_AOFFSET,SLICES+z*SIDE*SIDE*4);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF000000u|(z*64+step*16)<<16|0x4020);
+            method(NV4097_CLEAR_SURFACE,0xF0);
+        }
+        method(NV4097_SET_SURFACE_COLOR_AOFFSET,0x1E0000);
+        if(!step) { draw();continue; }
+        if(!transfer_is("rendered slice",wrong?0:128+step*16,64,32)) return 12+(int)step;
+    }
+    /* The same bytes bound as a 2D image are its first slice again. */
+    method(NV4097_SET_TEXTURE_IMAGE_RECT,W<<16|H);
+    method(NV4097_SET_TEXTURE_FORMAT,2u|(2u<<4)|(0x85u<<8)|(1u<<16));
+    method(NV4097_SET_TEXTURE_OFFSET,IO);
+    for(u32 y=0;y<H;++y) for(u32 x=0;x<W;++x) word(0x10000000u+IO+rsx_swizzle_offset(x,y,3,3)*4,0xFF102030);
+    if(!transfer_is("2D image",16,32,48)) return 11;
+    puts("3D textures: linear and swizzled, main and local, sampled at r, one slice rewritten, and rendered slices");
+    return 0;
+}
+/* Half registers hold fp16: 1.0004 and 1.0006 land on neighbouring steps. */
+static int half_registers(int wrong)
+{
+    main_texture_scene();
+    u8* fp=vm_base+0xC0030000u;
+    const float value[4]={1.0004f,1.0006f,1,1},scale[4]={1024,-1024,0,0};
+    rsx_test_fp_instr(fp,RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV)|RSX_TEST_FP_MASK_XYZW|(wrong?0:0x80u),2u|RSX_TEST_FP_SWZ_IDENT);
+    rsx_test_fp_instr(fp+32,RSX_TEST_FP_OPC(4)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_END,(wrong?0:0x100u)|RSX_TEST_FP_SWZ_IDENT);
+    rsx_test_fp_put_word(fp+40,2u|RSX_TEST_FP_SWZ(0,0,0,0));
+    rsx_test_fp_put_word(fp+44,2u|RSX_TEST_FP_SWZ(1,1,1,1));
+    for(u32 i=0;i<4;++i) {
+        u32 bits;
+        memcpy(&bits,value+i,4);rsx_test_fp_put_word(fp+16+i*4,bits);
+        memcpy(&bits,scale+i,4);rsx_test_fp_put_word(fp+48+i*4,bits);
+    }
+    if(!transfer_is("half registers",0,255,0)) return wrong?1:3;
+    puts("fragment half registers: writes round to fp16");
+    return 0;
+}
+/* Passes that test depth EQUAL draw the same triangles through different
+ * vertex programs. Their positions agree only while no compiler may fuse or
+ * reorder the arithmetic behind them. */
+static int position_is_precise(char* hlsl)
+{
+    ID3DBlob *code=NULL,*text=NULL,*errors=NULL;
+    if(FAILED(D3DCompile(hlsl,strlen(hlsl),"vp",NULL,NULL,"main","vs_5_0",0,0,&code,&errors)) ||
+       FAILED(D3DDisassemble(code->lpVtbl->GetBufferPointer(code),code->lpVtbl->GetBufferSize(code),0,NULL,&text))) return -1;
+    int exact=0,loose=0;
+    for(char* line=strtok(text->lpVtbl->GetBufferPointer(text),"\n");line;line=strtok(NULL,"\n")) {
+        while(*line==' ') ++line;
+        if(!strncmp(line,"mad",3) || !strncmp(line,"dp",2)) ++loose;
+        else if(!strncmp(line,"mul",3) || !strncmp(line,"add",3)) *(strstr(line,"[precise")?&exact:&loose)+=1;
+    }
+    text->lpVtbl->Release(text);code->lpVtbl->Release(code);
+    printf("position arithmetic: %d exact, %d free to change\n",exact,loose);
+    return exact && !loose;
+}
+static int position_precision(int wrong)
+{
+    u8 vp[16];static char hlsl[65536];
+    rsx_test_vp_vec_out(vp,7,0,RSX_TEST_VP_SWZ_IDENT,0,1);   /* DP4 o[0], v[0], c[0] */
+    u32 d2;memcpy(&d2,vp+8,4);
+    rsx_test_put_le32(vp+8,(d2&~(0x1FFFFu<<6))|rsx_test_vp_src(3,0,RSX_TEST_VP_SWZ_IDENT)<<6);
+    if(rsx_vp_decompile(vp,sizeof vp,hlsl,sizeof hlsl)<=0) return 3;
+    if(wrong) for(char* p=hlsl;(p=strstr(p,"precise "))!=NULL;) memset(p,' ',8);
+    const int precise=position_is_precise(hlsl);
+    return precise==1?0:precise<0?4:1;
+}
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strncmp(argv[1],"position_precision",18)) {
+        const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
+        return wrong?(rc==1?0:2):rc;
+    }
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
     if(argc==2 && !strncmp(argv[1],"fp_texture_components",21)) {
         u8 code[32];rsx_test_fp_tex_r0_tc0(code,2);
@@ -2224,6 +2332,12 @@ int main(int argc, char** argv)
     if (argc==2 && !strncmp(argv[1],"texture_reuse",13)) {
         const int wrong=!strcmp(argv[1],"texture_reuse_wrong_oracle");
         const int rc=texture_reuse(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && (!strncmp(argv[1],"volume_texture",14) || !strncmp(argv[1],"half_registers",14))) {
+        const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;
+        const int rc=argv[1][0]=='v'?volume_texture(wrong):half_registers(wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();
         return wrong?(rc==1?0:2):rc;
     }
