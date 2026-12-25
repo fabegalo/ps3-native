@@ -93,6 +93,19 @@ class CodegenTests(unittest.TestCase):
             self.assertEqual('SPU_CODE_SAVE(ctx)' in body,kept)
             self.assertEqual(body.count('spu_code_enter_inline('),1 if kept else 2)
 
+    def test_spu_functions_share_the_descriptor_of_a_chunk(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        from spu_disasm import disassemble_spu
+        code=disassemble_spu(bytes.fromhex('40800083'+'40800184'+'35000000'),0x1000)
+        lifter=SPULifter(); lifter.original_bounds={0x1000:0x1004,0x1004:0x100C}
+        lifter.functions=[lifter.lift_function(code,start,0x100C) for start in (0x1000,0x1004)]
+        source=lifter.emit_source('spu_recomp.h')
+        self.assertEqual(source.count('static const spu_overlay_code_segment '),2)
+        self.assertIn('code_01004_8_bytes[] = {0x40,0x80,0x01,0x84,0x35,0x00,0x00,0x00}',source)
+        self.assertEqual(source.count('spu_code_enter_inline(ctx, &code_01004_8, 0);'),2)
+        self.assertEqual(source.count('spu_code_enter_inline(ctx, &code_01000_4, 0);'),1)
+
     def test_spu_single_constructor_and_destructor_tables(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
         from find_spu_functions import detect_functions

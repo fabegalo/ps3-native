@@ -679,6 +679,10 @@ result = subprocess.run([sys.argv[2], 'code_known_mutation'], capture_output=Tru
 if (result.returncode != 86 or b'SPU compiled code changed' not in result.stderr or
         b'first=0x0 expected=0x40 actual=0x00' not in result.stderr):
     raise AssertionError(('SPU kept comparison after a reported write', result.returncode, result.stderr[-2000:]))
+result = subprocess.run([sys.argv[2], 'code_get_mutation'], capture_output=True, timeout=15)
+if (result.returncode != 86 or b'SPU compiled code changed' not in result.stderr or
+        b'first=0x7 expected=0x00 actual=0x01' not in result.stderr):
+    raise AssertionError(('SPU kept comparison after a changed GET', result.returncode, result.stderr[-2000:]))
 for mode in ('merged_active_mutation', 'merged_future_mutation'):
     result = subprocess.run([sys.argv[2], mode], capture_output=True, timeout=15)
     if result.returncode != 86 or b'SPU compiled code changed' not in result.stderr:

@@ -187,10 +187,10 @@
 +        self.assertIn(f'spu_overlay_register_initial_payload({normal_program["image_id"]},', registry)
 +        self.assertIn(f'ULL, {normal_name}_spu_func_', registry)
 +        source = (self.output / name / 'spu_recomp.c').read_text()
-+        self.assertIn('spu_code_enter_inline(ctx, &code, ctx->reloc_delta);', source)
++        self.assertRegex(source, r'spu_code_enter_inline\(ctx, &code_[0-9A-F]{5}_[0-9A-F]+, ctx->reloc_delta\);')
 +        self.assertIn('0x10010u + (uint32_t)ctx->reloc_delta', source)
 +        self.assertNotIn('spu_func_00010008(', source)
-+        self.assertIn('spu_code_enter_inline(ctx, &code, 0);', (self.output / normal_name / 'spu_recomp.c').read_text())
++        self.assertRegex((self.output / normal_name / 'spu_recomp.c').read_text(), r'spu_code_enter_inline\(ctx, &code_[0-9A-F]{5}_[0-9A-F]+, 0\);')
 +
 +    def test_reloc_image_can_be_identified_by_its_whole_payload(self):
 +        blob = elf(7)
@@ -911,7 +911,7 @@
      print(f"Wrote {args.out} ({len(elf)} bytes, "
 --- a/tools/spu_lifter.py
 +++ b/tools/spu_lifter.py
-@@ -514,8 +514,12 @@
+@@ -514,8 +514,15 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  class SPULifter:
@@ -922,10 +922,13 @@
 +        self.execution_domain = execution_domain
          self.functions: list[LiftedFunction] = []
 +        self.original_bounds: dict[int, int] = {}
++        # (address, original bytes) of every verified chunk. Every function that holds the chunk
++        # names the same descriptor, so entering one keeps the comparison another made.
++        self.code_segments: set[tuple[int, bytes]] = set()
          self.call_targets: set[int] = set()
          self.branch_targets: set[int] = set()
          self.unsupported: dict[str, int] = {}
-@@ -556,6 +560,22 @@
+@@ -556,6 +563,21 @@
                        start: int, end: int) -> LiftedFunction:
          func = LiftedFunction(name=f"{self.prefix}spu_func_{start:08X}",
                                start_addr=start, end_addr=end)
@@ -938,17 +941,16 @@
 +                raise ValueError(f'invalid original SPU chunk bounds 0x{first:X}..0x{last:X}')
 +            piece = code[(first-start)//4:(last-start)//4]
 +            blob = b''.join(i.raw.to_bytes(4, 'big') for i in piece)
-+            return ['#ifdef PS3_NATIVE_STRICT', '{',
-+                'static const uint8_t expected[] = {' + ','.join(f'0x{b:02X}' for b in blob) + '};',
-+                f'static const spu_overlay_code_segment code = {{{first}, {len(blob)}, expected}};',
-+                f'spu_code_enter_inline(ctx, &code, {"ctx->reloc_delta" if self.reloc else "0"});', '}', '#endif']
++            self.code_segments.add((first, blob))
++            return ['#ifdef PS3_NATIVE_STRICT',
++                f'spu_code_enter_inline(ctx, &code_{first:05X}_{len(blob):X}, {"ctx->reloc_delta" if self.reloc else "0"});', '#endif']
 +
 +        original_end = self.original_bounds.get(start, end)
 +        func.body_lines += verify_chunk(start, original_end)
  
          internal: set[int] = set()
          for insn in insns:
-@@ -563,6 +583,11 @@
+@@ -563,6 +585,11 @@
                  continue
              tgt = self._branch_target(insn)
              if tgt is not None and start <= tgt < end:
@@ -960,7 +962,7 @@
                  internal.add(tgt)
  
          # Chunks merged into this function (--merge-chunks) are otherwise entered
-@@ -570,7 +595,9 @@
+@@ -570,7 +597,9 @@
          # every transfer. As gotos they would not, and a job waiting in a loop
          # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
          # each merged chunk entry hands back to the drain when one is pending.
@@ -971,7 +973,7 @@
          last_insn = None
          for insn in insns:
              if insn.addr < start or insn.addr >= end:
-@@ -578,10 +605,12 @@
+@@ -578,10 +607,12 @@
              if insn.addr in internal or insn.addr in merged_starts:
                  func.body_lines.append(f"loc_{insn.addr:08X}:")
              if insn.addr in merged_starts:
@@ -985,7 +987,7 @@
              c = self._translate(insn, func)
              if c:
                  if self.trace:
-@@ -601,7 +630,7 @@
+@@ -601,7 +632,7 @@
          if (last_insn is not None
                  and (last_insn.mnemonic not in _TERMINATORS
                       or (last_insn.mnemonic == "stop"
@@ -994,7 +996,7 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +653,569 @@
+@@ -624,8 +655,564 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -1095,8 +1097,8 @@
 +                element.update(kind='leave', test=leave[1], action=leave[2], uses=registers(leave[1] or ''))
 +            elif interrupt:
 +                element.update(kind='leave', test=interrupt[1], action=interrupt[2], before=c, lines=lines[i:i+2])
-+            elif c == '#ifdef PS3_NATIVE_STRICT' and i + 6 < len(lines) and lines[i+4].startswith('spu_code_enter_inline('):
-+                element.update(kind='enter', lines=lines[i:i+7])
++            elif c == '#ifdef PS3_NATIVE_STRICT' and i + 2 < len(lines) and lines[i+1].startswith('spu_code_enter_inline('):
++                element.update(kind='enter', lines=lines[i:i+3])
 +            elements.append(element)
 +            i += len(element['lines'])
 +        return elements
@@ -1243,13 +1245,8 @@
 +        edge = lambda p, t: load(ready[t] & needed[t] - holds[p])
 +        fast = lambda i: f'fast{number}_{run[i]["label"]}' if run[i]['kind'] == 'label' else f'fast{number}'
 +
-+        constants, plain, kept = [], [], []
++        plain, kept = [], []
 +        for i, e in enumerate(run):
-+            if e['kind'] == 'enter':
-+                code = f'_code{number}_{i}'
-+                constants += [re.sub(r'\bexpected\b', code + '_bytes', e['lines'][2]),
-+                              re.sub(r'\bcode = ', code + ' = ', re.sub(r'\bexpected\b', code + '_bytes', e['lines'][3]))]
-+                e = dict(e, lines=['#ifdef PS3_NATIVE_STRICT', e['lines'][4].replace('&code', '&' + code), '#endif'])
 +            plain += e['lines']
 +            if e['kind'] == 'label' and i in external:
 +                plain.append(f'if (SPU_LS_PLAIN(ctx)) goto enter{number}_{e["label"]};')
@@ -1284,7 +1281,7 @@
 +        if 0 not in external and run[0]['kind'] == 'label':
 +            stubs[0] = f'enter{number}:;'
 +        begin = [] if 0 in external else [f'if (SPU_LS_PLAIN(ctx)) goto enter{number};']
-+        return ['    {', *(['#ifdef PS3_NATIVE_STRICT', *constants, '#endif'] if constants else []),
++        return ['    {',
 +                f'    u128 {", ".join(f"_r{r}" for r in sorted(everything))};' if everything else '    ;',
 +                *begin, *plain, f'goto done{number};', *stubs,
 +                *([f'fast{number}:;'] if run[0]['kind'] != 'label' else []), *kept, f'done{number}:;', '    }']
@@ -1564,7 +1561,7 @@
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +1271,7 @@
+@@ -681,7 +1268,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1573,7 +1570,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +1284,11 @@
+@@ -694,11 +1281,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1590,7 +1587,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1497,10 @@
+@@ -907,10 +1494,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1603,7 +1600,7 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1589,12 @@
+@@ -999,11 +1586,12 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1619,7 +1616,7 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1621,11 @@
+@@ -1030,11 +1618,11 @@
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1633,7 +1630,7 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1066,12 +1657,13 @@
+@@ -1066,12 +1654,13 @@
              # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1650,7 +1647,7 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1678,7 @@
+@@ -1086,7 +1675,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1659,7 +1656,7 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1122,6 +1714,14 @@
+@@ -1122,6 +1711,14 @@
              "ihz": f"{half} == 0",      "ihnz": f"{half} != 0",
          }
          return table.get(mn, f"{word} != 0")
@@ -1674,11 +1671,17 @@
  
      def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
          if tgt is None:
-@@ -1155,10 +1755,29 @@
+@@ -1155,10 +1752,35 @@
  
      def emit_source(self,header_name: str) -> str:
          lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
 -        weak = "__attribute__((weak)) " if getattr(self, "weak_emit", False) else ""
++        lines.append("#ifdef PS3_NATIVE_STRICT")
++        for first, blob in sorted(self.code_segments):
++            name = f"code_{first:05X}_{len(blob):X}"
++            lines.append(f"static const uint8_t {name}_bytes[] = {{{','.join(f'0x{b:02X}' for b in blob)}}};")
++            lines.append(f"static const spu_overlay_code_segment {name} = {{{first}, {len(blob)}, {name}_bytes}};")
++        lines += ["#endif", ""]
 +        # A weak definition may be replaced at link time: only a final one is called directly.
 +        local = not getattr(self, "weak_emit", False)
 +        weak = "" if local else "__attribute__((weak)) "
@@ -1707,7 +1710,7 @@
                  lines.append(b if b.endswith(":") else f"    {b}")
              lines.append("}")
              lines.append("")
-@@ -1169,14 +1788,15 @@
+@@ -1169,14 +1791,15 @@
          # at runtime we route through spu_indirect_branch which either lands
          # on a registered mid-function entry (if one was emitted) or halts
          # cleanly with a "PC X not registered" diagnostic.
@@ -1726,7 +1729,7 @@
                  pc = self._pc(t) if self.reloc else f"0x{t:X}u"
                  lines.append(f"    ctx->pc = {pc}; "
                               f"g_spu_trampoline_fn = spu_indirect_branch; return;")
-@@ -1225,7 +1845,7 @@
+@@ -1225,7 +1848,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1735,7 +1738,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +1899,15 @@
+@@ -1279,13 +1902,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1752,7 +1755,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +1964,14 @@
+@@ -1342,6 +1967,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1767,7 +1770,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,7 +2022,7 @@
+@@ -1392,7 +2025,7 @@
  
      insns = disassemble_spu(data, base)
  
@@ -1776,7 +1779,7 @@
      lifter.reloc = args.reloc
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
-@@ -1415,6 +2045,7 @@
+@@ -1415,6 +2048,7 @@
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
@@ -1784,7 +1787,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +2068,9 @@
+@@ -1437,8 +2071,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:

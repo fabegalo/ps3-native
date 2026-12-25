@@ -929,6 +929,23 @@ int main(int argc, char** argv) {
     const spu_overlay_code_segment high_stub = {0x10040, 64, stub_code};
     spu_code_enter_inline(&ctx, &high_stub, 0);
     spu_code_enter_inline(&ctx, &segment, 0);
+    /* A GET ends only the comparisons in the KiBs whose bytes it changes. */
+    static uint8_t job[0x1000];
+    const spu_overlay_code_segment last_stub = {0x10BFC, 8, stub_code};
+    spu_code_enter_inline(&ctx, &last_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
+    spu_code_get(&ctx, 0x10000, job, sizeof job);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] != &high_stub ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10BFC)] != &last_stub) return 107;
+    job[0x400] = 1; job[0xC03] = argc > 1 && !strcmp(argv[1], "code_get_mutation");
+    spu_code_get(&ctx, 0x10000, job, sizeof job);
+    if (memcmp(ctx.ls + 0x10000, job, sizeof job) || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] != &high_stub) return 108;
+    if (argc > 1 && !strcmp(argv[1], "code_get_mutation")) {
+        if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10BFC)]) return 109;
+        spu_code_enter_inline(&ctx, &last_stub, 0);
+        return 110;
+    }
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10BFC)] != &last_stub) return 111;
     spu_code_write_check(&ctx, 0x10000, 0x10000);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] || ctx.code_known_map[0x10040 >> 10] ||
         ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub) return 106;

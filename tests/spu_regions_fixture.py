@@ -6,7 +6,13 @@ import sys
 CODE, CODE_SIZE = 0x10000, 0x400
 
 
-def body(rng):
+def segment(first, size):
+    values = ','.join(str((first + b) * 7 & 255) for b in range(size))
+    return [f'static const uint8_t code_{first}_{size}_bytes[] = {{{values}}};',
+            f'static const spu_overlay_code_segment code_{first}_{size} = {{{CODE + first}, {size}, code_{first}_{size}_bytes}};']
+
+
+def body(rng, segments):
     """Lines the lifter emits: loops, branches, entries, observers and exits. Every
     backward branch spends r20, so each function ends."""
     data, addresses = range(10, 18), (3, 4, 5)
@@ -48,10 +54,8 @@ def body(rng):
                           '    if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) { g_spu_trampoline_fn = pending; return; }']
             if rng.random() < .4:
                 first, size = 16 * rng.randrange(40), 16 * rng.randint(1, 12)
-                lines += ['#ifdef PS3_NATIVE_STRICT', '{',
-                          'static const uint8_t expected[] = {' + ','.join(str((first + b) * 7 & 255) for b in range(size)) + '};',
-                          f'static const spu_overlay_code_segment code = {{{CODE + first}, {size}, expected}};',
-                          'spu_code_enter_inline(ctx, &code, 0);', '}', '#endif']
+                segments.add((first, size))
+                lines += ['#ifdef PS3_NATIVE_STRICT', f'spu_code_enter_inline(ctx, &code_{first}_{size}, 0);', '#endif']
         lines += ['    ' + pure() for _ in range(rng.choice((0, 1, 2, 3, 5, 9)))]
         if rng.random() < .2:
             lines.append('    observe(ctx);')
@@ -77,14 +81,15 @@ def body(rng):
 def generate(root, out, seed=1, count=80):
     sys.path.insert(0, str(Path(root) / 'external/ps3recomp/tools'))
     from spu_lifter import SPULifter
-    rng, source, regions, observed = random.Random(seed), [], 0, 0
+    rng, source, segments, regions = random.Random(seed), [], set(), 0
     for n in range(count):
-        lines = body(rng)
+        lines = body(rng, segments)
         kept = SPULifter._register_regions(list(lines))
         regions += sum(line.startswith('goto done') for line in kept)
         for name, text in (('plain', lines), ('kept', kept)):
             source += [f'static void {name}_{n}(spu_context* ctx) {{', *text, '}']
     assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz('))
+    source[:0] = [line for s in sorted(segments) for line in segment(*s)]
     names = lambda kind: ','.join(f'{kind}_{n}' for n in range(count))
     Path(out).write_text(HARNESS.replace('@CODE@', hex(CODE)).replace('@SIZE@', str(CODE_SIZE))
                          .replace('@FUNCTIONS@', '\n'.join(source)).replace('@PLAIN@', names('plain')).replace('@KEPT@', names('kept')))
