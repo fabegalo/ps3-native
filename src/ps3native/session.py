@@ -383,6 +383,11 @@ def run(root, original, build, seconds=20, *, enter_button=None, experimental_sm
         raise ValueError('Sysutil diagnostic capture escaped the session directory')
     capture.write_bytes(b'')
     env['PS3_SYSUTIL_CAPTURE_PATH'] = str(capture.resolve())
+    shaders = data / 'shaders-d3d12.bin'
+    if shaders.is_symlink() or shaders.resolve().parent != data.resolve():
+        raise ValueError('Compiled shader cache escaped the data directory')
+    # Compiled guest shaders, a cache the runtime rebuilds when it is missing or damaged.
+    env['RSX_SHADER_PACK'] = str(shaders.resolve())
     start = time.monotonic()
     reason = None
     with (logs / 'stdout.log').open('wb') as out, (logs / 'stderr.log').open('wb') as err:

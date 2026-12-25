@@ -119,7 +119,7 @@ PFD), so they cannot be copied to a PS3. *Saves* lists, exports (zip) and import
 | Very low frame rate | Expected for God of War I in this preview; close other GPU/CPU-heavy programs |
 | Antivirus removes `ps3-native-module.exe` | It is compiled on your PC in the data folder's `builds\`; allow that folder |
 
-Logs from a session are kept in the data folder's `session/` folder. They derive from your games, so do not publish them.
+Logs from a session are kept in the data folder's `session/` folder. They derive from your games, so do not publish them. Compiled shaders are kept beside it in `shaders-d3d12.bin` so later sessions stutter less; the same applies, and you may delete it.
 
 </details>
 

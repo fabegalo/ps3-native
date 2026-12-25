@@ -311,7 +311,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "f9000afc01d2cf4c11af92b8e4fb15835ade4bf9f0236b3c5decadb21b31d509",
+        "sha256": "d13b54e7198aae764855ea930be9ae4bb60c1e7d9b3668b62a70f4791c1cb8ef",
         "source_hash_normalization": "LF",
         "files": {
           "libs/video/cellGcmSys.c": {
@@ -332,7 +332,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "b638121528e6d34efbf97c22a275e00ff3a5b406b576492a2ba8d3ecf3ac7718"
+            "after": "98d36196b91482f44c5b8195d6987a3179152ba96b7263bccdb718cbed17bb03"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
@@ -377,6 +377,10 @@
           "libs/video/rsx_d3d12_replay.h": {
             "before": null,
             "after": "7d4d59aebb7d2994b6a015341498c585ba85cb26bd405d1181bc07eadba83523"
+          },
+          "libs/video/rsx_d3d12_shader_pack.h": {
+            "before": null,
+            "after": "74b847bcee9060446f1f87b59f3cc95b765ddcc45493a2cdfc16e24e81d8f0c7"
           }
         }
       },
@@ -468,12 +472,12 @@
       },
       {
         "path": "patches/ps3recomp/0009-session-host.patch",
-        "sha256": "f412db69f4d35fc87cdadabc965bff48767714c60611bc26de048b20360e29c7",
+        "sha256": "945a1954cd201db960b557832a607cbadd76ab6363b71e5482314cef090f0635",
         "source_hash_normalization": "LF",
         "files": {
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
-            "after": "365c0f726cc1024b29a00fc97084eea73762e3bfcfc24672393bedccab00a5b3"
+            "after": "15e9b35cfa7b69b361d560e292ad3c6b9efd9b776c73cd0ae19247cc9a2f7c6a"
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",

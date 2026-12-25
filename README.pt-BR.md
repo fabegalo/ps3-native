@@ -124,7 +124,7 @@ pasta de dados.
 | Taxa de quadros muito baixa | Esperado para o God of War I nesta prévia; feche outros programas pesados de GPU ou CPU |
 | O antivírus remove o `ps3-native-module.exe` | Ele é compilado no seu PC, em `builds\` dentro da pasta de dados; libere essa pasta |
 
-Os logs das sessões ficam na pasta `session/` dentro da pasta de dados. Eles derivam dos seus jogos; não os publique.
+Os logs das sessões ficam na pasta `session/` dentro da pasta de dados. Eles derivam dos seus jogos; não os publique. Os shaders compilados ficam ao lado, em `shaders-d3d12.bin`, para as próximas sessões engasgarem menos; vale a mesma regra, e o arquivo pode ser apagado.
 
 </details>
 

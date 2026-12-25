@@ -2258,6 +2258,34 @@ int main(int argc, char** argv)
                 }
             }
         }
+        /* Both triangles of a strip or fan face the same way, also when an odd
+         * one starts a batch: culling keeps all of it or nothing. */
+        method(NV4097_SET_CULL_FACE_ENABLE,1);
+        for(u32 c=2;c<4;++c) {
+            for(u32 i=0;i<4;++i) {
+                vm_base[0xC00D0000u+2*i]=0;
+                vm_base[0xC00D0001u+2*i]=(u8)cases[c].index[i];
+            }
+            for(u32 cut=0;cut<8;++cut) {
+                u32 kept=0;
+                for(u32 face=0x404;face<=0x405;++face) {
+                    method(NV4097_SET_CULL_FACE,face);
+                    if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 9;
+                    method(NV4097_SET_BEGIN_END,cases[c].primitive);
+                    for(u32 i=0,start=0;i<4;++i) if((cut&(1u<<i)) || i==3) {
+                        method(NV4097_DRAW_INDEX_ARRAY,(i-start)<<24|start);
+                        start=i+1;
+                    }
+                    method(NV4097_SET_BEGIN_END,0);
+                    u64 stamp;u32 samples;
+                    if(!report(&stamp,&samples)) return 10;
+                    if(samples==4096) ++kept;
+                    else if(samples) {fprintf(stderr,"mixed facing: case %u cut %x samples=%u\n",c,cut,samples);return 11;}
+                }
+                if(kept!=1) return 12;
+            }
+        }
+        method(NV4097_SET_CULL_FACE_ENABLE,0);
         /* Sequential vertices, and a triangle left open by a full batch. */
         if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 7;
         method(NV4097_SET_BEGIN_END,RSX_PRIMITIVE_TRIANGLE_FAN);
