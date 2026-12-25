@@ -2020,6 +2020,66 @@ static void main_texture_scene(void)
     method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);method(NV4097_SET_TEXTURE_CONTROL1,0xAAE4);
     method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
 }
+static int transfer_is(const char* step,u32 r,u32 g,u32 b)
+{
+    u8 c[4];
+    draw();
+    if(!d3d12_submit(NULL) || !texture_pixel(0x1E0000,c)) return 0;
+    if(abs((int)c[0]-(int)r)<=1 && abs((int)c[1]-(int)g)<=1 && abs((int)c[2]-(int)b)<=1) return 1;
+    fprintf(stderr,"%s: %u,%u,%u expected %u,%u,%u\n",step,c[0],c[1],c[2],r,g,b);
+    return 0;
+}
+/* sRGB on the way in (texture ADDRESS bits 20-23) and out (SET_SHADER_PACKER),
+ * the blend constant, and the polygon offset. */
+static int color_transfer(int wrong)
+{
+    enum { IO=0x40000,GAMMA=7u<<20 };
+    main_texture_scene();
+    method(NV4097_SET_SHADER_CONTROL,0);   /* half exports: 32-bit ones bypass the packer */
+    rsx_test_fp_put_word(vm_base+0xC0030000u,rsx_fp_read_word(vm_base+0xC0030000u)|0x80u);   /* H0 */
+    for(u32 i=0;i<64*64;++i) word(0x10000000u+IO+i*4,0xFF804020);
+    method(NV4097_SET_TEXTURE_OFFSET,IO);
+    if(!transfer_is("plain",128,64,32)) return 3;
+    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303|GAMMA);
+    if(!transfer_is("decode",wrong?128:55,13,4)) return wrong?1:4;
+    method(NV4097_SET_SHADER_PACKER,1);
+    if(!transfer_is("decode and encode",128,64,32)) return 5;
+    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);
+    if(!transfer_is("encode",188,137,99)) return 6;
+    method(NV4097_SET_SHADER_CONTROL,0x40);
+    rsx_test_fp_tex_r0_tc0(vm_base+0xC0030000u,0);
+    if(!transfer_is("32-bit export",128,64,32)) return 7;
+    method(NV4097_SET_SHADER_PACKER,0);
+    method(NV4097_SET_BLEND_ENABLE,1);method(NV4097_SET_BLEND_EQUATION,0x80068006);
+    method(NV4097_SET_BLEND_FUNC_SFACTOR,0x00018001);method(NV4097_SET_BLEND_FUNC_DFACTOR,0);
+    method(NV4097_SET_BLEND_COLOR,0x40804020);
+    if(!transfer_is("constant colour",64,16,4)) return 8;
+    method(NV4097_SET_BLEND_FUNC_SFACTOR,0x00018003);
+    if(!transfer_is("constant alpha",32,16,8)) return 9;
+    method(NV4097_SET_BLEND_COLOR,0xFFFFFFFF);
+    if(!transfer_is("constant changed",128,64,32)) return 10;
+    method(NV4097_SET_BLEND_ENABLE,0);
+    /* The same depth again passes LESS only once the offset brings it closer. */
+    method(NV4097_SET_ZSTENCIL_CLEAR_VALUE,0xFFFFFF00);method(NV4097_CLEAR_SURFACE,3);
+    method(NV4097_SET_DEPTH_TEST_ENABLE,1);method(NV4097_SET_DEPTH_MASK,1);method(NV4097_SET_DEPTH_FUNC,0x0201);
+    if(!transfer_is("depth",128,64,32)) return 11;
+    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303|GAMMA);
+    scalar(NV4097_SET_POLYGON_OFFSET_SCALE_FACTOR,0);scalar(NV4097_SET_POLYGON_OFFSET_BIAS,-1000);
+    if(!transfer_is("offset disabled",128,64,32)) return 12;
+    method(NV4097_SET_POLY_OFFSET_FILL_ENABLE,1);
+    if(!transfer_is("offset closer",55,13,4)) return 13;
+    method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);scalar(NV4097_SET_POLYGON_OFFSET_BIAS,1000);
+    if(!transfer_is("offset farther",55,13,4)) return 14;
+    /* Beyond the far plane: clipped by default, drawn at the plane when clamped. */
+    method(NV4097_SET_DEPTH_TEST_ENABLE,0);
+    for(u32 i=0;i<4;++i) local_word(0x20008+i*32,0x40A00000);
+    method(NV4097_SET_ZMIN_MAX_CONTROL,1);
+    if(!transfer_is("clipped",55,13,4)) return 15;
+    method(NV4097_SET_ZMIN_MAX_CONTROL,0x110);
+    if(!transfer_is("clamped",128,64,32)) return 16;
+    puts("GPU colour transfer: gamma decode, sRGB encode, 32-bit bypass, blend constants, polygon offset, depth clip and clamp");
+    return 0;
+}
 static int reuse_draw(u32 io,u32 expected)
 {
     method(NV4097_SET_TEXTURE_OFFSET,io);
@@ -2152,6 +2212,12 @@ int main(int argc, char** argv)
     if (argc==2 && !strncmp(argv[1],"report_queue",12)) {
         const int wrong=!strcmp(argv[1],"report_queue_wrong_oracle");
         const int rc=report_queue_matches_blocking(wrong);
+        rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && !strncmp(argv[1],"color_transfer",14)) {
+        const int wrong=!strcmp(argv[1],"color_transfer_wrong_oracle");
+        const int rc=color_transfer(wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();
         return wrong?(rc==1?0:2):rc;
     }
