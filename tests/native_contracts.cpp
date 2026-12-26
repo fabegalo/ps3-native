@@ -3813,9 +3813,11 @@ int main(int argc, char** argv) {
         if (!ppu_process_set_control(control,sizeof control)) return 2;
         if (rtc(0)!=(u32)CELL_EFAULT || rtc(0x100031000ull)!=(u32)CELL_EFAULT) return 4;
         // The virtual console's RTC counts host UTC seconds since 2000-01-01.
-        const u64 before=(u64)time(nullptr)-946684800u;
+        // time() may read a coarser clock that turns the second later.
+        auto host=[]() { return (u64)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()-946684800u; };
+        const u64 before=host();
         if (rtc(0x31000)) return 5;
-        const u64 after=(u64)time(nullptr)-946684800u, value=vm_read64(0x31000);
+        const u64 after=host(), value=vm_read64(0x31000);
         if (value<before || value>after) return 6;
         // Syscall 146 (root) moves the time of day read by 145; the RTC stays host time.
         auto now=[]() { ppu_context p{}; p.gpr[11]=145; p.gpr[3]=0x31010; p.gpr[4]=0x31018; lv2_syscall(&p); return (u32)p.gpr[3]; };
