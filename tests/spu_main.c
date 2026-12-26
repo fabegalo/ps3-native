@@ -716,9 +716,8 @@ int main(int argc, char** argv) {
             if (spu_lifted_lookup(&ctx, place + 0x20) != own_reloc_spu_func_00010020) return 67;
             if (cycle + 1 == placement_count && !strcmp(argv[1], "verified_reloc_switch_active_mutation")) {
                 spu_ls_write32(&ctx, place + 0x40, 99);
-                /* Prime the inactive-code range explicitly; data stores need not cache it. */
+                /* Reclaimed code is written before and after a segment there runs. */
                 spu_code_write_check(&ctx, place + 0x20, 4);
-                if (spu_code_write_needs_check(&ctx, place + 0x20, 4)) return 75;
                 spu_code_enter(&ctx, &segments[1], delta);
                 spu_ls_write32(&ctx, place + 0x20, 0);
                 return 74;
@@ -832,10 +831,9 @@ int main(int argc, char** argv) {
         if (spu_lifted_lookup(&ctx, 0) != spu_func_00000000 ||
             spu_lifted_lookup(&ctx, 0x400) != terminal_leaf) return 31;
         spu_code_enter(&ctx, &parts[0], 0);
-        /* A store in an interior data gap must not cache either neighbour as writable. */
+        /* A store in an interior data gap must not open either neighbour. */
         spu_ls_write32(&ctx, 0x344, 73);
-        if (spu_code_write_needs_check(&ctx, 0x344, 4) ||
-            !spu_code_write_needs_check(&ctx, 0x340, 4) ||
+        if (!spu_code_write_needs_check(&ctx, 0x340, 4) ||
             !spu_code_write_needs_check(&ctx, 0x348, 4)) return 37;
         spu_ls_write32(&ctx, 0x400, 0);
         if (spu_lifted_lookup(&ctx, 0x400)) return 32;
@@ -898,15 +896,36 @@ int main(int argc, char** argv) {
             spu_ls_write32(&ctx, beside, beside);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] != &segment ||
         ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 98;
-    /* The range later stores skip the report for ends at both kept segments. */
-    (void)spu_lifted_lookup(&ctx, 0x3000); /* a dispatched context has a store range */
+    /* Later stores skip the report everywhere but at both kept segments. */
+    (void)spu_lifted_lookup(&ctx, 0x3000); /* only a dispatched context proves quadwords */
     spu_ls_write32(&ctx, 0x4000, 1);
-    if (ctx.code_store.first != 0x3010 || ctx.code_store.end != 0x5000) return 101;
+    if (!spu_ls_stores_proved(&ctx, 0x3010, 0x1FF0) || spu_ls_stores_proved(&ctx, 0x3010, 0x2000) ||
+        spu_ls_stores_proved(&ctx, 0x3000, 16) || !spu_ls_stores_proved(&ctx, 0x5010, SPU_LS_SIZE - 0x5010) ||
+        spu_ls_stores_proved(&ctx, 0x5010, SPU_LS_SIZE - 0x5000) || spu_ls_stores_proved(&ctx, SPU_LS_SIZE - 16, 32) ||
+        spu_code_write_needs_check(&ctx, 0x4FFC, 4) || !spu_code_write_needs_check(&ctx, 0x4FFC, 8)) return 101;
     spu_ls_write32(&ctx, 0x3000, argc > 1 && !strcmp(argv[1], "code_known_mutation") ? 0 : 0x40800383);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x3000)] || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 99;
-    /* The written quadwords are free again; the other segment still ends the range. */
+    /* The written quadword is the owner's and stays checked, like the other segment's. */
     spu_ls_write32(&ctx, 0x4000, 2);
-    if (ctx.code_store.end != 0x5000) return 102;
+    if (spu_ls_stores_proved(&ctx, 0x3000, 16) || spu_ls_stores_proved(&ctx, 0x5000, 16) ||
+        !spu_ls_stores_proved(&ctx, 0x4000, 0x1000)) return 102;
+    /* A quadword written with its own value keeps the comparison of its code. */
+    u128 quadword = spu_ls_read128(&ctx, 0x5000);
+    if (argc > 1 && !strcmp(argv[1], "code_store_mutation")) quadword._u32[0] ^= 1;
+    spu_ls_write128(&ctx, 0x5000, quadword);
+    if (argc > 1 && !strcmp(argv[1], "code_store_mutation")) return 112;
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5000)] != &other) return 113;
+    /* Code that starts to run where stores were free closes its quadwords, and they open
+     * again once it was written over and the kept comparison dropped. */
+    const uint8_t late_code[4] = {0, 0, 0, 0};
+    const spu_overlay_code_segment late = {0x6000, 4, late_code};
+    if (!spu_ls_stores_proved(&ctx, 0x6000, 16)) return 114;
+    spu_code_enter_inline(&ctx, &late, 0);
+    if (spu_ls_stores_proved(&ctx, 0x6000, 16) || !spu_ls_stores_proved(&ctx, 0x6010, 16)) return 115;
+    spu_code_enter_inline(&ctx, &other, 0);
+    for (uint32_t turn = 1; turn < 3; ++turn) spu_ls_write32(&ctx, 0x6000, turn);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x6000)] || !spu_ls_stores_proved(&ctx, 0x6000, 16) ||
+        spu_ls_read32(&ctx, 0x6000) != 2) return 116;
     spu_code_enter_inline(&ctx, &segment, 0);
     if (argc > 1 && !strcmp(argv[1], "code_known_mutation")) return 100;
     /* A dropped comparison takes the marks of its other quadwords along, but not those a

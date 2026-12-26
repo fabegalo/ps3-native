@@ -86,7 +86,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "f59ccaf99c030e6a32b6f45ad77c4d0eb3052689861b30ebaabe72e31747e28f",
+        "sha256": "3d7213a08948c976603ed3b5af0a3b0992c46ac2692cc5241f364869a2f10c44",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -95,7 +95,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "fd7e113c697b1fa739c6da6de592d4f3208b066fe4a392ac50d90b51dec68e76"
+            "after": "c4a49b2295c823a2a86aaaab7d8e1c57753dcb3aa12daece671c15df5fdb8ac5"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -131,7 +131,7 @@
           },
           "runtime/spu/spu_context.h": {
             "before": "1a4f91eebc3b3d61c61f01b312d07d0be79ac5acb4560d2023e4d8307453a367",
-            "after": "8a5d8ed444f8aa51884ca5cbef20493782124569dbe688ad51ac4fb96e4e0c5f"
+            "after": "a36e5d5ab228a7fdffb362adfe5e4bf01e703ba9361d02890ffde286c425990c"
           },
           "runtime/spu/spu_dma.h": {
             "before": "2723e1e71b032a246794b92ecfcf6ccf957ed7a8d1a107e4b02b4a91329fc57a",
@@ -155,7 +155,7 @@
           },
           "runtime/spu/spu_coherency.c": {
             "before": "ea2346e1007ec0e56fd6395a6970e94b9e0cc82f378e425d2177fd7f0ea385bf",
-            "after": "3f00bc8bccab31e3e6fe492c5f329fa2c5482936d7deacfc2dd33b3c8b91d6fd"
+            "after": "c978e0a4c4513eb803615e67996fca46b905ad5478b5c9b674139a47d1c29f35"
           },
           "runtime/spu/spu_coherency.h": {
             "before": "19766226d5c6cc106dd045d69cb19a544255f74d84c1367dc095b5c512c3acdd",
