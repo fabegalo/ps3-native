@@ -3719,7 +3719,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +967,155 @@
+@@ -779,8 +967,188 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -3814,6 +3814,39 @@
 +{
 +    return spu_ls_load128_bytes(ls+(lsa & SPU_LS_MASK & ~0xFu));
 +}
++/* A constant that code reads from its own image and shuffles by. The compiler gets the
++ * image's value and turns the shuffle into its own; the local store is compared where
++ * it is read, and a different value leaves the region for the plain sequence there. */
++SPU_STORE_INLINE u128 spu_pool(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
++{
++    u128 value;
++    value._u32[0]=a;value._u32[1]=b;value._u32[2]=c;value._u32[3]=d;
++    return value;
++}
++#if defined(__SSE2__) || defined(_M_X64)
++typedef __m128i spu_pool_check;
++SPU_STORE_INLINE spu_pool_check spu_pool_none(void) { return _mm_setzero_si128(); }
++SPU_STORE_INLINE spu_pool_check spu_pool_diff(spu_pool_check check, const uint8_t* ls, uint32_t lsa, u128 value)
++{
++    __m128i stored,kept;
++    const u128 read=spu_ls_read128_local(ls,lsa);
++    memcpy(&stored,&read,16);memcpy(&kept,&value,16);
++    return _mm_or_si128(check,_mm_xor_si128(stored,kept));
++}
++SPU_STORE_INLINE int spu_pool_moved(spu_pool_check check)
++{
++    return _mm_movemask_epi8(_mm_cmpeq_epi8(check,_mm_setzero_si128()))!=0xFFFF;
++}
++#else
++typedef uint64_t spu_pool_check;
++SPU_STORE_INLINE spu_pool_check spu_pool_none(void) { return 0; }
++SPU_STORE_INLINE spu_pool_check spu_pool_diff(spu_pool_check check, const uint8_t* ls, uint32_t lsa, u128 value)
++{
++    const u128 read=spu_ls_read128_local(ls,lsa);
++    return check|(read._u64[0]^value._u64[0])|(read._u64[1]^value._u64[1]);
++}
++SPU_STORE_INLINE int spu_pool_moved(spu_pool_check check) { return check!=0; }
++#endif
 +/* Quadwords [lsa, lsa+bytes) hold no code whose change must be noticed, by the same
 + * proof one checked store uses (spu_code_write_needs_check). */
 +SPU_STORE_INLINE int spu_ls_stores_proved(const spu_context* ctx, uint32_t lsa, uint32_t bytes)
@@ -3876,7 +3909,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1215,11 @@
+@@ -880,7 +1248,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -3889,7 +3922,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1234,6 @@
+@@ -895,11 +1267,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -3901,7 +3934,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1263,15 @@
+@@ -929,6 +1296,15 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -3917,7 +3950,7 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -962,7 +1305,21 @@
+@@ -962,7 +1338,21 @@
  void spu_irqwait_diag(spu_context* ctx);
  
  /* Drain a translated call up to its explicit architectural return PC. */
@@ -3939,7 +3972,7 @@
  /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
   *
   * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
-@@ -1052,12 +1409,13 @@
+@@ -1052,12 +1442,13 @@
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -3955,7 +3988,7 @@
  extern uint8_t g_spu_stack_reset_hint[1024];     /* spu_channels.c, by (entry >> 2) & 1023 */
  void spu_direct_init(void);
  #if defined(__clang__) && defined(__has_attribute)
-@@ -1065,23 +1423,45 @@
+@@ -1065,23 +1456,45 @@
  #    define SPU_DIRECT_TAILCALLS 1
  #  endif
  #endif

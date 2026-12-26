@@ -4,6 +4,7 @@ import random
 import sys
 
 CODE, CODE_SIZE = 0x10000, 0x400
+POOL = 0x20400   # constants of the image, where the random stores also reach
 
 
 def segment(first, size):
@@ -27,7 +28,8 @@ def body(rng, segments):
         if rng.random() < .25:
             # r7 and r8 mostly hold an insertion control, and sometimes something else.
             control = f'ctx->gpr[{rng.choice((7, 8))}]'
-            return rng.choice((f'{control} = spu_c{rng.choice("bhwd")}d({reg()}, {rng.randint(-64, 63)});',
+            return rng.choice((f'{control} = spu_ls_read128(ctx, 0x{POOL + 16 * rng.randrange(4):X});',
+                               f'{control} = spu_c{rng.choice("bhwd")}d({reg()}, {rng.randint(-64, 63)});',
                                f'{control} = spu_c{rng.choice("bhwd")}x({reg()}, {reg()});',
                                *[f'{reg()} = spu_shufb({reg()}, {reg()}, {control});'] * 5,
                                f'{control} = spu_{rng.choice(("a", "xor"))}({reg()}, {reg()});'))
@@ -82,16 +84,19 @@ def generate(root, out, seed=1, count=80):
     sys.path.insert(0, str(Path(root) / 'external/ps3recomp/tools'))
     from spu_lifter import SPULifter
     rng, source, segments, regions = random.Random(seed), [], set(), 0
+    constants = bytes(rng.choice((rng.randrange(32), rng.randrange(256))) for _ in range(64))
+    pool = lambda address: constants[address-POOL:address-POOL+16]
     for n in range(count):
         lines = body(rng, segments)
-        kept = SPULifter._register_regions(list(lines))
+        kept = SPULifter._register_regions(list(lines), pool)
         regions += sum(line.startswith('goto done') for line in kept)
         for name, text in (('plain', lines), ('kept', kept)):
             source += [f'static void {name}_{n}(spu_context* ctx) {{', *text, '}']
-    assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz('))
+    assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz(', '= spu_pool('))
     source[:0] = [line for s in sorted(segments) for line in segment(*s)]
     names = lambda kind: ','.join(f'{kind}_{n}' for n in range(count))
     Path(out).write_text(HARNESS.replace('@CODE@', hex(CODE)).replace('@SIZE@', str(CODE_SIZE))
+                         .replace('@POOL@', hex(POOL)).replace('@CONSTANTS@', ','.join(map(str, constants)))
                          .replace('@FUNCTIONS@', '\n'.join(source)).replace('@PLAIN@', names('plain')).replace('@KEPT@', names('kept')))
 
 
@@ -134,6 +139,7 @@ static void observe(spu_context* ctx)
 @FUNCTIONS@
 static void (*const plain[])(spu_context*) = {@PLAIN@};
 static void (*const kept[])(spu_context*) = {@KEPT@};
+static const uint8_t constants[] = {@CONSTANTS@};
 static spu_context contexts[2];
 static uint8_t external[2][SPU_LS_SIZE], code_bytes[@SIZE@];
 int main(int argc, char** argv)
@@ -165,6 +171,8 @@ int main(int argc, char** argv)
                 for (unsigned r = 0; r < 128; ++r) for (unsigned w = 0; w < 4; ++w) c->gpr[r]._u32[w] = round & 1 ? next() : next() & 3;
                 if (round & 2) for (unsigned r = 10; r < 18; ++r) for (unsigned w = 0; w < 4; ++w) c->gpr[r]._u32[w] = single();
                 if (round & 2) for (unsigned b = 0; b < 0x1000; b += 4) spu_ls_write32(c, 0x1F800 + b, single());
+                memcpy(c->ls + @POOL@, constants, sizeof constants);
+                if (round % 8 == 3) c->ls[@POOL@ + (next() & 63)] ^= 1;
                 for (unsigned r = 3; r < 6; ++r) c->gpr[r]._u32[0] = 0x20000 + (next() & (round & 2 ? 0x7F0 : 0x7FF));
                 if (round % 8 == 5) c->gpr[4]._u32[0] = SPU_LS_SIZE - 0x20;
                 c->gpr[6]._u32[0] = next() & 0xF0;
