@@ -69,6 +69,8 @@ The maintainer approved queueing ZPASS reports (0x1800), counter resets (0x17C8)
 
 The maintainer approved resolving vertex attributes, indices, primitives and memory ranges once in shared RSX code. Host backends own uploads, fences and drawing. Original SPU jobs and DMA remain in the shared Cell runtime.
 
+The maintainer approved one host thread that helps the RSX thread prepare draws: indexed vertices, texel conversion and copies of main-memory textures, one job at a time in the order they were asked for. The RSX thread resolves every guest address and hands over host pointers. A job that reads guest memory ends before the guest can learn that it was read, and all of a batch's jobs end before its submission. Whoever needs a result runs what is left, so nothing depends on the helper being scheduled.
+
 The maintainer approved using the shared RSX buffered fragment shader contract in D3D12. Capture constants per draw and specialize the pipeline for active depth comparisons and alpha tests.
 
 The maintainer approved bounded diagnostic D3D12 Stream Output of selected original vertex shader draws. Keep capture, additional fencing and readback off the normal path.

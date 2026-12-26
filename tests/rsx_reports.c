@@ -1651,6 +1651,83 @@ static int geometry_probe(void)
     return geometry_errors || geometry_runs!=2 || state.index_count;
 }
 
+/* What the draw helper leaves of a frame's worth of jobs against a direct read of
+ * every index when it was asked for: lists, strips and fans that share vertices
+ * across batches, and copies of memory the guest changes once they are done. */
+static int helper_jobs(int wrong)
+{
+    enum { VERTICES=400, STRIDE=80, RUNS=64, PARTS=6, INDICES=RUNS*PARTS*3*RSX_FETCH_ELEMENTS, COPIES=12, ROWS=9, ROW=600, APART=704 };
+    static u8 copied[COPIES][ROWS*ROW],before[COPIES][ROWS*ROW];
+    typedef float Vertex[RSX_MAX_VERTEX_ATTRIBS][4];
+    Vertex* told=calloc(VERTICES*2,sizeof *told);
+    struct { u32 vbase,at,count,version; } run[RUNS];
+    u32* ids=malloc(INDICES*sizeof *ids),seed=0x1234567,jobs=0;
+    s_d3d.vp_vb_mapped=VirtualAlloc(NULL,(size_t)MAX_VERTICES*VP_VERT_STRIDE,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    s_d3d.vp_ib_mapped=malloc(VP_MAX_INDICES*sizeof(u32));
+    if (!told || !ids || !s_d3d.vp_vb_mapped || !s_d3d.vp_ib_mapped) return 2;
+#define DRAW(n) ((seed=seed*1664525u+1013904223u)>>8)%(n)
+    rsx_state_init(&state);
+    const u32 types[]={2,3,3,6,7,4}, widths[]={4,2,4,1,4,4};
+    for (u32 i=0;i<6;++i) {
+        rsx_vertex_attrib* a=&state.vertex_attribs[i*2];
+        a->enabled=1;a->type=types[i];a->size=widths[i];a->stride=STRIDE;
+        a->offset=(i&1?0x40000u:0x80010000u)+i/2*16;       /* local and main memory */
+    }
+    state.vertex_data4f[5][1]=6.5f;                        /* a register, not an array */
+    state.index_array_offset=0x60000;state.index_array_dma=0x10;
+    s_run.gen=UINT32_MAX-3;                                /* the generation wraps */
+    for (u32 turn=0;turn<12;++turn) {
+        u32 used=0;
+        s_d3d.vp_vb_offset=s_d3d.vp_ib_offset=0;
+        state.index_count=0;
+        /* A quarter of the turns has an array the jobs do not take. */
+        state.vertex_attribs[14]=state.vertex_attribs[2];
+        state.vertex_attribs[14].frequency=2;state.vertex_attribs[14].enabled=turn%4==3;
+        for (u32 n=0;n<RUNS;++n) {
+            if (n%(RUNS/2)==0) {
+                /* The guest may reuse the memory: nothing queued reads it any more. */
+                fetch_join();
+                for (u32 i=0;i<VERTICES*STRIDE;++i) vm_base[0x10010000u+i]=(u8)(DRAW(256)),vm_base[0xC0040000u+i]=(u8)(DRAW(256));
+                rsx_vertex_source source;rsx_vertex_source_init(&source,&state);
+                for (u32 i=0;i<VERTICES;++i) rsx_fetch_vertex(&source,i,told[n/(RUNS/2)*VERTICES+i]);
+                for (u32 i=0;i<4096;++i) { const u32 ix=i&1?i/8%VERTICES:DRAW(VERTICES);vm_base[0xC0060000u+2*i]=(u8)(ix>>8);vm_base[0xC0060001u+2*i]=(u8)ix; }
+            }
+            rsx_vertex_source source;rsx_vertex_source_init(&source,&state);
+            const u32 parts=1+DRAW(PARTS);
+            run[n].at=used;run[n].version=n/(RUNS/2);run[n].count=0;
+            for (u32 part=0;part<parts;++part) {
+                const u32 shape=DRAW(3),elements=3+DRAW(RSX_FETCH_ELEMENTS-2),count=shape?(elements-2)*3:elements;
+                const VPStream stream={&state,DRAW(3000),0,DRAW(2),{0},1};
+                if (upload_tris_vp_ix(&state,&source,stream.first,count,part!=0,shape?&stream:NULL,shape==2)!=count) return 3;
+                for (u32 k=0;k<count;++k) ids[used++]=ix_element(&state,stream.first,shape?&stream:NULL,shape==2,k);
+                run[n].count+=count;++jobs;
+            }
+            run[n].vbase=s_ix_vbase;
+        }
+        for (u32 c=0;c<COPIES;++c) {
+            u8* guest=vm_base+0x10040000u;
+            for (u32 i=0;i<ROWS*APART;++i) guest[i]=(u8)(DRAW(256));
+            for (u32 row=0;row<ROWS;++row) memcpy(before[c]+row*ROW,guest+row*APART,ROW);
+            FetchJob* job=fetch_slot();
+            job->copy.dst=copied[c];job->copy.src=guest;job->copy.row=ROW;job->copy.rows=ROWS;
+            job->copy.dst_stride=ROW;job->copy.src_stride=APART;
+            fetch_wait(fetch_push(FETCH_COPY));
+        }
+        if (turn%5==4) fetch_stop();
+        fetch_join();
+        if (memcmp(copied,before,sizeof copied)) return 4;
+        if (wrong) ((u32*)s_d3d.vp_ib_mapped)[used/2]^=1u;
+        const u32* ib=s_d3d.vp_ib_mapped;
+        for (u32 n=0;n<RUNS;++n) for (u32 k=run[n].at;k<run[n].at+run[n].count;++k)
+            if (memcmp((u8*)s_d3d.vp_vb_mapped+(u64)(run[n].vbase+ib[k])*VP_VERT_STRIDE,
+                       told[run[n].version*VERTICES+ids[k]],sizeof(Vertex))) return 1;
+    }
+#undef DRAW
+    fetch_stop();
+    printf("%u helper jobs match a direct read\n",jobs);
+    return s_run.gen<RUNS*12 && !s_fetch.thread?0:5;
+}
+
 /* The bitmap is the authority; the cleared prefix only answers early.
  * Compare both after nested and holed clears, slot reuse and recreation. */
 static int depth_bits_cover(const OffDS* z,u32 plane,u32 l,u32 t,u32 r,u32 b)
@@ -2375,6 +2452,11 @@ int main(int argc, char** argv)
         const int wrong=!strcmp(argv[1],"report_vertex_reads_wrong_oracle");
         const int rc=report_vertex_reads(wrong);
         rsx_d3d12_backend_shutdown();vm_shutdown();
+        return wrong?(rc==1?0:2):rc;
+    }
+    if (argc==2 && !strncmp(argv[1],"helper_jobs",11)) {
+        const int wrong=!strcmp(argv[1],"helper_jobs_wrong_oracle");
+        const int rc=helper_jobs(wrong);
         return wrong?(rc==1?0:2):rc;
     }
     if (argc==2 && !strncmp(argv[1],"inline_stores",13)) {
