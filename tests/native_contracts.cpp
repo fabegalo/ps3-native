@@ -5721,6 +5721,27 @@ int main(int argc, char** argv) {
         std::thread peer(turn,0x30080,0x30000);
         turn(0x30000,0x30080);
         peer.join();
+        // The barrier keeps every user of a line out, more threads than counters too.
+        {
+            std::atomic<int> inside{0},met{0};std::atomic<unsigned> entered{0};std::atomic<bool> over{false};
+            volatile unsigned together=0;
+            std::vector<std::thread> crowd;
+            for(unsigned n=0;n<72;++n) crowd.emplace_back([&,n] {
+                for(unsigned i=0;i<400 || !over.load();++i) {
+                    auto guard=i&1?spu_lockline_pair(0x30000+n*128,0x30000+n*128,1):spu_lockline_range(0x30000+n*128,1);
+                    inside.fetch_add(1);entered.fetch_add(1);
+                    if(together&1) met.fetch_add(1);
+                    inside.fetch_sub(1);
+                    spu_lockline_release(guard,i&1);
+                    if(!(i%16)) std::this_thread::yield();
+                }
+            });
+            std::thread rival([&] { for(unsigned i=0;i<2000;++i) { spu_lockline_lock();if(inside.load()) met.fetch_add(1);together=together+1;together=together+1;spu_lockline_unlock(); } });
+            for(unsigned i=0;i<2000;++i) { spu_lockline_lock();if(inside.load()) met.fetch_add(1);together=together+1;together=together+1;spu_lockline_unlock(); }
+            rival.join();over=true;
+            for(auto& thread:crowd) thread.join();
+            if(met.load() || together!=8000 || entered.load()<72*400) return 8;
+        }
         // A wide PUT over marked lines waits for the busy line's own 1 KiB only: the
         // lines before it land and stay usable, and only peers lose reservations.
         {
