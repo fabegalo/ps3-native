@@ -7673,6 +7673,38 @@ int main(int argc, char** argv) {
                    memcmp(c.ls+0x8000,vm_base+mapped+0x2300,16)) return 168;
                 return 0;
             }
+            if (!strcmp(argv[1],"rsx_context_report_bystander")) {
+                // While the tasks one report signalled still run, a report known to signal
+                // nothing passes; one that signalled before, or is new, waits for them.
+                const u32 taskset=0x33000,spurs=0x32000;
+                vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0x80000000);vm_write32(taskset+0x50,0x80000000);
+                ps3_native_spurs_observe_taskset(taskset,spurs,1);
+                rsx_backend backend{};backend.report=synthetic_report;rsx_set_backend(&backend);
+                const u32 words[]={0x401A8,0xBAD68000,0x41800,0x01002300,0x41800,0x01002010,
+                    0x41800,0x01002300,0x41800,0x01002010,0x41800,0x01002400};
+                for(unsigned i=0;i<12;++i) vm_write32(mapped+0x1000+i*4,words[i]);
+                auto run=[](u32 put) { vm_write32(VM_RSX_CONTEXT_BASE+0x40,put);cellGcm_rsx_process_fifo(); };
+                vm_write32(VM_RSX_CONTEXT_BASE+0x44,0x1000);run(0x1018);
+                if(synthetic_report_calls!=2) return 170;
+                static spu_context c{};spu_context_init(&c,7);
+                auto signal=[&] {
+                    c.mfc_lsa=0x8000;c.mfc_eal=mapped+0x2010;c.mfc_size=16;spu_wrch(&c,MFC_Cmd,spu_splat_u32(MFC_GET_CMD));
+                    c.mfc_lsa=0x9000;c.mfc_eal=taskset;c.mfc_size=128;spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+                    c.ls[0x9040]=0x80;spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
+                };
+                const u32 zero=0;signal();
+                if(c.atomic_stat || vm_read32(taskset+0x40)!=0x80000000) return 171;
+                run(0x1020);
+                if(synthetic_report_calls!=3 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1020) return 172;
+                run(0x1028);
+                if(synthetic_report_calls!=3) return 173;
+                ppu_write_coherent(taskset+0x40,&zero,4);run(0x1028);
+                if(synthetic_report_calls!=4) return 174;
+                signal();run(0x1030);
+                if(c.atomic_stat || synthetic_report_calls!=4) return 175;
+                ppu_write_coherent(taskset+0x40,&zero,4);run(0x1030);
+                return synthetic_report_calls==5 && vm_read32(VM_RSX_CONTEXT_BASE+0x44)==0x1030 ? 0 : 176;
+            }
             if (!strcmp(argv[1],"rsx_context_report_publication")) {
                 synthetic_report_target = mapped + 0x2000;
                 memset(vm_base + synthetic_report_target, 0xA5, 16);

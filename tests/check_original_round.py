@@ -21,6 +21,7 @@ for slow in (False, True):
         ('rsx_context_report_round_scope', None, {'GCM_ROUND_TASKSET': '33000'}),
         ('rsx_context_report_round_expired', b'original SPURS report hold expired', {}),
         ('rsx_context_report_consumer', None, {'GCM_RECDBG': '1'}),
+        ('rsx_context_report_bystander', None, {}),
         ('rsx_context_report_consumer_getb', None, {}),
         ('rsx_context_report_consumer_getf', None, {}),
         ('rsx_context_report_consumer_getl', None, {}),
