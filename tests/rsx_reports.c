@@ -787,6 +787,48 @@ static int tiled_line_probe(const rsx_tile* tile,u32 ea,int block)
            !spu.resv_valid && (spu.event_status&SPU_EVENT_LR);
 }
 
+/* A 2D transfer into a tiled main surface: whole blocks followed by four rows,
+ * then a destination that starts inside a 64-byte column. Every 32-byte run of
+ * the source has its own colour, and every byte of the tile is checked. */
+static int color_download_tiled(void)
+{
+    extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
+    static u8 expected[0x10000];
+    const u32 source=0x100000;
+    if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
+       !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000) ||
+       cellGcm_syscall_tile(2,0,source,0x10000,512,7,16,0,1)) return 180;
+    method(NV4097_SET_SURFACE_COLOR_AOFFSET,source);method(NV4097_SET_SURFACE_FORMAT,0x108);
+    method(NV4097_SET_SURFACE_PITCH_A,512);
+    for(u32 y=0;y<64;++y) for(u32 x=0;x<8;++x) {
+        method(NV4097_SET_SCISSOR_HORIZONTAL,8u<<16|x*8u);method(NV4097_SET_SCISSOR_VERTICAL,1u<<16|y);
+        method(NV4097_SET_COLOR_CLEAR_VALUE,0x40302010u+(y<<16|x<<8|(y^x)));method(NV4097_CLEAR_SURFACE,0xF0);
+    }
+    for(u8 bank=0;bank<4;++bank) {
+        const rsx_tile tile={0x80000,sizeof expected,512,bank};
+        const u32 ea=cellGcmResolveIO(tile.offset);
+        if(cellGcmSetTile(12,1,tile.offset,tile.size,tile.pitch,0,0,tile.bank)) return 181;
+        static const struct { u32 delta,w,h; } part[]={{8*512+256,64,60},{72*512+4,30,16}};
+        memset(vm_base+ea-16,0xA5,sizeof expected+32);memset(expected,0xA5,sizeof expected);
+        for(u32 p=0;p<sizeof part/sizeof part[0];++p) {
+            const u32 to=tile.offset+part[p].delta;
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,to,tile.pitch,part[p].w,part[p].h)) return 182;
+            for(u32 y=0;y<part[p].h;++y) for(u32 x=0;x<part[p].w;++x) {
+                const u32 color=0x40302010u+(y<<16|x/8<<8|(y^x/8));
+                const u32 at=rsx_tile_address(&tile,to+y*tile.pitch+x*4)-tile.offset;
+                if(at>sizeof expected-4) return 183;
+                for(u32 i=0;i<4;++i) expected[at+i]=(u8)(color>>(24-8*i));
+            }
+            for(u32 i=0;i<sizeof expected;++i) if(vm_base[ea+i]!=expected[i]) {
+                fprintf(stderr,"tiled transfer %u bank %u byte %X actual=%02X expected=%02X\n",p,bank,i,vm_base[ea+i],expected[i]);
+                return 184;
+            }
+        }
+        for(u32 i=0;i<16;++i) if(vm_base[ea-16+i]!=0xA5 || vm_base[ea+sizeof expected+i]!=0xA5) return 185;
+    }
+    rsx_d3d12_backend_shutdown();vm_shutdown();return 0;
+}
+
 static int tiled_main_probe(const char* mode)
 {
     if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
@@ -1755,6 +1797,22 @@ static int release_batches(int wrong)
     if(!rsx_queue_texture_release(&state,502)) return 25;
     b->finish_releases(NULL,0,0,0);
     if(guest_word(label)!=502 || s_d3d.queue_dirty) return 26;
+    /* Behind a full list, completions without draws still join the submitted
+     * batch until its room ends. The gate keeps the GPU from finishing first. */
+    ID3D12Fence* gate=NULL;
+    if(FAILED(s_d3d.device->lpVtbl->CreateFence(s_d3d.device,0,D3D12_FENCE_FLAG_NONE,&IID_ID3D12Fence,(void**)&gate)) ||
+       FAILED(s_d3d.cmd_queue->lpVtbl->Wait(s_d3d.cmd_queue,gate,1))) return 27;
+    int joined=1;
+    for(u32 i=0;i<BATCH_ROOM;++i) {
+        if(i<BATCH_RELEASES) draw();
+        joined&=rsx_queue_texture_release(&state,600+i);
+    }
+    const u32 held=s_d3d.batches[previous_slot()].releases;
+    const int refused=!rsx_queue_texture_release(&state,900),early=guest_word(label)!=502;
+    if(FAILED(gate->lpVtbl->Signal(gate,1))) return 28;
+    b->finish_releases(NULL,0,0,0);
+    gate->lpVtbl->Release(gate);
+    if(!joined || held!=BATCH_ROOM || !refused || early || guest_word(label)!=600+BATCH_ROOM-1) return 29;
     puts("texture releases: a full list per batch, published in FIFO order after the fence, ranged observers split only their batch");
     return 0;
 }
@@ -1858,6 +1916,14 @@ static int report_vertex_reads(int wrong)
     if(!s_d3d12_backend.queue_report(NULL,0x17CC,1,0,0) || !s_d3d12_backend.queue_report(NULL,0x17C8,1,0,0) &&
        s_d3d.report_value) return 5;
     s_d3d12_backend.finish_releases(NULL,0,0,0);
+    /* A report with no draw to follow and an idle queue takes a batch of its own. */
+    memset(vm_base+0x10100300,0xA5,16);
+    const u64 frames=s_d3d.frame_count;
+    if(!s_d3d12_backend.queue_report(NULL,0x1800,0x01100300,0x10100300,1) || s_d3d.frame_count!=frames+1 ||
+       s_d3d.open_releases) return 9;
+    s_d3d12_backend.finish_releases(NULL,0,0,0);
+    if(guest_word(0x10100308) || guest_word(0x1010030C) || !guest_word(0x10100300) && !guest_word(0x10100304) ||
+       guest_word(0x10100300)==0xA5A5A5A5u) return 10;
     draw();
     if(!s_d3d12_backend.queue_report(NULL,0x1800,0x01100200,0x10100200,1) || s_d3d.open_releases!=1) return 6;
     method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+12,0x80100410);       /* [0x10100410, 0x10100480) */
@@ -3279,6 +3345,7 @@ int main(int argc, char** argv)
     }
     if(argc==2 && !strncmp(argv[1],"color_local_",12)) return color_local_probe(argv[1]+12);
     if(argc==2 && !strncmp(argv[1],"color_blit_",11)) return color_blit_probe(argv[1]+11);
+    if(argc==2 && !strcmp(argv[1],"color_download_tiled")) return color_download_tiled();
     if (argc == 2 && !strncmp(argv[1], "color_download_", 15)) {
         extern int cellGcm_syscall_tile(u32,u32,u32,u32,u32,u32,u32,u32,int);
         if(cellGcm_syscall_bringup(0x200000)!=0xC0000000u || vm_commit(VM_RSX_CONTEXT_BASE,VM_RSX_CONTEXT_SIZE) ||
