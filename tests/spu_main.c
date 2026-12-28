@@ -52,6 +52,17 @@ static int store_poll(void)
     memcpy(poll_context.ls+0x10200,code.bytes,16);
     spu_overlay_note_get(&poll_context,0xF0000,poll_context.ls+0x10200,16);
     if(!spu_lifted_lookup(&poll_context,0x10200)) return 102;
+    /* Images are told apart by the whole of their numbers, also by a remembered dispatch. */
+    static spu_context numbered;
+    void (*const entries[2])(spu_context*)={own_store_grouped_spu_func_00010200,own_store_grouped_spu_func_00010300};
+    for(int i=0;i<2;++i) {
+        spu_begin_image(0x11000098+i*0x11000000);spu_register_function(0x10200,entries[i]);spu_begin_image(0);
+    }
+    spu_context_init(&numbered,111);
+    for(int i=0;i<6;++i) {
+        numbered.image_id=0x11000098+(i&1)*0x11000000;
+        if(spu_lifted_lookup(&numbered,0x10200)!=entries[i&1] || !numbered.dcache_id) return 107;
+    }
     spu_code_enter(&poll_context,&code,0);
     spu_ls_write32(&poll_context,0x20010,UINT32_MAX);
     g_spu_ls_rdiag=g_spu_ls_wdiag=0;
