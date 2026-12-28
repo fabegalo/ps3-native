@@ -68,6 +68,10 @@ ApplicationWindow {
         onConfirmed: { Launcher.stopJob(); window.closeConfirmed = true; window.close() }
     }
     onClosing: close => {
+        if (Launcher.toolchain.installing) {
+            close.accepted = false
+            return
+        }
         if (Launcher.jobRunning && !closeConfirmed) {
             close.accepted = false
             quitDialog.open()

@@ -510,7 +510,26 @@ QVariantMap Launcher::lastPlayed() const {
     return best ? best->toMap() : QVariantMap{};
 }
 
-QVariantMap Launcher::toolchain() const { return toolchain_.toMap(); }
+bool Launcher::can_setup() const {
+#ifdef Q_OS_WIN
+    if (!console::host_supported() || !toolchain_.checked || toolchain_checking_ || process_ ||
+        !toolchain_.pythonReady() || toolchain_.buildReady() || devEnvironment() == QLatin1String("inherit"))
+        return false;
+    for (const auto& tool : toolchain_.tools)
+        if (!tool.found && tool.name != QLatin1String("clang-cl") && tool.name != QLatin1String("MSVC / Windows SDK"))
+            return false;
+    return QFileInfo(QDir(root_).filePath(QStringLiteral("scripts/setup-build-tools.ps1"))).isFile();
+#else
+    return false;
+#endif
+}
+
+QVariantMap Launcher::toolchain() const {
+    auto result = toolchain_.toMap();
+    result.insert(QStringLiteral("canSetup"), can_setup());
+    result.insert(QStringLiteral("installing"), setting_up_);
+    return result;
+}
 
 bool Launcher::is_prepared(const Entry& e) const { return preparation(e) == Preparation::Ready; }
 
@@ -561,6 +580,7 @@ QVariantMap Launcher::actions(const QString& id) const {
     const auto command = console::command(*e, QStringLiteral("prepare"), model_.entries(),
                                           settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap(), settings_, root_);
     if (!command.error.isEmpty()) result.insert(QStringLiteral("reason"), command.error);
+    else if (can_setup()) result.insert(QStringLiteral("canSetup"), true);
     else if (!toolchain_.buildReady()) result.insert(QStringLiteral("reason"), toolchain_.problem);
     else result.insert(QStringLiteral("canPrepare"), true);
     switch (preparation(*e)) {
@@ -575,6 +595,40 @@ QVariantMap Launcher::actions(const QString& id) const {
 }
 
 // ---------------------------------------------------------------- toolchain
+
+void Launcher::setupTools(const QString& entryId) {
+#ifdef Q_OS_WIN
+    if (!can_setup() || (!entryId.isEmpty() && !actions(entryId).value(QStringLiteral("canSetup")).toBool())) return;
+    setting_up_ = toolchain_checking_ = true;
+    emit toolchainChanged();
+    emit activityChanged();
+    changed();
+    auto* setup = new QProcess(this);
+    configure_child(*setup);
+    const auto finish = [this, setup, entryId](int code) {
+        setup->deleteLater();
+        setting_up_ = toolchain_checking_ = false;
+        if (code == 0) resume_entry_ = entryId;
+        else emit notify(QStringLiteral("warning"), QStringLiteral("Missing preparation tools"),
+                         code == 3010 ? QStringLiteral("Restart Windows before preparing the game.")
+                                      : QStringLiteral("Setup was canceled or failed. Retry from Diagnostics."), {});
+        checkToolchain();
+    };
+    connect(setup, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status) {
+        finish(status == QProcess::NormalExit ? code : -1);
+    });
+    connect(setup, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(-1);
+    });
+    setup->start(QDir(qEnvironmentVariable("SystemRoot")).filePath(
+                     QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe")),
+                 {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                  QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"), QStringLiteral("-File"),
+                  QDir(root_).filePath(QStringLiteral("scripts/setup-build-tools.ps1")), QStringLiteral("-Install")});
+#else
+    Q_UNUSED(entryId)
+#endif
+}
 
 void Launcher::checkToolchain() {
     if (toolchain_checking_) {
@@ -599,6 +653,14 @@ void Launcher::checkToolchain() {
                 checkToolchain();
                 return;
             }
+            if (!resume_entry_.isEmpty()) {
+                const auto id = resume_entry_;
+                resume_entry_.clear();
+                if (toolchain_.buildReady()) prepare(id);
+                else emit notify(QStringLiteral("warning"), QStringLiteral("Missing preparation tools"),
+                                 QStringLiteral("Setup was canceled or failed. Retry from Diagnostics."), {});
+            }
+            if (cli_.contains(QStringLiteral("doctor"))) query(QStringLiteral("doctor"));
             query(QStringLiteral("prepared"));
             // Entries that could not be identified without Python get another try.
             QStringList retry;

@@ -34,6 +34,13 @@ Rectangle {
         destructive: true
         onConfirmed: Launcher.removeEntry(panel.entryId)
     }
+    ConfirmDialog {
+        id: setupDialog
+        title: qsTr("Set up preparation tools?")
+        message: qsTr("The Microsoft installer will open with Clang, MSVC and the Windows SDK selected. Confirm the license and administrator prompt. Preparation resumes after verification.")
+        confirmText: qsTr("Set up and continue")
+        onConfirmed: Launcher.setupTools(panel.entryId)
+    }
     FolderDialog {
         id: modulesDialog
         title: qsTr("Choose the decrypted modules folder")
@@ -152,12 +159,12 @@ Rectangle {
                     AppButton {
                         Layout.fillWidth: true
                         visible: !(panel.running && Launcher.jobMode === "prepare")
-                        text: qsTr("Prepare")
+                        text: Launcher.toolchain.installing ? qsTr("Setting up tools…") : qsTr("Prepare")
                         iconName: "bolt"
-                        available: panel.actions.canPrepare === true
+                        available: panel.actions.canPrepare === true || panel.actions.canSetup === true
                         reason: Theme.tr(panel.actions.reason || "")
                         tooltip: qsTr("Verifies the original and compiles a native module offline, without starting it")
-                        onClicked: Launcher.prepare(panel.entryId)
+                        onClicked: panel.actions.canSetup ? setupDialog.open() : Launcher.prepare(panel.entryId)
                     }
                     AppButton {
                         Layout.fillWidth: true

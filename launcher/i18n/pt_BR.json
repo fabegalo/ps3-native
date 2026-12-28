@@ -1,4 +1,13 @@
 {
+  "Missing preparation tools": "Faltam ferramentas de preparação",
+  "Restart Windows before preparing the game.": "Reinicie o Windows antes de preparar o jogo.",
+  "Setup was canceled or failed. Retry from Diagnostics.": "Instalação cancelada ou incompleta. Tente novamente em Diagnóstico.",
+  "Setting up tools…": "Configurando ferramentas…",
+  "Set up preparation tools?": "Configurar as ferramentas de preparação?",
+  "The Microsoft installer will open with Clang, MSVC and the Windows SDK selected. Confirm the license and administrator prompt. Preparation resumes after verification.": "O instalador da Microsoft abrirá com Clang, MSVC e o SDK do Windows selecionados. Confirme a licença e a permissão de administrador. A preparação continua após a verificação.",
+  "Set up and continue": "Configurar e continuar",
+  "Install build tools": "Instalar ferramentas",
+  "Check the tools required for preparation and native sessions.": "Confira as ferramentas necessárias para preparar e executar os jogos.",
   "%1 game(s) and %2 firmware file(s) in the library": "%1 jogo(s) e %2 arquivo(s) de firmware na biblioteca",
   "%1 game(s) · %2 ready · %3 prepared": "%1 jogo(s) · %2 pronto(s) · %3 preparado(s)",
   "%1 game(s), %2 ready": "%1 jogo(s), %2 pronto(s)",

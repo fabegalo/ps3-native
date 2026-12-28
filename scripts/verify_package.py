@@ -25,7 +25,7 @@ FORBIDDEN_PARTS = {'.local', 'content', 'firmware', '.git', 'aot', 'state', 'cat
 # Magic numbers of PS3 SELF/SPRX, PUP, PKG, PARAM.SFO and big-endian (PPU/SPU) ELF images.
 FORBIDDEN_MAGIC = (b'SCE\0', b'SCEUF', b'\x7fPKG', b'\0PSF', b'\x7fELF\x01\x02', b'\x7fELF\x02\x02')
 REQUIRED = ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.pt-BR.md', 'CMakeLists.txt',
-            'deps.lock.json', 'src/ps3native/cli.py', 'scripts/update.py', 'external/ps3recomp/LICENSE',
+            'deps.lock.json', 'src/ps3native/cli.py', 'scripts/update.py', 'scripts/setup-build-tools.ps1', 'external/ps3recomp/LICENSE',
             'external/ps3recomp/third_party/at3_standalone/COPYING.LGPLv2.1', 'external/ps3recomp-source.json']
 
 

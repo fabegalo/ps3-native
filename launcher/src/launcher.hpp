@@ -194,6 +194,7 @@ public:
     // outcome as a notification and then runs the `refresh` queries again.
     Q_INVOKABLE void runAction(const QStringList& arguments, const QStringList& refresh, const QString& success);
     Q_INVOKABLE void checkToolchain();
+    Q_INVOKABLE void setupTools(const QString& entryId);
     Q_INVOKABLE void setPythonPath(const QUrl& file);
     Q_INVOKABLE void clearPythonPath();
     Q_INVOKABLE QString localPath(const QUrl& url) const;
@@ -278,6 +279,9 @@ private:
     Toolchain toolchain_;
     bool toolchain_checking_{};
     bool toolchain_recheck_{};
+    bool setting_up_{};
+    QString resume_entry_;
+    bool can_setup() const;
     // Job
     QPointer<QProcess> process_;
     QByteArray job_stdout_, job_stderr_;

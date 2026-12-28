@@ -29,7 +29,14 @@ ScrollPage {
     PageHeader {
         Layout.fillWidth: true
         title: qsTr("Diagnostics")
-        subtitle: qsTr("What preparation and native sessions need on this PC, as the CLI checks it. Nothing is installed.")
+        subtitle: qsTr("Check the tools required for preparation and native sessions.")
+        AppButton {
+            visible: page.tools.canSetup === true || page.tools.installing === true
+            text: page.tools.installing ? qsTr("Setting up tools…") : qsTr("Install build tools")
+            iconName: "wrench"
+            busy: page.tools.installing === true
+            onClicked: Launcher.setupTools("")
+        }
         AppButton {
             text: qsTr("Check again")
             iconName: "refresh"

@@ -16,7 +16,7 @@ Technical preview. Only verified title revisions can be prepared. The original X
 
 ## Download and install
 
-Use Windows 10 or 11 x64, a D3D12 GPU, audio output and at least 20 GiB of free space. Extract the package and open **Diagnostics** to check the C++ and Clang tools.
+Use Windows 10 or 11 x64, a D3D12 GPU, audio output and at least 20 GiB of free space. Extract the package and open **ps3-native.exe**. If tools are missing, **Prepare** offers to download and verify Microsoft’s installer and selects Clang, MSVC and the Windows SDK. Confirm the license and administrator prompt. The launcher checks the tools again before resuming.
 
 1. Add your `PS3UPDAT.PUP` 4.93 under **Firmware** and import the game folder.
 2. Select your own decrypted modules in the game details and choose **Prepare**. The first build can take tens of minutes.

@@ -16,7 +16,7 @@ Prévia técnica. A preparação aceita somente revisões verificadas. O boot co
 
 ## Download e instalação
 
-Use Windows 10 ou 11 x64, GPU com D3D12, saída de áudio e pelo menos 20 GiB livres. Extraia o pacote e abra **Diagnóstico** para conferir as ferramentas de C++ e Clang.
+Use Windows 10 ou 11 x64, GPU com D3D12, saída de áudio e pelo menos 20 GiB livres. Extraia o pacote e abra **ps3-native.exe**. Se faltarem ferramentas, **Preparar** oferece baixar e validar o instalador da Microsoft e seleciona Clang, MSVC e o SDK do Windows. Confirme a licença e a permissão de administrador. O aplicativo verifica os componentes antes de retomar.
 
 1. Adicione seu `PS3UPDAT.PUP` 4.93 em **Firmware** e importe a pasta do jogo.
 2. Nos detalhes do jogo, selecione seus módulos já descriptografados e clique em **Preparar**. A primeira compilação pode levar dezenas de minutos.
