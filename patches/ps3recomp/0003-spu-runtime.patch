@@ -779,7 +779,7 @@
  } spu_dcache_ent;
  #define SPU_DCACHE_ENTRIES 512u
  static SPU_TLS spu_dcache_ent t_dcache[SPU_DCACHE_ENTRIES];
-@@ -1835,7 +2065,20 @@
+@@ -1835,7 +2065,21 @@
      }
      return m;
  }
@@ -787,6 +787,7 @@
 +/* No quadword is proved free of code any longer. */
 +static void spu_code_store_forget(spu_context* ctx) {
 +    memset(ctx->code_open_map, 0, sizeof ctx->code_open_map);
++    ctx->code_window_size = 0;
 +}
 +/* The bytes of an owner changed: same owners, new resolutions. */
 +static void spu_dcache_revoke(spu_context* ctx) {
@@ -801,7 +802,7 @@
  static void spu_dcache_shadow_stats(void)
  {
      const unsigned long long n = __atomic_load_n(&s_dcache_hits, __ATOMIC_RELAXED) +
-@@ -1846,8 +2089,21 @@
+@@ -1846,8 +2090,21 @@
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -823,7 +824,7 @@
      const int mode = spu_dcache_mode();
      if (!mode || !ctx) return spu_lifted_lookup_full(ctx, lsa, NULL);
      spu_context* c = (spu_context*)ctx;
-@@ -1862,7 +2118,8 @@
+@@ -1862,7 +2119,8 @@
      spu_dcache_ent* e = &t_dcache[((lsa >> 2) ^ (id * 0x9E3779B1u)) & (SPU_DCACHE_ENTRIES - 1)];
      if (e->fn && e->id == id && e->lsa == lsa && e->rgen == rgen &&
          e->residency == c->dcache_residency && e->image == c->image_id &&
@@ -833,7 +834,7 @@
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1892,6 +2149,7 @@
+@@ -1892,6 +2150,7 @@
          e->residency = c->dcache_residency; e->image = c->image_id;
          e->ovl = c->resident_ovl; e->task = c->resident_task;
          e->reloc = reloc; e->reloc_delta = c->reloc_delta;
@@ -841,7 +842,7 @@
      }
      return fn;
  }
-@@ -1901,14 +2159,94 @@
+@@ -1901,14 +2160,94 @@
   * the image id its lifted functions were registered under. The MFC GET path
   * marks that overlay resident in the streaming context; dispatch retries a
   * primary-image miss against the resident overlay's registry. */
@@ -937,7 +938,7 @@
  /* Monotonic: published before any signature entry becomes visible through
   * s_ovl_src_count. A reader that acquired that count cannot miss the flag.
   * This lets EA-only registries reject unrelated GETs of every size. */
-@@ -1994,8 +2332,8 @@
+@@ -1994,8 +2333,8 @@
   * once per load, at the first dispatch into the span, instead of at every
   * transfer. Any later GET into the span resets the slot to pending (contiguous
   * continuation) or clears it (anything else), see spu_overlay_note_get. */
@@ -948,7 +949,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2021,20 +2359,729 @@
+@@ -2021,20 +2360,776 @@
      spu_overlay_register_region(content_ea, span, image_id);
      spu_ovl_src* o = &s_ovl_src[s_ovl_src_count - 1];
      o->load_lsa = load_lsa; o->code = copy; o->code_count = count;
@@ -1128,9 +1129,39 @@
 +        map[quad >> 6] &= ~((UINT64_MAX << (quad & 63u)) & (UINT64_MAX >> (63u - (to & 63u))));
 +    }
 +}
++/* The longest run of open quadwords among those that start or reach into [begin, end), if it
++ * is longer than the window. */
++static void spu_code_window_find(spu_context* ctx, uint32_t begin, uint32_t end)
++{
++    uint32_t low = ctx->code_window_low >> 4, longest = (uint32_t)(ctx->code_window_size >> 4), quad = begin >> 4;
++    while (quad) { /* back to where the first run starts */
++        const uint64_t closed = ~ctx->code_open_map[(quad - 1u) >> 6] << (63u - ((quad - 1u) & 63u));
++        if (closed) { quad -= (uint32_t)__builtin_clzll(closed); break; }
++        quad = (quad - 1u) & ~63u;
++    }
++    for (const uint32_t last = end >> 4; quad < last; ) {
++        uint64_t bits = ctx->code_open_map[quad >> 6] >> (quad & 63u);
++        if (!bits) { quad = (quad | 63u) + 1u; continue; }
++        quad += (uint32_t)__builtin_ctzll(bits);
++        const uint32_t first = quad;
++        /* The word past local store is clear and ends the last run. */
++        while (!(bits = ~ctx->code_open_map[quad >> 6] >> (quad & 63u))) quad = (quad | 63u) + 1u;
++        quad += (uint32_t)__builtin_ctzll(bits);
++        if (quad - first > longest) { low = first; longest = quad - first; }
++    }
++    ctx->code_window_low = low * 16u;
++    ctx->code_window_size = longest * 16u;
++}
 +void spu_code_store_exclude(spu_context* ctx, uint32_t first, uint32_t end)
 +{
 +    spu_code_map_remove(ctx->code_open_map, first, end);
++    const uint32_t low = ctx->code_window_low, high = low + (uint32_t)ctx->code_window_size;
++    first &= ~15u; end = (end + 15u) & ~15u;
++    if (first >= high || end <= low) return;
++    /* The larger side of the window stays. */
++    const uint32_t below = first > low ? first - low : 0, above = high > end ? high - end : 0;
++    ctx->code_window_low = below >= above ? low : end;
++    ctx->code_window_size = below >= above ? below : above;
 +}
 +int spu_code_range_open(const spu_context* ctx, uint32_t lsa, uint32_t quads)
 +{
@@ -1176,14 +1207,19 @@
 +        map[quad >> 6] |= (UINT64_MAX << (quad & 63u)) & (UINT64_MAX >> (63u - (last & 63u)));
 +    }
 +}
-+/* The bytes of `code`, at its own address, were just compared. */
-+void spu_code_known_note(spu_context* ctx, const spu_overlay_code_segment* code)
++/* The bytes of `code`, `delta` from its own address, were just compared. */
++void spu_code_known_note(spu_context* ctx, const spu_overlay_code_segment* code, int32_t delta)
 +{
-+    if (ctx->ls != ctx->ls_store) return;
-+    spu_code_store_exclude(ctx, code->lsa, code->lsa + code->size);
-+    spu_code_map_add(ctx->code_known_map, code->lsa, code->size);
-+    const uint32_t slot = SPU_CODE_KNOWN_SLOT(code->lsa);
++    const uint32_t address = (uint32_t)((int64_t)code->lsa + delta);
++    if (ctx->ls != ctx->ls_store) {
++        if (delta) spu_code_store_exclude(ctx, address, address + code->size);
++        return;
++    }
++    spu_code_store_exclude(ctx, address, address + code->size);
++    spu_code_map_add(ctx->code_known_map, address, code->size);
++    const uint32_t slot = SPU_CODE_KNOWN_SLOT(address);
 +    ctx->code_known[slot] = code;
++    ctx->code_known_delta[slot] = delta;
 +    ctx->code_known_slots[slot >> 6] |= UINT64_C(1) << (slot & 63u);
 +    ctx->code_known_used = 1;
 +    if (code->size > ctx->code_known_longest) ctx->code_known_longest = code->size;
@@ -1202,11 +1238,13 @@
 +        const uint32_t to = last < (at | 63u) ? last : at | 63u, word = (at & (SPU_CODE_KNOWN_SLOTS - 1u)) >> 6;
 +        uint64_t filled = ctx->code_known_slots[word] & (UINT64_MAX << (at & 63u)) & (UINT64_MAX >> (63u - (to & 63u)));
 +        for (; filled; filled &= filled - 1) {
-+            const spu_overlay_code_segment** slot = &ctx->code_known[word * 64u + (uint32_t)__builtin_ctzll(filled)];
-+            if ((*slot)->lsa >= end || (*slot)->lsa + (*slot)->size <= begin) continue;
-+            if ((*slot)->lsa < low) low = (*slot)->lsa;
-+            if ((*slot)->lsa + (*slot)->size > high) high = (*slot)->lsa + (*slot)->size;
-+            *slot = NULL;
++            const uint32_t slot = word * 64u + (uint32_t)__builtin_ctzll(filled);
++            const uint32_t kept = (uint32_t)((int64_t)ctx->code_known[slot]->lsa + ctx->code_known_delta[slot]);
++            const uint32_t kept_end = kept + ctx->code_known[slot]->size;
++            if (kept >= end || kept_end <= begin) continue;
++            if (kept < low) low = kept;
++            if (kept_end > high) high = kept_end;
++            ctx->code_known[slot] = NULL;
 +            ctx->code_known_slots[word] &= ~(filled & (0 - filled));
 +        }
 +    }
@@ -1219,20 +1257,30 @@
 +        const uint32_t to = until < (at | 63u) ? until : at | 63u, word = (at & (SPU_CODE_KNOWN_SLOTS - 1u)) >> 6;
 +        uint64_t filled = ctx->code_known_slots[word] & (UINT64_MAX << (at & 63u)) & (UINT64_MAX >> (63u - (to & 63u)));
 +        for (; filled; filled &= filled - 1) {
-+            const spu_overlay_code_segment* kept = ctx->code_known[word * 64u + (uint32_t)__builtin_ctzll(filled)];
-+            if (kept->lsa < high && kept->lsa + kept->size > low) spu_code_map_add(ctx->code_known_map, kept->lsa, kept->size);
++            const uint32_t slot = word * 64u + (uint32_t)__builtin_ctzll(filled), size = ctx->code_known[slot]->size;
++            const uint32_t kept = (uint32_t)((int64_t)ctx->code_known[slot]->lsa + ctx->code_known_delta[slot]);
++            if (kept < high && kept + size > low) spu_code_map_add(ctx->code_known_map, kept, size);
 +        }
 +    }
 +}
 +/* Prove the quadwords of the 1 KiB words [first, last] free of code, or not. */
 +static void spu_code_open_words(spu_context* ctx, uint32_t first, uint32_t last)
 +{
-+    for (uint32_t word = first; word <= last; ++word)
-+        ctx->code_open_map[word] = ~(ctx->code_owner_map[word] | ctx->code_reclaimed_map[word] |
-+                                     ctx->code_initial_map[word] | ctx->code_known_map[word]);
++    uint64_t opened = 0, closed = 0;
++    for (uint32_t word = first; word <= last; ++word) {
++        const uint64_t open = ~(ctx->code_owner_map[word] | ctx->code_reclaimed_map[word] |
++                                ctx->code_initial_map[word] | ctx->code_known_map[word]);
++        opened |= open & ~ctx->code_open_map[word];
++        closed |= ctx->code_open_map[word] & ~open;
++        ctx->code_open_map[word] = open;
++    }
 +    /* The running segment may belong to an owner that has since been replaced. */
 +    const uint32_t active = (uint32_t)((int64_t)ctx->active_code->lsa + ctx->active_code_delta);
-+    spu_code_map_remove(ctx->code_open_map, active, active + ctx->active_code->size);
++    spu_code_store_exclude(ctx, active, active + ctx->active_code->size);
++    if (closed) {
++        ctx->code_window_size = 0;
++        spu_code_window_find(ctx, 0, SPU_LS_SIZE);
++    } else if (opened) spu_code_window_find(ctx, first << 10, (last + 1u) << 10);
 +}
 +/* A copy's owner is compared at its own placement; one that is not a whole number of
 + * quadwords away from its source marks the quadwords its shifted code reaches. */
@@ -1680,7 +1728,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2074,7 +3121,7 @@
+@@ -2074,7 +3169,7 @@
      /* Runs on every drain transfer: test the registry before the
       * thread-local halt state, which is a function call on Darwin, and keep
       * the scan out of line so the common return needs no frame. */
@@ -1689,7 +1737,7 @@
      spu_check_stack_reset_scan(ctx, fn);
  }
  
-@@ -2216,11 +3263,26 @@
+@@ -2216,11 +3311,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -1718,7 +1766,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +3293,28 @@
+@@ -2231,6 +3341,28 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -1747,7 +1795,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +3323,19 @@
+@@ -2239,19 +3371,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -1774,7 +1822,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +3343,7 @@
+@@ -2259,7 +3391,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -1783,7 +1831,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2694,6 +3778,55 @@
+@@ -2694,6 +3826,55 @@
  
  void spu_indirect_branch(spu_context* ctx)
  {
@@ -1839,7 +1887,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +3863,11 @@
+@@ -2730,7 +3911,11 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -1852,7 +1900,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +4003,25 @@
+@@ -2866,6 +4051,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -1878,7 +1926,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4472,7 @@
+@@ -3316,7 +4520,7 @@
  }
  
  /* ===========================================================================
@@ -1887,7 +1935,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4570,4 @@
+@@ -3414,4 +4618,4 @@
  
  #ifdef __cplusplus
  }
@@ -2427,7 +2475,7 @@
  static inline __attribute__((cold, noinline)) void spu__ff_count(int op, int why) {
      static const char* const ops[3] = { "fa/fs", "fm", "fma/fms/fnms" };
      __atomic_fetch_add(&spu_floatfix_stats[op][why], 1, __ATOMIC_RELAXED);
-@@ -1105,9 +1217,105 @@
+@@ -1105,9 +1217,136 @@
      ok = _mm_and_si128(ok, pre);
      return spu__x8_all4(ok) ? spu__x8_st(r) : spu__x8_fa_fix(spu__x8_st(r), ok, a, b, negb);
  }
@@ -2524,6 +2572,37 @@
 +SPU__X8_INLINE u128 spu_fma_sz(u128 a, u128 b, u128 c)  { return spu__rz_fma(a, b, c, 1); }
 +SPU__X8_INLINE u128 spu_fms_sz(u128 a, u128 b, u128 c)  { return spu__rz_fms(a, b, c, 1); }
 +SPU__X8_INLINE u128 spu_fnms_sz(u128 a, u128 b, u128 c) { return spu__rz_fnms(a, b, c, 1); }
++/* One range test for a run of float operations (tools/spu_lifter.py _watch_floats): each result
++ * adds its square to the watch. A result spu__rz_end would redo has a magnitude from 2^127 on, or
++ * is Inf or NaN, so its square ends at FLT_MAX or as one of those and stays in the sum. The test
++ * is met from 2^63 on; the exact operations then give the same results where nothing was wrong. */
++#define SPU_FLOAT_NEAR
++typedef __m128 spu_near;
++SPU__X8_INLINE spu_near spu_near_none(void) { return _mm_setzero_ps(); }
++SPU__X8_INLINE int spu_near_met(spu_near near_) {
++    const __m128 met = _mm_cmpnlt_ps(near_, _mm_castsi128_ps(_mm_set1_epi32(0x7E800000)));
++    return !_mm_testz_ps(met, met);
++}
++SPU__X8_INLINE u128 spu__near_end(__m128 r, int sz, spu_near* near_) {
++    *near_ = _mm_fmadd_ps(r, r, *near_);
++    return spu__rz_st(sz ? r : _mm_add_ps(r, _mm_setzero_ps()));
++}
++#define SPU__NEAR_OP2(name, insn) SPU__X8_INLINE u128 name(u128 a, u128 b, int sz, spu_near* near_) { \
++    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b); __m128 r; \
++    __asm__(insn " %2, %1, %0" : "=x"(r) : "x"(x), "x"(y)); \
++    return spu__near_end(r, sz, near_); }
++SPU__NEAR_OP2(spu_fa_near, "vaddps")
++SPU__NEAR_OP2(spu_fs_near, "vsubps")
++SPU__NEAR_OP2(spu_fm_near, "vmulps")
++#undef SPU__NEAR_OP2
++#define SPU__NEAR_OP3(name, insn) SPU__X8_INLINE u128 name(u128 a, u128 b, u128 c, int sz, spu_near* near_) { \
++    const __m128 y = spu__rz_ld(b), z = spu__rz_ld(c); __m128 r = spu__rz_ld(a); \
++    __asm__(insn " %2, %1, %0" : "+x"(r) : "x"(y), "x"(z)); \
++    return spu__near_end(r, sz, near_); }
++SPU__NEAR_OP3(spu_fma_near,  "vfmadd213ps")
++SPU__NEAR_OP3(spu_fms_near,  "vfmsub213ps")
++SPU__NEAR_OP3(spu_fnms_near, "vfnmadd213ps")
++#undef SPU__NEAR_OP3
 +#endif
 +#else
 +#define SPU__X86_RZ_OP(call) ((void)0)
@@ -2535,7 +2614,7 @@
      const __m128i x = spu__x8_ld(a), y = spu__x8_ld(b);
      __m128i ok, zm;
      const __m128i r = spu__x8_trunc0(_mm256_mul_pd(spu__x8_wide(x), spu__x8_wide(y)), &ok, &zm, NULL);
-@@ -1126,9 +1334,9 @@
+@@ -1126,9 +1365,9 @@
      ok = _mm_and_si128(ok, _mm_and_si128(_mm_and_si128(spu__x8_plain0(x), spu__x8_plain0(y)), spu__x8_plain0(z)));
      return spu__x8_all4(ok) ? spu__x8_st(r) : spu__x8_fma_fix(spu__x8_st(r), ok, a, b, c, negp, negc);
  }
@@ -2548,7 +2627,7 @@
  #elif defined(__SSE4_1__) && !defined(SPU_SCALAR_HELPERS)
  /* The AVX2 form above with SSE4.1 only (the default x86-64 build), each f64x4 step done as two
   * f64x2 halves: lanes 0-1 and lanes 2-3 widened exactly, the same operation, the 29 low
-@@ -1260,6 +1468,15 @@
+@@ -1260,6 +1499,27 @@
  SPU__SF_V3(spu_fma_ref,  spu__fma_lane(x, y, z, 0, 0))
  SPU__SF_V3(spu_fms_ref,  spu__fma_lane(x, y, z, 0, 0x80000000u))
  SPU__SF_V3(spu_fnms_ref, spu__fma_lane(x, y, z, 0x80000000u, 0))
@@ -2561,10 +2640,22 @@
 +#define spu_fms_sz  spu_fms
 +#define spu_fnms_sz spu_fnms
 +#endif
++#ifndef SPU_FLOAT_NEAR
++/* Elsewhere every operation tests its own range and a run of them has nothing left to test. */
++typedef int spu_near;
++#define spu_near_none() 0
++#define spu_near_met(near_) (near_)
++#define spu_fa_near(a, b, sz, near_)      ((void)(near_), spu_fa(a, b))
++#define spu_fs_near(a, b, sz, near_)      ((void)(near_), spu_fs(a, b))
++#define spu_fm_near(a, b, sz, near_)      ((void)(near_), spu_fm(a, b))
++#define spu_fma_near(a, b, c, sz, near_)  ((void)(near_), spu_fma(a, b, c))
++#define spu_fms_near(a, b, c, sz, near_)  ((void)(near_), spu_fms(a, b, c))
++#define spu_fnms_near(a, b, c, sz, near_) ((void)(near_), spu_fnms(a, b, c))
++#endif
  /* Compares (always extended range): any two zeros are equal and never greater. Nonzero
   * magnitudes order like their bit patterns. */
  static inline int64_t spu__sf_key(uint32_t x) {
-@@ -1484,8 +1701,18 @@
+@@ -1484,8 +1744,18 @@
  
  /* ---- remaining SPU ISA ops (RPCS3 SPUInterpreter: EQV/ABSDB/AVGB/MPYHHA/
   * MPYHHAU/XORBI). Completes the lifter's opcode coverage. ---- */
@@ -2585,7 +2676,7 @@
  static inline u128 spu_absdb_ref(u128 a, u128 b)  { u128 r; for(int i=0;i<16;i++){ uint8_t x=a._u8[i],y=b._u8[i]; r._u8[i]=(uint8_t)(x>y?x-y:y-x); } return r; }
  static inline u128 spu_avgb_ref(u128 a, u128 b)   { u128 r; for(int i=0;i<16;i++) r._u8[i]=(uint8_t)(((uint32_t)a._u8[i]+(uint32_t)b._u8[i]+1u)>>1); return r; }
  /* mpyhha/mpyhhau: high-16 x high-16, ACCUMULATE into rt (3-register). */
-@@ -1513,6 +1740,15 @@
+@@ -1513,6 +1783,15 @@
      if (__builtin_expect(m == 0, 1)) return f##_h_(a, b, c); \
      spu__fpcr_put(0); __asm__ volatile("" : "+m"(a), "+m"(b), "+m"(c)); u128 r = f##_h_(a, b, c); \
      __asm__ volatile("" : "+m"(r)); spu__fpcr_put(m); return r; }
@@ -2601,7 +2692,7 @@
  #else
  #define SPU__DP_RN1(f) static inline u128 f(u128 a) { return f##_h_(a); }
  #define SPU__DP_RN2(f) static inline u128 f(u128 a, u128 b) { return f##_h_(a, b); }
-@@ -1555,14 +1791,24 @@
+@@ -1555,14 +1834,24 @@
  static inline u128 spu_shlh_ref(u128 a, u128 b)  { u128 r; for(int i=0;i<8;i++){ uint32_t sh=b._u16[i]&0x1F; r._u16[i]=(sh>15)?0:(uint16_t)(a._u16[i]<<sh); } return r; }
  static inline u128 spu_rot_ref(u128 a, u128 b)   { u128 r; for(int i=0;i<4;i++){ uint32_t sh=b._u32[i]&31; r._u32[i]= sh ? ((a._u32[i]<<sh)|(a._u32[i]>>(32-sh))) : a._u32[i]; } return r; }
  static inline u128 spu_roth_ref(u128 a, u128 b)  { u128 r; for(int i=0;i<8;i++){ uint32_t sh=b._u16[i]&15; r._u16[i]= sh ? (uint16_t)((a._u16[i]<<sh)|(a._u16[i]>>(16-sh))) : a._u16[i]; } return r; }
@@ -2628,7 +2719,7 @@
  static inline u128 spu_shlqby_ref(u128 a, u128 b){ int sh=b._u32[0]&0x1F; u128 r=spu_zero(); if(sh>=16) return r; for(int i=0;i<16;i++){ int s=i+sh; if(s<16) r._u8[SPU_W(i)]=a._u8[SPU_W(s)]; } return r; }
  #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
  static inline u128 spu_shlqby(u128 a, u128 b) {
-@@ -1570,7 +1816,7 @@
+@@ -1570,7 +1859,7 @@
  }
  #elif SPU_X86
  static inline u128 spu_shlqby(u128 a, u128 b) {
@@ -2637,7 +2728,7 @@
  }
  #else
  static inline u128 spu_shlqby(u128 a, u128 b) { return spu_shlqby_ref(a, b); }
-@@ -1582,7 +1828,7 @@
+@@ -1582,7 +1871,7 @@
  }
  #elif SPU_X86
  static inline u128 spu_rotqby(u128 a, u128 b) {
@@ -2646,7 +2737,7 @@
  }
  #else
  static inline u128 spu_rotqby(u128 a, u128 b) { return spu_rotqby_ref(a, b); }
-@@ -1594,7 +1840,7 @@
+@@ -1594,7 +1883,7 @@
  }
  #elif SPU_X86
  static inline u128 spu_shlqbybi(u128 a, u128 b) {
@@ -2655,7 +2746,7 @@
  }
  #else
  static inline u128 spu_shlqbybi(u128 a, u128 b) { return spu_shlqbybi_ref(a, b); }
-@@ -1606,7 +1852,7 @@
+@@ -1606,7 +1895,7 @@
  }
  #elif SPU_X86
  static inline u128 spu_rotqbybi(u128 a, u128 b) {
@@ -2664,7 +2755,7 @@
  }
  #else
  static inline u128 spu_rotqbybi(u128 a, u128 b) { return spu_rotqbybi_ref(a, b); }
-@@ -1801,8 +2047,33 @@
+@@ -1801,8 +2090,33 @@
      const __m128i sat = _mm_xor_si128(_mm_set1_epi32(0x7FFFFFFF), neg);           /* 0x7FFFFFFF / 0x80000000 */
      return _mm_blendv_epi8(v, sat, _mm_cmpgt_epi32(sh, _mm_set1_epi32(7)));
  }
@@ -2700,7 +2791,7 @@
  /* csflt/cuflt: |v| as an exact double gives top = its exponent and the next 23 bits truncated;
   * the result exponent is top + i8 - 28 (= top + 127 - (155 - i8)), saturated / flushed. */
  SPU__XE_INLINE __m128i spu__xe_cxflt(__m256d d, __m128i sign, __m128i nz, int i8) {
-@@ -1816,7 +2087,20 @@
+@@ -1816,7 +2130,20 @@
      const __m128i flush = _mm_cmpgt_epi32(_mm_set1_epi32(1), biased);
      return _mm_and_si128(_mm_andnot_si128(flush, r), nz);
  }
@@ -2721,7 +2812,7 @@
      const __m128i v = spu__xe_ld(a);
      const __m256d d = _mm256_andnot_pd(_mm256_set1_pd(-0.0), _mm256_cvtepi32_pd(v));          /* |v|, exact */
      const __m128i sign = _mm_and_si128(v, _mm_set1_epi32((int)0x80000000u));
-@@ -1824,6 +2108,18 @@
+@@ -1824,6 +2151,18 @@
      return spu__xe_st(spu__xe_cxflt(d, sign, nz, i8));
  }
  SPU__XE_INLINE u128 spu_cuflt(u128 a, int i8) {
@@ -2740,7 +2831,7 @@
      const __m128i v = spu__xe_ld(a);
      /* unsigned -> double: flip the top bit, convert as signed, add 2^31 back (all exact) */
      const __m256d d = _mm256_add_pd(_mm256_cvtepi32_pd(_mm_xor_si128(v, _mm_set1_epi32((int)0x80000000u))),
-@@ -1878,6 +2174,89 @@
+@@ -1878,6 +2217,89 @@
  static inline u128 spu_cfltu(u128 a, int i8)   { return spu_cfltu_ref(a, i8); }
  static inline u128 spu_csflt(u128 a, int i8)   { return spu_csflt_ref(a, i8); }
  static inline u128 spu_cuflt(u128 a, int i8)   { return spu_cuflt_ref(a, i8); }
@@ -2830,7 +2921,7 @@
  #else
  static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
  static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
-@@ -1949,11 +2328,20 @@
+@@ -1949,11 +2371,20 @@
      for(int i=0;i<16;i++) r._u8[SPU_W(i)] = ((v>>(15-i))&1) ? 0xFFu : 0;
      return r;
  }
@@ -2852,7 +2943,7 @@
  
  /* ---- Phase 3: constant generators (insertion shuffle patterns) ---- */
  /* Generate-controls (cbd/chd/cwd/cdd) — insertion selectors for the (now
-@@ -1970,31 +2358,98 @@
+@@ -1970,31 +2401,98 @@
      u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
      return r;
  }
@@ -2958,7 +3049,7 @@
  #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
  static inline u128 spu_cwd(u128 a, int i7) {
      static const uint32_t base[4] = {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu}, lane[4] = {0, 1, 2, 3};
-@@ -2003,28 +2458,37 @@
+@@ -2003,28 +2501,37 @@
  }
  #elif SPU_X86
  static inline u128 spu_cwd(u128 a, int i7) {
@@ -3005,7 +3096,7 @@
  static inline u128 spu_rotqmby_ref(u128 a, u128 b)   { int sh=(0-(int)b._u32[0])&0x1F; u128 r=spu_zero(); if(sh>=16) return r; for(int i=0;i<16;i++){ int s=i-sh; if(s>=0) r._u8[SPU_W(i)]=a._u8[SPU_W(s)]; } return r; }
  #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
  static inline u128 spu_rotqmby(u128 a, u128 b) {
-@@ -2032,7 +2496,7 @@
+@@ -2032,7 +2539,7 @@
  }
  #elif SPU_X86
  static inline u128 spu_rotqmby(u128 a, u128 b) {
@@ -3014,7 +3105,7 @@
  }
  #else
  static inline u128 spu_rotqmby(u128 a, u128 b) { return spu_rotqmby_ref(a, b); }
-@@ -2044,15 +2508,20 @@
+@@ -2044,15 +2551,20 @@
  }
  #elif SPU_X86
  static inline u128 spu_rotqmbybi(u128 a, u128 b) {
@@ -3037,7 +3128,7 @@
  static inline u128 spu_rotqmbyi_ref(u128 a, int i7)  { int sh=(0-i7)&0x1F; u128 r=spu_zero(); if(sh>=16) return r; for(int i=0;i<16;i++){ int s=i-sh; if(s>=0) r._u8[SPU_W(i)]=a._u8[SPU_W(s)]; } return r; }
  #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
  static inline u128 spu_rotqmbyi(u128 a, int i7) {
-@@ -2067,11 +2536,36 @@
+@@ -2067,11 +2579,36 @@
  #endif
  
  /* ---- Phase 3: halfword/byte immediate logic ---- */
@@ -3079,7 +3170,7 @@
  
  /* ---- Phase 3: borrow-generate extended ---- */
  static inline u128 spu_bgx_ref(u128 a, u128 b, u128 t) {
-@@ -2091,7 +2585,12 @@
+@@ -2091,7 +2628,12 @@
  static inline u128 spu_ila(uint32_t i18) { return spu_splat_u32(i18 & 0x3FFFF); }
  static inline u128 spu_ilh(uint16_t imm) { return spu_splat_u16(imm); }
  static inline u128 spu_ilhu(uint16_t imm){ return spu_splat_u32((uint32_t)imm << 16); }
@@ -3093,7 +3184,7 @@
  
  #ifdef __cplusplus
  }
-@@ -2499,7 +2998,11 @@
+@@ -2499,7 +3041,11 @@
  static inline u128 spu_mpyhh(u128 a, u128 b) { return spu_mpyhh_ref(a, b); }
  static inline u128 spu_mpyhhu(u128 a, u128 b) { return spu_mpyhhu_ref(a, b); }
  static inline u128 spu_mpys(u128 a, u128 b) { return spu_mpys_ref(a, b); }
@@ -3106,7 +3197,7 @@
  static inline u128 spu_ceqbi(u128 a, int32_t imm) { return spu_ceqbi_ref(a, imm); }
  static inline u128 spu_cgtbi(u128 a, int32_t imm) { return spu_cgtbi_ref(a, imm); }
  static inline u128 spu_clgtbi(u128 a, int32_t imm) { return spu_clgtbi_ref(a, imm); }
-@@ -2526,13 +3029,36 @@
+@@ -2526,13 +3072,36 @@
  static inline u128 spu_xshw(u128 a) { return spu_xshw_ref(a); }
  static inline u128 spu_clz(u128 a) { return spu_clz_ref(a); }
  static inline u128 spu_xswd(u128 a) { return spu_xswd_ref(a); }
@@ -3440,7 +3531,7 @@
  
      /* Resident SPURS-taskset TASK image id (0 = none) retires the id-0 wildcard
       * for co-resident tasks. A taskset may hold several tasks that all lift at the
-@@ -439,7 +458,129 @@
+@@ -439,7 +458,134 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -3451,7 +3542,7 @@
 +    void* isolated_owner;
 +    /* Resolve a complete private firmware range; PUT requires write permission. */
 +    uint8_t* (*isolated_memory)(struct spu_context*,uint64_t,uint32_t,int,void*);
-+    const spu_overlay_code_segment* code_known[SPU_CODE_KNOWN_SLOTS];
++    const spu_overlay_code_segment* code_known[SPU_CODE_KNOWN_SLOTS]; /* by the address compared */
 +    uint64_t code_known_map[SPU_LS_SIZE / 1024];
 +    int code_known_used; /* a slot was filled since the last spu_code_known_forget */
 +    uint32_t code_known_longest; /* bytes of the longest kept segment */
@@ -3466,6 +3557,11 @@
 +     * three maps above, the kept comparisons and the running segment. A clear bit proves
 +     * nothing. The last word is past local store and stays clear. */
 +    uint64_t code_open_map[SPU_LS_SIZE / 1024 + 1];
++    /* One long run of open quadwords, always inside code_open_map, for stores to prove
++     * themselves with one comparison. */
++    uint32_t code_window_low;
++    uint64_t code_window_size;
++    int32_t code_known_delta[SPU_CODE_KNOWN_SLOTS]; /* code_known: the address compared, from the segment's own */
  } spu_context;
 +/* Drops every kept comparison: code under one of them may have been written.
 +Also for a writer on another host thread, after its bytes landed. */
@@ -3535,12 +3631,12 @@
 +}
 +/* A running segment is never among the quadwords stores skip their check for. */
 +void spu_code_store_exclude(spu_context* ctx,uint32_t first,uint32_t end);
-+void spu_code_known_note(spu_context* ctx,const spu_overlay_code_segment* code);
++void spu_code_known_note(spu_context* ctx,const spu_overlay_code_segment* code,int32_t delta);
 +/* Constant descriptors let the compiler specialize every byte comparison. An unrelocated
 + * segment is compared once: every writer of managed local store reports its range to
 + * spu_code_write_check, which drops the kept comparisons when it meets one of them, and
-+ * the quadwords stores skip that report for never hold one. Relocated code is compared at
-+ * every entry. */
++ * the quadwords stores skip that report for never hold one. A relocated one is compared once
++ * at each address it runs from. */
 +SPU_STORE_INLINE void spu_code_enter_inline(spu_context* ctx,const spu_overlay_code_segment* code,int32_t delta)
 +{
 +    if(!code || !code->bytes || !code->size) { spu_code_enter(ctx,code,delta); return; }
@@ -3548,12 +3644,12 @@
 +    if(address<0 || address>=SPU_LS_SIZE || code->size>SPU_LS_SIZE-address) {
 +        spu_code_enter(ctx,code,delta); return;
 +    }
-+    if(__builtin_expect(delta || ctx->code_known[SPU_CODE_KNOWN_SLOT(code->lsa)]!=code,0)) {
++    const uint32_t slot=SPU_CODE_KNOWN_SLOT((uint32_t)address);
++    if(__builtin_expect(ctx->code_known[slot]!=code || ctx->code_known_delta[slot]!=delta,0)) {
 +        if(!spu_code_bytes_equal(ctx->ls+address,code->bytes,code->size)) {
 +            spu_code_enter_mismatch(ctx,code,delta); return;
 +        }
-+        if(delta) spu_code_store_exclude(ctx,(uint32_t)address,(uint32_t)address+code->size);
-+        else spu_code_known_note(ctx,code);
++        spu_code_known_note(ctx,code,delta);
 +    }
 +    ctx->active_code=code;ctx->active_code_delta=delta;
 +}
@@ -3570,7 +3666,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +660,27 @@
+@@ -519,14 +665,27 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -3604,7 +3700,7 @@
  }
  
  /* Local-store quadword access.
-@@ -597,8 +751,9 @@
+@@ -597,8 +756,9 @@
  SPU_GATE int g_spu_smc_watch  = -1;  /* spu_ls_write_probe_smc (SPU_SMC_WATCH)  */
  SPU_GATE int g_wws_code_probe = 0;   /* WWS code-buffer resolution, capped      */
  SPU_GATE int g_wws_read_probe = 0;
@@ -3616,7 +3712,7 @@
  SPU_GATE int g_spu_wws_probe  = -1;  /* SPU_WWS_PROBE: the WWS buffer/code logs */
  static inline int spu_ls_wws_probe_on(void)
  {
-@@ -655,13 +810,43 @@
+@@ -655,13 +815,43 @@
      g_spu_ls_rdiag = g_spu_ls_probe || spu_ls_wws_probe_on() || g_spu_ls_watch_n != 0;
  }
  
@@ -3665,7 +3761,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));     /* ldr q; rev32 */
  #elif SPU_LS_VEC
-@@ -682,14 +867,19 @@
+@@ -682,14 +872,19 @@
  #endif
      return v;
  }
@@ -3688,7 +3784,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +927,7 @@
+@@ -737,7 +932,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -3697,7 +3793,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +939,7 @@
+@@ -749,7 +944,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -3706,7 +3802,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +947,8 @@
+@@ -757,10 +952,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -3719,7 +3815,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +967,188 @@
+@@ -779,8 +972,190 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -3852,7 +3948,9 @@
 +SPU_STORE_INLINE int spu_ls_stores_proved(const spu_context* ctx, uint32_t lsa, uint32_t bytes)
 +{
 +#ifdef PS3_NATIVE_STRICT
-+    return __builtin_expect(spu_code_quads_open(ctx,lsa,(bytes+15u)>>4), 1);
++    const uint32_t above=lsa-ctx->code_window_low;
++    if(__builtin_expect((uint64_t)above+bytes<=ctx->code_window_size,1)) return 1;
++    return spu_code_quads_open(ctx,lsa,(bytes+15u)>>4);
 +#else
 +    (void)ctx;
 +    return lsa+bytes <= SPU_LS_SIZE;
@@ -3909,7 +4007,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1248,11 @@
+@@ -880,7 +1255,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -3922,7 +4020,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,11 +1267,6 @@
+@@ -895,11 +1274,6 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -3934,7 +4032,7 @@
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
   * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-@@ -929,6 +1296,15 @@
+@@ -929,6 +1303,15 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -3950,7 +4048,7 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -962,7 +1338,21 @@
+@@ -962,7 +1345,21 @@
  void spu_irqwait_diag(spu_context* ctx);
  
  /* Drain a translated call up to its explicit architectural return PC. */
@@ -3972,7 +4070,7 @@
  /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
   *
   * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
-@@ -1052,12 +1442,13 @@
+@@ -1052,12 +1449,13 @@
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -3988,7 +4086,7 @@
  extern uint8_t g_spu_stack_reset_hint[1024];     /* spu_channels.c, by (entry >> 2) & 1023 */
  void spu_direct_init(void);
  #if defined(__clang__) && defined(__has_attribute)
-@@ -1065,23 +1456,45 @@
+@@ -1065,23 +1463,45 @@
  #    define SPU_DIRECT_TAILCALLS 1
  #  endif
  #endif

@@ -51,10 +51,11 @@ def body(rng, segments):
     for i, label in enumerate(labels):
         if rng.random() < .85:
             lines.append(label + ':')
-            if rng.random() < .3:
+            interrupt = rng.random() < .4
+            if interrupt:
                 lines += [f'    ctx->pc = 0x{CODE + 16 * i:X};',
                           '    if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) { g_spu_trampoline_fn = pending; return; }']
-            if rng.random() < .4:
+            if rng.random() < (.8 if interrupt else .3):
                 first, size = 16 * rng.randrange(40), 16 * rng.randint(1, 12)
                 segments.add((first, size))
                 lines += ['#ifdef PS3_NATIVE_STRICT', f'spu_code_enter_inline(ctx, &code_{first}_{size}, 0);', '#endif']
@@ -67,7 +68,7 @@ def body(rng, segments):
         targets = [t for t in labels if t + ':' in lines]
         if shape < 3 and targets:
             lines += ['    ctx->gpr[20] = spu_ai(ctx->gpr[20], -1);', '    ctx->gpr[21] = spu_cgti(ctx->gpr[20], 0);',
-                      f'    if (ctx->gpr[21]._u32[0] != 0) goto {rng.choice(targets)};']
+                      f'    if (ctx->gpr[21]._u32[0] != 0) goto {rng.choice([rng.choice(targets), targets[-1]])};']
         elif shape < 5:
             lines.append(f'    if ({reg()}._u16[0] {rng.choice(("==", "!="))} 0) goto FORWARD;')
         elif rng.random() < .3:
@@ -83,16 +84,24 @@ def body(rng, segments):
 def generate(root, out, seed=1, count=80):
     sys.path.insert(0, str(Path(root) / 'external/ps3recomp/tools'))
     from spu_lifter import SPULifter
-    rng, source, segments, regions = random.Random(seed), [], set(), 0
+    rng, source, segments, regions, resumed = random.Random(seed), [], set(), 0, []
     constants = bytes(rng.choice((rng.randrange(32), rng.randrange(256))) for _ in range(64))
     pool = lambda address: constants[address-POOL:address-POOL+16]
     for n in range(count):
         lines = body(rng, segments)
+        # An interrupted path goes on at its label, as the function the drain loop takes would.
+        for i in [i for i, line in enumerate(lines) if ' = pending; ' in line]:
+            lines[i] = lines[i].replace('pending', f'resume_{n}_{i}')
+            resumed.append((f'resume_{n}_{i}', lines[i-2][:-1], lines))
         kept = SPULifter._register_regions(list(lines), pool)
         regions += sum(line.startswith('goto done') for line in kept)
         for name, text in (('plain', lines), ('kept', kept)):
             source += [f'static void {name}_{n}(spu_context* ctx) {{', *text, '}']
-    assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz(', '= spu_pool('))
+    assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz(', '= spu_pool(', '_near('))
+    assert sum('goto turn' in line for line in source) > count // 10
+    assert len(resumed) > count // 4
+    source += [line for name, label, lines in resumed for line in (f'static void {name}(spu_context* ctx) {{', f'    goto {label};', *lines, '}')]
+    source[:0] = [f'static void {name}(spu_context* ctx);' for name, _, _ in resumed]
     source[:0] = [line for s in sorted(segments) for line in segment(*s)]
     names = lambda kind: ','.join(f'{kind}_{n}' for n in range(count))
     Path(out).write_text(HARNESS.replace('@CODE@', hex(CODE)).replace('@SIZE@', str(CODE_SIZE))
@@ -147,7 +156,7 @@ int main(int argc, char** argv)
 #ifdef SPU_FLOAT_RZ_CODE
     _mm_setcsr(SPU_MXCSR_RZFZ);
 #endif
-    unsigned runs = 0, taken = 0, last_round = argc > 1 ? 400 : 40;
+    unsigned runs = 0, taken = 0, interrupted = 0, last_round = argc > 1 ? 400 : 40;
     for (unsigned i = 0; i < sizeof code_bytes; ++i) code_bytes[i] = (uint8_t)(i * 7);
     const spu_overlay_code_segment parts[] = {{@CODE@, sizeof code_bytes, code_bytes}};
     if (!spu_overlay_register_verified_reloc(0xE0000, @CODE@, sizeof code_bytes, 151, parts, 1)) return 91;
@@ -180,6 +189,11 @@ int main(int argc, char** argv)
                 c->event_status = round % 8 == 4; c->event_mask = 1; c->int_enable = (round >> 2) & 1;
                 c->host_depth = 1; c->pc = @CODE@; g_spu_trampoline_fn = 0; trace = f;
                 (i ? kept : plain)[f](c);
+                if (g_spu_trampoline_fn) {
+                    void (*const resumed)(spu_context*) = g_spu_trampoline_fn;
+                    g_spu_trampoline_fn = 0; c->int_enable = 0; ++interrupted;
+                    resumed(c);
+                }
                 observe(c);
                 traces[i] = trace;
             }
@@ -193,7 +207,7 @@ int main(int argc, char** argv)
             }
             ++runs; taken += a->pc != @CODE@;
         }
-    if (!taken) return 92;
+    if (!taken || !interrupted) return 92;
     printf("%u runs of register regions match instruction-by-instruction AOT\n", runs);
     return 0;
 }

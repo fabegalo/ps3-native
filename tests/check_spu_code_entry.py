@@ -1,4 +1,4 @@
-"""Every specialized entry rechecks all bytes and rejects invalid metadata."""
+"""Every specialized entry checks bytes nobody proved since the last write and rejects invalid metadata."""
 import subprocess
 import sys
 

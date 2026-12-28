@@ -1023,7 +1023,7 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +669,621 @@
+@@ -624,8 +669,714 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -1205,6 +1205,7 @@
 +                before[t].append(i)
 +        leaves = [e['kind'] == 'leave' or e['kind'] == 'jump' and e['target'] not in labels for e in run]
 +        falls_out = not ends[-1]
++        interrupts = [e['kind'] == 'leave' and 'int_enable' in (e['test'] or '') for e in run]
 +        entries = sorted({0, *external})
 +        reached, pending = set(entries), list(entries)
 +        while pending:
@@ -1215,7 +1216,9 @@
 +        order = sorted(reached)
 +        everything = set().union(*(e['uses'] | e['writes'] for e in run))
 +
-+        # What may differ from ctx->gpr before each step, and what is still needed there.
++        # What may differ from ctx->gpr before each step, and what is still needed there. An
++        # interrupted path goes on with the same instructions, so it needs what they do: a
++        # register they write before anything reads it would be kept every turn for nothing.
 +        changed = [set() for _ in run]
 +        again = True
 +        while again:
@@ -1233,7 +1236,7 @@
 +                if i + 1 == count and falls_out:
 +                    value |= changed[i] | run[i]['writes']
 +                value -= run[i]['writes']
-+                value |= run[i]['uses'] | (changed[i] if leaves[i] else set())
++                value |= run[i]['uses'] | (changed[i] if leaves[i] and not interrupts[i] else set())
 +                if value != needed[i]:
 +                    needed[i], again = value, True
 +        # A loop takes what its turns read before its first one.
@@ -1272,6 +1275,28 @@
 +                value = dict(set.intersection(*(set(k.items()) for k in known))) if known else None
 +                if value != controls[i]:
 +                    controls[i], again = value, True
++        # The segment that is running and the pc before each step, where every path agrees: a
++        # turn back into the block that is already running enters it no second time.
++        running, again = [None] * count, True
++        while again:
++            again = False
++            for i in order:
++                known = [(None, None)] if i in entries else []
++                for p in before[i]:
++                    if p in reached and running[p] is not None:
++                        code, pc = running[p]
++                        known.append((run[p]['lines'][1] if run[p]['kind'] == 'enter' else code, run[p].get('before', pc)))
++                value = tuple(v[0] if len(set(v)) == 1 else None for v in zip(*known)) if known else None
++                if value != running[i]:
++                    running[i], again = value, True
++
++        def entered(i, t):
++            """The step after `t`'s own entry, when jump `i` finds that entry still in force."""
++            if t + 2 >= count or t + 1 in labels.values() or not interrupts[t+1] or run[t+2]['kind'] != 'enter':
++                return False
++            return running[i] == (run[t+2]['lines'][1], run[t+1]['before'])
++        turns = {labels[e['target']] for i, e in enumerate(run) if i in reached and e['kind'] == 'jump' and
++                 e['target'] in labels and entered(i, labels[e['target']])}
 +        # The registers whose zeros something after a step sees the sign of.
 +        signs, starts, again = [set() for _ in run], [set() for _ in run], True
 +        while again:
@@ -1324,19 +1349,21 @@
 +                continue
 +            if e['kind'] == 'label':
 +                kept.append(fast(i) + ':;')
++                if i in turns:
++                    kept += [*run[i+2]['lines'], run[i+1]['before'], f'turn{number}_{e["label"]}:;']
 +            elif e['kind'] == 'pure':
 +                kept += [*load(lazy[i]), *SPULifter._region_block(e['lines'], controls[i], signs[i], constants)]
 +            elif e['kind'] == 'enter':
-+                kept += e['lines']
++                kept += e['lines'] if i - 2 not in turns else []
 +            elif e['kind'] == 'leave':
-+                kept += [*load(lazy[i]), *([e['before']] if e.get('before') else [])]
-+                leave = [*publish(changed[i]), e['action']]
++                kept += [*load(lazy[i]), *([e['before']] if e.get('before') and i - 1 not in turns else [])]
++                leave = [*publish(changed[i] & needed[i] if interrupts[i] else changed[i]), e['action']]
 +                kept += leave if e['test'] is None else [f'if (__builtin_expect({local(e["test"])}, 0)) {{'
 +                         if 'int_enable' in e['test'] else f'if ({local(e["test"])}) {{', *leave, '}']
 +            else:
 +                t = labels.get(e['target'])
 +                holds_here = ready[i] | e['uses']
-+                away = ([*(['SPU_LOOP_TURN();'] if t <= i else []), *load(ready[t] & needed[t] - holds_here), f'goto {fast(t)};']
++                away = ([*(['SPU_LOOP_TURN();'] if t <= i else []), *load(ready[t] & needed[t] - holds_here), f'goto {fast(t)};' if not entered(i, t) else f'goto turn{number}_{run[t]["label"]};']
 +                        if t is not None else [*publish(changed[i]), f'goto {e["target"]};'])
 +                kept += load(lazy[i])
 +                kept += away if e['test'] is None else [f'if ({local(e["test"])}) {{', *away, '}']
@@ -1356,6 +1383,70 @@
 +                *begin, *plain, f'goto done{number};', *stubs,
 +                *([f'fast{number}:;'] if run[0]['kind'] != 'label' else []), *kept, *([f'goto done{number};'] if moved else []),
 +                *(line for way in moved for line in way), f'done{number}:;', '    }']
++
++    @staticmethod
++    def _watch_floats(lines, limit=8):
++        """Test the range of up to `limit` float operations at once instead of after each.
++
++        Every result also feeds a watch, and the run is repeated with the exact operations
++        when the watch met one near the end of the single range. Until that test no result,
++        nor anything computed from one, reaches local store, an address or the block's
++        registers: the run gives each value a name of its own and writes them after it."""
++        operation = re.compile(r'spu_(fa|fs|fm|fma|fms|fnms)(_sz)?\((.*)\)')
++        registers = lambda text: set(re.findall(r'_r(\d+)\b', text))
++        result, run, unsure = [], [], set()
++
++        def close():
++            watched = [i for i, (target, value) in enumerate(run) if target and operation.fullmatch(value)]
++            count = watched[-1] + 1 if len(watched) > 1 else 0
++            names, held, first, again = {}, set(), [], []
++            for index, (target, value) in enumerate(run[:count]):
++                waits = any(names.get(r) in held for r in registers(value))
++                value = re.sub(r'_r(\d+)\b', lambda m: names.get(m[1], m[0]), value)
++                if target is None:
++                    first.append(value)
++                    continue
++                name = f'_v{index}'
++                float_operation = operation.fullmatch(value)
++                if float_operation:
++                    kind, plus, operands = float_operation.groups()
++                    first.append(f'u128 {name} = spu_{kind}_near({operands}, {int(bool(plus))}, &_near);')
++                else:
++                    first.append(f'u128 {name} = {value};')
++                if float_operation or waits:
++                    held.add(name)
++                    again.append(f'{name} = {value};')
++                names[target] = name
++            if count:
++                result.extend(['{', 'spu_near _near = spu_near_none();', *first,
++                               'if (__builtin_expect(spu_near_met(_near), 0)) {', *again, '}',
++                               *[f'_r{r} = {name};' for r, name in names.items()], '}'])
++            result.extend(value if target is None else f'_r{target} = {value};' for target, value in run[count:])
++            run.clear()
++            unsure.clear()
++
++        for line in lines:
++            c = line.strip()
++            assigned = re.fullmatch(r'_r(\d+) = (.*);', c)
++            target, value = assigned.groups() if assigned else (None, c)
++            memory = value.startswith('spu_ls_')
++            if not assigned and not value.startswith('spu_ls_store128_bytes(') or 'ctx' in value and not memory:
++                close()
++                result.append(c)
++                continue
++            if memory and registers(value) & unsure:
++                close()
++            float_operation = assigned and operation.fullmatch(value)
++            if not run and not float_operation:
++                result.append(c)
++                continue
++            run.append((target, value))
++            if target:
++                (unsure.add if float_operation or registers(value) & unsure else unsure.discard)(target)
++            if float_operation and sum(bool(t and operation.fullmatch(v)) for t, v in run) == limit:
++                close()
++        close()
++        return result
 +
 +    @staticmethod
 +    def _region_block(lines, controls, signs, constants=None):
@@ -1396,9 +1487,11 @@
 +                n, offset = accesses[index]
 +                proved.append(f'{local(c).split(" = ")[0]} = spu_ls_load128_bytes(ctx->ls_store + _a{n} + {offset});')
 +        if not ranges:
-+            return single
-+        tests = [f'_a{n} <= SPU_LS_SIZE - {size}' + (
-+            f' && spu_ls_stores_proved(ctx, _a{n} + {low}, {high - low + 16})' if high is not None else '')
++            return SPULifter._watch_floats(single)
++        proved = SPULifter._watch_floats(proved)
++        # Proved stores also lie inside local store.
++        tests = [' && '.join(([] if high is not None and high + 16 >= size else [f'_a{n} <= SPU_LS_SIZE - {size}']) + (
++            [f'spu_ls_stores_proved(ctx, _a{n} + {low}, {high - low + 16})'] if high is not None else []))
 +            for n, (_, size, low, high) in enumerate(ranges)]
 +        count = sum(lines[index].strip().startswith('spu_ls_write128(') for index in accesses)
 +        return ['{', *[f'const uint32_t _a{n} = ({local(start)}) & SPU_LS_MASK & ~0xFu;' for n, (start, *_) in enumerate(ranges)],
@@ -1645,7 +1738,7 @@
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +1339,7 @@
+@@ -681,7 +1432,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1654,7 +1747,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +1352,11 @@
+@@ -694,11 +1445,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1671,7 +1764,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1565,10 @@
+@@ -907,10 +1658,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1684,7 +1777,7 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1657,12 @@
+@@ -999,11 +1750,12 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1700,7 +1793,7 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1689,11 @@
+@@ -1030,11 +1782,11 @@
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1714,7 +1807,7 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1066,12 +1725,13 @@
+@@ -1066,12 +1818,13 @@
              # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1731,7 +1824,7 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1746,7 @@
+@@ -1086,7 +1839,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1740,7 +1833,7 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1122,6 +1782,14 @@
+@@ -1122,6 +1875,14 @@
              "ihz": f"{half} == 0",      "ihnz": f"{half} != 0",
          }
          return table.get(mn, f"{word} != 0")
@@ -1755,7 +1848,7 @@
  
      def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
          if tgt is None:
-@@ -1155,10 +1823,35 @@
+@@ -1155,10 +1916,35 @@
  
      def emit_source(self,header_name: str) -> str:
          lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
@@ -1794,7 +1887,7 @@
                  lines.append(b if b.endswith(":") else f"    {b}")
              lines.append("}")
              lines.append("")
-@@ -1169,14 +1862,15 @@
+@@ -1169,14 +1955,15 @@
          # at runtime we route through spu_indirect_branch which either lands
          # on a registered mid-function entry (if one was emitted) or halts
          # cleanly with a "PC X not registered" diagnostic.
@@ -1813,7 +1906,7 @@
                  pc = self._pc(t) if self.reloc else f"0x{t:X}u"
                  lines.append(f"    ctx->pc = {pc}; "
                               f"g_spu_trampoline_fn = spu_indirect_branch; return;")
-@@ -1225,7 +1919,7 @@
+@@ -1225,7 +2012,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1822,7 +1915,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +1973,15 @@
+@@ -1279,13 +2066,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1839,7 +1932,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +2038,14 @@
+@@ -1342,6 +2131,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1854,7 +1947,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,8 +2096,13 @@
+@@ -1392,8 +2189,13 @@
  
      insns = disassemble_spu(data, base)
  
@@ -1869,7 +1962,7 @@
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
          print(f"  {len(lifter.bi_r0_jump)} `bi $r0` computed-jump site(s) "
-@@ -1415,6 +2124,7 @@
+@@ -1415,6 +2217,7 @@
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
@@ -1877,7 +1970,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +2147,9 @@
+@@ -1437,8 +2240,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:

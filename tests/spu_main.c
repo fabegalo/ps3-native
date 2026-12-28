@@ -451,7 +451,12 @@ int main(int argc, char** argv) {
         if(ctx.active_code!=&code || ctx.active_code_delta!=0x2000 ||
             ctx.active_code->lsa+ctx.active_code_delta!=0x12000) return 84;
         if(!strcmp(argv[1],"inline_guard_reentry")) {
-            ctx.ls[0x1200F]^=1;spu_code_enter_inline(&ctx,&code,0x2000);
+            /* Kept while other code runs, compared again once a reported write meets it. */
+            memcpy(ctx.ls+SPU_LS_SIZE-16,bytes,sizeof bytes);
+            spu_code_enter_inline(&ctx,&edge,0);
+            if(ctx.code_known[SPU_CODE_KNOWN_SLOT(0x12000)]!=&code) return 87;
+            spu_ls_write32(&ctx,0x1200C,0x0C0D0E0E);
+            spu_code_enter_inline(&ctx,&code,0x2000);
             return 85;
         }
         memcpy(ctx.ls+SPU_LS_SIZE-16,bytes,sizeof bytes);
@@ -922,10 +927,49 @@ int main(int argc, char** argv) {
     if (!spu_ls_stores_proved(&ctx, 0x6000, 16)) return 114;
     spu_code_enter_inline(&ctx, &late, 0);
     if (spu_ls_stores_proved(&ctx, 0x6000, 16) || !spu_ls_stores_proved(&ctx, 0x6010, 16)) return 115;
+    /* The window is the longest open run: here from behind the late segment to the end. */
+    if (ctx.code_window_low != 0x6010 || ctx.code_window_size != SPU_LS_SIZE - 0x6010) return 117;
     spu_code_enter_inline(&ctx, &other, 0);
     for (uint32_t turn = 1; turn < 3; ++turn) spu_ls_write32(&ctx, 0x6000, turn);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x6000)] || !spu_ls_stores_proved(&ctx, 0x6000, 16) ||
         spu_ls_read32(&ctx, 0x6000) != 2) return 116;
+    if (ctx.code_window_low != 0x5010 || ctx.code_window_size != SPU_LS_SIZE - 0x5010) return 118;
+    /* Relocated code is compared once at each address: a write there ends only that one. */
+    const spu_overlay_code_segment moving = {0x7000, 4, late_code};
+    spu_code_enter_inline(&ctx, &moving, 0x1000);
+    spu_code_enter_inline(&ctx, &moving, 0x2000);
+    spu_code_enter_inline(&ctx, &other, 0);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x7000)] || ctx.code_known_delta[SPU_CODE_KNOWN_SLOT(0x8000)] != 0x1000 ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(0x8000)] != &moving || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x9000)] != &moving ||
+        spu_ls_stores_proved(&ctx, 0x8000, 16) || spu_ls_stores_proved(&ctx, 0x9000, 16) ||
+        !spu_ls_stores_proved(&ctx, 0x7000, 16)) return 119;
+    spu_ls_write32(&ctx, 0x8000, 1);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x8000)] || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x9000)] != &moving) return 120;
+    if (argc > 1 && !strcmp(argv[1], "code_moved_mutation")) { spu_code_enter_inline(&ctx, &moving, 0x1000); return 121; }
+    spu_ls_write32(&ctx, 0x8000, 0); spu_ls_write32(&ctx, 0x9000, 1); spu_ls_write32(&ctx, 0x9000, 0);
+    /* However code and stores alternate, the window stays inside the open quadwords, and it grows
+     * back once the code is gone. */
+    static uint8_t blank[0x900];
+    static spu_overlay_code_segment places[4000];
+    for (uint32_t turn = 0, seed = 1; turn < 4000; ++turn) {
+        seed = seed * 1103515245u + 12345u;
+        const uint32_t at = 0x8000 + (seed >> 8 & 0x1FFF0u), size = 4u + (seed >> 26) * 32u;
+        spu_overlay_code_segment* place = &places[turn];
+        if (seed >> 30 & 1u) {
+            memset(ctx.ls + at, 0, size); spu_code_write_check(&ctx, at, size);
+        } else {
+            *place = (spu_overlay_code_segment){at, size, blank};
+            memset(ctx.ls + at, 0, size); spu_code_write_check(&ctx, at, size);
+            spu_code_enter_inline(&ctx, place, 0);
+            spu_code_enter_inline(&ctx, &other, 0);
+        }
+        for (uint32_t quad = ctx.code_window_low; quad < ctx.code_window_low + ctx.code_window_size; quad += 16)
+            if (!spu_code_quads_open(&ctx, quad, 1)) return 125;
+        if (ctx.code_window_low + ctx.code_window_size > SPU_LS_SIZE || ctx.code_window_size & 15u) return 126;
+    }
+    memset(ctx.ls + 0x8000, 0, 0x21000);
+    for (uint32_t turn = 0; turn < 2; ++turn) spu_code_write_check(&ctx, 0x8000, 0x21000);
+    if (ctx.code_window_low > 0x8000 || ctx.code_window_low + ctx.code_window_size < 0x29000) return 127;
     spu_code_enter_inline(&ctx, &segment, 0);
     if (argc > 1 && !strcmp(argv[1], "code_known_mutation")) return 100;
     /* A dropped comparison takes the marks of its other quadwords along, but not those a
