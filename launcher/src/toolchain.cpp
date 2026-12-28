@@ -60,16 +60,34 @@ QString find(const QString& name, const QProcessEnvironment& env) {
 }
 
 #ifdef Q_OS_WIN
+bool has_build_environment(const QProcessEnvironment& env) {
+    const auto contains = [&env](const QString& key, const QString& name) {
+        for (const auto& dir : env.value(key).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+            if (QFileInfo(QDir(dir).filePath(name)).isFile()) return true;
+        return false;
+    };
+    return contains(QStringLiteral("INCLUDE"), QStringLiteral("vector")) &&
+           contains(QStringLiteral("INCLUDE"), QStringLiteral("Windows.h")) &&
+           contains(QStringLiteral("INCLUDE"), QStringLiteral("stdio.h")) &&
+           contains(QStringLiteral("LIB"), QStringLiteral("kernel32.lib")) &&
+           contains(QStringLiteral("LIB"), QStringLiteral("ucrt.lib")) &&
+           contains(QStringLiteral("LIB"), QStringLiteral("libcpmt.lib")) &&
+           !find(QStringLiteral("link.exe"), env).isEmpty();
+}
+
 // Environment after VsDevCmd.bat, or empty when no Visual Studio C++ install is found.
 QProcessEnvironment developer_environment(QString* source) {
     const auto system = QProcessEnvironment::systemEnvironment();
     const QString vswhere = QDir(system.value(QStringLiteral("ProgramFiles(x86)"))).filePath(
         QStringLiteral("Microsoft Visual Studio/Installer/vswhere.exe"));
     if (!QFileInfo::exists(vswhere)) return {};
-    const auto where = run(vswhere, {QStringLiteral("-latest"), QStringLiteral("-products"), QStringLiteral("*"),
-                                     QStringLiteral("-requires"), QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"),
-                                     QStringLiteral("-property"), QStringLiteral("installationPath"), QStringLiteral("-utf8")},
-                           system);
+    QStringList args{QStringLiteral("-latest"), QStringLiteral("-products"), QStringLiteral("*"),
+                     QStringLiteral("-property"), QStringLiteral("installationPath"), QStringLiteral("-utf8"),
+                     QStringLiteral("-requires"), QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.x86.x64")};
+    // Prefer an instance with all setup components even when another IDE was installed later.
+    auto where = run(vswhere, args + QStringList{QStringLiteral("Microsoft.VisualStudio.Component.VC.Llvm.Clang"),
+                                               QStringLiteral("Microsoft.VisualStudio.Component.Windows11SDK.26100")}, system);
+    if (!where.ok || where.text.trimmed().isEmpty()) where = run(vswhere, args, system);
     const QString install = first_line(where.text);
     const QString script = QDir(install).filePath(QStringLiteral("Common7/Tools/VsDevCmd.bat"));
     if (!where.ok || install.isEmpty() || !QFileInfo::exists(script)) return {};
@@ -136,7 +154,7 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
     bool missing = false;
     for (const auto& tool : build_tools) missing = missing || find(tool, result.environment).isEmpty();
     // clang-cl also needs the Windows SDK and C++ library paths of a developer shell.
-    missing = missing || !result.environment.contains(QStringLiteral("INCLUDE"));
+    missing = missing || !has_build_environment(result.environment);
     if (missing && dev_environment != QLatin1String("inherit")) {
         QString source;
         auto env = developer_environment(&source);
@@ -199,9 +217,15 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
         report.found = !report.path.isEmpty();
         if (report.found) report.version = first_line(run(report.path, {QStringLiteral("--version")}, result.environment).text);
         else if (result.problem.isEmpty())
-            result.problem = QStringLiteral("C++ build tools are missing: see Diagnostics and Requirements in the README");
+            result.problem = QStringLiteral("Missing preparation tools");
         result.tools.push_back(report);
     }
+#ifdef Q_OS_WIN
+    const bool sdk = has_build_environment(result.environment);
+    result.tools.push_back({QStringLiteral("MSVC / Windows SDK"), result.environmentSource,
+                            result.environment.value(QStringLiteral("VCToolsVersion")), sdk});
+    if (!sdk && result.problem.isEmpty()) result.problem = QStringLiteral("Missing preparation tools");
+#endif
     return result;
 }
 } // namespace nl
