@@ -190,7 +190,7 @@
 +        self.assertRegex(source, r'spu_code_enter_inline\(ctx, &code_[0-9A-F]{5}_[0-9A-F]+, ctx->reloc_delta\);')
 +        self.assertIn('0x10010u + (uint32_t)ctx->reloc_delta', source)
 +        self.assertNotIn('spu_func_00010008(', source)
-+        self.assertRegex((self.output / normal_name / 'spu_recomp.c').read_text(), r'spu_code_enter_inline\(ctx, &code_[0-9A-F]{5}_[0-9A-F]+, 0\);')
++        self.assertRegex((self.output / normal_name / 'spu_recomp.c').read_text(), r'spu_code_enter_listed\(ctx, &(code_[0-9A-F]{5}_[0-9A-F]+), &code_first, \d+, \1_at\);')
 +
 +    def test_reloc_image_can_be_identified_by_its_whole_payload(self):
 +        blob = elf(7)
@@ -2228,16 +2228,19 @@
  
      def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
          if tgt is None:
-@@ -1155,10 +2224,38 @@
+@@ -1155,10 +2224,44 @@
  
      def emit_source(self,header_name: str) -> str:
          lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
 -        weak = "__attribute__((weak)) " if getattr(self, "weak_emit", False) else ""
 +        lines.append("#ifdef PS3_NATIVE_STRICT")
-+        for first, blob in sorted(self.code_segments):
++        for index, (first, blob) in enumerate(sorted(self.code_segments)):
 +            name = f"code_{first:05X}_{len(blob):X}"
++            lines.append(f"enum {{ {name}_at = {index} }};")
 +            lines.append(f"static const uint8_t {name}_bytes[] = {{{','.join(f'0x{b:02X}' for b in blob)}}};")
 +            lines.append(f"static const spu_overlay_code_segment {name} = {{{first}, {len(blob)}, {name}_bytes}};")
++        if not self.reloc:
++            lines.append("static uint32_t code_first = SPU_CODE_PROVED_BYTES;")
 +        lines += ["#endif", ""]
 +        if self.live:
 +            lines += ["static char spu_image_mark;   /* its address stands for this image in ctx->regs_image */", ""]
@@ -2252,6 +2255,9 @@
 +            lines.append("")
 +
 +        def body(line):
++            # A segment that never moves asks for its bit; a relocated one is kept by address.
++            line = re.sub(r"spu_code_enter_inline\(ctx, &(\w+), 0\);",
++                          rf"spu_code_enter_listed(ctx, &\1, &code_first, {len(self.code_segments)}, \1_at);", line)
 +            if not local:
 +                return line
 +            line = re.sub(r"(ctx->host_depth\+\+; \w*spu_func_[0-9A-F]{8})\(ctx\);", r"\1_l(ctx);", line)
@@ -2270,7 +2276,7 @@
                  lines.append(b if b.endswith(":") else f"    {b}")
              lines.append("}")
              lines.append("")
-@@ -1169,14 +2266,15 @@
+@@ -1169,14 +2272,15 @@
          # at runtime we route through spu_indirect_branch which either lands
          # on a registered mid-function entry (if one was emitted) or halts
          # cleanly with a "PC X not registered" diagnostic.
@@ -2289,7 +2295,7 @@
                  pc = self._pc(t) if self.reloc else f"0x{t:X}u"
                  lines.append(f"    ctx->pc = {pc}; "
                               f"g_spu_trampoline_fn = spu_indirect_branch; return;")
-@@ -1225,7 +2323,7 @@
+@@ -1225,7 +2329,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -2298,7 +2304,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +2377,15 @@
+@@ -1279,13 +2383,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -2315,7 +2321,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +2442,14 @@
+@@ -1342,6 +2448,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -2330,7 +2336,7 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1391,9 +2499,16 @@
+@@ -1391,9 +2505,16 @@
                           % (ce, len(bounds), before))
  
      insns = disassemble_spu(data, base)
@@ -2349,7 +2355,7 @@
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
          print(f"  {len(lifter.bi_r0_jump)} `bi $r0` computed-jump site(s) "
-@@ -1414,7 +2529,22 @@
+@@ -1414,7 +2535,22 @@
          print(f"  {len(lifter.link_return)} non-r0 link-register return site(s) "
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
@@ -2372,7 +2378,7 @@
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1425,7 +2555,9 @@
+@@ -1425,7 +2561,9 @@
          print(f"  {len(groups)} merged function group(s) "
                f"(--merge-chunks, max {args.max_group_insns} insns)")
      for s, e in bounds:
@@ -2383,7 +2389,7 @@
  
      os.makedirs(args.output, exist_ok=True)
      hp = os.path.join(args.output, args.header_name)
-@@ -1437,8 +2569,9 @@
+@@ -1437,8 +2575,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:

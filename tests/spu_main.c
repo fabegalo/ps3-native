@@ -983,6 +983,41 @@ int main(int argc, char** argv) {
     if (ctx.code_window_low > 0x8000 || ctx.code_window_low + ctx.code_window_size < 0x29000) return 127;
     spu_code_enter_inline(&ctx, &segment, 0);
     if (argc > 1 && !strcmp(argv[1], "code_known_mutation")) return 100;
+    /* The bit an image's code asks for says the same as the slot: it falls to a write that meets
+     * the segment and to another segment kept at its address, alone. */
+    {
+        static const uint8_t blank_code[8];
+        static uint32_t image = SPU_CODE_PROVED_BYTES, second = SPU_CODE_PROVED_BYTES, large = SPU_CODE_PROVED_BYTES;
+        const spu_overlay_code_segment listed[2] = {{0x5400, 8, blank_code}, {0x5410, 8, blank_code}}, twin = {0x5400, 4, blank_code};
+        for (unsigned twice = 0; twice < 2; ++twice)
+            for (unsigned i = 0; i < 2; ++i) {
+                spu_code_enter_listed(&ctx, &listed[i], &image, 10, i + 8);
+                if (ctx.active_code != &listed[i] || ctx.active_code_delta) return 128;
+            }
+        if (image >= SPU_CODE_PROVED_BYTES || ctx.code_proved[image + 1] != 3 || ctx.code_proved[image]) return 129;
+        spu_code_enter_listed(&ctx, &segment, &second, 1, 0);
+        if (second != image + 2 || ctx.code_proved[second] != 1) return 130;
+        spu_ls_write32(&ctx, 0x5404, 1);
+        if (ctx.code_proved[image + 1] != 2 || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5400)]) return 131;
+        if (argc > 1 && !strcmp(argv[1], "code_listed_mutation")) { spu_code_enter_listed(&ctx, &listed[0], &image, 10, 8); return 132; }
+        spu_ls_write32(&ctx, 0x5404, 0);
+        spu_code_enter_listed(&ctx, &listed[0], &image, 10, 8);
+        if (ctx.code_proved[image + 1] != 3) return 133;
+        spu_code_enter_inline(&ctx, &twin, 0);
+        if (ctx.code_proved[image + 1] != 2) return 134;
+        /* An image too large for the run it may take, and one that finds none left, ask by address. */
+        spu_code_enter_listed(&ctx, &listed[0], &large, SPU_CODE_PROVED_IMAGE * 8 + 1, 3);
+        if (large != SPU_CODE_PROVED_BYTES || ctx.active_code != &listed[0]) return 135;
+        for (unsigned i = 0; i < SPU_CODE_PROVED_BYTES / SPU_CODE_PROVED_IMAGE; ++i) {
+            large = SPU_CODE_PROVED_BYTES;
+            spu_code_enter_listed(&ctx, &listed[0], &large, SPU_CODE_PROVED_IMAGE * 8, 3);
+        }
+        if (large != SPU_CODE_PROVED_BYTES || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5400)] != &listed[0]) return 136;
+        for (unsigned i = 0; i < SPU_CODE_PROVED_IMAGE; ++i) if (ctx.code_proved[SPU_CODE_PROVED_BYTES + i]) return 137;
+        spu_code_known_forget(&ctx);
+        for (unsigned i = 0; i < SPU_CODE_PROVED_BYTES; ++i) if (ctx.code_proved[i]) return 138;
+        spu_code_enter_listed(&ctx, &segment, &second, 1, 0);
+    }
     /* A dropped comparison takes the marks of its other quadwords along, but not those a
      * kept neighbour still needs. */
     static const uint8_t stub_code[0x48];
