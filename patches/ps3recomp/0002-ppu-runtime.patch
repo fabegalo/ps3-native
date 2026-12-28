@@ -546,7 +546,8 @@
 -        spu_lockline_unlock();
 +        spu_lockline_release(mask, 0);
      }
-     if (ok) ppu_resv_break(ea);
+-    if (ok) ppu_resv_break(ea);
++    if (ok) ppu_resv_break(ea, 1);
      resv_unlock(L);
 @@ -1273,24 +1448,24 @@
      uint64_t exp_raw = __builtin_bswap64(expected);
