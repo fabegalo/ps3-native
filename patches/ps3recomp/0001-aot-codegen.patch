@@ -911,7 +911,11 @@
      print(f"Wrote {args.out} ({len(elf)} bytes, "
 --- a/tools/spu_lifter.py
 +++ b/tools/spu_lifter.py
-@@ -47,6 +47,7 @@
+@@ -44,9 +44,11 @@
+ """
+ 
+ import argparse
++from bisect import bisect_right
  import json
  import os
  import re
@@ -919,7 +923,227 @@
  import sys
  from dataclasses import dataclass, field
  
-@@ -514,8 +515,15 @@
+@@ -273,6 +275,36 @@
+         return False
+     ops = _ops(insn.operands)
+     return len(ops) == 3 and ops[0] == ops[1] and ops[2].strip() in ("0", "0x0")
++
++
++def direct_constant_branches(insns, starts):
++    """The instructions, with `ila $r, X; ...; bi $r` and `bisl` read as the direct branch and
++    call they are. Compilers write them so to reach the next instruction with an empty
++    pipeline, and to call far away.
++
++    Only where the constant must hold: nothing in between is entered from elsewhere, and X is
++    a prepared entry. One that also switches interrupts stays as it was."""
++    entered = set(starts) | {SPULifter._branch_target(i) for i in insns}
++    result, constants = [], {}
++    for insn in insns:
++        mnemonic = insn.mnemonic
++        if insn.addr in entered:
++            constants.clear()
++        register = int(_reg(_ops(insn.operands)[-1])) if mnemonic in ("bi", "bisl") else None
++        target = constants.get(register)
++        if target in starts and target != insn.addr and not insn.raw & 0xC0000:
++            direct = SPUInstruction(addr=insn.addr, raw=insn.raw, mnemonic="br", operands=f"0x{target:X}")
++            if mnemonic == "bisl":
++                direct.mnemonic, direct.operands = "brsl", f"$r{insn.raw & 0x7F}, 0x{target:X}"
++            insn = direct
++        if mnemonic in ("bi", "br", "bra", "iret", "stop", "stopd", "bisl", "bisled", "brsl", "brasl"):
++            constants.clear()
++        elif mnemonic in ("ila", "il"):
++            constants[_dest_reg(insn)] = int(_imm(_ops(insn.operands)[1]), 0) & 0x3FFFC
++        elif mnemonic not in _NO_RT_WRITE:
++            constants.pop(_dest_reg(insn), None)
++        result.append(insn)
++    return result
+ 
+ 
+ def compute_bi_r0_jumps(insns, bounds) -> set:
+@@ -353,6 +385,172 @@
+     return jumps
+ 
+ 
++class _Line(str):
++    """A line of a lifted body that knows the address of its instruction."""
++    address = None
++
++
++def _line(text, address):
++    line = _Line(text)
++    line.address = address
++    return line
++
++
++# r16..r79: what the SPU ABI lets a called function change, less the registers that carry
++# arguments and results. The others are kept whatever the analysis below finds.
++_SCRATCH = range(16, 80)
++
++
++def _scratch_mask(registers) -> int:
++    """The bits of ctx->regs_lost that stand for `registers`."""
++    return sum(1 << r - 16 for r in registers if r in _SCRATCH)
++
++
++def register_liveness(insns, translate, computed=(), returns=(), starts=(), words=()):
++    """Which of r16..r79 something may still read, before each instruction.
++
++    Returns two maps from address to a mask in the form of _scratch_mask. The second holds
++    the reads that can be named: what this image's own code reads from there until its
++    function returns, through its direct calls.
++
++    The first is for leaving a value out. It adds what every caller in this image reads
++    after the return, whether it called by a branch-and-link, by a constant it put in the
++    link register itself, or through a pointer, which may lead to any of `starts`, and what
++    code reached through a pointer reads: a computed branch at any start of its own function,
++    and that or an indirect call at any function whose address the image holds. There
++    everything also counts as read from a computed branch, an indirect call, a stop or an
++    interrupt return on, back to the start of the function it stands in. What it leaves out
++    can then be missed only through an address the image makes some other way. That code is
++    entered through a public function, which checks the second map (SPU_REGS_ENTER), as does
++    the code after each call. Between images nothing passes in these registers: a program
++    finds in them whatever ran before it on that SPU.
++
++    `computed` holds the branches through a register to where no one knows, `returns` those
++    back to a caller."""
++    everything = (1 << len(_SCRATCH)) - 1
++    order = sorted(insns, key=lambda i: i.addr)
++    index = {insn.addr: n for n, insn in enumerate(order)}
++    count = len(order)
++    uses, keeps, after, calls, opens, gives, comes = [0] * count, [0] * count, [], [], [], [], []
++    links = {}   # register -> code addresses the image puts in it as constants
++    linked = {}  # the instruction that does -> that address
++    for n, insn in enumerate(order):
++        mnemonic, text = insn.mnemonic, translate(insn)
++        target = SPULifter._branch_target(insn)
++        writes = set() if mnemonic in _NO_RT_WRITE else {_dest_reg(insn)}
++        if mnemonic in ("brsl", "brasl", "br", "bra"):
++            read = ()
++        elif mnemonic in ("bisl", "bisled"):
++            read = (int(_reg(_ops(insn.operands)[-1])),)
++        else:
++            written = re.match(r"\s*ctx->gpr\[\d+\] = ", text)
++            read = {int(r) for r in re.findall(r"ctx->gpr\[(\d+)\]", text[written.end():] if written else text)}
++        if mnemonic in ("ila", "il"):
++            constant = index.get(int(_imm(_ops(insn.operands)[1]), 0) & 0x3FFFF)
++            if constant is not None:
++                links.setdefault(_dest_reg(insn), set()).add(constant)
++                linked[n] = constant
++        uses[n], keeps[n] = _scratch_mask(read), everything & ~_scratch_mask(writes)
++        call = mnemonic in ("brsl", "brasl") and target not in (insn.addr, insn.addr + 4)
++        falls = mnemonic not in ("br", "bra", "bi", "iret")
++        goes = [insn.addr + 4] if falls else []
++        if target is not None and not call:
++            goes.append(target)
++        if mnemonic == "bi" and insn.addr not in returns and insn.addr not in computed:
++            goes.append(insn.addr + 4)   # SPULifter._next_branch
++        after.append([index.get(a, -1) for a in goes])
++        calls.append(index.get(target, -1) if call else None)
++        gives.append(int(_bi_target_reg(insn)) if insn.addr in returns else None)
++        # Where it may leave for code this analysis does not see, and whether that comes back.
++        jumps = mnemonic in ("bi", "biz", "binz", "bihz", "bihnz", "bisled") and (insn.addr in computed or mnemonic == "bisled")
++        opens.append(jumps or mnemonic in ("iret", "stop", "stopd", "bisl"))
++        comes.append("jumps" if jumps else "calls" if mnemonic == "bisl" else None)
++
++    landings = [index[a] for a in starts if a in index]
++    edges = sorted({n for n in calls if n is not None and n >= 0} | {0, count} |
++                   {n for n in range(1, count) if order[n].addr != order[n - 1].addr + 4})
++    # A computed branch is mostly a switch: it may go to any start of its own function.
++    cases = {n: [t for t in landings if edges[bisect_right(edges, n) - 1] <= t < edges[bisect_right(edges, n)]]
++             for n in range(count) if comes[n] == "jumps"}
++
++    def entry(n):
++        """Whether nothing runs into it: a function whose address is taken, not the head of a loop."""
++        before = n - 1
++        while before >= 0 and order[before].mnemonic in ("nop", "lnop"):
++            before -= 1
++        return before < 0 or order[before].addr + 4 != order[before + 1].addr or (
++            order[before].mnemonic in ("br", "bra", "bi", "iret", "stop", "stopd") and n not in after[before])
++    # What a branch or call through a pointer may reach: `words` are those the image holds as data.
++    pointed = sorted(n for n in set().union(*links.values(), {index[a] for a in words if a in index}) & set(landings) if entry(n))
++    # A link set by hand: what follows comes back there.
++    linked = {n: t for n, t in linked.items() if _dest_reg(order[n]) in gives}
++
++    def solve(switches):
++        """What each point reads before its function returns, and what it may leave as it was until then."""
++        reads, passes = [0] * count, [0] * count
++        again = True
++        while again:
++            again = False
++            for n in reversed(range(count)):
++                read, passed = 0, everything if gives[n] is not None or comes[n] == "jumps" else 0
++                for t in after[n] + (cases[n] if switches and n in cases else []):
++                    if t >= 0:
++                        read, passed = read | reads[t], passed | passes[t]
++                if calls[n] is not None and calls[n] >= 0:
++                    t = calls[n]
++                    read, passed = reads[t] | passes[t] & read, passes[t] & passed
++                if switches and comes[n]:
++                    for t in pointed:
++                        read |= reads[t]
++                if switches and n in linked:
++                    read |= reads[linked[n]]
++                read, passed = read & keeps[n] | uses[n], passed & keeps[n]
++                if read != reads[n] or passed != passes[n]:
++                    reads[n], passes[n], again = read, passed, True
++        return reads, passes
++    named = solve(False)[0]
++    reads, passes = solve(True)
++
++    # What is read after the return of the function each point is in.
++    wanted, anywhere = [0] * count, 0
++    known = lambda n: reads[n] | passes[n] & wanted[n]
++    again = True
++    while again:
++        again = False
++        for n in range(count):
++            for t in after[n]:
++                if t >= 0 and wanted[n] & ~wanted[t]:
++                    wanted[t], again = wanted[t] | wanted[n], True
++            if gives[n] is not None:
++                for t in links.get(gives[n], ()):
++                    if known(t) & ~wanted[n]:
++                        wanted[n], again = wanted[n] | known(t), True
++            following = after[n][0] if after[n] and (calls[n] is not None or comes[n] == "calls") else -1
++            value = known(following) if following >= 0 else 0
++            if calls[n] is not None and calls[n] >= 0 and value & ~wanted[calls[n]]:
++                wanted[calls[n]], again = wanted[calls[n]] | value, True
++            anywhere |= value if comes[n] == "calls" else wanted[n] if comes[n] == "jumps" else 0
++        for n in landings:
++            if anywhere & ~wanted[n]:
++                wanted[n], again = wanted[n] | anywhere, True
++
++    live = [known(n) for n in range(count)]
++    again = True
++    while again:
++        again = False
++        for n in reversed(range(count)):
++            value = everything if opens[n] or -1 in after[n] or calls[n] == -1 else 0
++            for t in after[n]:
++                value |= live[t] if t >= 0 else 0
++            # A value the called function always replaces cannot be meant for the code after it.
++            if calls[n] is not None and calls[n] >= 0:
++                value &= passes[calls[n]]
++            value = value & keeps[n] | live[n]
++            if value != live[n]:
++                live[n], again = value, True
++    return tuple({insn.addr: masks[n] for n, insn in enumerate(order)} for masks in (live, named))
++
++
+ def merge_chunk_groups(insns, bounds, max_insns, entry_points=()) -> dict:
+     """Group contiguous chunks into function-sized runs for --merge-chunks.
+ 
+@@ -369,7 +567,8 @@
+     for ins in insns:
+         if ins.mnemonic in ("brsl", "brasl"):
+             tgt = SPULifter._branch_target(ins)
+-            if tgt is not None:
++            # A brsl to the next instruction reads its own address: nothing starts there.
++            if tgt is not None and tgt != ins.addr + 4:
+                 call_targets.add(tgt)
+     groups = {}
+     ordered = sorted(bounds)
+@@ -514,8 +713,15 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  class SPULifter:
@@ -936,13 +1160,17 @@
          self.call_targets: set[int] = set()
          self.branch_targets: set[int] = set()
          self.unsupported: dict[str, int] = {}
-@@ -550,12 +558,40 @@
+@@ -550,12 +756,64 @@
          # compute_link_returns(). Emitted as `return;` so they compose with the
          # brsl->C-call nesting instead of branching to an unregistered PC.
          self.link_return: set = set()
 +        # The image's bytes, by the address each part loads at, and the quadwords its own
 +        # code stores to by address: those are variables, not constants.
 +        self.image: list[tuple[int, bytes]] = []
++        # register_liveness() of the image, or None: every changed register is then published.
++        self.live = None
++        # The image's instructions by address, for what a branch register holds (_next_branch).
++        self.code: dict[int, SPUInstruction] = {}
 +        self.stored: set[int] = set()
 +
 +    def _pool(self, address):
@@ -953,6 +1181,26 @@
 +            if first <= address and address + 16 <= first + len(data):
 +                return data[address-first:address-first+16]
 +        return None
++
++    def _next_branch(self, insn):
++        """Whether a branch through a register was written to go to the next instruction. The
++        SDK turns interrupts on and off so: `brsl $2, .+4; ai $2, $2, 8; bid $2`."""
++        register, added = int(_bi_target_reg(insn)), 0
++        if self.execution_domain != "gameos":
++            return False
++        for address in range(insn.addr - 4, insn.addr - 44, -4):
++            w = self.code.get(address)
++            if w is None or w.mnemonic in ("bi", "br", "bra", "iret", "stop", "stopd", "bisl", "bisled", "brasl"):
++                return False
++            if w.mnemonic == "brsl":
++                return (w.raw & 0x7F) == register and self._branch_target(w) == address + 4 and added == insn.addr - address
++            if w.mnemonic in _NO_RT_WRITE or _dest_reg(w) != register:
++                continue
++            ops = _ops(w.operands)
++            if w.mnemonic != "ai" or _reg(ops[1]) != str(register):
++                return False
++            added += int(_imm(ops[2]), 0)
++        return False
  
      # ------------------------------------------------------------------ #
      def lift_function(self, insns: list[SPUInstruction],
@@ -977,7 +1225,7 @@
  
          internal: set[int] = set()
          for insn in insns:
-@@ -563,6 +599,11 @@
+@@ -563,6 +821,11 @@
                  continue
              tgt = self._branch_target(insn)
              if tgt is not None and start <= tgt < end:
@@ -989,7 +1237,7 @@
                  internal.add(tgt)
  
          # Chunks merged into this function (--merge-chunks) are otherwise entered
-@@ -570,7 +611,9 @@
+@@ -570,7 +833,9 @@
          # every transfer. As gotos they would not, and a job waiting in a loop
          # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
          # each merged chunk entry hands back to the drain when one is pending.
@@ -1000,7 +1248,7 @@
          last_insn = None
          for insn in insns:
              if insn.addr < start or insn.addr >= end:
-@@ -578,10 +621,12 @@
+@@ -578,15 +843,17 @@
              if insn.addr in internal or insn.addr in merged_starts:
                  func.body_lines.append(f"loc_{insn.addr:08X}:")
              if insn.addr in merged_starts:
@@ -1014,7 +1262,13 @@
              c = self._translate(insn, func)
              if c:
                  if self.trace:
-@@ -601,7 +646,7 @@
+                     func.body_lines.append(f"    spu_trace_pc(ctx, {self._pc(insn.addr)});")
+-                func.body_lines.append(f"    {c}")
++                func.body_lines += [_line(f"    {part}", insn.addr) for part in c.split("\n")]
+                 if self.trace and insn.mnemonic not in _NO_RT_WRITE:
+                     rt_idx = insn.raw & 0x7F
+                     func.body_lines.append(f"    spu_trace_rt(ctx, {rt_idx});")
+@@ -601,7 +868,7 @@
          if (last_insn is not None
                  and (last_insn.mnemonic not in _TERMINATORS
                       or (last_insn.mnemonic == "stop"
@@ -1023,12 +1277,12 @@
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
                  f"    {{ SPU_DIRECT(ctx, {self._pc(end)}, {self.prefix}spu_func_{end:08X}); }}")
-@@ -624,8 +669,714 @@
+@@ -624,8 +891,786 @@
                      "    spu_halt(ctx); return;",
                  ]
  
 +        if not self.trace:
-+            func.body_lines = self._register_regions(func.body_lines, self._pool)
++            func.body_lines = self._register_regions(func.body_lines, self._pool, self.live)
          self.functions.append(func)
          return func
 +
@@ -1113,7 +1367,15 @@
 +            label = re.fullmatch(r'(loc_[0-9A-F]+):', c)
 +            jump = re.fullmatch(r'(?:if \((ctx->gpr\[\d+\]\._u(?:16|32)\[0\] [!=]= 0)\) )?goto (loc_[0-9A-F]+);', c)
 +            leave = re.fullmatch(r'(?:if \((.*?)\) )?(\{ (?:SPU_DIRECT(?:_LOCAL)?|SPU_RET)\(.*\); \}|'
-+                                 r'\{ extern void spu_halt\(spu_context\*\);.* spu_halt\(ctx\); return; \}|SPU_RET\(ctx\);)', c)
++                                 r'\{ extern void spu_halt\(spu_context\*\);.* spu_halt\(ctx\); return; \}|SPU_RET\(ctx\);|'
++                                 r'(?:ctx->int_enable = [01]; )?SPU_RET(?:_REG)?\(ctx(?:, \d+)?\);|'
++                                 r'\{ (?:ctx->int_enable = [01]; )?SPU_RET(?:_REG)?\(ctx(?:, \d+)?\); \}|'
++                                 r'(\{ )?(?:ctx->int_enable = [01]; )?ctx->pc = ctx->gpr\[\d+\]\._u32\[0\]; '
++                                 r'g_spu_trampoline_fn = spu_indirect_branch; return;(?(3) \}))', c)
++            # A channel, or the switch of interrupts: what others see of it is not the registers.
++            channel = re.fullmatch(r'(?:spu_wrch\(ctx, \w+, ctx->gpr\[\d+\]\)|ctx->gpr\[(\d+)\] = (?:spu_rdch\(ctx, \w+\)|'
++                                   r'spu_pref_u32\((?:spu_rchcnt\(ctx, \w+\)|ctx->int_enable & 1)\)));', c)
++            switch = re.fullmatch(r'(?:if \((ctx->gpr\[\d+\]\._u(?:16|32)\[0\] [!=]= 0)\) )?ctx->int_enable = [01];', c)
 +            interrupt = i + 1 < len(lines) and re.fullmatch(r'ctx->pc = [^;]*;', c) and re.fullmatch(
 +                r'if \((ctx->int_enable && \(ctx->event_status & ctx->event_mask\))\) (\{ .* return; \})', lines[i+1].strip())
 +            if label:
@@ -1121,7 +1383,13 @@
 +            elif jump:
 +                element.update(kind='jump', test=jump[1], target=jump[2], uses=registers(jump[1] or ''))
 +            elif leave and (leave[1] is None or 'ctx' not in re.sub(r'ctx->gpr\[\d+\]', '', leave[1])):
-+                element.update(kind='leave', test=leave[1], action=leave[2], uses=registers(leave[1] or ''))
++                element.update(kind='leave', test=leave[1], action=leave[2], uses=registers(leave[1] or ''),
++                               reads=registers(re.sub(r'SPU_RET_REG\(ctx, (\d+)\)', r'ctx->gpr[\1]', leave[2])))
++            elif channel:
++                element.update(kind='channel', writes={int(channel[1])} if channel[1] else set(),
++                               uses=set() if channel[1] else registers(c))
++            elif switch:
++                element.update(kind='switch', uses=registers(switch[1] or ''))
 +            elif interrupt:
 +                element.update(kind='leave', test=interrupt[1], action=interrupt[2], before=c, lines=lines[i:i+2])
 +            elif c == '#ifdef PS3_NATIVE_STRICT' and i + 2 < len(lines) and lines[i+1].startswith('spu_code_enter_inline('):
@@ -1153,7 +1421,7 @@
 +        return runs
 +
 +    @staticmethod
-+    def _register_regions(lines, pool=None):
++    def _register_regions(lines, pool=None, live=None):
 +        """Keep registers in host registers across the branches, loops and verified
 +        entries between two lines that others observe them at.
 +
@@ -1161,7 +1429,10 @@
 +        runs with a repointed local store or an armed diagnostic. The other loads a
 +        register when a path first needs it (a loop's before the loop) and publishes
 +        what may have changed wherever it leaves: to another region, a call, a return
-+        or a pending interrupt. It re-reads local store on every turn of a loop."""
++        or a pending interrupt. It re-reads local store on every turn of a loop.
++
++        With `live` (register_liveness) it leaves out what nothing reads any more and
++        notes that in ctx->regs_lost, which whoever comes from elsewhere checks."""
 +        elements = SPULifter._region_elements(lines)
 +        jumps = [e['target'] for e in elements if e['kind'] == 'jump']
 +        result, held, first, number = [], [], 0, 0
@@ -1175,21 +1446,39 @@
 +            while last < len(elements) and elements[last]['kind']:
 +                last += 1
 +            run = elements[first:last]
-+            region = SPULifter._register_region(run, jumps, number, pool) if len(run) > 1 else None
++            following = getattr(elements[last]['lines'][0], 'address', None) if last < len(elements) else None
++            region = SPULifter._register_region(run, jumps, number, pool, live, following) if len(run) > 1 else None
 +            if region is not None:
 +                flush()
 +                result.extend(region)
 +                number += 1
 +            else:
-+                held.extend(line for e in run for line in e['lines'])
++                held.extend(line for e in run for line in SPULifter._written(e, live))
 +            if last < len(elements):
-+                held.extend(elements[last]['lines'])
++                held.extend(SPULifter._written(elements[last], live))
 +            first = last + 1
 +        flush()
 +        return result
 +
 +    @staticmethod
-+    def _register_region(run, jumps, number, pool=None):
++    def _written(element, live):
++        """An element's own lines, where ctx->regs_lost follows them."""
++        lines = element['lines']
++        if live is None:
++            return lines
++        mask = _scratch_mask(element['writes'] or {int(r) for line in lines for r in re.findall(r'ctx->gpr\[(\d+)\] = ', line)})
++        result = [f'    spu_regs_left(ctx, 0x{mask:X}ull, 0);', *lines] if mask else list(lines)
++        # What a call left out, the code after it must not read.
++        if any('spu_drain_return(ctx, ' in line for line in lines):
++            result.append(SPULifter._read_check(live[1].get(lines[0].address + 4, 0)))
++        return result
++
++    @staticmethod
++    def _read_check(mask):
++        return f'    SPU_REGS_ENTER(ctx, &spu_image_mark, 0x{mask:X}ull);' if mask else '    ;'
++
++    @staticmethod
++    def _register_region(run, jumps, number, pool=None, live=None, following=None):
 +        if sum(e['kind'] == 'pure' and len(e['lines']) > 1 for e in run) < 2:
 +            return None
 +        count = len(run)
@@ -1214,6 +1503,23 @@
 +                    reached.add(t)
 +                    pending.append(t)
 +        order = sorted(reached)
++
++        def kept_at(i, registers, address):
++            """Those of `registers` that code from `address` on may still read."""
++            if live is None or address is None:
++                return set(registers)
++            mask = live[0].get(address, -1)
++            return {r for r in registers if r not in _SCRATCH or mask >> r - 16 & 1}
++
++        def left_at(i):
++            """The registers step i publishes when it leaves the region."""
++            e, address = run[i], None
++            if 'spu_halt' not in e['lines'][0]:
++                target = re.search(r'spu_func_([0-9A-F]{8})\)|goto loc_([0-9A-F]{8})', e['lines'][0])
++                address = int(target[1] or target[2], 16) if target else getattr(e['lines'][0], 'address', None)
++            return kept_at(i, changed[i], address) | changed[i] & e.get('reads', set())
++
++        fallen = lambda: kept_at(count - 1, changed[-1] | run[-1]['writes'], following)
 +        everything = set().union(*(e['uses'] | e['writes'] for e in run))
 +
 +        # What may differ from ctx->gpr before each step, and what is still needed there. An
@@ -1234,9 +1540,9 @@
 +            for i in reversed(order):
 +                value = set().union(*(needed[t] for t in after[i]))
 +                if i + 1 == count and falls_out:
-+                    value |= changed[i] | run[i]['writes']
++                    value |= fallen()
 +                value -= run[i]['writes']
-+                value |= run[i]['uses'] | (changed[i] if leaves[i] and not interrupts[i] else set())
++                value |= run[i]['uses'] | (left_at(i) if leaves[i] and not interrupts[i] else set())
 +                if value != needed[i]:
 +                    needed[i], again = value, True
 +        # A loop takes what its turns read before its first one.
@@ -1270,7 +1576,7 @@
 +                for p in before[i]:
 +                    if p in reached and controls[p] is not None:
 +                        known.append(dict(controls[p]))
-+                        if run[p]['kind'] == 'pure':
++                        if run[p]['kind'] in ('pure', 'channel'):
 +                            SPULifter._insertions(run[p]['lines'], known[-1])
 +                value = dict(set.intersection(*(set(k.items()) for k in known))) if known else None
 +                if value != controls[i]:
@@ -1285,7 +1591,9 @@
 +                for p in before[i]:
 +                    if p in reached and running[p] is not None:
 +                        code, pc = running[p]
-+                        known.append((run[p]['lines'][1] if run[p]['kind'] == 'enter' else code, run[p].get('before', pc)))
++                        # A channel's transfer may write over the running code.
++                        code = run[p]['lines'][1] if run[p]['kind'] == 'enter' else None if run[p]['kind'] == 'channel' else code
++                        known.append((code, run[p].get('before', pc)))
 +                value = tuple(v[0] if len(set(v)) == 1 else None for v in zip(*known)) if known else None
 +                if value != running[i]:
 +                    running[i], again = value, True
@@ -1304,7 +1612,9 @@
 +            for i in reversed(order):
 +                value = set().union(*(starts[t] for t in after[i]))
 +                if leaves[i] or i + 1 == count and falls_out:
-+                    value |= everything
++                    value |= everything - changed[i] - run[i]['writes'] | (fallen() if i + 1 == count and falls_out else set())
++                    if leaves[i]:
++                        value |= changed[i] & needed[i] if interrupts[i] else left_at(i)
 +                signs[i], start = value, set(value)
 +                if run[i]['kind'] == 'pure':
 +                    SPULifter._zero_signs(run[i]['lines'], start)
@@ -1315,7 +1625,15 @@
 +        holds = [ready[i] | run[i]['uses'] | run[i]['writes'] for i in range(count)]
 +        load = lambda registers: [f'_r{r} = spu_reg_get(ctx, {r});' for r in sorted(registers)]
 +        local = SPULifter._host_registers
-+        publish = lambda registers: [f'spu_reg_put(ctx, {r}, _r{r});' for r in sorted(registers)]
++
++        def publish(registers, held=(), written=()):
++            """Write `registers` back; the rest of `held`, less what is `written` next, is lost."""
++            lines = [f'spu_reg_put(ctx, {r}, _r{r});' for r in sorted(registers)]
++            if live is not None:
++                put, lost = _scratch_mask(registers | set(written)), _scratch_mask(set(held) - registers - set(written))
++                if put or lost:
++                    lines.append(f'spu_regs_left(ctx, 0x{put:X}ull, 0x{lost:X}ull);')
++            return lines
 +        edge = lambda p, t: load(ready[t] & needed[t] - holds[p])
 +        fast = lambda i: f'fast{number}_{run[i]["label"]}' if run[i]['kind'] == 'label' else f'fast{number}'
 +
@@ -1332,15 +1650,18 @@
 +                for reads in SPULifter._pool_reads(e['lines'], pool, shuffles):
 +                    way, at = f'{number}_{len(moved)}', reads[0][0]
 +                    done = {int(r) for line in e['lines'][:at] for r in re.findall(r'^\s*ctx->gpr\[(\d+)\] = ', line)}
-+                    live = set().union(*(needed[t] for t in after[i]), changed[i] | e['writes'] if i + 1 == count and falls_out else ())
++                    read, written = set().union(*(needed[t] for t in after[i]), fallen() if i + 1 == count and falls_out else ()), set()
 +                    for line in reversed(e['lines'][at:]):
 +                        target = re.match(r'\s*ctx->gpr\[(\d+)\] = ', line)
 +                        if target:
-+                            live.discard(int(target[1]))
-+                        live |= {int(r) for r in re.findall(r'ctx->gpr\[(\d+)\]', line[target.end():] if target else line)}
-+                    moved.append([f'moved{way}:;', *publish((changed[i] | done) & live), f'goto resume{way};'])
++                            read.discard(int(target[1]))
++                            written.add(int(target[1]))
++                        read |= {int(r) for r in re.findall(r'ctx->gpr\[(\d+)\]', line[target.end():] if target else line)}
++                    moved.append([f'moved{way}:;', *publish((changed[i] | done) & read, changed[i] | done, written), f'goto resume{way};'])
 +                    resume[at] = f'resume{way}:;'
 +                    constants[at] = (f'moved{way}', reads)
++            if e['kind'] in ('pure', 'channel') and live is not None and _scratch_mask(e['writes']):
++                plain.append(f'spu_regs_left(ctx, 0x{_scratch_mask(e["writes"]):X}ull, 0);')
 +            for index, line in enumerate(e['lines']):
 +                plain += [resume[index], line] if index in resume else [line]
 +            if e['kind'] == 'label' and i in external:
@@ -1353,24 +1674,26 @@
 +                    kept += [*run[i+2]['lines'], run[i+1]['before'], f'turn{number}_{e["label"]}:;']
 +            elif e['kind'] == 'pure':
 +                kept += [*load(lazy[i]), *SPULifter._region_block(e['lines'], controls[i], signs[i], constants)]
++            elif e['kind'] in ('channel', 'switch'):
++                kept += [*load(lazy[i]), *map(local, e['lines'])]
 +            elif e['kind'] == 'enter':
 +                kept += e['lines'] if i - 2 not in turns else []
 +            elif e['kind'] == 'leave':
 +                kept += [*load(lazy[i]), *([e['before']] if e.get('before') and i - 1 not in turns else [])]
-+                leave = [*publish(changed[i] & needed[i] if interrupts[i] else changed[i]), e['action']]
++                leave = [*publish(changed[i] & needed[i] if interrupts[i] else left_at(i), changed[i]), e['action']]
 +                kept += leave if e['test'] is None else [f'if (__builtin_expect({local(e["test"])}, 0)) {{'
 +                         if 'int_enable' in e['test'] else f'if ({local(e["test"])}) {{', *leave, '}']
 +            else:
 +                t = labels.get(e['target'])
 +                holds_here = ready[i] | e['uses']
 +                away = ([*(['SPU_LOOP_TURN();'] if t <= i else []), *load(ready[t] & needed[t] - holds_here), f'goto {fast(t)};' if not entered(i, t) else f'goto turn{number}_{run[t]["label"]};']
-+                        if t is not None else [*publish(changed[i]), f'goto {e["target"]};'])
++                        if t is not None else [*publish(left_at(i), changed[i]), f'goto {e["target"]};'])
 +                kept += load(lazy[i])
 +                kept += away if e['test'] is None else [f'if ({local(e["test"])}) {{', *away, '}']
 +            if i + 1 < count and not ends[i]:
 +                kept += edge(i, i + 1)
 +        if falls_out and count - 1 in reached:
-+            kept += publish(changed[-1] | run[-1]['writes'])
++            kept += publish(fallen(), changed[-1] | run[-1]['writes'])
 +        stubs = []
 +        for i in entries:
 +            name = f'enter{number}_{run[i]["label"]}' if i in external else f'enter{number}'
@@ -1530,18 +1853,21 @@
 +            if re.fullmatch(r'loc_[0-9A-F]+:', c):
 +                label = c[:-1]
 +                incoming = incoming_counts.get(label, 0)
-+                j = i+1
++                # What the loop writes back can be noted once, before it.
++                first = i+1 + (i+1 < len(lines) and lines[i+1].strip().startswith('spu_regs_left('))
++                j = first
 +                while j < len(lines) and pure(lines[j]):
 +                    j += 1
 +                backedge = (j < len(lines) and re.fullmatch(
 +                    r'if \(ctx->gpr\[\d+\]\._u(?:16|32)\[0\] [!=]= 0\) goto '+label+r';',lines[j].strip()))
-+                if incoming == 1 and backedge and any('spu_ls_write128(' in row for row in lines[i+1:j]):
++                if incoming == 1 and backedge and any('spu_ls_write128(' in row for row in lines[first:j]):
 +                    flush()
++                    result.extend(lines[i+1:first])
 +                    # The only jump into this scope is its own pure backedge.
-+                    shadow = SPULifter._register_store_loop(label,lines[i+1:j],lines[j])
++                    shadow = SPULifter._register_store_loop(label,lines[first:j],lines[j])
 +                    result.extend(shadow if shadow is not None else
 +                                  ['    {','    spu_ls_store_block stores = spu_ls_store_block_cached(ctx);',line,
-+                                   *stores(lines[i+1:j]),lines[j],'    }'])
++                                   *stores(lines[first:j]),lines[j],'    }'])
 +                    i = j+1
 +                    continue
 +            if pure(line):
@@ -1738,7 +2064,7 @@
  
      def _pc(self, a: int) -> str:
          """A local-store address derived from the code's own placement: a constant, or
-@@ -681,7 +1432,7 @@
+@@ -681,7 +1726,7 @@
          if mn in ("nop", "lnop"):
              return "/* nop */;"
          if mn in ("sync", "dsync", "syncc"):
@@ -1747,7 +2073,7 @@
              # earlier LS/channel accesses before later ones and publish LS for
              # external observers (Table 13-6 = our exact PPU-thread->SPU
              # handoff). Formerly a no-op -- the SPU twin of LESSONS #11d.
-@@ -694,11 +1445,11 @@
+@@ -694,11 +1739,11 @@
              # Preserve the 14-bit stop-and-signal code: SPURS leaf tasks use
              # `stop <code>` to invoke kernel syscalls (EXIT/YIELD/WAIT_SIGNAL/...).
              code = insn.raw & 0x3FFF
@@ -1764,7 +2090,7 @@
                          f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); "
                          f"if (ctx->status != SPU_STATUS_RUNNING) return;")
              return (f"ctx->stop_code = 0x{code:X}u; "
-@@ -907,10 +1658,10 @@
+@@ -907,10 +1952,10 @@
          if mn in ("fma", "fms", "fnms", "mpya"):
              rc = _reg(ops[3])
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rc)});"
@@ -1777,7 +2103,25 @@
          if mn == "cgx":
              return f"{g(rt())} = spu_cgx({g(ra())}, {g(rb())}, {g(rt())});"
          # double FMA (dfma/dfms/dfnms/dfnma): 3-register, RT is the accumulator (c).
-@@ -999,11 +1750,12 @@
+@@ -942,6 +1987,8 @@
+             return f"spu_ls_write128(ctx, {g(ra())}._u32[0] + {g(rb())}._u32[0], {g(rt())});"
+ 
+         # ---- channel ops ----
++        if mn == "rdch" and self.execution_domain == "gameos" and ops[1].strip() == "SPU_RdMachStat":
++            return f"{g(rt())} = spu_pref_u32(ctx->int_enable & 1);"
+         if mn == "rdch":
+             return f"{g(rt())} = spu_rdch(ctx, {_chan(ops[1])});"
+         if mn == "rchcnt":
+@@ -987,7 +2034,7 @@
+             # landed back inside its own clear loop, running it with a stale count).
+             # Treat it as: set the link, then fall through to addr+4.
+             if tgt == addr + 4:
+-                return f"{link} {self._uncond_branch(addr + 4, func)}"
++                return f"{link}\n{self._uncond_branch(addr + 4, func)}"
+             if tgt is not None:
+                 self.call_targets.add(tgt)
+                 # Nested host call bracketed by host_depth (so the callee's
+@@ -999,11 +2046,12 @@
                  # --reloc: the callee's drain may dispatch into other placed code, which sets
                  # ctx->reloc_delta for itself; put this placement's back on return.
                  rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1793,7 +2137,13 @@
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -1030,11 +1782,11 @@
+@@ -1026,15 +2074,17 @@
+         # stall-and-notify handler and wedges the whole job pipeline.
+         _ied = ("ctx->int_enable = 1; " if insn.raw & 0x40000 else
+                 "ctx->int_enable = 0; " if insn.raw & 0x80000 else "")
++        # An interrupt already due is taken as the enable takes effect: the dispatcher does that.
++        _due = " || (ctx->event_status & ctx->event_mask) != 0" if insn.raw & 0x40000 else ""
+         # For bi/bisl the disassembler emits only "$rA" (ops[0] = target reg).
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
@@ -1807,7 +2157,26 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  # SPU_RET: host return while a matched brsl frame is live
-@@ -1066,12 +1818,13 @@
+@@ -1046,11 +2096,17 @@
+                     return f"{_ied}SPU_RET_REG(ctx, {tgt_reg});"
+                 return f"{_ied}SPU_RET(ctx);"
+             # Computed indirect tail: set pc + trampoline to the dispatcher, unwind.
++            if self._next_branch(insn) and (func.start_addr <= addr + 4 < func.end_addr or addr + 4 in self.func_starts):
++                return (f"if ({g(tgt_reg)}._u32[0] != {self._pc(addr + 4)}{_due}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
++                        f"g_spu_trampoline_fn = spu_indirect_branch; return; }}\n"
++                        + (_ied.strip() + "\n" if _ied else "") + self._uncond_branch(addr + 4, func))
+             return (f"{_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
+                     f"g_spu_trampoline_fn = spu_indirect_branch; return;")
+         # iret: interrupt return -> branch to the saved interrupt PC (SRR0).
+         if mn == "iret":
+-            return (f"{_ied}ctx->pc = ctx->srr0; "
++            # What the interrupted code had left out is still lost to whoever it goes on to.
++            lost = "spu_regs_resume(ctx); " if self.live else ""
++            return (f"{_ied}{lost}ctx->pc = ctx->srr0; "
+                     "g_spu_trampoline_fn = spu_indirect_branch; return;")
+         if mn in ("bisl",):
+             # `bisl rt, ra`: rt = link, ra = TARGET. The disassembler emits BOTH
+@@ -1066,12 +2122,13 @@
              # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
@@ -1824,7 +2193,7 @@
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1086,7 +1839,7 @@
+@@ -1086,7 +2143,7 @@
              cond = self._cond(mn[1:], _reg(ops[0]))   # strip leading 'b' -> iz/inz...
              tgt_reg = _reg(ops[1])
              # $r0 is the link register: a conditional branch to it is a
@@ -1833,7 +2202,18 @@
              # with the brsl->C-call nesting (mirrors the `bi $r0` case above).
              # Dispatching to the return address would miss the C frame and
              # land on an unregistered mid-function PC.
-@@ -1122,6 +1875,14 @@
+@@ -1095,6 +2152,10 @@
+                 if tgt_reg != "0":
+                     return f"if ({cond}) {{ {_ied}SPU_RET_REG(ctx, {tgt_reg}); }}"
+                 return f"if ({cond}) {{ {_ied}SPU_RET(ctx); }}"
++            if self._next_branch(insn):
++                return (f"if (({cond}) && ({g(tgt_reg)}._u32[0] != {self._pc(addr + 4)}{_due})) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
++                        f"g_spu_trampoline_fn = spu_indirect_branch; return; }}"
++                        + (f"\nif ({cond}) {_ied.strip()}" if _ied else ""))
+             return (f"if ({cond}) {{ {_ied}ctx->pc = {g(tgt_reg)}._u32[0]; "
+                     f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
+ 
+@@ -1122,6 +2183,14 @@
              "ihz": f"{half} == 0",      "ihnz": f"{half} != 0",
          }
          return table.get(mn, f"{word} != 0")
@@ -1848,7 +2228,7 @@
  
      def _uncond_branch(self, tgt, func: LiftedFunction) -> str:
          if tgt is None:
-@@ -1155,10 +1916,35 @@
+@@ -1155,10 +2224,38 @@
  
      def emit_source(self,header_name: str) -> str:
          lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
@@ -1859,6 +2239,8 @@
 +            lines.append(f"static const uint8_t {name}_bytes[] = {{{','.join(f'0x{b:02X}' for b in blob)}}};")
 +            lines.append(f"static const spu_overlay_code_segment {name} = {{{first}, {len(blob)}, {name}_bytes}};")
 +        lines += ["#endif", ""]
++        if self.live:
++            lines += ["static char spu_image_mark;   /* its address stands for this image in ctx->regs_image */", ""]
 +        # A weak definition may be replaced at link time: only a final one is called directly.
 +        local = not getattr(self, "weak_emit", False)
 +        weak = "" if local else "__attribute__((weak)) "
@@ -1879,7 +2261,8 @@
 -            lines.append(f"void {weak}{f.name}(spu_context* ctx) {{")
 -            for b in f.body_lines:
 +            if local:
-+                lines.append(f"void {f.name}(spu_context* ctx) {{ {f.name}_l(ctx); }}")
++                read = f"SPU_REGS_ENTER(ctx, &spu_image_mark, 0x{self.live[1].get(f.start_addr, 0):X}ull); " if self.live else ""
++                lines.append(f"void {f.name}(spu_context* ctx) {{ {read}{f.name}_l(ctx); }}")
 +                lines.append(f"SPU_LOCAL_CODE void {f.name}_l(spu_context* ctx) {{")
 +            else:
 +                lines.append(f"void {weak}{f.name}(spu_context* ctx) {{")
@@ -1887,7 +2270,7 @@
                  lines.append(b if b.endswith(":") else f"    {b}")
              lines.append("}")
              lines.append("")
-@@ -1169,14 +1955,15 @@
+@@ -1169,14 +2266,15 @@
          # at runtime we route through spu_indirect_branch which either lands
          # on a registered mid-function entry (if one was emitted) or halts
          # cleanly with a "PC X not registered" diagnostic.
@@ -1906,7 +2289,7 @@
                  pc = self._pc(t) if self.reloc else f"0x{t:X}u"
                  lines.append(f"    ctx->pc = {pc}; "
                               f"g_spu_trampoline_fn = spu_indirect_branch; return;")
-@@ -1225,7 +2012,7 @@
+@@ -1225,7 +2323,7 @@
      p.add_argument("--report", help="Write machine-readable generation diagnostics JSON")
      p.add_argument("--trace", action="store_true",
                     help="Emit spu_trace_pc/spu_trace_rt around each instruction "
@@ -1915,7 +2298,7 @@
                          "unless spu_trace_init(path) is called by the harness.")
      p.add_argument("--symbol-prefix", default="",
                     help="Prefix for all emitted spu_func_* / spu_recomp_register "
-@@ -1279,13 +2066,15 @@
+@@ -1279,13 +2377,15 @@
                          "dispatch table at 0x1BD8, `br` into a fallthrough chain, "
                          "dispatched blocks later -- classified as a return, which "
                          "silently skipped every job-command handler).")
@@ -1932,7 +2315,7 @@
          data, _ = text_image(elf_buf, parse_elf(elf_buf)["phs"])
          if args.base != 0:
              base = args.base  # caller override
-@@ -1342,6 +2131,14 @@
+@@ -1342,6 +2442,14 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -1947,11 +2330,15 @@
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1392,8 +2189,13 @@
+@@ -1391,9 +2499,16 @@
+                          % (ce, len(bounds), before))
  
      insns = disassemble_spu(data, base)
- 
+-
 -    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
++    if not args.trace and not args.reloc and args.execution_domain == "gameos":
++        insns = direct_constant_branches(insns, {s for s, _ in bounds})
++
 +    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix, execution_domain=args.execution_domain)
      lifter.reloc = args.reloc
 +    lifter.image = [(base, bytes(data))]
@@ -1962,15 +2349,41 @@
      lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
      if lifter.bi_r0_jump:
          print(f"  {len(lifter.bi_r0_jump)} `bi $r0` computed-jump site(s) "
-@@ -1415,6 +2217,7 @@
+@@ -1414,7 +2529,22 @@
+         print(f"  {len(lifter.link_return)} non-r0 link-register return site(s) "
                f"(`bi $rN` where rN is a brsl/bisl link reg): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
++    if not args.trace and args.execution_domain == "gameos":
++        reader = SPULifter(prefix=args.symbol_prefix)
++        lifter.code = reader.code = {i.addr: i for i in insns}
++        reader.reloc, reader.bi_r0_jump, reader.link_return = args.reloc, lifter.bi_r0_jump, lifter.link_return
++        covered = {a for s, e in bounds for a in range(s, e, 4)}
++        code = [i for i in insns if i.addr in covered]
++        returns = {i.addr for i in code if i.addr in lifter.link_return or
++                   _bi_target_reg(i) == "0" and i.addr not in lifter.bi_r0_jump}
++        whole = LiftedFunction(start_addr=0, end_addr=1 << 18)
++        words = {w for a, (w,) in zip(range(base, base + len(data), 4), struct.iter_unpack(">I", data[:len(data) & ~3]))
++                 if a not in covered}
++        lifter.live = register_liveness(code, lambda i: reader._translate(i, whole) or "",
++                                        {i.addr for i in code if _bi_target_reg(i) is not None and not reader._next_branch(i)} - returns, returns,
++                                        {s for s, _ in bounds}, words)
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
 +    lifter.original_bounds = dict(bounds)
      groups = {}
      if args.merge_chunks:
          seeds = {base}
-@@ -1437,8 +2240,9 @@
+@@ -1425,7 +2555,9 @@
+         print(f"  {len(groups)} merged function group(s) "
+               f"(--merge-chunks, max {args.max_group_insns} insns)")
+     for s, e in bounds:
+-        lifter.lift_function(insns, s, groups.get(s, e))
++        end = groups.get(s, e)
++        first, last = ((a - insns[0].addr) // 4 for a in (s, end))   # the image is disassembled without gaps
++        lifter.lift_function(insns[max(first, 0):max(last, 0)], s, end)
+ 
+     os.makedirs(args.output, exist_ok=True)
+     hp = os.path.join(args.output, args.header_name)
+@@ -1437,8 +2569,9 @@
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:

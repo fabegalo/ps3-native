@@ -2,7 +2,13 @@ add_executable(ps3-native-zcull-protocol zcull_probe_protocol.c)
 add_test(NAME rsx.zcull.probe_protocol COMMAND ps3-native-zcull-protocol)
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(GLOB tools "${PS3RECOMP_DIR}/tools/*.py")
-add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
+set(liveness "${gen}/liveness/main.c")
+foreach(image 0 1 2)
+    foreach(kind plain kept)
+        list(APPEND liveness "${gen}/liveness/${image}/${kind}/spu_recomp.c")
+    endforeach()
+endforeach()
+add_custom_command(OUTPUT ${liveness} "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
     "${gen}/process.elf" "${gen}/entry.elf"
     "${gen}/service.elf" "${gen}/service/audio_boot_recomp.cpp" "${gen}/service/audio_boot_recomp.h"
     "${gen}/ui/service.elf" "${gen}/ui/ui_boot.cpp" "${gen}/ui/ui_boot.h"
@@ -25,7 +31,7 @@ add_custom_command(OUTPUT "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/pp
     "${gen}/memory_recomp.cpp" "${gen}/memory_recomp.h"
     "${gen}/variants/owner.c" "${gen}/variants/first.c" "${gen}/variants/second.c" "${gen}/variants/registry.c" "${gen}/variants/meta.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_fixtures.py" "${PROJECT_SOURCE_DIR}" "${gen}"
-    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py spu_external_fixture.py spu_regions_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
+    DEPENDS generate_fixtures.py lle_fixture.py ui_fixture.py spu_external_fixture.py spu_regions_fixture.py spu_liveness_fixture.py "${PROJECT_SOURCE_DIR}/src/ps3native/ui_service.py" "${PROJECT_SOURCE_DIR}/src/ps3native/firmware.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/static_bindings.py"
         "${PROJECT_SOURCE_DIR}/src/ps3native/audio_service.py" ${tools})
 set(scaffold "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
@@ -52,6 +58,18 @@ target_compile_definitions(ps3-native-spu-regions PRIVATE PS3_NATIVE_STRICT)
 target_link_libraries(ps3-native-spu-regions PRIVATE fixture_ppu)
 add_test(NAME spu.aot.register_regions COMMAND ps3-native-spu-regions)
 set_tests_properties(spu.aot.register_regions PROPERTIES TIMEOUT 30)
+# Whole random programs: what liveness leaves out is never read, and a read of it from elsewhere stops.
+add_executable(ps3-native-spu-liveness ${liveness})
+target_compile_definitions(ps3-native-spu-liveness PRIVATE PS3_NATIVE_STRICT)
+target_link_libraries(ps3-native-spu-liveness PRIVATE fixture_ppu)
+add_test(NAME spu.aot.register_liveness COMMAND ps3-native-spu-liveness)
+foreach(mode entry return)
+    add_test(NAME spu.aot.register_liveness.${mode} COMMAND "${Python3_EXECUTABLE}" -c
+        "import subprocess,sys; r=[subprocess.run([sys.argv[1],sys.argv[2]+k],capture_output=True,timeout=8) for k in ('','_plain')]; assert r[0].returncode==86 and b' read after code that gave it up' in r[0].stderr and not r[1].returncode,r"
+        $<TARGET_FILE:ps3-native-spu-liveness> ${mode})
+endforeach()
+add_test(NAME spu.aot.register_liveness.other COMMAND ps3-native-spu-liveness other)
+set_tests_properties(spu.aot.register_liveness spu.aot.register_liveness.entry spu.aot.register_liveness.return spu.aot.register_liveness.other PROPERTIES TIMEOUT 30)
 add_test(NAME spu.aot.external_calls COMMAND ps3-native-spu-external normal)
 add_test(NAME spu.aot.external_calls.other COMMAND ps3-native-spu-external other)
 set_tests_properties(spu.aot.external_calls spu.aot.external_calls.other PROPERTIES TIMEOUT 10)

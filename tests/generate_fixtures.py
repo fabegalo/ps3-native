@@ -15,6 +15,8 @@ from spu_external_fixture import generate as generate_external_calls
 generate_external_calls(root,out/'external_calls')
 from spu_regions_fixture import generate as generate_regions
 generate_regions(root,out/'spu_regions.c')
+from spu_liveness_fixture import generate as generate_liveness
+generate_liveness(root,out/'liveness')
 from ps3native.ui_service import service_elf, program as ui_program, CODE as UI_CODE, lift_crt as ui_lift_crt, crt_entry_bridge
 from ui_fixture import own_image as ui_image
 from ppu_disasm import decode as ui_decode
