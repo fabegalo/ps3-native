@@ -1062,6 +1062,25 @@ int main(int argc, char** argv) {
         return 110;
     }
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10BFC)] != &last_stub) return 111;
+    /* Both an unaligned vector and its short tail may invalidate a proof.
+     * Changing the source just beyond the transfer must not invalidate it. */
+    const uint32_t kept = SPU_CODE_KNOWN_SLOT(0x10040);
+    job[0x40] = 1;
+    spu_code_get(&ctx, 0x10003, job + 3, 61);
+    if (ctx.code_known[kept] != &high_stub || ctx.ls[0x10040]) return 144;
+    spu_code_get(&ctx, 0x10003, job + 3, 62);
+    if (ctx.code_known[kept] || ctx.ls[0x10040] != 1) return 145;
+    job[0x40] = 0;
+    spu_code_get(&ctx, 0x10040, job + 0x40, 1);
+    spu_code_enter_inline(&ctx, &high_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
+    job[0x41] = 0x80;
+    spu_code_get(&ctx, 0x1003F, job + 0x3F, 33);
+    if (ctx.code_known[kept] || ctx.ls[0x10041] != 0x80) return 146;
+    job[0x41] = 0;
+    spu_code_get(&ctx, 0x10041, job + 0x41, 1);
+    spu_code_enter_inline(&ctx, &high_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
     spu_code_write_check(&ctx, 0x10000, 0x10000);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] || ctx.code_known_map[0x10040 >> 10] ||
         ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub) return 106;
