@@ -2428,6 +2428,16 @@ static int vp_packets(void)
        rsx_process_vp_run(&many,starts[2],words,~0u) ||
        rsx_process_vp_run(&many,starts[2]+1,words,1) ||
        memcmp(&many,&one,sizeof one)) return 4;
+    memset(&one,0,sizeof one);
+    if(rsx_process_method(&one,NV4097_SET_VERTEX_DATA_ARRAY_FORMAT+15*4,0x201083) ||
+       rsx_process_method(&one,NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+15*4,0x80000100u) ||
+       rsx_process_method(&one,0x1A00+15*32,0x80001234u) ||
+       rsx_process_method(&one,NV4097_SET_TEXTURE_CONTROL3+15*4,0x55) ||
+       rsx_process_method(&one,NV4097_SET_TRANSFORM_CONSTANT_LOAD,12) ||
+       one.state_serial!=5 || !one.vertex_dirty || !one.texture_dirty ||
+       !one.vertex_attribs[15].enabled || one.vertex_attribs[15].offset!=0x80000100u ||
+       one.textures[15].offset!=0x1234 || one.textures[15].control3!=0x55 ||
+       one.transform_constant_load!=12) return 5;
     return 0;
 }
 
