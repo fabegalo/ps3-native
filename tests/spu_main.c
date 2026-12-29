@@ -894,6 +894,13 @@ int main(int argc, char** argv) {
     if (spu_overlay_bind_initial_image(&ctx)) return 3;
     memcpy(ctx.ls + 0x3000, own_code, 4);
     if (!spu_overlay_bind_initial_image(&ctx)) return 4;
+    /* Before any overlay is loaded the initial image already covers its
+     * quadword. A failed rebind must not leave stale coverage behind. */
+    if (ctx.code_initial_map[0x3000 >> 10] != 1) return 141;
+    ctx.ls[0x3003] ^= 1;
+    if (spu_overlay_bind_initial_image(&ctx) || ctx.code_initial_map[0x3000 >> 10]) return 142;
+    ctx.ls[0x3003] ^= 1;
+    if (!spu_overlay_bind_initial_image(&ctx)) return 143;
     spu_code_enter(&ctx, &segment, 0);
     if (argc > 1 && !strcmp(argv[1], "code_entry_mutation")) {
         ctx.ls[0x3003] ^= 1;
