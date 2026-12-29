@@ -1181,6 +1181,15 @@ int main(int argc, char** argv) {
     const spu_overlay_code_segment last_stub = {0x10BFC, 8, stub_code};
     spu_code_enter_inline(&ctx, &last_stub, 0);
     spu_code_enter_inline(&ctx, &segment, 0);
+    /* Both unaligned edges are open. A closed interior word must still revoke
+     * its own comparison, without touching either neighbouring segment. */
+    const spu_overlay_code_segment inner_stub = {0x10400, 4, stub_code};
+    spu_code_enter_inline(&ctx, &inner_stub, 0);
+    spu_code_enter_inline(&ctx, &segment, 0);
+    job[0x400] = 1;
+    spu_code_get(&ctx, 0x10081, job + 0x81, 0xBEF - 0x81);
+    if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10400)] || ctx.ls[0x10400] != 1) return 193;
+    job[0x400] = 0;
     spu_code_get(&ctx, 0x10000, job, sizeof job);
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10040)] != &high_stub ||
         ctx.code_known[SPU_CODE_KNOWN_SLOT(0x10BFC)] != &last_stub) return 107;

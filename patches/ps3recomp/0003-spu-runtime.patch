@@ -1236,7 +1236,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2021,20 +2406,955 @@
+@@ -2021,20 +2406,961 @@
      spu_overlay_register_region(content_ea, span, image_id);
      spu_ovl_src* o = &s_ovl_src[s_ovl_src_count - 1];
      o->load_lsa = load_lsa; o->code = copy; o->code_count = count;
@@ -1536,15 +1536,21 @@
 +    return 0;
 +}
 +/* Whether every quadword of [lsa, lsa+size), which lies inside local store, is marked. */
-+static int spu_code_map_all(const uint64_t* map, uint32_t lsa, uint32_t size)
++static int spu_code_bytes_open(const spu_context* ctx, uint32_t lsa, uint32_t size)
 +{
-+    const uint32_t end = (lsa + size - 1) >> 4;
-+    uint64_t missing = 0;
-+    for (uint32_t quad = lsa >> 4; quad <= end; quad = (quad | 63u) + 1u) {
-+        const uint32_t last = end < (quad | 63u) ? end : quad | 63u;
-+        missing |= ~map[quad >> 6] & (UINT64_MAX << (quad & 63u)) & (UINT64_MAX >> (63u - (last & 63u)));
-+    }
-+    return !missing;
++    /* DMA may start or end inside a quadword. Check the cached window in
++     * bytes, then mask only the two edges of a multi-word range. */
++    if ((uint64_t)(uint32_t)(lsa - ctx->code_window_low) + size <= ctx->code_window_size) return 1;
++    const uint64_t* map = ctx->code_open_map;
++    const uint32_t end = lsa + size - 1u;
++    const uint32_t first = lsa >> 10, last = end >> 10;
++    const uint64_t left = UINT64_MAX << ((lsa >> 4) & 63u);
++    const uint64_t right = UINT64_MAX >> (63u - ((end >> 4) & 63u));
++    if (first == last) return !(~map[first] & left & right);
++    if ((~map[first] & left) | (~map[last] & right)) return 0;
++    for (uint32_t i = first + 1; i < last; ++i)
++        if (map[i] != UINT64_MAX) return 0;
++    return 1;
 +}
 +/* Mark the quadwords of [lsa, lsa+size), which lies inside local store. */
 +static void spu_code_map_add(uint64_t* map, uint32_t lsa, uint32_t size)
@@ -1727,7 +1733,7 @@
 +    if (!ctx->active_code || ctx->ls != ctx->ls_store || !ctx->dcache_id ||
 +        lsa >= SPU_LS_SIZE || size > SPU_LS_SIZE - lsa) return 0;
 +    /* What a store in place goes by: these quadwords are already proved free of code. */
-+    if (spu_code_map_all(ctx->code_open_map, lsa, size)) return 1;
++    if (spu_code_bytes_open(ctx, lsa, size)) return 1;
 +    if (!ctx->code_owner_valid) spu_code_owner_map(ctx);
 +    uint64_t kept_code = 0, reclaimed = 0, initial = 0;
 +    for (uint32_t quad = lsa >> 4, last = (lsa + size - 1) >> 4; quad <= last; quad = (quad | 63u) + 1u) {
@@ -1858,7 +1864,7 @@
 +void spu_code_get(spu_context* ctx, uint32_t lsa, const uint8_t* source, uint32_t size)
 +{
 +#ifdef PS3_NATIVE_STRICT
-+    if (size && lsa < SPU_LS_SIZE && size <= SPU_LS_SIZE - lsa && spu_code_map_all(ctx->code_open_map, lsa, size)) {
++    if (size && lsa < SPU_LS_SIZE && size <= SPU_LS_SIZE - lsa && spu_code_bytes_open(ctx, lsa, size)) {
 +        memcpy(ctx->ls + lsa, source, size);
 +        return;
 +    }
@@ -2194,7 +2200,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2074,7 +3394,7 @@
+@@ -2074,7 +3400,7 @@
      /* Runs on every drain transfer: test the registry before the
       * thread-local halt state, which is a function call on Darwin, and keep
       * the scan out of line so the common return needs no frame. */
@@ -2203,7 +2209,7 @@
      spu_check_stack_reset_scan(ctx, fn);
  }
  
-@@ -2216,11 +3536,26 @@
+@@ -2216,11 +3542,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -2232,7 +2238,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,27 +3566,52 @@
+@@ -2231,27 +3572,52 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -2295,7 +2301,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +3619,7 @@
+@@ -2259,7 +3625,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -2304,7 +2310,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2692,8 +4052,92 @@
+@@ -2692,8 +4058,92 @@
      return 0;
  }
  
@@ -2397,7 +2403,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +4174,11 @@
+@@ -2730,7 +4180,11 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -2410,7 +2416,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +4314,25 @@
+@@ -2866,6 +4320,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -2436,7 +2442,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4783,7 @@
+@@ -3316,7 +4789,7 @@
  }
  
  /* ===========================================================================
@@ -2445,7 +2451,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4881,4 @@
+@@ -3414,4 +4887,4 @@
  
  #ifdef __cplusplus
  }
