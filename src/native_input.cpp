@@ -173,7 +173,10 @@ bool input_command(uint16_t& buttons,uint32_t& duration,std::array<uint8_t,4>& a
         CloseHandle(file);input_blocked("automated input requires a button mask, 1..1000 milliseconds and optional four 0..255 axes");
     }
     LARGE_INTEGER start{};
-    const bool consumed=SetFilePointerEx(file,start,nullptr,FILE_BEGIN) && SetEndOfFile(file) && FlushFileBuffers(file);
+    // This file carries a transient controller sample. Truncate it under
+    // the exclusive handle before the next producer can open it. Waiting
+    // for durable storage here also stalls video polling on pad_mutex.
+    const bool consumed=SetFilePointerEx(file,start,nullptr,FILE_BEGIN) && SetEndOfFile(file);
     const bool closed=CloseHandle(file)!=0;
     if(!consumed || !closed) input_blocked("automated input command was not consumed");
     buttons=uint16_t(mask);duration=hold;return true;
