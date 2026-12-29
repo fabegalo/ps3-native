@@ -63,8 +63,8 @@ jobs:
           echo "PS3N_VERSION=$version" >> "$GITHUB_ENV"
           echo "PS3N_PACKAGE=ps3-native-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
 
-      - name: Select Xcode 26.3 for Apple Silicon SPU tail calls
-        if: matrix.platform == 'macos-arm64'
+      - name: Select Xcode 26.3 for SPU tail calls on both Mac architectures
+        if: runner.os == 'macOS'
         run: |
           # Qt 6.8.3 still links AGL. Keep its macOS 15 SDK with the newer compiler.
           sdk=$(DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer xcrun --sdk macosx --show-sdk-path)
