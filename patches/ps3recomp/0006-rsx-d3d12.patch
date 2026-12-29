@@ -15615,7 +15615,7 @@
  
 --- a/libs/video/rsx_vertex_compact.c
 +++ b/libs/video/rsx_vertex_compact.c
-@@ -33,60 +33,84 @@ static float rsx_compact_be_f16(const u8* p)
+@@ -33,60 +33,90 @@ static float rsx_compact_be_f16(const u8* p)
      return f;
  }
  
@@ -15738,6 +15738,12 @@
 +    if (type == RSX_VTX_TYPE_HALF && size == 2) DECODE_RUN(RSX_VTX_TYPE_HALF, 2);
 +    if (type == RSX_VTX_TYPE_HALF && size == 4) DECODE_RUN(RSX_VTX_TYPE_HALF, 4);
 +    if (type == RSX_VTX_TYPE_FLOAT && size == 4) DECODE_RUN(RSX_VTX_TYPE_FLOAT, 4);
++    /* Resolve short position and texture streams once, without reading a
++     * fourth component across the end of a guest mapping. */
++    if (type == RSX_VTX_TYPE_FLOAT && size == 3) DECODE_RUN(RSX_VTX_TYPE_FLOAT, 3);
++    if (type == RSX_VTX_TYPE_FLOAT && size == 2) DECODE_RUN(RSX_VTX_TYPE_FLOAT, 2);
++    if (type == RSX_VTX_TYPE_FLOAT && size == 1) DECODE_RUN(RSX_VTX_TYPE_FLOAT, 1);
++    if (type == RSX_VTX_TYPE_UNORM8 && size == 4) DECODE_RUN(RSX_VTX_TYPE_UNORM8, 4);
 +    if (type == RSX_VTX_TYPE_UINT8 && size == 4) DECODE_RUN(RSX_VTX_TYPE_UINT8, 4);
 +    if (type == RSX_VTX_TYPE_CMP32) DECODE_RUN(RSX_VTX_TYPE_CMP32, 1);
 +#undef DECODE_RUN
@@ -15746,7 +15752,7 @@
      return 1;
  }
  
-@@ -151,19 +175,33 @@ void rsx_vertex_fetch_plan_init(
+@@ -151,19 +181,33 @@ void rsx_vertex_fetch_plan_init(
  
  u32 rsx_vertex_inline_layout(
      const rsx_dispatch* rsx, u32 offsets[RSX_DSP_NUM_VERTEX_ATTR])

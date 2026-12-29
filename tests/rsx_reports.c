@@ -2,6 +2,7 @@
  * the swap chain's real present count without adding a diagnostic product API. */
 #include "../external/ps3recomp/libs/video/rsx_d3d12_backend.c"
 #include "rsx_test_programs.h"
+#include "rsx_vertex_compact.h"
 #include "spu/spu_coherency.h"
 #include "rsx_fp_units.h"
 #include "rsx_vp_decompiler.h"
@@ -2382,8 +2383,41 @@ static int position_precision(int wrong)
     const int precise=position_is_precise(hlsl);
     return precise==1?0:precise<0?4:1;
 }
+/* A short attribute may end exactly at a guest page boundary. Include
+ * negative zero, a NaN payload and unaligned, repeated indices. */
+static int vertex_streams(void)
+{
+    const u32 indices[] = {2, 0, 1, 2};
+    const u8 data[] = {0x80,0,0,0, 0x7f,0xc1,0x23,0x45, 0x40,0,0,0, 0xff,0,0,1};
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    u8* pages = VirtualAlloc(NULL, 2*info.dwPageSize, MEM_RESERVE, PAGE_NOACCESS);
+    if (!pages || !VirtualAlloc(pages, info.dwPageSize, MEM_COMMIT, PAGE_READWRITE)) return 1;
+    for (u32 n=1; n<=5; ++n) {
+        const u32 bytes=n==5 ? 4 : n*4, stride=bytes+1;
+        rsx_vertex_stream stream={0};
+        stream.slot=7; stream.stride=stride; stream.bytes=(u8)bytes;
+        stream.type=n==5 ? RSX_VTX_TYPE_UNORM8 : RSX_VTX_TYPE_FLOAT;
+        stream.components=(u8)(n==5 ? 4 : n);
+        u8* base=pages+info.dwPageSize-2*stride-bytes;
+        for(u32 i=0;i<3;++i) {
+            memcpy(base+i*stride,data,bytes);
+            base[i*stride+3]=(u8)i;
+        }
+        float out[4][RSX_MAX_VERTEX_ATTRIBS][4], expected[4][RSX_MAX_VERTEX_ATTRIBS][4];
+        memset(out,0x55,sizeof out);
+        memcpy(expected,out,sizeof out);
+        for (u32 i=0;i<4;++i)
+            if(!rsx_vertex_decode_element(stream.type,stream.components,base+indices[i]*stride,expected[i][7])) return 2;
+        if(!rsx_decode_stream(&stream,base,indices,4,out) || memcmp(out,expected,sizeof out)) return 3;
+    }
+    VirtualFree(pages,0,MEM_RELEASE);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strcmp(argv[1],"vertex_streams")) return vertex_streams();
     if(argc==2 && !strncmp(argv[1],"position_precision",18)) {
         const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
         return wrong?(rc==1?0:2):rc;
