@@ -90,6 +90,20 @@ int main() try {
     CHECK(bytes(fresh_owner->target/"state.bin")==owner_state && bytes(fresh_owner->target/"files.bin")==owner_index);
     CHECK(!std::filesystem::exists(fresh_owner->pending));
     CHECK(native_savedata::read(1,"FRESHOWNER","DATA.BIN",1,0,100,key).bytes==old_data);
+    const auto observed=native_savedata::inspect(1,"FRESHOWNER").generation;
+    const native_savedata::Generation absent{};
+    stopped([&]{native_savedata::begin(1,"FRESHOWNER",metadata.data(),3,&absent);});
+    stopped([&]{native_savedata::begin(2,"FRESHOWNER",metadata.data(),3,&observed);});
+    CHECK(!std::filesystem::exists(fresh_owner->pending));
+    auto renewed=native_savedata::begin(1,"FRESHOWNER",metadata.data(),3,&observed);
+    CHECK(renewed->replace && renewed->records.empty());
+    store(*renewed,"NEW.BIN",1,new_data,key);
+    CHECK(native_savedata::read(1,"FRESHOWNER","DATA.BIN",1,0,100,key).bytes==old_data);
+    native_savedata::commit(*renewed);
+    stopped([&]{native_savedata::begin(1,"FRESHOWNER",metadata.data(),3,&observed);});
+    CHECK(native_savedata::inspect(1,"FRESHOWNER").files.size()==1);
+    CHECK(native_savedata::read(1,"FRESHOWNER","NEW.BIN",1,0,100,key).bytes==new_data);
+    CHECK(!native_savedata::inspect(2,"FRESHOWNER").exists && !std::filesystem::exists(renewed->pending));
     auto transaction=native_savedata::begin(1,"REVISION",metadata.data());
     store(*transaction,"OLD.BIN",1,old_data,key);store(*transaction,"SECRET.BIN",0,secret,key);
     CHECK(!native_savedata::inspect(1,"REVISION").exists);
@@ -182,7 +196,7 @@ int main() try {
     CHECK(native_savedata::inspect(1,"CLEANUP").files.size()==1);
     CHECK(!std::filesystem::exists(replacement->previous) && !std::filesystem::exists(replacement->recovery));
     CHECK(native_savedata::read(1,"CLEANUP","NEW.BIN",1,0,100,key).bytes==new_data);
-    std::puts("Native saves: new recreate3 preserves ownership, existing owner-reset rejected, empty recreate2, replacement, durable recovery and authenticated reads verified");return 0;
+    std::puts("Native saves: same-owner recreate3 requires current stat, empty recreate2, replacement, durable recovery and authenticated reads verified");return 0;
 #else
     return 2;
 #endif

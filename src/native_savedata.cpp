@@ -339,9 +339,10 @@ std::unique_ptr<Transaction> begin(uint32_t user,const std::string& name,const u
     transaction->pending=parent/(".pending-"+name);transaction->target=parent/name;
     transaction->previous=parent/(".previous-"+name);transaction->recovery=parent/(".recovery-"+name);
     check_path(root,transaction->pending);check_path(root,transaction->target);
-    // RESET_OWNER has no previous owner for an absent save. Existing ownership
-    // must remain intact until the original transfer policy is implemented.
-    if(previous.exists && recreate==3) blocked("existing native save owner reset requires verified ownership");
+    // RESET_OWNER can recreate the current local user's own save. The SAVE
+    // lease pins user and directory, inspect_directory checked both against
+    // the on-disk identity, and stat must still name this exact generation.
+    if(previous.exists && recreate==3 && !expected) blocked("existing owner reset requires a matching save stat");
     if(expected && previous.generation!=*expected) blocked("save changed since stat; original preserved");
     if(!recreate && !previous.exists) blocked("update requires an existing native save");
     if(previous.exists && recreate==1) blocked("existing native save requires verified load/update handling");
