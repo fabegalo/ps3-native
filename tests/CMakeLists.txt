@@ -552,6 +552,7 @@ add_test(NAME spu.aot.store_diagnostics COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_store_diagnostics.py" $<TARGET_FILE:ps3-native-spu>)
 add_test(NAME spu.aot.dma COMMAND ps3-native-spu)
 add_test(NAME spu.aot.segmented_reload COMMAND ps3-native-spu segmented_reload)
+add_test(NAME spu.aot.overlay_sources COMMAND ps3-native-spu overlay_sources)
 add_test(NAME spu.aot.verified_reloc COMMAND ps3-native-spu verified_reloc)
 foreach(mode copy copy_no_donor copy_code copy_data copy_donor_code copy_partial copy_ambiguous copy_bounds copy_overlap content_reloc)
     add_test(NAME spu.aot.verified_reloc.${mode} COMMAND ps3-native-spu ${mode})

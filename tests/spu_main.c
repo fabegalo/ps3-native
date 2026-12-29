@@ -424,7 +424,35 @@ static int computed_tail(void)
     }
     return 0;
 }
+static int overlay_sources(void) {
+    /* Distinct EAs in the same hash bucket. The shared EA has two
+     * fixed placements, then a duplicate of the first. */
+    const uint32_t shared = 0x100000, other = 0x105030;
+    const uint32_t a = 0x10000, b = 0x14000;
+    const spu_overlay_code_segment first = {a, 16, own_reloc_bytes};
+    const spu_overlay_code_segment second = {b, 16, own_reloc_bytes};
+    if (!spu_overlay_register_verified_region(other, a, 16, 110, &first, 1) ||
+        !spu_overlay_register_verified_region(shared, a, 16, 111, &first, 1) ||
+        !spu_overlay_register_verified_region(shared, b, 16, 112, &second, 1) ||
+        !spu_overlay_register_verified_region(shared, a, 16, 113, &first, 1)) return 1;
+    spu_context_init(&ctx, 0);
+    memcpy(ctx.ls+a, own_reloc_bytes, 16);
+    memcpy(ctx.ls+b, own_reloc_bytes, 16);
+    spu_overlay_note_get(&ctx, shared, ctx.ls+a, 16);
+    if (ctx.resident_code[0].image_id != 111) return 2;
+    spu_overlay_note_get(&ctx, shared, ctx.ls+b, 16);
+    if (ctx.resident_code[0].image_id != 112) return 3;
+    spu_overlay_note_get(&ctx, other, ctx.ls+a, 16);
+    if (ctx.resident_code[0].image_id != 110) return 4;
+    ctx.ls[b] ^= 1;
+    spu_overlay_note_get(&ctx, shared+16, ctx.ls+b, 16);
+    if (ctx.resident_code[0].image_id != 110) return 5;
+    for (unsigned i = 0; i < SPU_RESIDENT_CODE_CAPACITY; ++i)
+        if (ctx.resident_code[i].image_id == 112) return 6;
+    return 0;
+}
 int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "overlay_sources")) return overlay_sources();
     if (argc == 2 && !strcmp(argv[1], "computed_tail")) return computed_tail();
 #ifdef PS3_NATIVE_JOB_REPLAY
     if (argc == 3 && !strncmp(argv[1], "job_", 4)) {
