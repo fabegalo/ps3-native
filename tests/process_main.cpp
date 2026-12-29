@@ -724,6 +724,11 @@ int main(int argc, char** argv) {
         CHECK(guest_process_memory_key(a,0x70800000+i)==0x70800000+i);
         CHECK(guest_process_memory_key(0,0x70800000+i)==0x70800000+i);
     }
+    // A private gap and a nonidentity view colliding in the same cache slot.
+    for(unsigned i=0;i<8;++i) {
+        CHECK(guest_process_memory_key(b,0x70010000+i)==0x70010000+i);
+        CHECK(guest_process_memory_key(b,0x70800000+i)==0x72010000+i);
+    }
     CHECK(guest_process_memory_key(b,0x7080FFFF)==0x7201FFFF);
     CHECK(guest_process_memory_key(b,0x70810000)==0x70810000);
     std::atomic<unsigned> key_phase{0};
