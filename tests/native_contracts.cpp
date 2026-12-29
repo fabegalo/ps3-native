@@ -3278,6 +3278,17 @@ int main(int argc, char** argv) {
         vm_shutdown();puts("LV2 event queues/ports retain their process, reject foreign handles, transfer real IPC records and preserve private BE outputs");return 0;
     }
     if (argc==2 && !strcmp(argv[1],"scheduler_capacity")) {
+        // Sparse physical IDs, including the highest bit. No worker may
+        // reuse another worker's core or the one left for the PPU.
+        constexpr uint64_t available = UINT64_C(0x8000000000000555);
+        uint64_t used = 1;
+        for (unsigned i=0; i<6; ++i) {
+            const auto core = spu_worker_core(available, i, 6);
+            if (!core || (core & (core-1)) || (core & used) || !(core & available)) return 21;
+            used |= core;
+        }
+        if (used != available || spu_worker_core(0x3F, 0, 6) ||
+            spu_worker_core(available, 6, 6) || spu_worker_core(available, 0, 5)) return 22;
         // Every table slot is schedulable: the last one outranks and inherits like the first.
         static int32_t priorities[PPU_THREAD_MAX];
         ppu_scheduler_begin();

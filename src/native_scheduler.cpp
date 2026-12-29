@@ -1,7 +1,15 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "native_scheduler.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_ppu_thread.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include <array>
+#include <bit>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -14,6 +22,59 @@ extern "C" void ppu_thread_note_block(uint64_t);
 // Only a thread with an execution permit can hold a lwarx reservation (ppu_loader.cpp).
 extern "C" void ppu_resv_resume(void);
 extern "C" void ppu_resv_suspend(void);
+// Spread a full GameOS group over separate physical cores. Leave room
+// for the PPU in addition to the core already set aside for FIFO work.
+uint64_t spu_worker_core(uint64_t available, unsigned index, unsigned count) {
+    if (count != 6 || index >= count || std::popcount(available) <= 6) return 0;
+    for (unsigned i=0; i<=index; ++i) available &= available-1;
+    return available & (uint64_t(0)-available);
+}
+
+#ifdef _WIN32
+extern "C" void spu_scheduler_place_worker(uint32_t index, uint32_t count) {
+    // Host threads are reused. Do this once, outside the SPU execution loop.
+    if (count != 6 || index >= count) return;
+    const auto thread = GetCurrentThread();
+    const auto process = GetCurrentProcess();
+    ULONG selected = 0, n = 0, bytes = 0;
+    ULONG ids[64];
+    DWORD_PTR mask = 0, system = 0;
+    SYSTEM_CPU_SET_INFORMATION info[64];
+    if (!GetThreadSelectedCpuSets(thread, ids, 64, &selected) || selected ||
+        !GetProcessDefaultCpuSets(process, ids, 64, &n) || !n ||
+        !GetProcessAffinityMask(process, &mask, &system) ||
+        !GetSystemCpuSetInformation(info, sizeof info, &bytes, process, 0) ||
+        bytes % sizeof(*info)) return;
+
+    // Respect existing process CPU sets, including the FIFO exclusion.
+    // Keep the OS policy for mixed core classes, caches or processor groups.
+    uint64_t cores = 0;
+    unsigned speed = 0, cache = 0;
+    const unsigned entries = bytes / sizeof(*info);
+    for (unsigned i=0; i<entries; ++i) {
+        if (info[i].Size != sizeof(*info) || info[i].Type != CpuSetInformation) return;
+        const auto& cpu = info[i].CpuSet;
+        if (cpu.Group || cpu.CoreIndex >= 64 || cpu.LogicalProcessorIndex >= sizeof(mask)*8) return;
+        if (std::find(ids, ids+n, cpu.Id) == ids+n) continue;
+        if (!(mask & (DWORD_PTR(1) << cpu.LogicalProcessorIndex)) ||
+            (cpu.Allocated && !cpu.AllocatedToTargetProcess)) return;
+        if (cores && (speed != cpu.EfficiencyClass || cache != cpu.LastLevelCacheIndex)) return;
+        speed = cpu.EfficiencyClass;
+        cache = cpu.LastLevelCacheIndex;
+        cores |= uint64_t(1) << cpu.CoreIndex;
+    }
+    const uint64_t core = spu_worker_core(cores, index, count);
+    if (!core) return;
+    ULONG siblings[64], used = 0;
+    for (unsigned i=0; i<entries; ++i) {
+        const auto& cpu = info[i].CpuSet;
+        if ((core & (uint64_t(1) << cpu.CoreIndex)) && std::find(ids, ids+n, cpu.Id) != ids+n)
+            siblings[used++] = cpu.Id;
+    }
+    if (used) SetThreadSelectedCpuSets(thread, siblings, used);
+}
+#endif
+
 namespace {
 enum State { vacant, dormant, ready, running, blocked, diagnostic_paused, exited };
 struct Thread {

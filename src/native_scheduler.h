@@ -3,6 +3,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef _WIN32
+void spu_scheduler_place_worker(uint32_t index, uint32_t count);
+#endif
 void ppu_scheduler_begin(void);
 int ppu_scheduler_enabled(void);
 void ppu_scheduler_register(uint64_t, int32_t*);
@@ -24,6 +27,8 @@ void ppu_scheduler_release(uint64_t, uint64_t);
 void ppu_thread_scheduler_begin(void);
 #ifdef __cplusplus
 }
+// A zero mask leaves placement to the host scheduler.
+uint64_t spu_worker_core(uint64_t available, unsigned index, unsigned count);
 class PpuSchedulerService {
     uint64_t thread;
     int exceptions;
