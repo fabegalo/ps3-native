@@ -51,7 +51,7 @@
       },
       {
         "path": "patches/ps3recomp/0002-ppu-runtime.patch",
-        "sha256": "97d02c3620a57a87eee63499f24fff262138254796c5876151ca4bb28995b05c",
+        "sha256": "5ba826a04992062256a207af9d8bdb0c53bda3619a04d87af7ffc41d60ed2f7b",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/ppu/ppu_hle.cpp": {
@@ -60,7 +60,7 @@
           },
           "runtime/ppu/ppu_loader.cpp": {
             "before": "a223a5f5bd99a59698d2482f77c47ff94d20e6d508b2e45656ce180672d3f80f",
-            "after": "d9ee6cd42602b5c660684b79890244129c444f61ed0bafc707231271f34ff888"
+            "after": "f811375551f7ad29e4c323afcb9c4a2cda1d32d2a12408a7d0e05fcca2fcf92e"
           },
           "runtime/ppu/ppu_sysprx.cpp": {
             "before": "162db66a7c9190ad3ca04664c8da34366a1e6449e1d5cd625609779c495112df",
@@ -201,7 +201,7 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "8d6d13f7f865c0df1a9bf572c382335687f40e5eb37244151e3664a0908e43ad",
+        "sha256": "8b38dc33389dc4dafdd326d935f3fe02198ebb691053df36b901a9da0ee6b285",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
@@ -222,7 +222,7 @@
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
-            "after": "4d2fea6e748eb20e95d771b20a88ef61c7b6fe652d98626592e2ea25551f5435"
+            "after": "742596469a6ad55ad3c9f5c0b34565fdad634b5fdeb8b3bb9f1aab9b270ab8b1"
           },
           "runtime/ppu/ppu_memory.h": {
             "before": "a63cb33dc2508e2bb341f4286839319d8eb0c7ed43ba42174289f8e72d8812ed",

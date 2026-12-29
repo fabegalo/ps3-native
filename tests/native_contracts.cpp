@@ -183,6 +183,7 @@ u32 ps3_spu_printf_callback(u32);
 void ppu_resv_register(ppu_context*);
 int ppu_stwcx32(uint64_t, uint32_t, uint32_t);
 void ppu_write_coherent(uint32_t, const void*, uint32_t);
+void ppu_raw_store(uint64_t, uint64_t, uint32_t);
 void ppu_resv_resume(void);
 void ppu_resv_suspend(void);
 }
@@ -7100,6 +7101,19 @@ int main(int argc, char** argv) {
         spu_lockline_lock();spu_coh_mark_shared_range_locked(0x30000,0x10000);spu_lockline_unlock();
         std::thread([] { vm_write32(0x30048,9); }).join();
         if(local.reserve_addr!=none) return 5;
+        // Warm the writer's range on a different line. Even a range hit
+        // must invalidate either granule of a crossing byte-reversed store.
+        g_ppu_main_stack_addr=0x30000;g_ppu_main_stack_size=0x10000;
+        for (uint32_t line : {0x30000u,0x30080u}) {
+            local.reserve_addr=line;
+            std::thread([] {
+                ppu_raw_store(0x30200,0,8);
+                ppu_raw_store(0x3007C,UINT64_C(0x0807060504030201),8);
+            }).join();
+            if(local.reserve_addr!=none || vm_read32(0x3007C)!=0x01020304 ||
+               vm_read32(0x30080)!=0x05060708) return 8;
+        }
+        g_ppu_main_stack_addr=g_ppu_main_stack_size=0;
         // A thread that resumes and reserves either reads the peer's store or loses
         // the reservation to it, however its permit changes interleave with stores.
         std::atomic<bool> stop{false},missed{false};
