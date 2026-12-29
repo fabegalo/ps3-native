@@ -7928,6 +7928,16 @@ int main(int argc, char** argv) {
                     if (bits!=0x3F800000+i) return 145;
                 }
                 if (vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1190) return 145;
+                // A non-incrementing NO_OPERATION crosses several captured
+                // lines. Its arguments must never be decoded as commands.
+                const u32 serial=observed.state.state_serial;
+                vm_write32(mapped+0x1200,0x40000000u|(96u<<18)|0x100u);
+                for(unsigned i=0;i<96;++i) vm_write32(mapped+0x1204+i*4,0x40000u|NV4097_CLEAR_SURFACE);
+                vm_write32(mapped+0x1384,0x40000u|NV4097_CLEAR_SURFACE);
+                vm_write32(mapped+0x1388,0);
+                cellGcm_syscall_set_fifo(0x138C,0x1200);cellGcm_rsx_process_fifo();
+                if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x138C || observed.clears.load()!=4 ||
+                   observed.state.state_serial!=serial+97) return 146;
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("Vertex-program uploads retain the fetched FIFO line while an SPU replaces its backing");return 0;
             }
