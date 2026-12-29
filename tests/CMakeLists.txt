@@ -6,6 +6,12 @@ set(liveness "${gen}/liveness/main.c")
 foreach(image 0 1 2)
     foreach(kind plain kept)
         list(APPEND liveness "${gen}/liveness/${image}/${kind}/spu_recomp.c")
+        # AppleClang 17 on arm64 fails to lower musttail at -O3. Exercise the
+        # generated code with the same Release optimization as NativeModule.
+        if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+            set_property(SOURCE "${gen}/liveness/${image}/${kind}/spu_recomp.c"
+                APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
+        endif()
     endforeach()
 endforeach()
 add_custom_command(OUTPUT ${liveness} "${gen}/ppu_recomp.c" "${gen}/ppu_recomp.h" "${gen}/ppu.elf"
