@@ -10315,6 +10315,11 @@ int main(int argc, char** argv) {
     cellGcm_rsx_process_fifo();
     if (synthetic_submits != 1 || cellGcm_flip_request_count() != previous_flips + 1 || !cellGcm_take_flip_pending() ||
         cellGcm_take_flip_pending()) return 123;
+    // Polling and pumping must not deliver a completed flip ahead of the video tick,
+    // even with an inherited upstream adaptive pacing setting.
+    (void)cellGcmGetFlipStatus();
+    ppu_gcm_pump();
+    if (cellGcmGetFlipStatus() != CELL_GCM_FLIP_STATUS_WAITING) return 250;
     cellGcmTickFlip(); ppu_gcm_pump();
     if (cellGcmGetFlipStatus()) return 228;
     for (u32 ordinal = 2; ordinal <= 8; ++ordinal) {

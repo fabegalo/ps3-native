@@ -900,7 +900,8 @@ if(WIN32)
 endif()
 # Hundreds of isolated negative-control processes retain their individual timeouts.
 set_tests_properties(runtime.fail_closed PROPERTIES TIMEOUT 180)
-set_tests_properties(runtime.boot_services PROPERTIES TIMEOUT 30)
+set_tests_properties(runtime.boot_services PROPERTIES TIMEOUT 30
+    ENVIRONMENT "PS3RECOMP_GCM_FLIP_PACING=adaptive")
 add_test(NAME runtime.lle.aot COMMAND ps3-native-lle "${gen}/ppu.elf")
 add_test(NAME runtime.prx.combined COMMAND ps3-native-contracts prx_registration_combined)
 set_tests_properties(runtime.prx.combined PROPERTIES TIMEOUT 30)

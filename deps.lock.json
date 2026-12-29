@@ -311,7 +311,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "fc5560c94d6163d81d10d326322ff271fc2e2a33b13482e4f3cf500306f72919",
+        "sha256": "0d445477083910801cf6eb5a165904368d34c1ae3ab273fbb7e2ea89007dd071",
         "source_hash_normalization": "LF",
         "files": {
           "include/ps3emu/ps3_ftrace.h": {
@@ -320,7 +320,7 @@
           },
           "libs/video/cellGcmSys.c": {
             "before": "310a367559fa53d35068b0a035e4c2b068971c303da3f5c372484b5c612e7211",
-            "after": "09cc72cb9b713613995b8a6b3a0a33fec05d2d3dd33da9c37b3a5635e2cafca7"
+            "after": "fdec69813d583c23653ecee07bdd5f2334900c3d6baf31497d5841fb7668dbf6"
           },
           "libs/video/cellVideoOut.c": {
             "before": "6733218d202e0d3dfb22c20e6f91e3e5c5e4c206104d1ce94482e5b8bdad346d",
@@ -334,9 +334,17 @@
             "before": "49a82d14dec8261c4d0fc7af519760dae319f74c43bca5318cb59c63677ec02f",
             "after": "9e795e30f66e7a75dba34fff002eb28422d63fbf434c0d7471a35a9184d2009a"
           },
+          "libs/video/rsx_null_backend.c": {
+            "before": "938186b770a062f05e239a0995798bba888bd096b91da811e4104370a4cab39f",
+            "after": "c4dd76b09730841f0b036fcf01039acbb7287238af2e473cee48fdeaf8f4df77"
+          },
+          "libs/video/rsx_vulkan_backend.c": {
+            "before": "61968ec94b099d669fd7cd9b7b8f97fbd4e914658f91016cf7cee1b1bf0f84d2",
+            "after": "b77a31711b23a043d19b6e5c3dfbaff84e8d88c04718c49018808263e67ddcf2"
+          },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "fd769d3bff8dafb17e9337c8ee29d0d08eca9343ea3d4ba03c5cbf884f7e7ffb"
+            "after": "f0ab13a8bfbee485bc1a0eb73196e0deb9ea108d12a4cdcf4d94143224653e95"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
@@ -385,10 +393,6 @@
           "libs/video/rsx_d3d12_shader_pack.h": {
             "before": null,
             "after": "74b847bcee9060446f1f87b59f3cc95b765ddcc45493a2cdfc16e24e81d8f0c7"
-          },
-          "libs/video/rsx_d3d12_clocks.h": {
-            "before": null,
-            "after": "bc756a44787f262ac938130093db9910dff313aef9374a468337dc8390c46ee9"
           },
           "libs/video/rsx_vp_decompiler.c": {
             "before": "6a8fb7a2e203135e2d2ce34d65555bbdec443cc4ac073539a2722efc4cba3420",
