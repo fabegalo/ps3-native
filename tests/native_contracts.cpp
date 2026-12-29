@@ -7913,6 +7913,17 @@ int main(int argc, char** argv) {
                 read_attempt.store(true,std::memory_order_release);
                 cellGcm_rsx_process_fifo();writer.join();
                 if(observed.depth_mask!=1 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x1088) return 142;
+                // Skip a full snapshot of NOPs, then cross another snapshot in
+                // one non-incrementing packet. Only its last argument clears depth writes.
+                constexpr u32 packet=0x247C, count=257, clear=packet+4+count*4;
+                memset(vm_base+mapped+0x2000,0,packet-0x2000);
+                vm_write32(mapped+packet,0x40000000u|(count<<18)|NV4097_SET_DEPTH_MASK);
+                for(u32 i=0;i<count;++i) vm_write32(mapped+packet+4+i*4,i+1<count);
+                vm_write32(mapped+clear,0x40000|NV4097_CLEAR_SURFACE);
+                vm_write32(mapped+clear+4,0);
+                cellGcm_syscall_set_fifo(clear+8,0x2000);
+                cellGcm_rsx_process_fifo();
+                if(observed.depth_mask || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=clear+8) return 142;
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("RSX consumes a complete FIFO cache line across a serialized split SPU commit");return 0;
             }
