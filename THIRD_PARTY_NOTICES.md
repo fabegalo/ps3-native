@@ -55,11 +55,12 @@ own code (sources and the `ps3-native`/`ps3n` executables), a package contains:
 | Python embeddable distribution (Windows) | PSF License 2.0 and the licenses of its bundled libraries | `licenses/Python/LICENSE.txt` |
 | CMake 3.31 (Windows) | BSD-3-Clause and its bundled libraries | `licenses/CMake/` |
 | Ninja (Windows) | Apache-2.0 | `licenses/Ninja/LICENSE.txt` |
+| LLVM Clang and LLD (Windows) | Apache-2.0 WITH LLVM-exception | `licenses/LLVM.txt` |
 | Microsoft Visual C++ runtime DLLs (Windows) | Visual Studio redistribution terms | `licenses/Microsoft/Redist.txt` |
 
 Tool archives come from their official releases, checked against the SHA-256 pins in
-[deps.lock.json](deps.lock.json). Packages do not contain the Microsoft C++ Build Tools,
-the Windows SDK or LLVM; users install them to prepare titles.
+[deps.lock.json](deps.lock.json). Packages do not contain the Microsoft C++ Build Tools
+or the Windows SDK. The launcher offers the Microsoft installer when required.
 
 Packages never contain games, firmware (PUP), decrypted or encrypted modules (SELF, SPRX,
 PRX, ELF), keys, PARAM.SFO, trophy packages, saves, `dev_hdd0`/`dev_flash` trees, caches or

@@ -23,8 +23,7 @@ function Assert-BuildTools([string]$Path) {
 
 function Get-BuildToolsArguments([string]$Existing) {
     $options = @('--wait', '--add', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-        '--add', 'Microsoft.VisualStudio.Component.Windows11SDK.26100',
-        '--add', 'Microsoft.VisualStudio.Component.VC.Llvm.Clang')
+        '--add', 'Microsoft.VisualStudio.Component.Windows11SDK.26100')
     if ($Existing) {
         if ($Existing.Contains('"') -or -not [IO.Path]::IsPathRooted($Existing)) {
             throw 'Invalid Microsoft Build Tools location.'

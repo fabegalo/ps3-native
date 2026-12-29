@@ -3,8 +3,8 @@
 The package holds the Qt launcher, the ps3n CLI front end, the CLI and its offline
 AOT/preparation sources, verified title profiles, the pinned and patched ps3recomp tree
 (exported with a SHA-256 manifest, including its LGPL-2.1 ATRAC3plus sources so the
-locally linked module can always be rebuilt) and, on Windows, the pinned Python, CMake
-and Ninja plus the Microsoft C++ runtime. Games, firmware, decrypted modules, keys,
+locally linked module can always be rebuilt) and, on Windows, the pinned Python, CMake,
+Ninja and LLVM plus the Microsoft C++ runtime. Games, firmware, decrypted modules, keys,
 saves, caches and generated translations are never included: every native module is
 generated and linked on the user's computer from the user's own files.
 """
@@ -117,6 +117,13 @@ def windows_runtime(output, architecture, cache):
     """Pinned Python/CMake/Ninja under tools/, and the Microsoft C++ runtime next to the launcher."""
     pins = json.loads((ROOT / 'deps.lock.json').read_text())['release_tools']['windows-' + architecture]
     tools, licenses = output / 'tools', output / 'licenses'
+    sys.path.insert(0, str(ROOT / "src"))
+    from ps3native import llvm
+    target = 'windows-' + architecture
+    compiler = llvm.install(ROOT)
+    llvm.verify(compiler, llvm.pin(ROOT), target)
+    shutil.copytree(compiler, tools / 'llvm')
+    copy(ROOT / 'licenses/LLVM.txt', licenses / 'LLVM.txt')
     with zipfile.ZipFile(cached(pins['python'], cache)) as archive:
         for item in archive.infolist():
             safe_member(item.filename)
@@ -160,7 +167,7 @@ def windows_runtime(output, architecture, cache):
     redist = sorted(r for path in installs for r in Path(path).glob('Licenses/*/Redist.txt'))
     if redist:
         copy(redist[0], licenses / 'Microsoft/Redist.txt')
-    return {name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')}
+    return dict(llvm=llvm.pin(ROOT)['version'], **{name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')})
 
 
 def qt_licenses(output, cache):

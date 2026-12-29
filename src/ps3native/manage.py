@@ -66,6 +66,9 @@ def doctor(root, data):
     tools = root / 'tools'
     if tools.is_dir():
         environment['PATH'] = os.pathsep.join([str(tools / 'cmake/bin'), str(tools), environment.get('PATH', '')])
+    if os.name == 'nt':
+        from ps3native.llvm import location
+        environment['PATH'] = str(location(root) / 'bin') + os.pathsep + environment.get('PATH', '')
     checks = []
     def check(identifier, ok, detail, required=True):
         checks.append(dict(id=identifier, ok=bool(ok), required=required, detail=detail))
@@ -75,7 +78,7 @@ def doctor(root, data):
     ninja = _tool('ninja', environment)
     check('ninja', ninja, ninja or 'Ninja not found')
     compiler = _tool('clang-cl' if os.name == 'nt' else 'clang', environment)
-    check('clang', compiler, compiler or ('clang-cl not found: install Visual Studio Build Tools with "C++ Clang tools for Windows"'
+    check('clang', compiler, compiler or ('Pinned clang-cl not found. Repair the application package.'
                                            if os.name == 'nt' else 'clang not found'))
     if os.name == 'nt':
         kits = 'Windows Kits' in environment.get('INCLUDE', '') and 'Windows Kits' in environment.get('LIB', '')

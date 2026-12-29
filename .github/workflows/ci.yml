@@ -155,9 +155,8 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           $arch = "${{ matrix.arch }}"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=$arch" | Out-Null
-          $llvm = @("$vs\VC\Tools\Llvm\$(if ($arch -eq 'arm64') { 'ARM64' } else { 'x64' })\bin", "$env:ProgramFiles\LLVM\bin") |
-            Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } | Select-Object -First 1
-          if (-not $llvm) { throw "clang-cl for $arch not found" }
+          $llvm = python -B src/ps3native/llvm.py
+          if ($LASTEXITCODE -ne 0 -or !$llvm) { throw "Could not verify pinned LLVM" }
           # Persist the developer environment (INCLUDE, LIB, PATH...) for the following steps.
           foreach ($name in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir", "VSINSTALLDIR", "VCINSTALLDIR")) {
             $value = [Environment]::GetEnvironmentVariable($name)

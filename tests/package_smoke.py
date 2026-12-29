@@ -44,7 +44,7 @@ def main():
     python = package / 'tools/python/python.exe'
     python = str(python) if python.exists() else sys.executable
     env = dict(os.environ, PS3_NATIVE_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
-    env['PATH'] = os.pathsep.join([str(package / 'tools/cmake/bin'), str(package / 'tools'), env.get('PATH', '')])
+    env['PATH'] = os.pathsep.join([str(package / 'tools/llvm/bin'), str(package / 'tools/cmake/bin'), str(package / 'tools'), env.get('PATH', '')])
     log_path = work / 'log.txt'
 
     def call(command, timeout=3600, code=0):
@@ -96,6 +96,12 @@ def main():
         ['-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++']
     call(['cmake', '-S', package, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', f'-DPython3_EXECUTABLE={python}',
           *compiler, f'-DPS3_NATIVE_RECOMP_DIR={fixture}', f'-DPS3_NATIVE_SPU_DIR={spu}'])
+    if os.name == 'nt':
+        cache = (build / 'CMakeCache.txt').read_text(encoding='utf-8')
+        for lang in ('C', 'CXX'):
+            value = next(line.split('=', 1)[1] for line in cache.splitlines()
+                         if line.startswith(f'CMAKE_{lang}_COMPILER:'))
+            assert Path(value).samefile(package / 'tools/llvm/bin/clang-cl.exe'), value
     call(['cmake', '--build', build, '--target', 'ps3-native-module', '--parallel', args.jobs], timeout=7200)
     cli('prepare', fixture / 'ppu.elf', '--bind-native', '--elf', fixture / 'ppu.elf', '--aot-dir', fixture, '--build-dir', build)
     session = json.loads(cli('run', fixture / 'ppu.elf', '--build-dir', build, timeout=600).stdout)

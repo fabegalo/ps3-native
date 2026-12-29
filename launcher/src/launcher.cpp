@@ -516,7 +516,7 @@ bool Launcher::can_setup() const {
         !toolchain_.pythonReady() || toolchain_.buildReady() || devEnvironment() == QLatin1String("inherit"))
         return false;
     for (const auto& tool : toolchain_.tools)
-        if (!tool.found && tool.name != QLatin1String("clang-cl") && tool.name != QLatin1String("MSVC / Windows SDK"))
+        if (!tool.found && tool.name != QLatin1String("MSVC / Windows SDK"))
             return false;
     return QFileInfo(QDir(root_).filePath(QStringLiteral("scripts/setup-build-tools.ps1"))).isFile();
 #else

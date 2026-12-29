@@ -49,6 +49,9 @@ set_target_properties(ps3-native-launcher PROPERTIES
   OUTPUT_NAME ps3-native
   MACOSX_BUNDLE_GUI_IDENTIFIER org.ps3native.launcher
   MACOSX_BUNDLE_BUNDLE_NAME ps3-native)
+if(WIN32)
+  set_property(SOURCE src/toolchain.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS3_NATIVE_LLVM_VERSION="${llvm_version}")
+endif()
 target_compile_definitions(ps3-native-launcher PRIVATE
   LAUNCHER_VERSION="${PS3_NATIVE_VERSION}"
   LAUNCHER_PROJECT_ROOT="${LAUNCHER_PROJECT_ROOT}")

@@ -277,10 +277,19 @@ def compile_module(root, build, values, jobs):
         raise ValueError('CMake was not found; run diagnostics')
     configure = [cmake, '-S', str(root), '-B', str(build), '-DCMAKE_BUILD_TYPE=Release',
                  f'-DPython3_EXECUTABLE={sys.executable}', *[f'-D{k}={v}' for k, v in values.items()]]
-    if not (build / 'CMakeCache.txt').exists():
-        compiler = 'clang-cl' if os.name == 'nt' else 'clang'
-        configure += ['-G', 'Ninja', f'-DCMAKE_C_COMPILER={compiler}',
-                      f'-DCMAKE_CXX_COMPILER={compiler if os.name == "nt" else "clang++"}']
+    cache = build / 'CMakeCache.txt'
+    if os.name == 'nt':
+        from ps3native.llvm import install
+        compiler = install(root) / 'bin/clang-cl.exe'
+        environment['PATH'] = str(compiler.parent) + os.pathsep + environment['PATH']
+        if cache.is_file():
+            entries = dict(line.split('=', 1) for line in cache.read_text(encoding='utf-8').splitlines()
+                           if line.startswith(('CMAKE_C_COMPILER:', 'CMAKE_CXX_COMPILER:')) and '=' in line)
+            if len(entries) != 2 or any(Path(file) != compiler for file in entries.values()):
+                configure.append('--fresh')
+        configure += ['-G', 'Ninja']
+    elif not cache.exists():
+        configure += ['-G', 'Ninja', '-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++']
     progress('configure', 'Configuring the native module')
     build.mkdir(parents=True, exist_ok=True)
     with (build / 'configure.log').open('wb') as log:

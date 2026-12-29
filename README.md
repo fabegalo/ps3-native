@@ -17,7 +17,7 @@ Technical preview. Only verified title revisions can be prepared. The original X
 
 ## Download and install
 
-Use Windows 10 or 11 x64, a D3D12 GPU, audio output and at least 20 GiB of free space. Extract the package and open **ps3-native.exe**. If tools are missing, **Prepare** offers to download and verify Microsoft’s installer and selects Clang, MSVC and the Windows SDK. Confirm the license and administrator prompt. The launcher checks the tools again before resuming.
+Use Windows 10 or 11 x64, a D3D12 GPU, audio output and at least 20 GiB of free space. Extract the package and open **ps3-native.exe**. If tools are missing, **Prepare** offers to download and verify Microsoft’s installer and selects MSVC and the Windows SDK. Confirm the license and administrator prompt. The launcher checks the tools again before resuming.
 
 1. Add your `PS3UPDAT.PUP` 4.93 under **Firmware** and import the game folder.
 2. Select your own decrypted modules in the game details and choose **Prepare**. The first build can take tens of minutes.
@@ -33,10 +33,8 @@ Use only files you have permission to use. Games, console firmware and keys are 
 - Windows 10 or 11 x64, a Direct3D 12 GPU and an audio output device.
 - To **prepare** a title (once per title revision): the free
   [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) 2022
-  or newer with *Desktop development with C++* and *C++ Clang tools for Windows*. Microsoft's
-  headers and libraries cannot be redistributed. Python, CMake and Ninja come with the package.
-  **Diagnostics** shows what is found and what is missing.
-- Disk: about 140 MB for the package, plus **at least 20 GiB free** for a preparation. The
+  or newer with the Windows SDK. The package includes Clang 23.1.7, Python, CMake and Ninja.
+- Allow **at least 20 GiB free** for a preparation. The
   first preparation of a title translates and compiles everything; on a 16-thread PC it took
   20 to 25 minutes per title. Both prepared titles then kept 1.2 GB in the data folder.
 
@@ -72,7 +70,7 @@ extracted outside the source tree and used with its own empty data folder.
 | God of War I (God of War Collection) | BCUS98229 01.00 | First preparation: 19 minutes (the PPU stage was reused from an earlier attempt). Menus, difficulty selection, the MPEG-2 opening cinematic, controllable first-level combat (attacks, movement, death and checkpoint restart), native 2× MSAA surfaces, stereo audio from the original sys_audio. **About 3 FPS** in combat (median of one-second samples over 90 s; lows of 1 FPS) |
 
 - Compiler: clang-cl from LLVM 22.1.8 on `PATH`, with the MSVC and Windows SDK of Build Tools 2022.
-  The Clang that the Build Tools installer bundles was not tested for this release.
+  This was the original measurement environment. New Windows builds use LLVM 23.1.7.
 - Input came from the runtime's virtual controller, and screenshots from its own backbuffer readback.
   A physical controller was not tested. Audio was checked in the session log (the original
   sys_audio delivered non-zero PCM to the host output), not by ear.
@@ -115,7 +113,7 @@ PFD), so they cannot be copied to a PS3. *Saves* lists, exports (zip) and import
 | *Not supported* after import | Only the revisions in [validated with this package](#validated-with-this-package) have profiles |
 | A list of missing modules | Put the listed decrypted modules (matching SHA-256) in your modules folder and prepare again |
 | *This profile was verified with another PS3UPDAT.PUP* | Use the official 4.93 `PS3UPDAT.PUP` |
-| *CMake / clang-cl / MSVC not found* in Diagnostics | Install the Build Tools with the Clang component, then check again |
+| *CMake / clang-cl / MSVC not found* in Diagnostics | Extract the complete package and use **Prepare** to configure Microsoft components |
 | *Configuring/Compiling the native module failed* | Open the `configure.log`/`compile.log` named in the message (data folder, `builds/`). Keep the paths short, and keep 20 GiB free |
 | Very low frame rate | Expected for God of War I in this preview; close other GPU/CPU-heavy programs |
 | Antivirus removes `ps3-native-module.exe` | It is compiled on your PC in the data folder's `builds\`; allow that folder |
@@ -127,7 +125,7 @@ Logs from a session are kept in the data folder's `session/` folder. They derive
 <details>
 <summary>Build and test</summary>
 
-Requirements: **Git, CMake 3.25+, Ninja, Python 3.11+ and Clang/C++20**. Linux and macOS also need SDL2 development files. On Windows, use an x64 developer prompt with **clang-cl**, MSVC headers/libraries and the Windows SDK.
+To build from source, use Git, CMake 3.25+, Ninja and Python 3.11+. On Windows, open an x64 developer prompt with MSVC and the Windows SDK. CMake fetches and verifies Clang 23.1.7. On Linux and macOS, install Clang with C++20 and SDL2 development files.
 
 ```sh
 git clone --recurse-submodules https://github.com/fabegalo/ps3-native.git
@@ -140,7 +138,7 @@ ctest --test-dir build --output-on-failure
 On Windows, replace the configure command with:
 
 ```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 ```
 
 Existing checkouts should run `git submodule update --init`. CMake verifies the dependency pin and applies the locked patches. Add `-DPS3_NATIVE_LAUNCHER=ON -DCMAKE_PREFIX_PATH=<Qt 6.8 prefix>` to build the Qt launcher; `scripts/package.py` stages a package and `tests/package_smoke.py` checks it as a clean install.

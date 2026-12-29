@@ -107,6 +107,12 @@ def verify(root):
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
     verify_ps3recomp_export(root, manifest['ps3recomp_commit'])
+    if manifest['platform'].startswith('windows-'):
+        from ps3native import llvm
+        lock = llvm.pin(root)
+        if 'licenses/LLVM.txt' not in expected or manifest['bundled_tools'].get('llvm') != lock['version']:
+            raise ValueError('Missing LLVM license or wrong compiler version')
+        llvm.verify(root / 'tools/llvm', lock, manifest['platform'])
     return manifest
 
 

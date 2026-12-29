@@ -85,8 +85,7 @@ QProcessEnvironment developer_environment(QString* source) {
                      QStringLiteral("-property"), QStringLiteral("installationPath"), QStringLiteral("-utf8"),
                      QStringLiteral("-requires"), QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.x86.x64")};
     // Prefer an instance with all setup components even when another IDE was installed later.
-    auto where = run(vswhere, args + QStringList{QStringLiteral("Microsoft.VisualStudio.Component.VC.Llvm.Clang"),
-                                               QStringLiteral("Microsoft.VisualStudio.Component.Windows11SDK.26100")}, system);
+    auto where = run(vswhere, args + QStringList{QStringLiteral("Microsoft.VisualStudio.Component.Windows11SDK.26100")}, system);
     if (!where.ok || where.text.trimmed().isEmpty()) where = run(vswhere, args, system);
     const QString install = first_line(where.text);
     const QString script = QDir(install).filePath(QStringLiteral("Common7/Tools/VsDevCmd.bat"));
@@ -107,12 +106,6 @@ QProcessEnvironment developer_environment(QString* source) {
         if (split > 0) env.insert(line.left(split), line.mid(split + 1));
     }
     if (env.isEmpty()) return {};
-    // VsDevCmd does not put Visual Studio's own Clang ("C++ Clang tools") on PATH;
-    // add it as Visual Studio's CMake integration does.
-    const QString llvm = QDir(env.value(QStringLiteral("VCINSTALLDIR"))).filePath(
-        arch == QLatin1String("arm64") ? QStringLiteral("Tools/Llvm/ARM64/bin") : QStringLiteral("Tools/Llvm/x64/bin"));
-    if (QFileInfo::exists(QDir(llvm).filePath(QStringLiteral("clang-cl.exe"))))
-        env.insert(QStringLiteral("PATH"), QDir::toNativeSeparators(llvm) + QLatin1Char(';') + env.value(QStringLiteral("PATH")));
     *source = QDir::toNativeSeparators(script);
     return env;
 }
@@ -167,15 +160,20 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
     Q_UNUSED(dev_environment)
 #endif
     // A release package carries pinned CMake and Ninja (and Python on Windows); they come first.
-    // An LLVM installed in its default Windows location is a fallback compiler.
+    // The packaged compiler wins even inside a Visual Studio developer shell.
     QStringList path = result.environment.value(QStringLiteral("PATH")).split(QDir::listSeparator(), Qt::SkipEmptyParts);
     for (const auto& relative : {QStringLiteral("tools"), QStringLiteral("tools/cmake/bin")}) {
         const QString dir = QDir(root).filePath(relative);
         if (QFileInfo(dir).isDir()) path.prepend(QDir::toNativeSeparators(dir));
     }
 #ifdef Q_OS_WIN
-    const QString llvm = QDir(result.environment.value(QStringLiteral("ProgramFiles"))).filePath(QStringLiteral("LLVM/bin"));
-    if (QFileInfo::exists(QDir(llvm).filePath(QStringLiteral("clang-cl.exe")))) path.append(QDir::toNativeSeparators(llvm));
+    const auto cpu = QSysInfo::currentCpuArchitecture() == QLatin1String("arm64")
+                         ? QStringLiteral("arm64") : QStringLiteral("x64");
+    const auto llvm = QDir(root).filePath(QFileInfo::exists(QDir(root).filePath(QStringLiteral("package-manifest.json")))
+        ? QStringLiteral("tools/llvm/bin")
+        : QStringLiteral(".local/toolchains/llvm-" PS3_NATIVE_LLVM_VERSION "-windows-") + cpu + QStringLiteral("/bin"));
+    if (QFileInfo::exists(QDir(llvm).filePath(QStringLiteral("clang-cl.exe"))))
+        path.prepend(QDir::toNativeSeparators(llvm));
 #endif
     result.environment.insert(QStringLiteral("PATH"), path.join(QDir::listSeparator()));
     // Python: an explicit choice, else the usual launchers. The version check also

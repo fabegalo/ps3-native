@@ -37,7 +37,7 @@ Rectangle {
     ConfirmDialog {
         id: setupDialog
         title: qsTr("Set up preparation tools?")
-        message: qsTr("The Microsoft installer will open with Clang, MSVC and the Windows SDK selected. Confirm the license and administrator prompt. Preparation resumes after verification.")
+        message: qsTr("The Microsoft installer will open with MSVC and the Windows SDK selected. Confirm the license and administrator prompt. Preparation resumes after verification.")
         confirmText: qsTr("Set up and continue")
         onConfirmed: Launcher.setupTools(panel.entryId)
     }
