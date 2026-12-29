@@ -5,10 +5,11 @@
 Compile original PlayStation 3 games for PC using the PPU and SPU recompilers and RSX graphics from [ps3recomp](https://github.com/sp00nznet/ps3recomp) by Ned Heller / sp00nznet.
 
 <p align="center">
-  <img src="docs/assets/angry-birds-trilogy-level-cleared.png" alt="Angry Birds Trilogy, Classic 1-1 cleared with 29,850 points" width="760" />
+  <img src="docs/assets/ascension.png" alt="God of War: Ascension on the ramparts" width="49%" />
+  <img src="docs/assets/ascension-combo.png" alt="Prison combat" width="49%" />
 </p>
 
-*Angry Birds Trilogy completed Classic 1-1 with 29,850 points and loaded 1-2 on Windows x64 with D3D12.*
+*God of War: Ascension running on Windows x64 with D3D12. Speed still varies during combat.*
 
 ## Current status
 

@@ -5,10 +5,11 @@
 Recompile jogos originais de PlayStation 3 para PC com os recompiladores de PPU e SPU e os gráficos RSX do [ps3recomp](https://github.com/sp00nznet/ps3recomp), de Ned Heller / sp00nznet.
 
 <p align="center">
-  <img src="docs/assets/angry-birds-trilogy-level-cleared.png" alt="Angry Birds Trilogy, fase Classic 1-1 concluída com 29.850 pontos" width="760" />
+  <img src="docs/assets/ascension.png" alt="God of War: Ascension na muralha" width="49%" />
+  <img src="docs/assets/ascension-combo.png" alt="Combate na prisão" width="49%" />
 </p>
 
-*Angry Birds Trilogy concluiu a fase Classic 1-1 com 29.850 pontos e carregou a 1-2 no Windows x64 com D3D12.*
+*God of War: Ascension em execução no Windows x64 com D3D12. A velocidade ainda varia durante o combate.*
 
 ## Estado atual
 
