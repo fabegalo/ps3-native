@@ -145,6 +145,8 @@ def windows_runtime(output, architecture, cache):
             target.write_bytes(archive.read(item))
     with zipfile.ZipFile(cached(pins['ninja'], cache)) as archive:
         (tools / 'ninja.exe').write_bytes(archive.read('ninja.exe'))
+    # The official Windows zip omits COPYING from ninja-build/ninja v1.13.2.
+    copy(ROOT / 'licenses/Ninja.txt', licenses / 'Ninja/LICENSE.txt')
     vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     install = Path(subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-property', 'installationPath'],
                                            text=True).splitlines()[0].strip())
@@ -182,8 +184,6 @@ def qt_licenses(output, cache):
             '\n'.join(sorted(attributions)), encoding='utf-8', newline='\n')
         lines.append(f"{entry['url']}\n  sha256 {entry['sha256']}")
     (output / 'licenses/Qt/SOURCES.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
-    # Ninja ships without its license text; the Apache-2.0 text is identical in Qt's set.
-    copy(output / 'licenses/Qt/qtbase/Apache-2.0.txt', output / 'licenses/Ninja/LICENSE.txt')
 
 
 def deploy_qt(launcher, cli_build, output, cache_values, target):
