@@ -952,6 +952,19 @@ int main(int argc, char** argv) {
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x6000)] || !spu_ls_stores_proved(&ctx, 0x6000, 16) ||
         spu_ls_read32(&ctx, 0x6000) != 2) return 116;
     if (ctx.code_window_low != 0x5010 || ctx.code_window_size != SPU_LS_SIZE - 0x5010) return 118;
+    /* A short probe sees the closed bit just behind the second run.
+     * Keep advancing, including when the winning run straddles two words. */
+    {
+        static spu_context fragmented;
+        fragmented.ls = fragmented.ls_store;
+        fragmented.active_code = &other;
+        fragmented.dcache_id = 1;
+        memset(fragmented.code_initial_map, 0xFF, sizeof fragmented.code_initial_map);
+        fragmented.code_initial_map[0] = ~(UINT64_C(0xF) | (UINT64_C(0x1FF) << 5) | (UINT64_C(0xFF) << 56));
+        fragmented.code_initial_map[1] = ~UINT64_C(0xF);
+        spu_code_write_check(&fragmented, 0, 16);
+        if (fragmented.code_window_low != 56 * 16 || fragmented.code_window_size != 12 * 16) return 129;
+    }
     /* Relocated code is compared once at each address: a write there ends only that one. */
     const spu_overlay_code_segment moving = {0x7000, 4, late_code};
     spu_code_enter_inline(&ctx, &moving, 0x1000);
