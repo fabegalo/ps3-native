@@ -15816,7 +15816,17 @@
  
 --- a/libs/video/rsx_vertex_compact.c
 +++ b/libs/video/rsx_vertex_compact.c
-@@ -33,60 +33,90 @@ static float rsx_compact_be_f16(const u8* p)
+@@ -5,6 +5,9 @@
+ #include <limits.h>
+ #include <stdlib.h>
+ #include <string.h>
++#if defined(__SSSE3__) && defined(__SSE4_1__)
++#include <immintrin.h>
++#endif
+ 
+ static float rsx_compact_be_f32(const u8* p)
+ {
+@@ -33,60 +36,120 @@ static float rsx_compact_be_f16(const u8* p)
      return f;
  }
  
@@ -15854,25 +15864,6 @@
 -                (source[component * 2] << 8) | source[component * 2 + 1]);
 -            out[component] = (float)value;
 -            break;
--        }
--        case RSX_VTX_TYPE_CMP32: {
--            const u32 word =
--                ((u32)source[0] << 24) | ((u32)source[1] << 16) |
--                ((u32)source[2] << 8) | (u32)source[3];
--            s32 x = (s32)(word & 0x7FF);
--            s32 y = (s32)((word >> 11) & 0x7FF);
--            s32 z = (s32)((word >> 22) & 0x3FF);
--            if (x & 0x400) x -= 0x800;
--            if (y & 0x400) y -= 0x800;
--            if (z & 0x200) z -= 0x400;
--            out[0] = (float)x / 1023.0f;
--            out[1] = (float)y / 1023.0f;
--            out[2] = (float)z / 511.0f;
--            out[3] = 1.0f;
--            return 1;
--        }
--        default:
--            return 0;
 +    if (!size) return 1;
 +    if (size > 4) size = 4;
 +    /* One dispatch for the whole attribute. Do not read a fourth
@@ -15896,6 +15887,21 @@
 +            const s16 value = (s16)((source[i*2] << 8) | source[i*2+1]);
 +            out[i] = type == RSX_VTX_TYPE_SNORM16 ? value / 32767.0f : (float)value;
          }
+-        case RSX_VTX_TYPE_CMP32: {
+-            const u32 word =
+-                ((u32)source[0] << 24) | ((u32)source[1] << 16) |
+-                ((u32)source[2] << 8) | (u32)source[3];
+-            s32 x = (s32)(word & 0x7FF);
+-            s32 y = (s32)((word >> 11) & 0x7FF);
+-            s32 z = (s32)((word >> 22) & 0x3FF);
+-            if (x & 0x400) x -= 0x800;
+-            if (y & 0x400) y -= 0x800;
+-            if (z & 0x200) z -= 0x400;
+-            out[0] = (float)x / 1023.0f;
+-            out[1] = (float)y / 1023.0f;
+-            out[2] = (float)z / 511.0f;
+-            out[3] = 1.0f;
+-            return 1;
 +        break;
 +    case RSX_VTX_TYPE_CMP32: {
 +        const u32 word =
@@ -15912,7 +15918,7 @@
 +        out[2] = (float)z / 511.0f;
 +        out[3] = 1.0f;
 +        return 1;
-     }
++    }
 +    default:
 +        return 0;
 +    }
@@ -15936,6 +15942,38 @@
 +        decode_element(t, n, base + elements[i] * stride, out[i][slot]); \
 +    return 1; \
 +} while (0)
++#if defined(__SSSE3__) && defined(__SSE4_1__)
++    if (type == RSX_VTX_TYPE_FLOAT && size == 3) {
++        const __m128i order = _mm_setr_epi8(3,2,1,0, 7,6,5,4, 11,10,9,8, 12,13,14,15);
++        for (u32 i = 0; i < count; ++i) {
++            /* The last position may end exactly at a mapping boundary. */
++            __m128i xyz = _mm_setr_epi32(0,0,0,0x3F800000);
++            memcpy(&xyz, base + elements[i] * stride, 12);
++            _mm_storeu_ps(out[i][slot], _mm_castsi128_ps(_mm_shuffle_epi8(xyz, order)));
+         }
+-        default:
+-            return 0;
++        return 1;
++    }
++#if defined(__AVX2__)
++    if (type == RSX_VTX_TYPE_CMP32) {
++        /* Sign-extend the packed 11/11/10 fields independently. Division
++         * matches the scalar reference, including the negative endpoints. */
++        const __m128i left = _mm_setr_epi32(21, 10, 0, 32);
++        const __m128i right = _mm_setr_epi32(21, 21, 22, 0);
++        const __m128 scale = _mm_setr_ps(1023.0f, 1023.0f, 511.0f, 1.0f);
++        for (u32 i = 0; i < count; ++i) {
++            u32 word;
++            memcpy(&word, base + elements[i] * stride, 4);
++            const __m128i raw = _mm_set1_epi32((int)__builtin_bswap32(word));
++            const __m128i xyz = _mm_srav_epi32(_mm_sllv_epi32(raw, left), right);
++            const __m128 xyzw = _mm_cvtepi32_ps(_mm_insert_epi32(xyz, 1, 3));
++            _mm_storeu_ps(out[i][slot], _mm_div_ps(xyzw, scale));
+         }
++        return 1;
+     }
++#endif
++#endif
 +    if (type == RSX_VTX_TYPE_HALF && size == 2) DECODE_RUN(RSX_VTX_TYPE_HALF, 2);
 +    if (type == RSX_VTX_TYPE_HALF && size == 4) DECODE_RUN(RSX_VTX_TYPE_HALF, 4);
 +    if (type == RSX_VTX_TYPE_FLOAT && size == 4) DECODE_RUN(RSX_VTX_TYPE_FLOAT, 4);
@@ -15953,7 +15991,7 @@
      return 1;
  }
  
-@@ -151,19 +181,33 @@ void rsx_vertex_fetch_plan_init(
+@@ -151,19 +214,33 @@ void rsx_vertex_fetch_plan_init(
  
  u32 rsx_vertex_inline_layout(
      const rsx_dispatch* rsx, u32 offsets[RSX_DSP_NUM_VERTEX_ATTR])

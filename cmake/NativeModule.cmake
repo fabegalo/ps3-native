@@ -293,6 +293,17 @@ if(PS3_NATIVE_SPU_DIR)
                 # Lifted SPU code only runs below spu_run_with_halt, which sets the SPU float mode.
                 set_property(SOURCE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c" APPEND PROPERTY
                     COMPILE_DEFINITIONS SPU_FLOAT_RZ_CODE)
+                # Match the preparation host's scheduling costs without
+                # widening the instruction set accepted by the module.
+                if(PS3_NATIVE_HOST_ISA STREQUAL "auto" AND NOT CMAKE_CROSSCOMPILING)
+                    if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+                        set(spu_tune "/clang:-mtune=native")
+                    else()
+                        set(spu_tune "-mtune=native")
+                    endif()
+                    set_property(SOURCE "${PS3_NATIVE_SPU_DIR}/${name}/spu_recomp.c" APPEND PROPERTY
+                        COMPILE_OPTIONS "$<$<CONFIG:Release>:${spu_tune}>")
+                endif()
             endif()
             # This original SPURS loader entry resets r1, abandoning the old guest stack.
             if(name STREQUAL "spu_5b62b86c8979609c33633d53cb0074d1b31a519d5222dec892f5a19da00dfb38")

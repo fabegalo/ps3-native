@@ -2449,16 +2449,22 @@ static int vertex_streams(void)
     GetSystemInfo(&info);
     u8* pages = VirtualAlloc(NULL, 2*info.dwPageSize, MEM_RESERVE, PAGE_NOACCESS);
     if (!pages || !VirtualAlloc(pages, info.dwPageSize, MEM_COMMIT, PAGE_READWRITE)) return 1;
-    for (u32 n=1; n<=5; ++n) {
-        const u32 bytes=n==5 ? 4 : n*4, stride=bytes+1;
+    for (u32 n=1; n<=6; ++n) {
+        const u32 bytes=n>=5 ? 4 : n*4, stride=bytes+1;
         rsx_vertex_stream stream={0};
         stream.slot=7; stream.stride=stride; stream.bytes=(u8)bytes;
-        stream.type=n==5 ? RSX_VTX_TYPE_UNORM8 : RSX_VTX_TYPE_FLOAT;
-        stream.components=(u8)(n==5 ? 4 : n);
+        stream.type=n==6 ? RSX_VTX_TYPE_CMP32 : n==5 ? RSX_VTX_TYPE_UNORM8 : RSX_VTX_TYPE_FLOAT;
+        stream.components=(u8)(n==6 ? 1 : n==5 ? 4 : n);
         u8* base=pages+info.dwPageSize-2*stride-bytes;
         for(u32 i=0;i<3;++i) {
             memcpy(base+i*stride,data,bytes);
             base[i*stride+3]=(u8)i;
+            if(n==6) {
+                /* Minimum and maximum signed fields, and minus one. */
+                const u32 words[] = {0x80200400u, 0x7FDFFBFFu, 0xFFFFFFFFu};
+                const u32 be=__builtin_bswap32(words[i]);
+                memcpy(base+i*stride,&be,4);
+            }
         }
         float out[4][RSX_MAX_VERTEX_ATTRIBS][4], expected[4][RSX_MAX_VERTEX_ATTRIBS][4];
         memset(out,0x55,sizeof out);
