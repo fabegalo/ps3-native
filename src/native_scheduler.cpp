@@ -24,16 +24,18 @@ extern "C" void ppu_resv_resume(void);
 extern "C" void ppu_resv_suspend(void);
 // Spread a full GameOS group over separate physical cores. Leave room
 // for the PPU in addition to the core already set aside for FIFO work.
-uint64_t spu_worker_core(uint64_t available, unsigned index, unsigned count) {
-    if (count != 6 || index >= count || std::popcount(available) <= 6) return 0;
-    for (unsigned i=0; i<=index; ++i) available &= available-1;
+uint64_t cell_worker_core(uint64_t available, unsigned slot, unsigned workers) {
+    if (workers != 6 || slot > workers || std::popcount(available) <= 6) return 0;
+    for (unsigned i=0; i<slot; ++i) available &= available-1;
     return available & (uint64_t(0)-available);
 }
 
 #ifdef _WIN32
-extern "C" void spu_scheduler_place_worker(uint32_t index, uint32_t count) {
-    // Host threads are reused. Do this once, outside the SPU execution loop.
-    if (count != 6 || index >= count) return;
+// The boot thread can start before the FIFO reserves its core. Defer its
+// selection until a full SPU group has successfully used the process defaults.
+static std::atomic<bool> group_placed{false};
+static thread_local bool primary_pending = false;
+static void place_cell_worker(unsigned slot) {
     const auto thread = GetCurrentThread();
     const auto process = GetCurrentProcess();
     ULONG selected = 0, n = 0, bytes = 0;
@@ -63,7 +65,7 @@ extern "C" void spu_scheduler_place_worker(uint32_t index, uint32_t count) {
         cache = cpu.LastLevelCacheIndex;
         cores |= uint64_t(1) << cpu.CoreIndex;
     }
-    const uint64_t core = spu_worker_core(cores, index, count);
+    const uint64_t core = cell_worker_core(cores, slot, 6);
     if (!core) return;
     ULONG siblings[64], used = 0;
     for (unsigned i=0; i<entries; ++i) {
@@ -71,7 +73,11 @@ extern "C" void spu_scheduler_place_worker(uint32_t index, uint32_t count) {
         if ((core & (uint64_t(1) << cpu.CoreIndex)) && std::find(ids, ids+n, cpu.Id) != ids+n)
             siblings[used++] = cpu.Id;
     }
-    if (used) SetThreadSelectedCpuSets(thread, siblings, used);
+    if (used && SetThreadSelectedCpuSets(thread, siblings, used) && slot)
+        group_placed.store(true, std::memory_order_relaxed);
+}
+extern "C" void spu_scheduler_place_worker(uint32_t index, uint32_t count) {
+    if (count == 6 && index < count) place_cell_worker(index+1);
 }
 #endif
 
@@ -153,6 +159,9 @@ extern "C" void ppu_scheduler_begin(void) {
     std::lock_guard lock(mutex);
     if (enabled.load()) stop("session already owns a scheduler");
     threads={}; slots=0; sequence=0; binding={}; ppu_host.permit_key=0;
+#ifdef _WIN32
+    primary_pending = true;
+#endif
     enabled.store(true,std::memory_order_release);
 }
 extern "C" void ppu_scheduler_register(uint64_t id,int32_t* base) {
@@ -194,6 +203,12 @@ __declspec(noinline)
 __attribute__((noinline))
 #endif
 static void checkpoint_slow(uint64_t id) {
+#ifdef _WIN32
+    if (primary_pending && group_placed.load(std::memory_order_relaxed)) {
+        primary_pending = false;
+        place_cell_worker(0);
+    }
+#endif
     std::unique_lock lock(mutex); auto& t=get(id); owner(t,id);
     if (t.state==running && rank(t)<2) return;
     if (t.state==dormant) stop("unstarted worker executed AOT code");

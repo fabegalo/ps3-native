@@ -27,8 +27,8 @@ void ppu_scheduler_release(uint64_t, uint64_t);
 void ppu_thread_scheduler_begin(void);
 #ifdef __cplusplus
 }
-// A zero mask leaves placement to the host scheduler.
-uint64_t spu_worker_core(uint64_t available, unsigned index, unsigned count);
+// Slot zero is the primary PPU. Slots 1..workers are SPUs. A zero mask keeps OS policy.
+uint64_t cell_worker_core(uint64_t available, unsigned slot, unsigned workers);
 class PpuSchedulerService {
     uint64_t thread;
     int exceptions;
