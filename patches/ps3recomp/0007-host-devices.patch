@@ -962,7 +962,37 @@
  
          /* Keep the monotonic counter for tags/timestamps, but publish the
           * ring slot to the guest. SurMixer multiplies this value by the block
-@@ -623,8 +847,11 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+@@ -603,17 +827,18 @@
+     ps3_thread_name("audio mix");
+     printf("[cellAudio] Mixing thread started\n");
+ 
+-    /* The device deadline is every few ms and the guest threads keep every
+-     * core busy: run this one ahead of them (MMCSS "Pro Audio" when the
+-     * service is there, the highest normal priority anyway). avrt.dll is
+-     * loaded by hand so the runtime does not need avrt.lib to link. */
+-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+-    { HMODULE avrt = LoadLibraryW(L"avrt.dll");
+-      typedef HANDLE (WINAPI *set_mm_fn)(LPCWSTR, LPDWORD);
+-      set_mm_fn set_mm = avrt ? (set_mm_fn)(void*)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : NULL;
+-      DWORD task = 0;
+-      if (set_mm && !set_mm(L"Pro Audio", &task))
+-          fprintf(stderr, "[cellAudio] MMCSS Pro Audio unavailable (%lu)%c", (unsigned long)GetLastError(), 10); }
++    /* Use the host multimedia scheduler for this mixer only. Keep normal
++     * scheduling if the service is unavailable. Registration and release
++     * must be paired on this thread, even on an immediate stop. */
++    typedef HANDLE (WINAPI *set_mm_fn)(LPCWSTR, LPDWORD);
++    typedef BOOL (WINAPI *revert_mm_fn)(HANDLE);
++    HMODULE avrt = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
++    set_mm_fn set_mm = avrt ? (set_mm_fn)(void*)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : NULL;
++    revert_mm_fn revert_mm = avrt ? (revert_mm_fn)(void*)GetProcAddress(avrt, "AvRevertMmThreadCharacteristics") : NULL;
++    DWORD task = 0;
++    HANDLE registration = set_mm && revert_mm ? set_mm(L"Pro Audio", &task) : NULL;
++    if (!registration)
++        fprintf(stderr, "[cellAudio] MMCSS unavailable, using normal scheduling\n");
+ 
+     /* Pace to the device clock. The PS3 consumes one block every 5.33 ms;
+      * the old Sleep(2)/Sleep(5) loop keyed on a queue depth the 1056-frame
+@@ -623,8 +848,11 @@
       * With no device, pace on the performance counter instead. */
      LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
      unsigned long long blocks = 0;
@@ -975,7 +1005,17 @@
          if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
  #if AUDIO_BACKEND_WASAPI
          /* Device queue under half a block: it is about to play silence (an
-@@ -700,13 +927,16 @@ static void* audio_mix_thread_func(void* arg)
+@@ -676,6 +904,9 @@
+         audio_notify_event_queues();
+     }
+ 
++    if (registration && !revert_mm(registration))
++        fprintf(stderr, "[cellAudio] MMCSS release failed (%lu)\n", (unsigned long)GetLastError());
++    if (avrt) FreeLibrary(avrt);
+     printf("[cellAudio] Mixing thread stopped\n");
+     return 0;
+ }
+@@ -700,13 +931,16 @@ static void* audio_mix_thread_func(void* arg)
      audio_pace_init(&pacer, now_ns);
  
      unsigned long blocks = 0; float peak = 0.0f;
@@ -993,7 +1033,7 @@
          const u32 queued_blocks = has_device
              ? audio_backend_queued_samples() / CELL_AUDIO_BLOCK_SAMPLES : 0;
  
-@@ -748,18 +978,18 @@ static void* audio_mix_thread_func(void* arg)
+@@ -748,18 +982,18 @@ static void* audio_mix_thread_func(void* arg)
  
  static int audio_start_mix_thread(void)
  {
@@ -1015,7 +1055,7 @@
          return -1;
      }
      s_mix_thread_live = 1;
-@@ -769,10 +999,18 @@ static int audio_start_mix_thread(void)
+@@ -769,10 +1003,18 @@ static int audio_start_mix_thread(void)
  
  static void audio_stop_mix_thread(void)
  {
@@ -1035,7 +1075,7 @@
          CloseHandle(s_mix_thread);
          s_mix_thread = NULL;
      }
-@@ -801,6 +1039,11 @@ s32 cellAudioInit(void)
+@@ -801,6 +1043,11 @@ s32 cellAudioInit(void)
       * waiting on work we cannot yet complete; failing here lets a title take its
       * silent path and keep going. Diagnostic first, workaround second. */
      if (getenv("PS3_NO_AUDIO")) {
@@ -1047,7 +1087,7 @@
          printf("[cellAudio] PS3_NO_AUDIO -- reporting audio unavailable\n");
          return (s32)CELL_AUDIO_ERROR_NOT_INIT;
      }
-@@ -808,12 +1051,24 @@ s32 cellAudioInit(void)
+@@ -808,12 +1055,24 @@ s32 cellAudioInit(void)
  
      if (s_audio_initialized)
          return CELL_AUDIO_ERROR_ALREADY_INIT;
@@ -1072,7 +1112,7 @@
          printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
          /* Don't fail -- games should still run without audio */
      }
-@@ -829,10 +1084,16 @@ s32 cellAudioInit(void)
+@@ -829,10 +1088,16 @@ s32 cellAudioInit(void)
        s_audio_start_us = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL; }
  #endif
      if (audio_start_mix_thread() < 0) {
@@ -1089,7 +1129,7 @@
      return CELL_OK;
  }
  
-@@ -856,6 +1117,7 @@ s32 cellAudioQuit(void)
+@@ -856,6 +1121,7 @@ s32 cellAudioQuit(void)
  
      mutex_destroy(&s_audio_mutex);
      s_audio_initialized = 0;
@@ -1097,7 +1137,7 @@
      return CELL_OK;
  }
  
-@@ -904,6 +1166,9 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+@@ -904,6 +1170,9 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
      memset(&port->param, 0, sizeof(port->param));
      port->param.nChannel = nch;
      port->param.nBlock   = nblk;
@@ -1107,7 +1147,7 @@
      port->read_index  = 0;
      port->write_index = 0;
  
-@@ -920,14 +1185,15 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+@@ -920,14 +1189,15 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
                     "Audio port storage exceeds its reserved VM window");
      u32 guest_buf = VM_AUDIO_BASE + (u32)found * VM_AUDIO_PORT_SIZE;
      u32 guest_ridx = guest_buf + 0x100000u;
@@ -1125,7 +1165,7 @@
      vm_write64(guest_ridx, 0);                        /* read index counter (u64, see below) */
  
      port->port_addr     = guest_buf;
-@@ -939,6 +1205,22 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+@@ -939,6 +1209,22 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
      return CELL_OK;
  }
  
@@ -1148,7 +1188,7 @@
  s32 cellAudioPortClose(u32 portNum)
  {
      printf("[cellAudio] PortClose(port=%u)\n", portNum);
-@@ -947,7 +1229,7 @@ s32 cellAudioPortClose(u32 portNum)
+@@ -947,7 +1233,7 @@ s32 cellAudioPortClose(u32 portNum)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
      if (portNum >= CELL_AUDIO_PORT_MAX)
@@ -1157,7 +1197,7 @@
  
      mutex_lock(&s_audio_mutex);
  
-@@ -975,13 +1257,19 @@ s32 cellAudioPortStart(u32 portNum)
+@@ -975,13 +1261,19 @@ s32 cellAudioPortStart(u32 portNum)
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
@@ -1182,7 +1222,7 @@
      s_ports[portNum].running = 1;
      mutex_unlock(&s_audio_mutex);
  
-@@ -995,13 +1283,18 @@ s32 cellAudioPortStop(u32 portNum)
+@@ -995,13 +1287,18 @@ s32 cellAudioPortStop(u32 portNum)
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  

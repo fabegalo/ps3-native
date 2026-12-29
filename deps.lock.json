@@ -410,7 +410,7 @@
       },
       {
         "path": "patches/ps3recomp/0007-host-devices.patch",
-        "sha256": "675664b0053cb6dfc6072c3e8f8e96bd650cf4e966154f93fd548544132337c8",
+        "sha256": "2290c6f5aab2cb0f1c307724513e894486dad6cbb3c84a1cfa2d42812dc44996",
         "source_hash_normalization": "LF",
         "files": {
           "libs/input/cellPad.c": {
@@ -419,7 +419,7 @@
           },
           "libs/audio/cellAudio.c": {
             "before": "0fb012570fd42f782e9f5954ffe6b5342268837e0485fdee8d31023e9af70895",
-            "after": "f7311b2ceaf04e2956de59bb2c5274cb837d6e72c56c7b2f8892bf5cb0459e76"
+            "after": "54afe68b835bd225bba0713040625bf6337946560d0d2d4b183641efc76b9c67"
           },
           "libs/misc/cellAvconfExt.c": {
             "before": "a994079ff28e40a1bb78c1875c7373e3393728536153099447a2e62c7a15d713",

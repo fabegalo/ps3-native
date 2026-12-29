@@ -190,6 +190,15 @@ int main(int argc, char** argv)
         audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
         return 1;
     }
+#ifdef _WIN32
+    /* An immediate stop exercises both ends of the mixer on the same
+     * thread, without opening a device or entering the mixing loop. */
+    const int priority = GetThreadPriority(GetCurrentThread());
+    for (int pass = 0; pass < 2; ++pass) {
+        if (s_mix_thread_running || audio_mix_thread_func(NULL) ||
+            GetThreadPriority(GetCurrentThread()) != priority) return 30;
+    }
+#endif
     if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
     mutex_init(&s_audio_mutex); s_audio_initialized = 1;
     for (unsigned channels = 2; channels <= 8; channels += 6) {
