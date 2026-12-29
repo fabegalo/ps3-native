@@ -5223,7 +5223,41 @@ int main(int argc, char** argv) {
                vm_read32(0x3161C)!=0xA5A5A5A5 ||
                invoke(817,UINT64_MAX,opcode,UINT64_MAX,0x20)!=(u32)CELL_EFAULT) return 45;
         }
-        puts("Mounted utility cache: owner mkdir/rmdir/unlink, real I/O, retained contents, measured geometry and partial-copy bounds verified");return 0;
+        // Exercise the interval between the FS server and its caller's
+        // return checkpoint without assuming how long a host flush takes.
+        strcpy((char*)vm_base+0x31000,"/dev_hdd1/own-dir/cache.idx");
+        if(invoke(801,0x31000,0x42,0x31200,0600)) return 50;
+        const u32 sync_fd=vm_read32(0x31200);
+        int32_t priorities[]={10,20,20};
+        ctx.thread_id=1;
+        ppu_scheduler_begin();
+        for(unsigned i=1;i<=3;++i) {
+            ppu_scheduler_register(i,&priorities[i-1]);
+            ppu_scheduler_start(i);
+        }
+        ppu_scheduler_attach(1);
+        {
+            PpuSchedulerService service(1);
+            ctx.gpr[3]=sync_fd;
+            if(ps3_native_fs_dispatch(820,&ctx)) return 51;
+            std::atomic<unsigned> active{0};
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            auto peer=[&](unsigned id) {
+                ppu_scheduler_attach(id);
+                ppu_scheduler_checkpoint(id);
+                ++active;
+                while(active.load()!=2) {
+                    if(std::chrono::steady_clock::now()>until) std::abort();
+                    std::this_thread::yield();
+                }
+                ppu_scheduler_finish(id);
+            };
+            std::thread first(peer,2),second(peer,3);
+            first.join();second.join();
+        }
+        if(invoke(804,sync_fd)) return 52;
+        ppu_scheduler_finish(1);
+        puts("Mounted utility cache: owner mkdir/rmdir/unlink, real I/O, durable sync scheduling, retained contents, measured geometry and partial-copy bounds verified");return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "fs_udf_query")) {
         if (vm_init() || vm_commit(0x30000, 0x10000)) return 1;
