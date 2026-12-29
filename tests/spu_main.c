@@ -1166,6 +1166,30 @@ int main(int argc, char** argv) {
         fprintf(stderr, "terminal stop resumed host callers: halted=%d continued=%d\n", halted, continued_after_stop);
         return 22;
     }
+    /* Dense overlays may straddle two map words, end at the last LS byte,
+     * or start between quadwords. Check the merged map against byte ranges. */
+    const uint32_t origin = 0x14000, ea = 0xAB0000, span = 0x810;
+    const spu_overlay_code_segment pieces[] = {
+        {origin + 0x80C, 4, blank}, {origin + 12, 12, blank},
+        {origin + 0x3FC, 8, blank}, {origin + 4, 12, blank}};
+    if (!spu_overlay_register_verified_reloc(ea, origin, span, 190, pieces, 4)) return 150;
+    const uint32_t bases[] = {0x9000, 0x9010, 0x93F0, 0x93F4, SPU_LS_SIZE - span};
+    for (unsigned k = 0; k < sizeof bases / sizeof bases[0]; ++k) {
+        const uint32_t base = bases[k];
+        spu_context_init(&ctx, 0); ctx.image_id = 123;
+        (void)spu_lifted_lookup(&ctx, 0x3FFF0);
+        memcpy(ctx.ls + segment.lsa, own_code, sizeof own_code);
+        spu_code_enter(&ctx, &segment, 0);
+        spu_overlay_note_get(&ctx, ea, ctx.ls + base, span);
+        spu_code_write_check(&ctx, 0x4000, 16);
+        uint64_t reference[SPU_LS_SIZE / 1024] = {0};
+        for (unsigned j = 0; j < 4; ++j)
+            for (unsigned offset = 0; offset < pieces[j].size; ++offset) {
+                uint32_t a = base + pieces[j].lsa - origin + offset;
+                reference[a >> 10] |= UINT64_C(1) << ((a >> 4) & 63);
+            }
+        if (!ctx.code_owner_valid || memcmp(ctx.code_owner_map, reference, sizeof reference)) return 151;
+    }
     printf("SPU AOT: real MFC GET + arithmetic + PUT, all 16 bytes %s\n", ok ? "verified" : "FAILED");
     vm_shutdown();
     return !ok;
