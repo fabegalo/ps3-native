@@ -880,9 +880,20 @@ int main(int argc, char** argv) {
     const uint32_t before = (uint32_t)ppu_timebase_now();
     spu_thread_decrementer_init(&ctx, 2);
     const uint32_t after = (uint32_t)ppu_timebase_now();
-    if (!ctx.dec_base_ns || (uint32_t)(~ctx.decrementer - before) > (uint32_t)(after - before)) return 6;
+    if (!ctx.dec_base_ticks || (uint32_t)(~ctx.decrementer - before) > (uint32_t)(after - before) ||
+        ~ctx.decrementer != (uint32_t)ctx.dec_base_ticks) return 6;
+    const uint32_t synced = ~spu_rdch(&ctx, SPU_RdDec)._u32[0];
+    if (synced - after > (uint32_t)ppu_timebase_now() - after) return 8;
+    spu_wrch(&ctx, SPU_WrDec, spu_make_preferred_u32(42));
+    const uint64_t stamp = ctx.dec_base_ticks;
+    if (ctx.decrementer != 42 || !stamp) return 9;
+    /* Advance the elapsed interval past a wrap, without waiting 54 seconds. */
+    ctx.dec_base_ticks -= (UINT64_C(1) << 32) + 1234;
+    const uint32_t elapsed_before = (uint32_t)(ppu_timebase_now() - stamp);
+    const uint32_t elapsed = 42u - spu_rdch(&ctx, SPU_RdDec)._u32[0] - 1234u;
+    if (elapsed - elapsed_before > (uint32_t)(ppu_timebase_now() - stamp) - elapsed_before) return 10;
     spu_thread_decrementer_init(&ctx, 0);
-    if (ctx.decrementer || !ctx.dec_base_ns) return 7;
+    if (ctx.decrementer || !ctx.dec_base_ticks) return 7;
     const uint8_t own_code[4] = {0x40, 0x80, 0x03, 0x83};
     const spu_overlay_code_segment segment = {0x3000, 4, own_code};
     if (!spu_overlay_register_initial_image(123, &segment, 1)) return 2;

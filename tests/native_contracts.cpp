@@ -6266,6 +6266,12 @@ int main(int argc, char** argv) {
         vm_shutdown(); return 0;
     }
     if (argc == 2 && !strncmp(argv[1], "video_clock", 11)) {
+        // 399 ticks per 5 microseconds. Bracket the read so scheduling
+        // delays cannot be mistaken for disagreement about the origin.
+        const u64 before_us = ps3_system_time_us();
+        const u64 tb = ppu_timebase_now();
+        const u64 after_us = ps3_system_time_us();
+        if (tb < before_us * 399 / 5 || tb > (after_us + 1) * 399 / 5) return 6;
         u64 edge = UINT64_MAX;
         const u64 epoch = 50000000, period = 1331330, end = epoch + period * 60000u;
         if (!strcmp(argv[1], "video_clock_edge")) { cellGcmVideoTick(epoch); return 5; }

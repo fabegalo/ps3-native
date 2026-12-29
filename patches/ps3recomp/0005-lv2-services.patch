@@ -24,18 +24,16 @@
  #include "../memory/vm.h"
  #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
  #include <string.h>
-@@ -29,14 +41,19 @@
+@@ -29,14 +41,17 @@
  
  #ifdef _WIN32
  static LARGE_INTEGER s_qpc_freq;
 -static int           s_qpc_init = 0;
-+static LARGE_INTEGER s_timebase_origin;
 +static INIT_ONCE s_qpc_once = INIT_ONCE_STATIC_INIT;
 +static BOOL CALLBACK qpc_initialize(PINIT_ONCE once, PVOID parameter, PVOID* context)
 +{
 +    (void)once; (void)parameter; (void)context;
 +    QueryPerformanceFrequency(&s_qpc_freq);
-+    QueryPerformanceCounter(&s_timebase_origin);
 +    return TRUE;
 +}
  
@@ -49,16 +47,18 @@
  }
  
  int64_t lv2_usec_deadline(uint64_t usec)
-@@ -77,7 +94,7 @@
-     ensure_qpc_init();
-     LARGE_INTEGER now;
-     QueryPerformanceCounter(&now);
--    uint64_t d = (uint64_t)now.QuadPart;
-+    uint64_t d = (uint64_t)(now.QuadPart - s_timebase_origin.QuadPart);
-     uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
-     return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
- #else
-@@ -137,7 +154,11 @@
+@@ -87,8 +102,8 @@
+ #endif
+ }
+ 
+-/* Microseconds of guest system time (sys_time_get_system_time). On Windows
+- * it counts from the first read, elsewhere it is the host monotonic clock.
++/* Microseconds of guest system time (sys_time_get_system_time), with
++ * the same monotonic origin as the PPU timebase on every platform.
+  * cellGcmGetLastFlipTime stamps flips with it too: titles pace frames as
+  * period - (system time - last flip time), so the two must share clock and
+  * unit (the flip stamp used to be absolute QPC nanoseconds, which made that
+@@ -137,7 +152,11 @@
      val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
            ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
  #endif
@@ -70,7 +70,7 @@
  }
  
  static void write_be64(uint32_t addr, uint64_t val)
-@@ -164,6 +185,7 @@
+@@ -164,6 +183,7 @@
  int64_t sys_timer_usleep(ppu_context* ctx)
  {
      uint64_t usec = LV2_ARG_U64(ctx, 0);
@@ -78,7 +78,7 @@
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
      { extern unsigned long long ps3_qpc_us(void);
        static int n=0; if (PS3_LOG_FIRST(n, 60))
-@@ -270,95 +292,60 @@
+@@ -270,95 +290,60 @@
          extern void ppu_log_host_chain(const char*);
          ppu_log_host_chain("usleep1ms"); } }
  
@@ -217,7 +217,7 @@
      }
  #endif
  
-@@ -372,16 +359,12 @@
+@@ -372,16 +357,12 @@
   * -----------------------------------------------------------------------*/
  int64_t sys_timer_sleep(ppu_context* ctx)
  {
@@ -240,7 +240,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -393,6 +376,26 @@
+@@ -393,6 +374,26 @@
  /* LV2 144: r3/r4 point to signed BE32 minute offsets. The first is the
   * standard UTC offset; the second is the current seasonal adjustment.
   * Derive the adjustment instead of assuming every DST shift is 60 minutes. */
@@ -267,7 +267,7 @@
  int64_t sys_time_get_timezone(ppu_context* ctx)
  {
      uint32_t zone_addr = LV2_ARG_PTR(ctx, 0);
-@@ -401,6 +404,14 @@
+@@ -401,6 +402,14 @@
          return (int32_t)CELL_EFAULT;
  
      int32_t standard_minutes, daylight_minutes;
@@ -282,7 +282,7 @@
  #ifdef _WIN32
      /* Ask the system, not the C runtime: _get_timezone and _get_dstbias do not exist in the msvcrt.dll that a
       * MinGW-w64 toolchain with the msvcrt runtime links against. Bias is minutes west of UTC. */
-@@ -429,6 +440,11 @@
+@@ -429,6 +438,11 @@
      return CELL_OK;
  }
  
@@ -294,7 +294,7 @@
  int64_t sys_time_get_current_time(ppu_context* ctx)
  {
      uint32_t sec_addr  = LV2_ARG_PTR(ctx, 0);
-@@ -436,21 +452,18 @@
+@@ -436,21 +450,18 @@
  
      uint64_t sec, nsec;
  
@@ -327,7 +327,7 @@
  
      if (sec_addr != 0) {
          write_be64(sec_addr, sec);
-@@ -459,6 +472,25 @@
+@@ -459,6 +470,25 @@
          write_be64(nsec_addr, nsec);
      }
  
@@ -353,7 +353,7 @@
      return CELL_OK;
  }
  
-@@ -477,318 +509,189 @@
+@@ -477,318 +507,189 @@
   * Periodic timer thread
   * -----------------------------------------------------------------------*/
  
@@ -847,7 +847,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -830,4 +733,6 @@
+@@ -830,4 +731,6 @@
      lv2_syscall_register(tbl, SYS_TIMER_USLEEP,            sys_timer_usleep);
      lv2_syscall_register(tbl, SYS_TIMER_SLEEP,             sys_timer_sleep);
      lv2_syscall_register(tbl, SYS_TIME_GET_CURRENT_TIME,   sys_time_get_current_time);

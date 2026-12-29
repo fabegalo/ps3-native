@@ -1,5 +1,17 @@
 --- a/runtime/spu/spu_lockstep.c
 +++ b/runtime/spu/spu_lockstep.c
+@@ -8,9 +8,8 @@
+  * RUNNABLE member (skipping members mid-block in a channel wait) and blocks
+  * until granted the token again -- cooperative round robin, not a scheduler.
+  *
+- * Adapted for this tree: timestamps use a local monotonic-ns clock (our RdDec
+- * uses dec_base_ns, not the guest timebase, so the decrementer-freeze anchor is
+- * kept on the unused dec_start_tb field -- a refinement for a later pass).
++ * Lockstep timestamps use a local monotonic-ns clock. The diagnostic
++ * dec_start_tb field is separate from the live PPU decrementer base.
+  */
+ #include "spu_lockstep.h"
+ #include "spu_context.h"
 @@ -23,7 +23,7 @@
  #  define WIN32_LEAN_AND_MEAN
  #  include <windows.h>

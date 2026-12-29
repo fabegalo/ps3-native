@@ -136,12 +136,12 @@ int ps3_job_replay(const char *path)
     job_start(&c, f, 1);
     if (!job.ret || job.ret >= SPU_LS_SIZE || c.pc >= SPU_LS_SIZE ||
         ((job.ret | c.pc) & 3) || job.ret != c.gpr[0]._u32[0]) job_error("invalid call");
-    uint64_t start = spu_host_ns();
+    uint64_t start = ps3_ft_now();
     spu_indirect_branch(&c);
     spu_drain_call(&c, job.ret);
     if (job.file) job_error("missing return");
     fprintf(stderr, "[spu-job] replay including comparisons: %llu ns\n",
-        (unsigned long long)(spu_host_ns()-start));
+        (unsigned long long)(ps3_ft_now()-start));
     return 0;
 }
 

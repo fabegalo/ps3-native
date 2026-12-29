@@ -86,7 +86,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "7bd9377bed99ce3ce81f8ce796e1645c8e7f67bd96fd52b7f3425f9b58772dfe",
+        "sha256": "50b631000928a3b2a0b7e64cc8176382f531a6759b134ef95ac9ac0aec8247e7",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_interp.c": {
@@ -95,7 +95,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "f13181e8bc8a67ac21f640f4b981f73c3c1209f1649b0aea6770e7a54a185286",
-            "after": "ef93205d339507065ef3409bb13057daac0707018a9e728a15ff240a48ee028a"
+            "after": "6e94a5eab28df8a13400828e9510b05cdc9739c48e3511335060fd10e0974fb4"
           },
           "runtime/spu/spu_workload.c": {
             "before": "85c07aabe9b6620da1e8bd06f4207e187343f0e11279697e92ebda8fd8b5d618",
@@ -131,7 +131,7 @@
           },
           "runtime/spu/spu_context.h": {
             "before": "1a4f91eebc3b3d61c61f01b312d07d0be79ac5acb4560d2023e4d8307453a367",
-            "after": "a9968d07684cd9fa97f296028cb13c2eac71abb680b86380b5a8ab14119cd411"
+            "after": "d6a1af9264b61c44e62c3fc9ce95863dd04afa48864e375ba0d408b71103629e"
           },
           "runtime/spu/spu_dma.h": {
             "before": "2723e1e71b032a246794b92ecfcf6ccf957ed7a8d1a107e4b02b4a91329fc57a",
@@ -232,12 +232,12 @@
       },
       {
         "path": "patches/ps3recomp/0005-lv2-services.patch",
-        "sha256": "a9d89a2d8ac8b6bad299fd6d15f8d694ef1ab6e4b558b4d96323894c8e26a0a3",
+        "sha256": "d88f83c476cf016647333e8e3937e08a599a372b31d4a26c52802cd5b884390f",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_timer.c": {
             "before": "fe29caa4ee4b655abe267fdc3204a58cb20757459c5c3f354239c82c3c1cd4eb",
-            "after": "0fd81ce0b73e91f8f1a6d35a146668d3081da5abfbf987d9c2d60faae2cfffdc"
+            "after": "9d60208b5b479fefaae4ba3d8dc923df2b561c5f49a83604626a043203620dab"
           },
           "runtime/syscalls/sys_ppu_thread.c": {
             "before": "56a619b7a98e5d15d917f30c496f77792ab92b7748866130e062af5ffaeb5ec4",
@@ -529,12 +529,12 @@
       },
       {
         "path": "patches/ps3recomp/0011-spu-arm64-spin-wait.patch",
-        "sha256": "2c2fd3f2bf31fa16b091673bde44c9002ecb636b4642b98517655e1086115375",
+        "sha256": "daf41328a5cce4bbde1ec46d557c07c6e8ddc2218a45c2f5e0eab4493df0f924",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/spu/spu_lockstep.c": {
             "before": "cf43f2b8868829417d6d688fc16a0b9a14bd100ca0fc3f9636cf7d4e047dc792",
-            "after": "4cb4d90c087282f04533870c39a0e96b8a92ba5669ca2028987393f7784cd5c5"
+            "after": "81d7cbddb55349d6cda4529934229232b074935cb30a66109a49e79a1dad45d9"
           }
         }
       },
