@@ -59,6 +59,18 @@ def body(rng, segments):
                 first, size = 16 * rng.randrange(40), 16 * rng.randint(1, 12)
                 segments.add((first, size))
                 lines += ['#ifdef PS3_NATIVE_STRICT', f'spu_code_enter_inline(ctx, &code_{first}_{size}, 0);', '#endif']
+        if not i:
+            # Two controls after an aligned adjustment, then an odd step
+            # that invalidates the alignment proof for subsequent controls.
+            lines += ['    ctx->gpr[1] = spu_ai(ctx->gpr[1], -304);',
+                      '    ctx->gpr[7] = spu_cwd(ctx->gpr[1], 4);',
+                      '    ctx->gpr[8] = spu_cwd(ctx->gpr[1], -8);',
+                      '    ctx->gpr[10] = spu_ls_read128(ctx, ctx->gpr[3]._u32[0] + 0x10);',
+                      '    ctx->gpr[11] = spu_ls_read128(ctx, ctx->gpr[3]._u32[0] + 0x20);',
+                      '    ctx->gpr[12] = spu_shufb(ctx->gpr[10], ctx->gpr[11], ctx->gpr[7]);',
+                      '    ctx->gpr[13] = spu_shufb(ctx->gpr[11], ctx->gpr[10], ctx->gpr[8]);',
+                      '    ctx->gpr[1] = spu_ai(ctx->gpr[1], 5);',
+                      '    ctx->gpr[14] = spu_cwd(ctx->gpr[1], 0);']
         lines += ['    ' + pure() for _ in range(rng.choice((0, 1, 2, 3, 5, 9)))]
         if rng.random() < .2:
             lines.append('    observe(ctx);')
@@ -97,6 +109,8 @@ def generate(root, out, seed=1, count=80):
         regions += sum(line.startswith('goto done') for line in kept)
         for name, text in (('plain', lines), ('kept', kept)):
             source += [f'static void {name}_{n}(spu_context* ctx) {{', *text, '}']
+    assert any('spu_cwd_pos(4)' in line for line in source)
+    assert not any('spu_cwd_pos(0)' in line for line in source)
     assert regions > count // 2 and all(sum(form in line for line in source) > count // 10 for form in ('spu_shufb_c', '_sz(', '= spu_pool(', '_near('))
     assert sum('goto turn' in line for line in source) > count // 10
     assert len(resumed) > count // 4
@@ -184,6 +198,7 @@ int main(int argc, char** argv)
                 if (round % 8 == 3) c->ls[@POOL@ + (next() & 63)] ^= 1;
                 for (unsigned r = 3; r < 6; ++r) c->gpr[r]._u32[0] = 0x20000 + (next() & (round & 2 ? 0x7F0 : 0x7FF));
                 if (round % 8 == 5) c->gpr[4]._u32[0] = SPU_LS_SIZE - 0x20;
+                c->gpr[1]._u32[0] = 0x38000 + (round & 15);
                 c->gpr[6]._u32[0] = next() & 0xF0;
                 c->gpr[20] = spu_splat_u32(1 + (next() & 31));
                 c->event_status = round % 8 == 4; c->event_mask = 1; c->int_enable = (round >> 2) & 1;
