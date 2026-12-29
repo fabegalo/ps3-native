@@ -240,6 +240,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_
     set_tests_properties(spu.float_est.v3.rz PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 120)
     # The rounding mode and the forms prepared SPU code runs with.
     get_target_property(options ps3-native-spu-float_vector_scalar-v3 COMPILE_OPTIONS)
+    # Exercise grouped floating-point replay in the same generated regions
+    # as the baseline test. The helper tests alone do not run lifted blocks.
+    add_executable(ps3-native-spu-regions-v3 "${gen}/spu_regions.c" ../src/native_isa.c)
+    add_dependencies(ps3-native-spu-regions-v3 ps3-native-spu-regions)
+    target_compile_definitions(ps3-native-spu-regions-v3 PRIVATE PS3_NATIVE_STRICT)
+    target_compile_options(ps3-native-spu-regions-v3 PRIVATE ${options})
+    target_link_libraries(ps3-native-spu-regions-v3 PRIVATE fixture_ppu)
+    add_test(NAME spu.aot.register_regions.v3 COMMAND ps3-native-spu-regions-v3)
+    set_tests_properties(spu.aot.register_regions.v3 PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 30)
+
     add_executable(ps3-native-spu-float_vector_scalar-rz "${PS3RECOMP_DIR}/runtime/spu/tests/test_spu_float_vector_scalar.c" ../src/native_isa.c)
     target_include_directories(ps3-native-spu-float_vector_scalar-rz PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
     target_compile_options(ps3-native-spu-float_vector_scalar-rz PRIVATE ${options})
