@@ -16050,7 +16050,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +31,374 @@
+@@ -26,113 +31,377 @@
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -16403,9 +16403,12 @@
 +{
 +    enum { GROUP = 32 };
 +    float values[GROUP][RSX_MAX_VERTEX_ATTRIBS][4];
++    /* A prepared packet has fixed streams. Each decoder replaces all four
++     * lanes of its slot, leaving disabled registers intact across groups. */
++    for (u32 i = 0; i < job->count && i < GROUP; ++i)
++        memcpy(values[i], job->registers, sizeof values[i]);
 +    for (u32 at = 0; at < job->count; at += GROUP) {
 +        const u32 n = job->count - at < GROUP ? job->count - at : GROUP;
-+        for (u32 i = 0; i < n; ++i) memcpy(values[i], job->registers, sizeof values[i]);
 +        for (u32 k = 0; k < job->streams; ++k)
 +            rsx_decode_stream(&job->stream[k], job->base[k], job->elements + at, n, values);
 +        /* Write the completed group sequentially to write-combined memory. */

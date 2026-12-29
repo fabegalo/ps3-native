@@ -2484,6 +2484,21 @@ static int vertex_streams(void)
         for (u32 i=0;i<4;++i)
             if(!rsx_vertex_decode_element(stream.type,stream.components,base+indices[i]*stride,expected[i][7])) return 2;
         if(!rsx_decode_stream(&stream,base,indices,4,out) || memcmp(out,expected,sizeof out)) return 3;
+
+        /* Cross group boundaries, change every source index between groups,
+         * and check both disabled registers and the short final group. */
+        rsx_fetch_job job={0};
+        u8 packet[RSX_FETCH_ELEMENTS+1][sizeof job.registers];
+        job.dst=(u8*)packet; job.count=RSX_FETCH_ELEMENTS;
+        job.streams=1; job.stream[0]=stream; job.base[0]=base;
+        memset(job.registers,0x55,sizeof job.registers);
+        memset(packet,0xcc,sizeof packet);
+        for (u32 i=0;i<job.count;++i) job.elements[i]=i%3;
+        rsx_fetch_run(&job);
+        for (u32 i=0;i<job.count;++i)
+            if(memcmp(packet[i],expected[(i+1)%3],sizeof packet[i])) return 4;
+        for (u32 i=0;i<sizeof packet[0];++i)
+            if(packet[job.count][i]!=0xcc) return 5;
     }
     VirtualFree(pages,0,MEM_RELEASE);
     return 0;
