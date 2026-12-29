@@ -1119,7 +1119,7 @@
  int spu_overlay_register_verified_region(uint32_t content_ea, uint32_t load_lsa,
      uint32_t span, int image_id, const spu_overlay_code_segment* code, unsigned count)
  {
-@@ -2021,20 +2449,880 @@
+@@ -2021,20 +2449,892 @@
      spu_overlay_register_region(content_ea, span, image_id);
      spu_ovl_src* o = &s_ovl_src[s_ovl_src_count - 1];
      o->load_lsa = load_lsa; o->code = copy; o->code_count = count;
@@ -1323,6 +1323,18 @@
 +        quad = (quad - 1u) & ~63u;
 +    }
 +    for (const uint32_t last = end >> 4; quad < last; ) {
++        /* To beat the best run we must cover quad + longest, or start
++         * after it. Any closed bit up to that probe rules out every
++         * candidate through the bit. Skip fragmented code in one step. */
++        if (longest >= 64u) {
++            const uint32_t probe = quad + longest;
++            if (probe >= SPU_LS_SIZE / 16u) break;
++            const uint64_t closed = ~ctx->code_open_map[probe >> 6] << (63u - (probe & 63u));
++            if (closed) {
++                quad = probe + 1u - (uint32_t)__builtin_clzll(closed);
++                continue;
++            }
++        }
 +        uint64_t bits = ctx->code_open_map[quad >> 6] >> (quad & 63u);
 +        if (!bits) { quad = (quad | 63u) + 1u; continue; }
 +        quad += (uint32_t)__builtin_ctzll(bits);
@@ -2002,7 +2014,7 @@
  }
  
  /* Register one-way runtime entries that replace the guest call stack.
-@@ -2074,7 +3362,7 @@
+@@ -2074,7 +3374,7 @@
      /* Runs on every drain transfer: test the registry before the
       * thread-local halt state, which is a function call on Darwin, and keep
       * the scan out of line so the common return needs no frame. */
@@ -2011,7 +2023,7 @@
      spu_check_stack_reset_scan(ctx, fn);
  }
  
-@@ -2216,11 +3504,26 @@
+@@ -2216,11 +3516,26 @@
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -2040,7 +2052,7 @@
              if (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)) {
                  ctx->resident_code[slot].image_id = 0;
                  spu_dcache_residency_changed(ctx);
-@@ -2231,6 +3534,28 @@
+@@ -2231,6 +3546,28 @@
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -2069,7 +2081,7 @@
      /* Invalidate destination code/residency above even for an unrelated EA.
       * Acquire count before the signature flag: if this snapshot contains a
       * signature, its earlier flag publication is visible. A racing future
-@@ -2239,19 +3564,19 @@
+@@ -2239,19 +3576,19 @@
          !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
@@ -2096,7 +2108,7 @@
                      ctx->resident_code[slot].lsa = lsa;
                      ctx->resident_code[slot].size = o->span;
                      ctx->resident_code[slot].source_ea = ea;
-@@ -2259,7 +3584,7 @@
+@@ -2259,7 +3596,7 @@
                      ctx->resident_code[slot].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
                      ctx->resident_code[slot].source_index = i;
                      ctx->resident_code[slot].canon = o->canon;
@@ -2105,7 +2117,7 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2692,8 +4017,74 @@
+@@ -2692,8 +4029,74 @@
      return 0;
  }
  
@@ -2180,7 +2192,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +4121,11 @@
+@@ -2730,7 +4133,11 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -2193,7 +2205,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +4261,25 @@
+@@ -2866,6 +4273,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -2219,7 +2231,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4730,7 @@
+@@ -3316,7 +4742,7 @@
  }
  
  /* ===========================================================================
@@ -2228,7 +2240,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4828,4 @@
+@@ -3414,4 +4840,4 @@
  
  #ifdef __cplusplus
  }

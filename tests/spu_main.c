@@ -981,6 +981,20 @@ int main(int argc, char** argv) {
             spu_code_enter_inline(&ctx, place, 0);
             spu_code_enter_inline(&ctx, &other, 0);
         }
+        if ((turn & 127u) == 127u) {
+            /* Compare a full rebuild across fragmented and contiguous code with
+             * an independent scan of every quadword, including the last. */
+            ctx.code_owner_valid = 0;
+            ctx.code_window_size = 0;
+            memset(ctx.code_open_map, 0, sizeof ctx.code_open_map);
+            spu_code_write_check(&ctx, 0x4000, 16);
+            uint32_t best = 0, run = 0, low = 0;
+            for (uint32_t q = 0; q < SPU_LS_SIZE; q += 16) {
+                run = spu_code_quads_open(&ctx, q, 1) ? run + 16 : 0;
+                if (run > best) { best = run; low = q + 16 - run; }
+            }
+            if (best != ctx.code_window_size || (best && low != ctx.code_window_low)) return 128;
+        }
         for (uint32_t quad = ctx.code_window_low; quad < ctx.code_window_low + ctx.code_window_size; quad += 16)
             if (!spu_code_quads_open(&ctx, quad, 1)) return 125;
         if (ctx.code_window_low + ctx.code_window_size > SPU_LS_SIZE || ctx.code_window_size & 15u) return 126;
