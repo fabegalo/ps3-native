@@ -5830,7 +5830,7 @@
 + * resolves every guest address. Jobs that read guest memory end before the guest
 + * can learn that it was read; all of a batch's jobs end before its submission. */
 +enum { FETCH_JOBS=256, FETCH_WAKE=4,
-+       FETCH_SPINS=4096,   /* longer than draws are apart: waking the helper costs the RSX thread more */
++       FETCH_SPINS=256,    /* poll briefly between draws, then leave the core available to other workers */
 +       FETCH_BULK=4096 };  /* bytes worth handing over */
 +enum FetchKind { FETCH_RUN, FETCH_COPY, FETCH_TEXELS };
 +/* An entry is the run's base plus its vertex slot. Earlier runs only
@@ -17082,7 +17082,7 @@
 +/* An operation never wraps; the space left before the end is skipped by one
 + * with no function. Published in groups: a line per call would travel between
 + * the two cores as often as the calls are made. */
-+enum { REPLAY_BYTES = 1 << 20, REPLAY_GROUP = 2048, REPLAY_SPINS = 400 };
++enum { REPLAY_BYTES = 1 << 20, REPLAY_GROUP = 2048, REPLAY_SPINS = 16 /* 16 pauses per empty poll */ };
 +static struct {
 +    _Alignas(64) unsigned char ring[REPLAY_BYTES];
 +    UINT64 fill;                         /* written, by the issuing thread alone */

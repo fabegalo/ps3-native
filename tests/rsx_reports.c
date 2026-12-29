@@ -2567,9 +2567,55 @@ static int vp_constant_blocks_test(void)
     return 0;
 }
 
+static HRESULT STDMETHODCALLTYPE no_extensions(ID3D12GraphicsCommandList* list, REFIID iid, void** out)
+{
+    (void)list; (void)iid; *out=NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE release_stub(ID3D12GraphicsCommandList* list)
+{
+    (void)list;
+    return 0;
+}
+
+/* Force both workers through the idle path. Do not let the producer help
+ * until we have checked that the copy worker woke up on its own. */
+static int worker_wakeup(void)
+{
+    ID3D12GraphicsCommandListVtbl table={0};
+    table.QueryInterface=no_extensions;
+    table.Release=release_stub;
+    ID3D12GraphicsCommandList real={&table};
+    ID3D12GraphicsCommandList* list=replay_start(&real,NULL,report_failure);
+    if (!list) return 1;
+    u8 src[9]={0},dst[9]={0};
+    int rc=0;
+    for (u32 i=0;i<sizeof src;++i) {
+        if (i) {
+            while (!__atomic_load_n(&s_replay.asleep,__ATOMIC_ACQUIRE) ||
+                   !__atomic_load_n(&s_fetch.asleep,__ATOMIC_ACQUIRE)) Sleep(1);
+        }
+        src[i]=(u8)(i+1);
+        FetchJob* job=fetch_slot();
+        job->copy.dst=dst+i;job->copy.src=src+i;
+        job->copy.row=job->copy.rows=job->copy.dst_stride=job->copy.src_stride=1;
+        const u32 end=fetch_push(FETCH_COPY);
+        while ((u32)__atomic_load_n(&s_fetch.head,__ATOMIC_ACQUIRE)!=end) Sleep(1);
+        *(u32*)replay_push(replay_run_fetch,sizeof(u32))=end;
+        /* An unpublished tail must remain private even while the worker polls. */
+        if (s_replay.fill==__atomic_load_n(&s_replay.done,__ATOMIC_ACQUIRE)) rc=2;
+        replay_join();
+        if (memcmp(src,dst,sizeof src)) rc=3;
+    }
+    list->lpVtbl->Release(list);
+    fetch_stop();
+    return rc;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"vertex_constants")) return vp_constant_blocks_test();
+    if(argc==2 && !strcmp(argv[1],"worker_wakeup")) return worker_wakeup();
     if(argc==2 && !strcmp(argv[1],"vertex_streams")) { int rc=vp_packets();return rc?rc:vertex_streams(); }
     if(argc==2 && !strncmp(argv[1],"position_precision",18)) {
         const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
