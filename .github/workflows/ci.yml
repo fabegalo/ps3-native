@@ -63,6 +63,13 @@ jobs:
           echo "PS3N_VERSION=$version" >> "$GITHUB_ENV"
           echo "PS3N_PACKAGE=ps3-native-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
 
+      - name: Select Xcode 26.3 for Apple Silicon SPU tail calls
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          xcrun clang --version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
       - name: Install Clang and Ninja (Ubuntu packages)
         if: runner.os == 'Linux'
         run: |
