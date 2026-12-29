@@ -1064,6 +1064,31 @@ int main(int argc, char** argv) {
     if (ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5800)] || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5848)] != &beside_stub ||
         (ctx.code_known_map[0x5800 >> 10] & 0x1F) != 0x10) return 104;
     spu_ls_write32(&ctx, 0x5810, 0);
+    /* Four shared slots across an unfolded map word boundary. Drop the
+     * middle comparison, retaining both edges and an unrelated bank. */
+    {
+        static spu_context spans;
+        spans.ls = spans.ls_store;
+        const spu_overlay_code_segment left = {0x7FDC, 12, stub_code};
+        const spu_overlay_code_segment middle = {0x7FE0, 0x48, stub_code};
+        const spu_overlay_code_segment right = {0x8024, 12, stub_code};
+        const spu_overlay_code_segment alias = {0x18000, 16, stub_code};
+        spu_code_known_note(&spans, &left, 0);
+        spu_code_known_note(&spans, &middle, 0);
+        spu_code_known_note(&spans, &right, 0);
+        spu_code_known_note(&spans, &alias, 0);
+        spu_code_write_check(&spans, 0x8004, 4);
+        if (spans.code_known[SPU_CODE_KNOWN_SLOT(0x7FE0)] ||
+            spans.code_known[SPU_CODE_KNOWN_SLOT(0x18000)] != &alias ||
+            spans.code_known_map[0x7C00 >> 10] != (UINT64_C(3) << 61) ||
+            spans.code_known_map[0x8000 >> 10] != 4) return 146;
+        spu_code_known_note(&spans, &middle, 0);
+        spu_code_write_check(&spans, 0x8010, 32);
+        if (spans.code_known[SPU_CODE_KNOWN_SLOT(0x7FE0)] ||
+            spans.code_known[SPU_CODE_KNOWN_SLOT(0x8024)] ||
+            spans.code_known_map[0x7C00 >> 10] != (UINT64_C(3) << 61) ||
+            spans.code_known_map[0x8000 >> 10]) return 147;
+    }
     /* A copy as long as the whole slot window still ends only the comparisons it meets. */
     memset(ctx.ls + 0x10000, 0, 0x10000);
     spu_code_write_check(&ctx, 0x10000, 0x10000);
