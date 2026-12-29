@@ -496,12 +496,12 @@
       },
       {
         "path": "patches/ps3recomp/0009-session-host.patch",
-        "sha256": "945a1954cd201db960b557832a607cbadd76ab6363b71e5482314cef090f0635",
+        "sha256": "253c3507dc588a49451ae2a59e4ba01f6cab0ed675aaaca731c0c5f281f29d44",
         "source_hash_normalization": "LF",
         "files": {
           "templates/project/main.cpp": {
             "before": "b103a91c0e4ceb4790f53a5e88996823a5eee61660a0e33a5be884853b69cedc",
-            "after": "15e9b35cfa7b69b361d560e292ad3c6b9efd9b776c73cd0ae19247cc9a2f7c6a"
+            "after": "e88aa430d6a61046e1a966b26829e7f7c88a315c20faf11210a99e4fa997f310"
           },
           "runtime/host/host_stubs.c": {
             "before": "2ca3db2a9cb38dc4ad9ad4360c6b7fdfd0ac6c577b65b2d737e95c55798fa1fa",
