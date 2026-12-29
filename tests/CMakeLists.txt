@@ -533,6 +533,7 @@ add_test(NAME spu.aot.inline_guard COMMAND ps3-native-spu inline_guard)
 add_test(NAME spu.aot.inline_guard.negative COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/check_spu_code_entry.py" $<TARGET_FILE:ps3-native-spu>)
 add_test(NAME spu.aot.merged_contract COMMAND ps3-native-spu merged_contract)
+add_test(NAME spu.aot.computed_tail COMMAND ps3-native-spu computed_tail)
 add_test(NAME spu.aot.store_blocks COMMAND ps3-native-spu store_blocks)
 add_test(NAME spu.aot.store_loops COMMAND ps3-native-spu store_loops)
 add_test(NAME spu.aot.store_ranges COMMAND ps3-native-spu store_ranges)

@@ -385,7 +385,47 @@ static void replay_leaf(spu_context *c) {
     c->pc = c->gpr[0]._u32[0];
 }
 #endif
+extern void own_plain_spu_func_00010020(spu_context*);
+extern void own_plain_spu_func_00010024(spu_context*);
+extern int yz_lockstep_enabled(void);
+static int computed_tail(void)
+{
+    spu_begin_image(164); own_plain_spu_recomp_register();
+    spu_begin_image(165); spu_register_function(0x10024, terminal_leaf);
+    spu_begin_image(0);
+    spu_context_init(&ctx, 0);
+    ctx.image_id = 164;
+    memcpy(ctx.ls + 0x10000, own_merge_bytes, sizeof own_merge_bytes);
+    ctx.steps = 1; ctx.host_depth = 1; ctx.drain_ret_pc = 0x200;
+    ctx.gpr[0] = spu_make_preferred_u32(0x200);
+    ctx.gpr[2] = spu_make_preferred_u32(0x10024);
+    spu_direct_init(); spu_depth_guard_check(&ctx);
+    const char* cache = getenv("SPU_DISPATCH_CACHE");
+    const int direct = g_spu_direct > 0 && !yz_lockstep_enabled() && g_spu_drain_quick_depth > 1 &&
+        (!cache || (strcmp(cache, "0") && strcmp(cache, "off") && strcmp(cache, "shadow")));
+    for (int n = 0; n < 6; ++n) {
+        ctx.pc = 0x10020;
+        ctx.drain_ret_pc = n == 2 ? 0x10024 : 0x200;
+        ctx.int_enable = n == 3;
+        ctx.event_mask = ctx.event_status = 1;
+        if (n == 4) ctx.image_id = 165;
+        if (n == 1 && spu_lifted_lookup(&ctx, 0x10024) != own_plain_spu_func_00010024) return 151;
+        if (n == 5 && spu_lifted_lookup(&ctx, 0x10024) != terminal_leaf) return 152;
+        g_spu_trampoline_fn = NULL;
+        ctx.gpr[7] = spu_make_preferred_u32(0);
+        own_plain_spu_func_00010020(&ctx);
+#if defined(SPU_DIRECT_TAILCALLS) && !defined(PS3_NATIVE_JOB_REPLAY)
+        if (n == 1 && direct) {
+            if (g_spu_trampoline_fn || ctx.pc != 0x200 || ctx.gpr[7]._u32[0] != 1) return 153;
+            continue;
+        }
+#endif
+        if (g_spu_trampoline_fn != spu_indirect_branch || ctx.pc != 0x10024 || ctx.gpr[7]._u32[0]) return 154 + n;
+    }
+    return 0;
+}
 int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "computed_tail")) return computed_tail();
 #ifdef PS3_NATIVE_JOB_REPLAY
     if (argc == 3 && !strncmp(argv[1], "job_", 4)) {
         spu_begin_image(157); spu_register_function(0x800, replay_leaf); spu_begin_image(0);

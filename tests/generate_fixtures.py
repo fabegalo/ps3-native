@@ -132,10 +132,13 @@ merge = out / 'merge'
 merge.mkdir(exist_ok=True)
 merge_words = [0x40200000, 0x40200000, 0x40200000, 0x32000080,
                0x40800004, 0x24000404, 0x102, 0x40200000]
-merge_raw = struct.pack('>8I', *merge_words)
+# Two independent entries for a computed tail transfer: bi r2 and ai r7,r7,1; bi r0.
+merge_words += [0x35000100, 0x1C004387, 0x35000000]
+merge_raw = struct.pack('>11I', *merge_words)
 (merge / 'code.bin').write_bytes(merge_raw)
 (merge / 'functions.json').write_text(json.dumps([
-    {'start': '0x10000', 'end': '0x10010'}, {'start': '0x10010', 'end': '0x10020'}]))
+    {'start': '0x10000', 'end': '0x10010'}, {'start': '0x10010', 'end': '0x10020'},
+    {'start': '0x10020', 'end': '0x10024'}, {'start': '0x10024', 'end': '0x1002C'}]))
 (merge / 'bytes.h').write_text('static const unsigned char own_merge_bytes[] = {' +
     ','.join(str(b) for b in merge_raw) + '};\n')
 for kind in ('plain', 'joined'):

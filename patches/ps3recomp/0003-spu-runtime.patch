@@ -2258,11 +2258,29 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2692,8 +4046,74 @@
+@@ -2692,8 +4046,92 @@
      return 0;
  }
  
 +#if defined(PS3_NATIVE_STRICT) && defined(__clang__) && !defined(PS3_NATIVE_JOB_REPLAY)
++/* A local computed branch skips the drain and public wrapper together.
++ * Leave the PC and relocation state untouched on a miss. The caller checks
++ * the returned identity before using its own calling convention. */
++spu_lifted_fn spu_cached_tail(spu_context* ctx)
++{
++    const uint32_t pc = ctx->pc;
++    if (!pc || (pc & ~SPU_LS_MASK) || g_spu_direct <= 0 || g_yz_lockstep_on ||
++        !ctx->steps || !ctx->host_depth || ctx->host_depth >= g_spu_drain_quick_depth ||
++        pc == (ctx->drain_ret_pc & SPU_LS_MASK) || ctx->irq_saved || ctx->policy_mode ||
++        (ctx->int_enable && (ctx->event_status & ctx->event_mask)) ||
++        ctx->execution_domain != SPU_EXECUTION_GAMEOS ||
++        g_spu_stack_reset_hint[(pc >> 2) & 1023u] ||
++        !__atomic_load_n(&s_dcache_direct, __ATOMIC_RELAXED)) return NULL;
++    const spu_dcache_ent* e = &t_dcache.entry[spu_dcache_index(ctx->dcache_id, pc)];
++    if (e->reloc) return NULL;
++    return spu_dcache_hit(ctx, pc);
++}
++
 +/* A remembered target with nothing else pending needs no frame; the rest is out of line. */
 +static __attribute__((noinline)) void spu_indirect_branch_resolve(spu_context* ctx);
  void spu_indirect_branch(spu_context* ctx)
@@ -2333,7 +2351,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2730,7 +4150,11 @@
+@@ -2730,7 +4168,11 @@
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -2346,7 +2364,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2866,6 +4290,25 @@
+@@ -2866,6 +4308,25 @@
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -2372,7 +2390,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3316,7 +4759,7 @@
+@@ -3316,7 +4777,7 @@
  }
  
  /* ===========================================================================
@@ -2381,7 +2399,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3414,4 +4857,4 @@
+@@ -3414,4 +4875,4 @@
  
  #ifdef __cplusplus
  }
