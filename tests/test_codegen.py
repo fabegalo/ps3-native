@@ -63,6 +63,25 @@ class CodegenTests(unittest.TestCase):
         # One operation gains nothing: keep its plain form.
         self.assertEqual(SPULifter._data_store_blocks(block[4:]),block[4:])
 
+    def test_spu_register_block_checks_floats_before_observation(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
+        from spu_lifter import SPULifter
+        block=['ctx->gpr[4] = spu_fm(ctx->gpr[4], ctx->gpr[6]);',
+               'ctx->gpr[5] = spu_fa(ctx->gpr[4], ctx->gpr[5]);',
+               'spu_ls_write128(ctx, ctx->gpr[3]._u32[0], ctx->gpr[5]);',
+               'ctx->gpr[5] = spu_fs(ctx->gpr[4], ctx->gpr[5]);',
+               'ctx->gpr[4] = spu_fm(ctx->gpr[5], ctx->gpr[4]);']
+        code=[line.strip() for line in SPULifter._register_block(block)]
+        split=code.index('} else {')
+        self.assertEqual(code[split+1:split+1+len(block)],block)
+        fast=code[:split]
+        guards=[i for i,line in enumerate(fast) if 'spu_near_met(' in line]
+        self.assertEqual(len(guards),2)
+        store=next(i for i,line in enumerate(fast) if 'spu_ls_store128_bytes(' in line)
+        self.assertLess(guards[0],store)
+        self.assertLess(store,guards[1])
+        self.assertTrue(all(i>guards[1] for i,line in enumerate(fast) if 'spu_reg_put(' in line))
+
     def test_spu_register_block_proves_an_address_once(self):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'external/ps3recomp/tools'))
         from spu_lifter import SPULifter

@@ -101,6 +101,17 @@ def generate(root, out, seed=1, count=80):
     pool = lambda address: constants[address-POOL:address-POOL+16]
     for n in range(count):
         lines = body(rng, segments)
+        if n == 0:
+            # A single register block, outside any multi-block region.
+            # Force an observable store between dependent float groups.
+            prefix = ['    ctx->gpr[10] = spu_fm(ctx->gpr[10], ctx->gpr[11]);',
+                      '    ctx->gpr[12] = spu_fma(ctx->gpr[10], ctx->gpr[13], ctx->gpr[12]);',
+                      '    spu_ls_write128(ctx, ctx->gpr[3]._u32[0], ctx->gpr[12]);',
+                      '    ctx->gpr[13] = spu_fs(ctx->gpr[12], ctx->gpr[10]);',
+                      '    ctx->gpr[11] = spu_fa(ctx->gpr[13], ctx->gpr[11]);',
+                      '    observe(ctx);']
+            assert sum('spu_near_met(' in line for line in SPULifter._register_regions(prefix, pool)) == 2
+            lines = prefix + lines
         # An interrupted path goes on at its label, as the function the drain loop takes would.
         for i in [i for i, line in enumerate(lines) if ' = pending; ' in line]:
             lines[i] = lines[i].replace('pending', f'resume_{n}_{i}')
