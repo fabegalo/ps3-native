@@ -2504,8 +2504,72 @@ static int vertex_streams(void)
     return 0;
 }
 
+static int vp_constant_blocks_test(void)
+{
+    extern int rsx_vp_decompile_blocks(const u8*, u32, char*, u32, u64*);
+    static char hlsl[262144];
+    /* All three source slots, first/last bank blocks and address indexing. */
+    u32 words[12] = {
+        0, 1u<<22, 3u<<23, 15u<<13,
+        0, (2u<<22)|(40u<<12), 3u<<6, 15u<<13,
+        0, (4u<<22)|(511u<<12), 0, (3u<<21)|(15u<<13)|1
+    };
+    u64 blocks;
+    if (rsx_vp_decompile_blocks((const u8*)words,sizeof words,hlsl,sizeof hlsl,&blocks)<=0 ||
+        blocks!=(UINT64_C(1)|(UINT64_C(1)<<5)|(UINT64_C(1)<<63))) return 1;
+    words[7]|=2;
+    if (rsx_vp_decompile_blocks((const u8*)words,sizeof words,hlsl,sizeof hlsl,&blocks)<=0 ||
+        blocks!=UINT64_MAX) return 2;
+    /* A guard block on each side catches stores off either end. */
+    u8 bank[8192], out[8192+256];
+    for (unsigned i=0;i<sizeof bank;++i) bank[i]=(u8)(i*23+(i>>7));
+    u64 mask = 1;
+    for (unsigned trial=0;trial<1024;++trial) {
+        if (trial==0) mask=0;
+        else if (trial==1) mask=UINT64_MAX;
+        else if (trial<66) mask=UINT64_MAX << (trial-2);
+        else mask=mask*UINT64_C(6364136223846793005)+1;
+        memset(out,0xcd,sizeof out);
+        vp_copy_blocks((char*)out+128,bank,mask);
+        for (unsigned i=0;i<sizeof out;++i) {
+            unsigned j=i-128;
+            if (out[i]!=(j<sizeof bank && ((mask>>(j/128))&1) ? bank[j] : 0xcd)) return 3;
+        }
+    }
+    /* A later state change must not touch the preceding draw. A full
+     * diagnostic snapshot and the primary VS still need all 512 slots. */
+    static rsx_state state;
+    static float upload[3][VP_CB_STRIDE/sizeof(float)];
+    D3D12DrawRecord draw={0};
+    memset(upload,0xcd,sizeof upload);
+    memcpy(state.vertex_constants,bank,sizeof bank);
+    state.viewport_scale[2]=0.25f;
+    s_d3d.current_rsx_state=&state;
+    s_d3d.vp_cb_mapped=upload;
+    s_d3d.vp_vs_n=1;
+    s_d3d.vp_vs[0].constant_blocks=UINT64_C(1)<<63;
+    vp_record_cb(0,0,&draw);
+    memset(state.vertex_constants,0xa1,sizeof bank);
+    state.viewport_scale[2]=0.5f;
+    s_d3d.vp_full_snapshot=1;
+    vp_record_cb(1,0,&draw);
+    s_d3d.vp_full_snapshot=0;
+    vp_record_cb(2,-1,&draw);
+    const u8* prior=(const u8*)upload[0];
+    if (prior[0]!=0xcd || prior[8063]!=0xcd || memcmp(prior+8064,bank+8064,128) ||
+        memcmp(upload[1],state.vertex_constants,sizeof bank) || memcmp(upload[2],upload[1],sizeof bank) ||
+        upload[0][512*4+2]!=0.25f || upload[1][512*4+2]!=0.5f) return 5;
+    s_d3d.vp_vs_n=VP_VS_CACHE+2;
+    for (int i=0;i<s_d3d.vp_vs_n;++i) s_d3d.vp_vs[i].constant_blocks=(u64)i;
+    vp_trim_cache();
+    if (s_d3d.vp_vs_n!=VP_VS_CACHE || s_d3d.vp_vs[0].constant_blocks!=2 ||
+        s_d3d.vp_vs[VP_VS_CACHE-1].constant_blocks!=VP_VS_CACHE+1) return 4;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strcmp(argv[1],"vertex_constants")) return vp_constant_blocks_test();
     if(argc==2 && !strcmp(argv[1],"vertex_streams")) { int rc=vp_packets();return rc?rc:vertex_streams(); }
     if(argc==2 && !strncmp(argv[1],"position_precision",18)) {
         const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
