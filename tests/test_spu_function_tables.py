@@ -10,6 +10,23 @@ from wrap_spu_elf import wrap
 
 
 class SpuFunctionTables(unittest.TestCase):
+    def test_padded_callback_from_single_pointer(self):
+        def entries(prior=0x35000000, exit_op=0x35000000, load=0x42000000, target=0x120, entry=0x40800003):
+            # bi lr, alignment padding, then a body that forms its own exit address.
+            code = struct.pack('>13I', prior, *([0x40200000] * 7), entry,
+                               load | (0x130 << 7) | 4, 0x40200000, 0x35000200, exit_op)
+            insns = {i.addr: i for i in disassemble_spu(code, 0x100)}
+            data = struct.pack('>III', 0xffffffff, target, 0x3f800000)
+            return collect_function_pointer_tables(data, [dict(type=1, off=0, filesz=len(data), vaddr=0x200)],
+                                                   0x100, 0x134, insns)
+
+        self.assertEqual(entries(), {0x120})
+        self.assertFalse(entries(prior=0x40200000))
+        self.assertFalse(entries(exit_op=0x35000200))
+        self.assertFalse(entries(target=0x124))
+        self.assertFalse(entries(entry=0))
+        self.assertFalse(entries(load=0x40800000))
+
     def large_jump_table(self, invalid_at=None):
         base,table=0x4000,0x4080
         code=bytearray(struct.pack('>I',0x40200000)*256)

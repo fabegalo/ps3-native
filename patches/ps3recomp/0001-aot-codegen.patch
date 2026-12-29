@@ -3329,7 +3329,7 @@
  def collect_function_pointer_tables(buf, phs, code_start, code_end,
                                      insns_by_addr, min_run=3, max_run=1024):
      """Function-pointer tables that live in DATA, not .text.
-@@ -518,9 +766,38 @@
+@@ -518,9 +766,59 @@
      above 0 so small counters/sizes/enums fall below code_start, real SPU
      opcodes encode high bits far above code_end, and float/vector constants
      almost never form a 3+ aligned-in-range sequence. A distinct-value guard
@@ -3341,6 +3341,27 @@
      """
 -    targets = set()
 +    targets = collect_relative_constructors(buf, phs, code_start, code_end, insns_by_addr)
++
++    def padded_callback(address):
++        '''A solitary pointer can name a padded code entry with its own return label.'''
++        if address & 15:
++            return False
++        pc = address - 4
++        while pc in insns_by_addr and insns_by_addr[pc].mnemonic in ('nop', 'lnop'):
++            pc -= 4
++        if pc == address - 4 or pc not in insns_by_addr or not is_return(insns_by_addr[pc]):
++            return False
++        # The entry computes an explicit exit to a later ABI return. Reject
++        # data, branches and padding before that materialization.
++        for pc in range(address, min(address + 64, code_end), 4):
++            ins = insns_by_addr.get(pc)
++            if not ins or ins.mnemonic in ('nop', 'lnop', '.word', 'stop', 'stopd') or ins.mnemonic.startswith('b'):
++                break
++            if ins.mnemonic == 'ila':
++                target = (ins.raw >> 7) & 0x3ffff
++                if target > pc and target in insns_by_addr and is_return(insns_by_addr[target]):
++                    return True
++        return False
 +
 +    def saves_abi_frame(address):
 +        # Scheduled prologues and direct tail thunks share the callee's frame.
@@ -3370,7 +3391,7 @@
      for ph in phs:
          if ph.get("type") != 1:            # PT_LOAD only
              continue
-@@ -528,20 +805,27 @@
+@@ -528,20 +826,28 @@
          seg = buf[off:off + fsz]
          skew = (-vaddr) & 3                 # keep words on the LS 4-byte grid
          run = []
@@ -3382,7 +3403,8 @@
 +                            seg[run_start - 4:run_start] == b'\xff' * 4 and
 +                            seg[end:end + 4] == b'\0' * 4)
 +            pair = len(r) == 2 and len(set(r)) == 2 and all(saves_abi_frame(a) for a in r)
-+            if constructors or pair or (len(r) >= min_run and len(set(r)) >= 2):
++            single = len(r) == 1 and padded_callback(r[0])
++            if constructors or pair or single or (len(r) >= min_run and len(set(r)) >= 2):
                  targets.update(r)
          i = skew
          while i + 4 <= len(seg):
@@ -3403,7 +3425,7 @@
      return targets
  
  
-@@ -568,8 +852,8 @@
+@@ -568,8 +874,8 @@
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
  
  
@@ -3414,7 +3436,7 @@
  
  
  def is_return(ins):
-@@ -580,7 +864,7 @@
+@@ -580,7 +886,7 @@
      return ops == ["$r0"]
  
  
@@ -3423,7 +3445,7 @@
      """Walk forward from `start` until a terminator or the next function."""
      # Index of next function start
      i = 0
-@@ -595,7 +879,7 @@
+@@ -595,7 +901,7 @@
              break
          if is_return(ins):
              return pc + 4
@@ -3432,7 +3454,7 @@
              # Unconditional control flow -- if the target is not within this
              # range, the function ends here.
              return pc + 4
-@@ -605,7 +889,9 @@
+@@ -605,7 +911,9 @@
      return min(next_start, code_end)
  
  
@@ -3443,7 +3465,7 @@
      if raw:
          # A raw local-store image: a SPURS job binary, which the title loads
          # from its own data files as a flat code+data blob rather than as an
-@@ -653,10 +939,14 @@
+@@ -653,10 +961,14 @@
      # hold a small constant cannot seed a bogus function.
      fptr_targets = collect_function_pointer_tables(
          buf, elf["phs"], code_start, code_end, insns_by_addr)
@@ -3459,7 +3481,7 @@
                | collect_duff_targets(insns, code_start, code_end)
                | fptr_targets):
          if code_start <= t < code_end and (t & 3) == 0 and t in insns_by_addr:
-@@ -679,7 +969,8 @@
+@@ -679,7 +991,8 @@
          if start in sized_by_start:
              end = sized_by_start[start]
          else:
