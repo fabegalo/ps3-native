@@ -2385,6 +2385,52 @@ static int position_precision(int wrong)
 }
 /* A short attribute may end exactly at a guest page boundary. Include
  * negative zero, a NaN payload and unaligned, repeated indices. */
+/* Compare every state byte, including draw-joining serial and dirty
+ * ranges, with individual FIFO words. Exercise misaligned source bytes. */
+static int vp_packets(void)
+{
+    static rsx_state one, many;
+    u8 source[1 + 33 * 4], *words=source+1;
+    for (u32 i=0;i<33*4;i++) words[i]=(u8)(i*73+47);
+    const u32 starts[]={NV4097_SET_TRANSFORM_PROGRAM,NV4097_SET_TRANSFORM_CONSTANT_LOAD,
+                        NV4097_SET_TRANSFORM_CONSTANT};
+    for(u32 k=0;k<3;k++) for(u32 variant=0;variant<3;variant++) {
+        const u32 n=k==1?33:32;
+        for(u32 offset=0;offset<(k==1?1:n);++offset) for(u32 count=1;count<=n-offset;count++) {
+            const u32 addr=starts[k]+offset*4, load=variant==2?~0u:variant?510:15;
+            if(k==1) {
+                const u32 be=__builtin_bswap32(load);
+                memcpy(words,&be,4);
+            }
+            memset(&one,0,sizeof one);
+            one.transform_constant_load=load;
+            one.state_serial=~3u;
+            one.vp_ucode_write=variant==2?0xfffffffcu:variant?sizeof(one.vp_ucode)-12:32;
+            memcpy(&many,&one,sizeof one);
+            for(unsigned pass=0;pass<2;pass++) {
+                if(pass) {
+                    one.vp_dirty=many.vp_dirty=0;
+                    one.vp_ucode_write=many.vp_ucode_write=32;
+                }
+                if (!rsx_process_vp_run(&many,addr,words,count)) return 1;
+                for(u32 i=0;i<count;i++) {
+                    u32 word;memcpy(&word,words+i*4,4);
+                    if(rsx_process_method(&one,addr+4*i,__builtin_bswap32(word))) return 2;
+                }
+                if (memcmp(&many,&one,sizeof one)) {
+                    fprintf(stderr,"VP mismatch method=%x count=%u pass=%u variant=%u\n",addr,count,pass,variant);
+                    return 3;
+                }
+            }
+        }
+    }
+    if(rsx_process_vp_run(&many,starts[0],words,33) ||
+       rsx_process_vp_run(&many,starts[2],words,~0u) ||
+       rsx_process_vp_run(&many,starts[2]+1,words,1) ||
+       memcmp(&many,&one,sizeof one)) return 4;
+    return 0;
+}
+
 static int vertex_streams(void)
 {
     const u32 indices[] = {2, 0, 1, 2};
@@ -2417,7 +2463,7 @@ static int vertex_streams(void)
 
 int main(int argc, char** argv)
 {
-    if(argc==2 && !strcmp(argv[1],"vertex_streams")) return vertex_streams();
+    if(argc==2 && !strcmp(argv[1],"vertex_streams")) { int rc=vp_packets();return rc?rc:vertex_streams(); }
     if(argc==2 && !strncmp(argv[1],"position_precision",18)) {
         const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
         return wrong?(rc==1?0:2):rc;
