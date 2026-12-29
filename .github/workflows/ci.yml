@@ -66,6 +66,10 @@ jobs:
       - name: Select Xcode 26.3 for Apple Silicon SPU tail calls
         if: matrix.platform == 'macos-arm64'
         run: |
+          # Qt 6.8.3 still links AGL. Keep its macOS 15 SDK with the newer compiler.
+          sdk=$(DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer xcrun --sdk macosx --show-sdk-path)
+          test -d "$sdk/System/Library/Frameworks/AGL.framework"
+          echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           xcrun clang --version
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
