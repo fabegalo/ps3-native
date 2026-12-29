@@ -7582,7 +7582,8 @@ int main(int argc, char** argv) {
             }
             if (!strncmp(argv[1],"rsx_context_acquire",19)) {
                 rsx_backend backend{};backend.submit=synthetic_submit;rsx_set_backend(&backend);
-                const bool host=!strcmp(argv[1],"rsx_context_acquire_host");
+                const bool primitive=!strcmp(argv[1],"rsx_context_acquire_primitive");
+                const bool host=primitive || !strcmp(argv[1],"rsx_context_acquire_host");
                 if(host) cellGcm_register_rsx_host();
                 auto pump=host ? cellGcm_host_process_fifo : cellGcm_rsx_process_fifo;
                 const u32 commands[]={0x40060,0x66616661,0x40064,0x50,
@@ -7616,6 +7617,42 @@ int main(int argc, char** argv) {
                     fprintf(stderr,"Pending acquire did not resume: GET=%08X label=%u result=%u\n",
                         vm_read32(VM_RSX_CONTEXT_BASE+0x44),vm_read32(reports+0x50),vm_read32(reports+0x60));
                     return 147;
+                }
+                if (primitive) {
+                    // Cross the scanout deadline between BEGIN and END. A
+                    // context switch there would submit only part of the draw.
+                    unsigned draws=0;
+                    backend.userdata=&draws;
+                    backend.draw_arrays=[](void* user,u32,u32,u32) {
+                        if (++*static_cast<unsigned*>(user)==1)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(75));
+                    };
+                    u32 cursor=0x1200;
+                    auto emit=[&](u32 method,u32 value) {
+                        vm_write32(mapped+cursor,(1u<<18)|method);
+                        vm_write32(mapped+cursor+4,value);cursor+=8;
+                    };
+                    emit(NV4097_SET_BEGIN_END,5);
+                    for (unsigned i=0;i<130;++i) emit(NV4097_DRAW_ARRAYS,(2u<<24)|i*3);
+                    emit(NV4097_SET_BEGIN_END,0);
+                    emit(NV4097_SET_BEGIN_END,5);
+                    emit(NV4097_DRAW_ARRAYS,2u<<24);
+                    emit(NV4097_SET_BEGIN_END,0);
+                    cellGcm_syscall_set_fifo(cursor,0x1200);
+                    auto advance_video=[] {
+                        u64 next=0;
+                        const u64 horizon=ppu_timebase_now()+2*1331330ull;
+                        while (cellGcmVideoNext(horizon,&next)) cellGcmVideoTick(next);
+                    };
+                    // GET includes prefetched words. Count actual draws to
+                    // distinguish fetching the next primitive from issuing it.
+                    advance_video();pump();
+                    if (draws!=130) {
+                        fprintf(stderr,"RSX deadline expected 130 draws, got %u\n",draws);
+                        return 150;
+                    }
+                    advance_video();pump();
+                    if (draws!=131 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=cursor) return 151;
                 }
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("Multiple pending acquires resume without replaying prior arguments or refetching their captured bytes");return 0;
