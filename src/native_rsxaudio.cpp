@@ -5,6 +5,7 @@
 #include "../external/ps3recomp/runtime/memory/vm.h"
 #include "../external/ps3recomp/runtime/memory/guest_process.h"
 #include "../external/ps3recomp/runtime/platform/win32_compat.h"
+#include "../external/ps3recomp/include/ps3emu/ps3_ftrace.h"
 #include "../external/ps3recomp/runtime/syscalls/sys_event.h"
 #include <array>
 #include <atomic>
@@ -207,6 +208,13 @@ void consume(uint64_t process,uint64_t generation) {
             const int result=transfer_one(ppu_timebase_now(),due,&peak);
             if(result<0) stop("host output rejected a complete DMA block");
             if(result) {
+                // Sample the endpoint's actual position before submission. A DMA
+                // deadline alone doesn't imply that the device played anything.
+                if ((frames & 0x7FFu)==0 && PS3_FT_ON()) {
+                    const uint64_t stamp=ps3_ft_now();
+                    ps3_ft_span(PS3_FT_AUDIO_OUT,uint32_t(status.submitted_frames-status.consumed_frames),
+                                uint32_t(status.consumed_frames>>32),uint32_t(status.consumed_frames),stamp,stamp);
+                }
                 frames+=128;
                 if(peak>0 && !nonzero_reported) {
                     std::fprintf(stderr,"[rsxaudio] accepted original nonzero stereo PCM frames=%llu peak=%g\n",

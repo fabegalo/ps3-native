@@ -7596,7 +7596,22 @@ int main(int argc, char** argv) {
                 if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44)<0x101C ||
                     vm_read32(VM_RSX_CONTEXT_BASE+0x44)>0x102C) return 147;
                 if (!strcmp(argv[1],"rsx_context_acquire_replace")) vm_write32(mapped+0x1018,3);
-                vm_write32(reports+0x50,2);pump();
+                vm_write32(reports+0x50,2);
+                if (host) {
+                    // An expired scanout deadline must not consume the acquired
+                    // packet, advance GET or release the following label.
+                    u64 edge = 0;
+                    const u64 epoch = ppu_timebase_now();
+                    if (cellGcmVideoNext(epoch, &edge)) return 148;
+                    const u32 get = vm_read32(VM_RSX_CONTEXT_BASE+0x44);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    pump();
+                    if (vm_read32(reports+0x60) || vm_read32(VM_RSX_CONTEXT_BASE+0x44) != get)
+                        return 149;
+                    const u64 through = ppu_timebase_now() + 2 * 1331330ull;
+                    while (cellGcmVideoNext(through, &edge)) cellGcmVideoTick(edge);
+                }
+                pump();
                 if (vm_read32(reports+0x60)!=7 || vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=0x102C) {
                     fprintf(stderr,"Pending acquire did not resume: GET=%08X label=%u result=%u\n",
                         vm_read32(VM_RSX_CONTEXT_BASE+0x44),vm_read32(reports+0x50),vm_read32(reports+0x60));

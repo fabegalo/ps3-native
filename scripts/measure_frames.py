@@ -16,6 +16,30 @@ import statistics
 
 # ps3emu/ps3_ftrace.h
 FLIP_FIFO, FLIP_REQ, PRESENT, GPU_ENCODE = 8, 9, 10, 11
+VIDEO_EDGE, AUDIO_OUT = 16, 17
+TIMEBASE_HZ = 79_800_000
+
+
+def clock_metrics(samples, first, last):
+    """Rates from actual edges and endpoint positions, independent of game simulation."""
+    result = {}
+    for kind, events in samples.items():
+        points = sorted(row for row in events if first <= row[0] <= last)
+        if len(points) < 2 or points[-1][0] == points[0][0]:
+            continue
+        if any(a[1] > b[1] for a, b in zip(points, points[1:])):
+            raise ValueError('Device clock moved backwards in selected interval')
+        elapsed = (points[-1][0] - points[0][0]) / 1e6
+        rate = (points[-1][1] - points[0][1]) / elapsed
+        if kind == VIDEO_EDGE:
+            result['video_edges_hz'] = (len(points) - 1) / elapsed
+            result['video_clock_ratio'] = rate / TIMEBASE_HZ
+            result['video_late_p95_ms'] = (sorted(p[2] for p in points)[math.ceil(.95 * len(points)) - 1]
+                                           * 1000 / TIMEBASE_HZ)
+        else:
+            result['audio_consumed_hz'] = rate
+            result['audio_queued_min_frames'] = min(p[2] for p in points)
+    return result
 
 
 def measure(lines, skip=0, count=None):
@@ -24,6 +48,7 @@ def measure(lines, skip=0, count=None):
                           next(lines, '').strip())
     if not header or int(header[2]):
         raise ValueError('Invalid header or dropped trace events')
+    devices = {VIDEO_EDGE: [], AUDIO_OUT: []}
     rows = 0
     calls = []
     batches = []
@@ -31,15 +56,20 @@ def measure(lines, skip=0, count=None):
     for line in lines:
         if line.startswith('T '):
             continue
-        kind, _, _, records_hex, start, end = line.split()
+        kind, who, high, records_hex, start, end = line.split()
         rows += 1
         kind = int(kind)
-        if kind not in (PRESENT, GPU_ENCODE) and kind not in flips:
+        if kind not in (PRESENT, GPU_ENCODE) and kind not in flips and kind not in devices:
             continue
         start, end = float(start), float(end)
         if not 0 <= start <= end or not math.isfinite(end):
             raise ValueError('Invalid frame timestamps')
-        if kind == PRESENT:
+        if kind in devices:
+            upper, lower, extra = int(high, 16), int(records_hex, 16), int(who)
+            if not all(0 <= x <= 0xFFFFFFFF for x in (upper, lower, extra)):
+                raise ValueError('Invalid device counter')
+            devices[kind].append((end, upper << 32 | lower, extra))
+        elif kind == PRESENT:
             calls.append((end, start))
         elif kind == GPU_ENCODE:
             records = int(records_hex, 16)
@@ -62,6 +92,7 @@ def measure(lines, skip=0, count=None):
     # Count events over exactly the measured intervals (first, last].
     encoded = [n for t, n in batches if first < t <= last]
     return {
+        **clock_metrics(devices, first, last),
         'present_calls': count,
         'frame_intervals': count - 1,
         'elapsed_ms': (last - first) / 1000,

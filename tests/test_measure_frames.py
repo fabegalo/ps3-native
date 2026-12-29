@@ -23,6 +23,24 @@ T 1 main
 
 
 class FrameTests(unittest.TestCase):
+    def test_video_and_audio_use_independent_device_progress(self):
+        trace = TRACE.replace('spans=8', 'spans=13') + (
+            '16 79800 1 0 24000 24000\n'
+            '16 0 1 0 4000 4000\n'
+            '17 512 0 ffffffff 5000 5000\n'
+            '17 128 1 3bf 25000 25000\n'
+            '17 0 0 0 66000 66000\n')
+        trace = trace.replace('16 79800 1 0', f'16 79800 1 {1596000:x}')
+        result = frames.measure(StringIO(trace))
+        self.assertEqual(result['video_edges_hz'], 50)
+        self.assertEqual(result['video_clock_ratio'], 1)
+        self.assertEqual(result['video_late_p95_ms'], 1)
+        self.assertEqual(result['audio_consumed_hz'], 48000)
+        self.assertEqual(result['audio_queued_min_frames'], 128)
+        self.assertNotIn('audio_consumed_hz', frames.measure(StringIO(TRACE)))
+        with self.assertRaises(ValueError):
+            frames.measure(StringIO(trace.replace('17 128 1 3bf', '17 128 0 0')))
+
     def test_host_cadence_is_independent_of_flip_and_input_events(self):
         result = frames.measure(StringIO(TRACE), skip=1, count=3)
         self.assertEqual(result['present_calls'], 3)
