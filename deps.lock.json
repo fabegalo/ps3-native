@@ -311,7 +311,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "8af0c98c74f7dd4151899031246b22b49103ca394494cca18edfc03772b8e4bf",
+        "sha256": "dd2a437c05dd46059a330cafcda08c8c659acf663a4b06fa2d3c9a04d8d6df4e",
         "source_hash_normalization": "LF",
         "files": {
           "include/ps3emu/ps3_ftrace.h": {
@@ -336,7 +336,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "853b6efc0b535aa9f32ff99af6c80f17aaa65ee51c814263bfe0eea91b645308"
+            "after": "fd769d3bff8dafb17e9337c8ee29d0d08eca9343ea3d4ba03c5cbf884f7e7ffb"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",

@@ -1694,7 +1694,10 @@ static int helper_jobs(int wrong)
     }
     state.vertex_data4f[5][1]=6.5f;                        /* a register, not an array */
     state.index_array_offset=0x60000;state.index_array_dma=0x10;
-    s_run.gen=UINT32_MAX-3;                                /* the generation wraps */
+    /* The first run can use the final complete range of tags. The
+     * second must clear those live entries before reusing slot zero. */
+    const u32 last_base=UINT32_MAX-(1u<<20)+1u;
+    s_run.gen=last_base;
     for (u32 turn=0;turn<12;++turn) {
         u32 used=0;
         s_d3d.vp_vb_offset=s_d3d.vp_ib_offset=0;
@@ -1744,7 +1747,16 @@ static int helper_jobs(int wrong)
 #undef DRAW
     fetch_stop();
     printf("%u helper jobs match a direct read\n",jobs);
-    return s_run.gen<RUNS*12 && !s_fetch.thread?0:5;
+    if (s_fetch.thread || s_run.gen<=1 || s_run.gen>1+(RUNS*12-2)*VERTICES) return 5;
+    /* Exercise the full 20-bit range including the last possible tag. */
+    s_run.gen=last_base-1; s_run.count=1;
+    run_begin(0);
+    if (s_run.gen!=last_base) return 6;
+    *ix_seen(0xFFFFF)=s_run.gen+0xFFFFF;
+    s_run.count=1u<<20;
+    run_begin(0);
+    if (s_run.gen!=1 || s_run.count || *ix_seen(0xFFFFF)) return 7;
+    return 0;
 }
 
 /* The bitmap is the authority; the cleared prefix only answers early.
