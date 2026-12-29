@@ -1169,6 +1169,19 @@ static int mrt_probe(const char* mode)
             if(b_only && off_rt_find(offsets[0])>=0) return 51;
             puts("GPU compressed colour clear: selected B or all four independent attachments, real pixels, fences and no present");return 0;
         }
+        if(strstr(mode,"narrow_clear")) {
+            const u8 red[]={255,0,0,255},green[]={0,255,0,0};
+            u8 inside[4],outside[4];
+            method(NV4097_SET_SURFACE_COLOR_TARGET,1);
+            method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,32u<<16);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFFFF0000);
+            method(NV4097_CLEAR_SURFACE,0xF0);
+            if(!d3d12_submit(NULL)) return 78;
+            if(!texture_pixel_at(0x180000,31,20,inside) || !texture_pixel_at(0x180000,32,20,outside) ||
+               memcmp(inside,red,4) || memcmp(outside,green,4)) return 79;
+            return 0;
+        }
         if(uninitialized || masked) {
             method(NV4097_SET_SURFACE_COLOR_TARGET,0x13);method(NV4097_SET_COLOR_MASK_MRT,masked?0:0xF0);
             draw();u64 stamp;u32 count;if(!report(&stamp,&count) || count!=4096) return 43;
@@ -1246,10 +1259,10 @@ static int mrt_probe(const char* mode)
             }
             for(u32 i=0;i<4;++i) {local_word(0x20010+i*32,unnorm?0x41840000:0x3F000000);local_word(0x20014+i*32,unnorm?0x41840000:0x3F000000);}
             method(NV4097_SET_TEXTURE_FORMAT,strstr(mode,"half_pair")?0x0001BF29:strstr(mode,"border")?0x0001A521:strstr(mode,"format")?0x00018529:strstr(mode,"mips")?0x0002A529:unnorm?0x0001E529:0x0001A529);
-            method(NV4097_SET_TEXTURE_IMAGE_RECT,(initial?128u:(strstr(mode,"extent")||strstr(mode,"half_pair"))?32u:64u)<<16|64u);
+            method(NV4097_SET_TEXTURE_IMAGE_RECT,(initial?128u:(strstr(mode,"extent")||strstr(mode,"crop")||strstr(mode,"half_pair"))?32u:64u)<<16|64u);
             method(NV4097_SET_TEXTURE_CONTROL3,(1u<<20)|(strstr(mode,"pitch")?256:512));
             method(NV4097_SET_TEXTURE_CONTROL0,0x80000000u);
-            method(NV4097_SET_TEXTURE_CONTROL1,strstr(mode,"remap")?0xAAF4:0xAAE4);
+            method(NV4097_SET_TEXTURE_CONTROL1,strstr(mode,"remap")?0xAAF4:strstr(mode,"permute")?0xAA93:0xAAE4);
             method(NV4097_SET_TEXTURE_ADDRESS,0x00030303);method(NV4097_SET_TEXTURE_FILTER,0x01010000);
             for(u32 source=0;source<(initial||unused||strstr(mode,"half_pair")?1u:2u);++source) {
                 method(NV4097_SET_TEXTURE_OFFSET,unused?0x1A0000:initial?0x1B0000:source?0x1A0000:0x180000);
@@ -1260,6 +1273,11 @@ static int mrt_probe(const char* mode)
                 if(initial) {expected[0]=pending?0x11:0;expected[1]=pending?0x22:0;expected[2]=pending?0x33:0;expected[3]=pending?0xFF:0;}
                 if(strstr(mode,"half_pair")) {expected[0]=expected[2]=191;expected[1]=expected[3]=64;}
                 if(unused && !strstr(mode,"_read")) {expected[0]=0;expected[1]=0;expected[2]=255;expected[3]=255;}
+                /* A,R,G,B selected from B,A,R,G, with distinct values in all four lanes. */
+                if(strstr(mode,"permute")) {
+                    const u8 alpha=expected[3];
+                    expected[3]=expected[2];expected[2]=expected[1];expected[1]=expected[0];expected[0]=alpha;
+                }
                 if(strstr(mode,"wrong_oracle")) expected[0]=1;
                 if(!report(&stamp,&samples) || samples!=4096 || !texture_pixel(unused||strstr(mode,"feedback")?0x180000:0x1E0000,rgba) || memcmp(rgba,expected,4))
                 {

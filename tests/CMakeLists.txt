@@ -422,6 +422,9 @@ if(WIN32)
     add_test(NAME rsx.d3d12.mrt_compressed.feedback COMMAND ps3-native-rsx-reports mrt_compressed_texture_feedback)
     add_test(NAME rsx.d3d12.mrt_compressed.texture COMMAND ps3-native-rsx-reports mrt_compressed_texture)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_unnorm COMMAND ps3-native-rsx-reports mrt_compressed_texture_unnorm)
+    add_test(NAME rsx.d3d12.mrt_compressed.texture_permute COMMAND ps3-native-rsx-reports mrt_compressed_texture_unnorm_permute)
+    add_test(NAME rsx.d3d12.mrt_compressed.narrow_clear COMMAND ps3-native-rsx-reports mrt_compressed_narrow_clear)
+    add_test(NAME rsx.d3d12.mrt_compressed.crop COMMAND ps3-native-rsx-reports mrt_compressed_texture_unnorm_crop_permute)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_disabled COMMAND ps3-native-rsx-reports mrt_compressed_texture_disabled)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_initial COMMAND ps3-native-rsx-reports mrt_compressed_texture_initial)
     add_test(NAME rsx.d3d12.mrt_compressed.texture_initial_pending COMMAND ps3-native-rsx-reports mrt_compressed_texture_initial_pending)
@@ -433,6 +436,7 @@ if(WIN32)
         $<TARGET_FILE:ps3-native-rsx-reports> mrt_compressed_texture_wrong_oracle)
     set_tests_properties(rsx.d3d12.mrt_compressed.texture rsx.d3d12.mrt_compressed.texture_negative
         rsx.d3d12.mrt_compressed.texture_unnorm rsx.d3d12.mrt_compressed.texture_unnorm_negative
+        rsx.d3d12.mrt_compressed.texture_permute rsx.d3d12.mrt_compressed.narrow_clear rsx.d3d12.mrt_compressed.crop
         rsx.d3d12.mrt_compressed.texture_disabled rsx.d3d12.mrt_compressed.texture_initial
         rsx.d3d12.mrt_compressed.texture_initial_pending rsx.d3d12.mrt_compressed.texture_unused
         rsx.d3d12.mrt_compressed.texture_unused_unknown PROPERTIES TIMEOUT 30)
