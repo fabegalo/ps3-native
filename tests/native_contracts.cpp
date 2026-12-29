@@ -5822,6 +5822,25 @@ int main(int argc, char** argv) {
             for(unsigned j=0;j<128;++j) if(c.ls[0x8000+j]!=0x22 || c.resv_line[j]!=0x22) valid=false;
             spu_coh_unregister(&c);
         }
+        // The event may arrive before the read, while polling or after the
+        // reader sleeps. An unrelated pending bit must never satisfy the mask.
+        auto& waiting=readers[0];spu_context_init(&waiting,0);
+        waiting.event_mask=SPU_EVENT_LR;
+        std::atomic<unsigned> requested{0};
+        std::thread writer([&] {
+            for(unsigned round=1;round<=256;++round) {
+                while(requested.load(std::memory_order_acquire)<round) std::this_thread::yield();
+                if(round%64==0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                SPU_EVENT_SET(&waiting,SPU_EVENT_LR);
+                spu_ch_wake(&waiting);
+            }
+        });
+        for(unsigned round=1;round<=256;++round) {
+            SPU_EVENT_CLEAR(&waiting,SPU_EVENT_LR);SPU_EVENT_SET(&waiting,1u);
+            requested.store(round,std::memory_order_release);
+            if(spu_channel_word(&waiting,SPU_RdEventStat)!=SPU_EVENT_LR) valid=false;
+        }
+        writer.join();
         // Reusing a context in a different process must replace its holder identity.
         auto& moved=readers[0];spu_context_init(&moved,0);
         moved.mfc_lsa=0x8000;moved.mfc_eal=0x30000;
