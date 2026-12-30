@@ -6,7 +6,10 @@
 # Qt modules: Core, Gui, Qml, Quick, QuickControls2 (Basic style), Svg.
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  include(../cmake/WindowsCompiler.cmake)
+  ps3_select_compiler(CXX)
   project(ps3-native-launcher LANGUAGES CXX)
+  ps3_verify_compiler(CXX)
   find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/compute_version.py" --current
     OUTPUT_VARIABLE PS3_NATIVE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
