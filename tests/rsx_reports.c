@@ -1863,10 +1863,31 @@ static int depth_prefix_invariant(int wrong)
     return 0;
 }
 
+static int release_filter_check(void)
+{
+    ReleaseBounds bounds={0};
+    QueuedRelease list[4];
+    u32 count=0;
+    const int poll=RSX_FINISH_MAIN|RSX_FINISH_NO_REPORTS;
+    append_release(list,&count,&bounds,(QueuedRelease){0x10000,0,1,QUEUED_REPORT});
+    append_release(list,&count,&bounds,(QueuedRelease){0x20000,1,0,QUEUED_RELEASE});
+    if(may_observe_release(&bounds,poll,0,0) ||
+       !may_observe_release(&bounds,RSX_FINISH_MAIN,0x10000,4) ||
+       !may_observe_release(&bounds,RSX_FINISH_NO_REPORTS,0x20000,4)) return 0;
+    append_release(list,&count,&bounds,(QueuedRelease){0x30000,2,1,QUEUED_RELEASE});
+    if(!may_observe_release(&bounds,poll,0,0)) return 0;
+    count=0;
+    append_release(list,&count,&bounds,(QueuedRelease){0x10000,0,1,QUEUED_REPORT});
+    if(may_observe_release(&bounds,poll,0,0)) return 0;
+    append_release(list,&count,&bounds,(QueuedRelease){0x40000,4,1,QUEUED_COPY});
+    return may_observe_release(&bounds,poll|RSX_FINISH_COPIES,0x40000,4);
+}
+
 /* Up to BATCH_RELEASES texture-read releases share a batch and publish in FIFO order,
  * repeated stores to one label included, only after the batch fence. */
 static int release_batches(int wrong)
 {
+    if(!release_filter_check()) return 65;
     zcull_probe_scene(probe_emit,local_word,0x80000);
     method(NV4097_SET_DEPTH_TEST_ENABLE,0);
     const u32 label=(u32)(uintptr_t)cellGcmGetLabelAddress(9),other=label+16;

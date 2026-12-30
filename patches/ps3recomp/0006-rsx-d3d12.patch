@@ -5154,7 +5154,7 @@
 +enum { QUEUED_RELEASE, QUEUED_REPORT, QUEUED_RESET, QUEUED_ENABLE, QUEUED_COPY, QUEUED_STORES };
 +/* `at` is the draw boundary until encoding, then the occlusion sample prefix. */
 +typedef struct { u32 address,value; u8 main,kind,stamp; u16 at; } QueuedRelease;
-+typedef struct { u32 first; u64 end; } ReleaseBounds;
++typedef struct { u32 first,main_nonreport; u64 end; } ReleaseBounds;
 +/* Inline transfers to main memory that wait for the completions queued before
 + * them, by batch slot. One QUEUED_STORES entry covers a run that no other
 + * completion splits: `address` is its first item and `value` their count. */
@@ -13456,7 +13456,7 @@
          s_d3d.cur_texs[unit].addr   = tex->address;
          s_d3d.cur_texs[unit].filter = tex->filter;
          s_d3d.cur_texs[unit].ctrl0  = tex->control0;
-@@ -7936,6 +12774,648 @@
+@@ -7936,6 +12774,653 @@
   * -----------------------------------------------------------------------*/
  
  static rsx_backend s_d3d12_backend = {0};
@@ -13475,6 +13475,7 @@
 +        const u64 end=(u64)q.address+release_bytes(&q);
 +        if(q.address<bounds->first) bounds->first=q.address;
 +        if(end>bounds->end) bounds->end=end;
++        if(q.main && q.kind!=QUEUED_REPORT) bounds->main_nonreport=1;
 +    }
 +    list[(*count)++]=q;
 +}
@@ -13489,6 +13490,10 @@
 +static int may_observe_release(const ReleaseBounds* bounds,int flags,u32 start,u32 bytes)
 +{
 +    if(!bounds->end) return 0;
++    /* NO_REPORTS also excludes inline stores. A main-memory poll can skip
++     * the entire batch if no other write targets main memory. */
++    const int poll=RSX_FINISH_MAIN|RSX_FINISH_NO_REPORTS;
++    if((flags&poll)==poll && !bounds->main_nonreport) return 0;
 +    const u64 end=(u64)start+bytes;
 +    if(!bytes || (start<bounds->end && end>bounds->first)) return 1;
 +    if(flags&OBSERVE_SOLE_VIEW) return 0;
@@ -14105,7 +14110,7 @@
  
  /* ---------------------------------------------------------------------------
   * Public API
-@@ -7947,6 +13427,7 @@
+@@ -7947,6 +13432,7 @@
       * as always. */
      if (rsx_present_thread_requested()) rsx_present_thread_unsupported("d3d12", NULL);
      memset(&s_d3d, 0, sizeof(s_d3d));
@@ -14113,7 +14118,7 @@
      s_d3d.width = width;
      s_d3d.height = height;
      s_d3d.clear_color[0] = 0.0f;
-@@ -7960,6 +13441,17 @@
+@@ -7960,6 +13446,17 @@
          const char* dv = getenv("CELLMARK_DUMP");
          int n = dv ? atoi(dv) : 0;
          s_d3d.dump_frames_left = dv ? (n > 1 ? n : 24) : 0;
@@ -14131,7 +14136,7 @@
          /* CELLMARK_DUMP_SKIP=N: ignore the first N presents before dumping.
           * The opening frames are the loading screen; the interesting content
           * only appears once the sim SPUs have advanced the scene. */
-@@ -7992,6 +13484,30 @@
+@@ -7992,6 +13489,30 @@
      s_d3d12_backend.begin_frame       = d3d12_begin_frame;
      s_d3d12_backend.end_frame         = d3d12_end_frame;
      s_d3d12_backend.present           = d3d12_present;
@@ -14162,7 +14167,7 @@
      s_d3d12_backend.clear             = d3d12_clear;
      s_d3d12_backend.set_render_target = d3d12_set_render_target;
      s_d3d12_backend.set_viewport      = d3d12_set_viewport;
-@@ -8002,9 +13518,11 @@
+@@ -8002,9 +13523,11 @@
      s_d3d12_backend.draw_arrays       = d3d12_draw_arrays;
      s_d3d12_backend.draw_indexed      = d3d12_draw_indexed;
      s_d3d12_backend.bind_texture      = d3d12_bind_texture;
@@ -14174,7 +14179,7 @@
      s_d3d.initialized = 1;
      s_d3d.last_fps_time = GetTickCount64();
  
-@@ -8014,11 +13532,55 @@
+@@ -8014,11 +13537,55 @@
  
  void rsx_d3d12_backend_shutdown(void)
  {
@@ -14230,7 +14235,7 @@
      if (s_d3d.vertex_buffer) {
          s_d3d.vertex_buffer->lpVtbl->Unmap(s_d3d.vertex_buffer, 0, NULL);
          s_d3d.vertex_buffer->lpVtbl->Release(s_d3d.vertex_buffer);
-@@ -8033,8 +13595,9 @@
+@@ -8033,8 +13600,9 @@
      if (s_d3d.fence_event) CloseHandle(s_d3d.fence_event);
      if (s_d3d.cmd_list) s_d3d.cmd_list->lpVtbl->Release(s_d3d.cmd_list);
      if (s_d3d.tex_ring) s_d3d.tex_ring->lpVtbl->Release(s_d3d.tex_ring);
@@ -14241,7 +14246,7 @@
          if (s_d3d.render_targets[i]) s_d3d.render_targets[i]->lpVtbl->Release(s_d3d.render_targets[i]);
      }
      if (s_d3d.rtv_heap) s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap);
-@@ -8052,6 +13615,18 @@
+@@ -8052,6 +13620,18 @@
  
  int rsx_d3d12_backend_pump_messages(void)
  {
@@ -14260,7 +14265,7 @@
      MSG msg;
      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
          if (msg.message == WM_QUIT) return -1;
-@@ -8086,7 +13661,7 @@
+@@ -8086,7 +13666,7 @@
       * empty present is a flip/drain race and wipes the screen for a frame
       * (wave: black flashes and layout flicker between frames). */
      static int s_seen_content = 0;
@@ -14269,7 +14274,7 @@
      for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++)
          if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) {
              has_display = 1;
-@@ -8168,7 +13743,7 @@
+@@ -8168,7 +13748,7 @@
            if (remap < 0) { const char* e = getenv("TEX_REMAP"); remap = e ? atoi(e) : 0; }
            if (remap) rsx_reset_upload_claims(); }
          s_present_this_frame = has_display;
