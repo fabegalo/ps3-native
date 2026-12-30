@@ -23,6 +23,45 @@ T 1 main
 
 
 class FrameTests(unittest.TestCase):
+    def test_fifo_breakdown_clips_overlaps_to_selected_presents(self):
+        # Selected window 5..65 ms, two intervals. The nested GPU wait
+        # begins during encoding and ends during Present.
+        trace = TRACE.replace('spans=8', 'spans=15') + (
+            '7 0 0 0 24000 40000\n'
+            '7 0 0 0 0 26000\n'
+            '7 0 0 0 60000 75000\n'
+            '4 1 0 0 10000 30000\n'
+            '4 2 0 0 20000 50000\n'
+            '11 0 0 0 59000 64000\n'
+            '12 0 0 0 63000 64500\n')
+        result = frames.measure(StringIO(trace), skip=1, breakdown=True)
+        self.assertEqual(result['rsx_drain_ms'], 20)
+        self.assertEqual(result['rsx_drain_gpu_wait_ms'], .75)
+        self.assertEqual(result['rsx_drain_present_ms'], .25)
+        self.assertEqual(result['rsx_drain_encode_ms'], 1.5)
+        self.assertEqual(result['rsx_drain_other_ms'], 17.5)
+        self.assertEqual(result['rsx_drain_spu_overlap_ms'], 15)
+        self.assertEqual(result['spu_busy_wall_ms'], 20)
+        self.assertEqual(result['spu_busy_sum_ms'], 25)
+        self.assertEqual(result['rsx_drain_six_spus_ms'], 0)
+        self.assertNotIn('rsx_drain_ms', frames.measure(StringIO(trace)))
+
+    def test_six_distinct_spus_during_fifo_drain(self):
+        trace = TRACE.replace('spans=8', 'spans=16') + '7 0 0 0 1000 30000\n'
+        for lane in (1, 2, 3, 4, 5, 5):
+            trace += f'4 {lane} 0 0 2000 35000\n'
+        trace += '4 6 0 0 18000 36000\n'
+        result = frames.measure(StringIO(trace), breakdown=True)
+        self.assertEqual(result['spu_busy_sum_ms'], 61)
+        self.assertEqual(result['rsx_drain_six_spus_ms'], 4)
+
+    def test_missing_drain_is_not_a_measured_zero(self):
+        self.assertNotIn('rsx_drain_ms', frames.measure(StringIO(TRACE), breakdown=True))
+        trace = TRACE.replace('15 1 abc f 9000 9900', '7 0 0 0 80000 85000')
+        self.assertEqual(frames.measure(StringIO(trace), breakdown=True)['rsx_drain_ms'], 0)
+        with self.assertRaises(ValueError):
+            frames.measure(StringIO(trace.replace('80000 85000', '80000 0')), breakdown=True)
+
     def test_video_and_audio_use_independent_device_progress(self):
         trace = TRACE.replace('spans=8', 'spans=13') + (
             '16 79800 1 0 24000 24000\n'

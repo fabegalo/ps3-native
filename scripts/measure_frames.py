@@ -6,6 +6,13 @@ A Present call is not proof of a unique frame displayed by the monitor.
 Check workload before comparing cadence. Encoded records count queued D3D12
 draws or Metal records, including offscreen batches. The count is null if no
 batch completed in the interval. Compare traces from the same backend.
+
+With --breakdown, times are wall milliseconds per Present interval. Within
+recorded RSX drains, GPU waits take precedence over Present, then encoding.
+Other drain time can include uninstrumented waits and host preemption.
+SPU busy spans run between reported blocking waits and can include time
+descheduled by the host. Wall time counts any busy SPU once. The sum
+counts each busy SPU separately. Overlap is included in both systems.
 """
 import argparse
 import json
@@ -15,6 +22,7 @@ import re
 import statistics
 
 # ps3emu/ps3_ftrace.h
+SPU_BUSY, DRAIN, GPU_WAIT = 4, 7, 12
 FLIP_FIFO, FLIP_REQ, PRESENT, GPU_ENCODE = 8, 9, 10, 11
 VIDEO_EDGE, AUDIO_OUT = 16, 17
 TIMEBASE_HZ = 79_800_000
@@ -42,7 +50,59 @@ def clock_metrics(samples, first, last):
     return result
 
 
-def measure(lines, skip=0, count=None):
+def breakdown_metrics(events, first, last, intervals):
+    """Partition overlapping spans once, clipped to the selected window."""
+    active = {kind: 0 for _, kind, _, _ in events}
+    if DRAIN not in active:
+        return {}
+    drain = wait = present = encode = spu = overlap = 0.0
+    spu_sum = six_spus = 0.0
+    busy = {}
+    previous = first
+    events.sort()
+    for time, kind, who, delta in events:
+        end = min(time, last)
+        if end > previous:
+            duration = end - previous
+            if busy:
+                spu += duration
+                spu_sum += duration * len(busy)
+            if active[DRAIN]:
+                drain += duration
+                if busy:
+                    overlap += duration
+                if len(busy) == 6:
+                    six_spus += duration
+                if active.get(GPU_WAIT):
+                    wait += duration
+                elif active.get(PRESENT):
+                    present += duration
+                elif active.get(GPU_ENCODE):
+                    encode += duration
+            previous = end
+        if time >= last:
+            break
+        active[kind] += delta
+        if kind == SPU_BUSY:
+            busy[who] = busy.get(who, 0) + delta
+            if not busy[who]:
+                del busy[who]
+    scale = 1000 * intervals
+    result = {
+        'rsx_drain_ms': drain / scale,
+        'rsx_drain_gpu_wait_ms': wait / scale,
+        'rsx_drain_present_ms': present / scale,
+        'rsx_drain_encode_ms': encode / scale,
+        'rsx_drain_other_ms': (drain - wait - present - encode) / scale,
+    }
+    if SPU_BUSY in active:
+        result.update(spu_busy_wall_ms=spu / scale, spu_busy_sum_ms=spu_sum / scale,
+                      rsx_drain_spu_overlap_ms=overlap / scale,
+                      rsx_drain_six_spus_ms=six_spus / scale)
+    return result
+
+
+def measure(lines, skip=0, count=None, *, breakdown=False):
     """Use successive Present completions for frame intervals, in milliseconds."""
     header = re.fullmatch(r'# ps3_ftrace start_us=\S+ end_us=\S+ spans=(\d+) dropped=(\d+)',
                           next(lines, '').strip())
@@ -52,6 +112,7 @@ def measure(lines, skip=0, count=None):
     rows = 0
     calls = []
     batches = []
+    events = []
     flips = {FLIP_FIFO: [], FLIP_REQ: []}
     for line in lines:
         if line.startswith('T '):
@@ -59,11 +120,16 @@ def measure(lines, skip=0, count=None):
         kind, who, high, records_hex, start, end = line.split()
         rows += 1
         kind = int(kind)
-        if kind not in (PRESENT, GPU_ENCODE) and kind not in flips and kind not in devices:
+        timed = breakdown and kind in (SPU_BUSY, DRAIN, GPU_WAIT, PRESENT, GPU_ENCODE)
+        if not timed and kind not in (PRESENT, GPU_ENCODE) and kind not in flips and kind not in devices:
             continue
         start, end = float(start), float(end)
         if not 0 <= start <= end or not math.isfinite(end):
             raise ValueError('Invalid frame timestamps')
+        if timed:
+            lane = int(who) if kind == SPU_BUSY else 0
+            events.append((start, kind, lane, 1))
+            events.append((end, kind, lane, -1))
         if kind in devices:
             upper, lower, extra = int(high, 16), int(records_hex, 16), int(who)
             if not all(0 <= x <= 0xFFFFFFFF for x in (upper, lower, extra)):
@@ -76,7 +142,7 @@ def measure(lines, skip=0, count=None):
             if not 0 <= records <= 0xFFFFFFFF:
                 raise ValueError('Invalid GPU record count')
             batches.append((end, records))
-        else:
+        elif kind in flips:
             flips[kind].append(end)
     if rows != int(header[1]):
         raise ValueError('Incomplete trace')
@@ -93,6 +159,7 @@ def measure(lines, skip=0, count=None):
     encoded = [n for t, n in batches if first < t <= last]
     return {
         **clock_metrics(devices, first, last),
+        **breakdown_metrics(events, first, last, count - 1),
         'present_calls': count,
         'frame_intervals': count - 1,
         'elapsed_ms': (last - first) / 1000,
@@ -112,9 +179,10 @@ if __name__ == '__main__':
     parser.add_argument('trace', type=Path)
     parser.add_argument('--skip', type=int, default=0, help='initial Present calls to skip')
     parser.add_argument('--count', type=int, help='number of Present calls to include')
+    parser.add_argument('--breakdown', action='store_true', help='separate RSX drain waits and SPU overlap')
     args = parser.parse_args()
     try:
         with args.trace.open(encoding='utf-8') as stream:
-            print(json.dumps(measure(stream, args.skip, args.count), indent=2))
+            print(json.dumps(measure(stream, args.skip, args.count, breakdown=args.breakdown), indent=2))
     except (ValueError, OSError) as error:
         parser.error(str(error))
