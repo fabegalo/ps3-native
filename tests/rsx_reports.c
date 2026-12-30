@@ -1670,11 +1670,45 @@ static int geometry_probe(void)
     return geometry_errors || geometry_runs!=2 || state.index_count;
 }
 
+/* Interleave snapshot sizes, then force each independent retention limit. */
+static int snapshot_storage(void)
+{
+    const u32 small_size=64u<<10,large_size=8u<<20;
+    source_clear_spares();
+    u8* first=source_alloc(large_size);
+    if(!first) return 0;
+    source_free(first,large_size,0);
+    for(u32 i=0;i<16;++i) {
+        u8* p=(u8*)malloc(small_size);
+        if(!p) return 0;
+        source_free(p,small_size,0);
+    }
+    if(s_spare_count!=17 || s_spare_bytes!=large_size+16*small_size) return 0;
+    u8* hit=source_alloc(large_size);
+    if(hit!=first || s_spare_bytes!=16*small_size) return 0;
+    free(hit);
+    for(u32 i=0;i<17;++i) {
+        u8* p=(u8*)malloc(small_size);
+        if(!p) return 0;
+        source_free(p,small_size,0);
+    }
+    if(s_spare_count!=32 || s_spare_bytes!=32*small_size) return 0;
+    for(u32 i=0;i<9;++i) {
+        u8* p=(u8*)malloc(large_size);
+        if(!p) return 0;
+        source_free(p,large_size,0);
+    }
+    if(s_spare_count!=8 || s_spare_bytes!=8*large_size) return 0;
+    source_clear_spares();
+    return !s_spare_count && !s_spare_bytes;
+}
+
 /* What the draw helper leaves of a frame's worth of jobs against a direct read of
  * every index when it was asked for: lists, strips and fans that share vertices
  * across batches, and copies of memory the guest changes once they are done. */
 static int helper_jobs(int wrong)
 {
+    if(!snapshot_storage()) return 8;
     enum { VERTICES=400, STRIDE=80, RUNS=64, PARTS=6, INDICES=RUNS*PARTS*3*RSX_FETCH_ELEMENTS, COPIES=12, ROWS=9, ROW=600, APART=704 };
     static u8 copied[COPIES][ROWS*ROW],before[COPIES][ROWS*ROW];
     typedef float Vertex[RSX_MAX_VERTEX_ATTRIBS][4];
