@@ -451,7 +451,7 @@ def play(root, game, data, **options):
         options['appliance_profile'] = options.get('appliance_profile') or settings(data)['appliance_profile']
         if not options.get('appliance_profile'):
             raise Blocked(dict(blocker='The original PAF service requires an explicit offline appliance profile. '
-                                       'Use settings set appliance_profile cex-br-13-6.', missing=[]))
+                                       'Enable Offline console profile in Settings or use settings set appliance_profile cex-br-13-6.', missing=[]))
         options.update(virtual_flash=True, product_mode='factory-inactive')
     # The runtime never invents console preferences; a new console state must choose them first.
     unset = [name for name, file in (('pad_rumble', 'pad-rumble'), ('magnetometer', 'magnetometer'))

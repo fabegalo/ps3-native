@@ -16,6 +16,8 @@ Flickable {
     ScrollBar.vertical: AppScrollBar {}
 
     readonly property var tools: Launcher.toolchain
+    readonly property var systemSettings: Launcher.cli["settings"] || ({})
+    onVisibleChanged: if (visible) Launcher.query("settings")
 
     FileDialog {
         id: pythonDialog
@@ -68,6 +70,20 @@ Flickable {
                         model: [{ key: "grid", label: qsTr("Grid") }, { key: "list", label: qsTr("List") }]
                         currentIndex: Launcher.libraryView === "list" ? 1 : 0
                         onActivated: Launcher.libraryView = currentValue
+                    }
+                }
+                SettingRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Offline console profile")
+                    description: qsTr("Use the CEX-BR-13-6 profile for games that require the original system interface. This does not sign in to PSN.")
+                    iconName: "settings"
+                    available: page.systemSettings.done === true && page.systemSettings.code === 0
+                    AppSwitch {
+                        enabled: page.systemSettings.done === true && page.systemSettings.code === 0 && !page.systemSettings.busy
+                        Accessible.name: qsTr("Offline console profile")
+                        checked: (page.systemSettings.data || {}).appliance_profile === "cex-br-13-6"
+                        onToggled: Launcher.runAction(["settings", "set", "appliance_profile", checked ? "cex-br-13-6" : "off"],
+                                                       ["settings"], "Setting saved")
                     }
                 }
                 SettingRow {
