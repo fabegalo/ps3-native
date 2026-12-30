@@ -11,6 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 
 class FilesystemTests(unittest.TestCase):
+    def assert_free_space(self, reported, before, after):
+        # The runner shares its volume with other processes during the guest query.
+        low, high = sorted((before, after))
+        self.assertGreater(reported, low - 16384)
+        self.assertLess(reported, high + 16384)
+
     def test_lv2_mkdir_preserves_private_permissions_across_processes(self):
         default=Path(__file__).resolve().parents[1]/'build/tests/generated'
         fixture=Path(os.environ.get('PS3_NATIVE_FIXTURE_DIR',default))
@@ -94,15 +100,18 @@ class FilesystemTests(unittest.TestCase):
             env = dict(os.environ, PS3_VFS_ROOT=str(root), PS3_HDD0_ROOT=str(Path(tmp) / 'state'),
                        FS_FSTAT_CAP='1', FS_FSTAT_CAP_PATH='own.txt')
             for mode, expected in (('fs', 0), ('fs_syscall', 0), ('fs_relative', 0), ('fs_boot', 0), ('fs_write', 86), ('fs_traversal', 86), ('fs_edat', 86)):
-                before_free = shutil.disk_usage(tmp).free // 1024
+                if mode == 'fs_boot':
+                    before_free = shutil.disk_usage(tmp).free // 1024
                 result = subprocess.run([str(exe), mode, str(root)], capture_output=True, timeout=20, env=env)
                 self.assertEqual(result.returncode, expected, (mode, result.stdout, result.stderr))
+                if mode == 'fs_boot':
+                    after_free = shutil.disk_usage(tmp).free // 1024
                 self.assertEqual(snapshot, {p: p.read_bytes() for p in game.iterdir()})
                 if mode == 'fs':
                     self.assertEqual(int(re.search(rb'\[fstat-mtime\] (\d+)', result.stdout)[1]), int(plain.stat().st_mtime))
                 if mode == 'fs_boot':
                     reported = int(re.search(rb'\[boot-space-kb\] (\d+)', result.stdout)[1])
-                    self.assertLess(abs(reported - before_free), 16384)
+                    self.assert_free_space(reported, before_free, after_free)
             self.assertFalse((game / 'protected.edat.dec').exists())
             corrupt = bytearray((game / 'PARAM.SFO').read_bytes())
             struct.pack_into('<I', corrupt, 8, 0xFFFFFFF0)
@@ -135,14 +144,15 @@ class FilesystemTests(unittest.TestCase):
             def check(mode, expected=0):
                 before = {p.relative_to(base): p.read_bytes() for p in base.rglob('*') if p.is_file()}
                 dirs = {p.relative_to(base) for p in base.rglob('*') if p.is_dir()}
-                free = shutil.disk_usage(hdd).free // 1024
+                before_free = shutil.disk_usage(hdd).free // 1024
                 result = subprocess.run([str(exe), mode, str(root)], capture_output=True, timeout=20, env=env)
                 self.assertEqual(result.returncode, expected, (mode, result.stdout, result.stderr))
+                after_free = shutil.disk_usage(hdd).free // 1024
                 self.assertEqual(before, {p.relative_to(base): p.read_bytes() for p in base.rglob('*') if p.is_file()})
                 self.assertEqual(dirs, {p.relative_to(base) for p in base.rglob('*') if p.is_dir()})
                 match = re.search(rb'\[data-space-kb\] (\d+)', result.stdout)
                 if match:
-                    self.assertLess(abs(int(match[1]) - free), 16384)
+                    self.assert_free_space(int(match[1]), before_free, after_free)
             check('fs_data_missing')
             check('fs_data_escape')
             check('fs_data_permit')
