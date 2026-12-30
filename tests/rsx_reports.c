@@ -1720,6 +1720,17 @@ static int helper_jobs(int wrong)
             for (u32 part=0;part<parts;++part) {
                 const u32 shape=DRAW(3),elements=3+DRAW(RSX_FETCH_ELEMENTS-2),count=shape?(elements-2)*3:elements;
                 const VPStream stream={&state,DRAW(3000),0,DRAW(2),{0},1};
+                /* Cover full and partial decoded packets, including a list
+                 * starting inside one. Keep cached values different from RAM
+                 * so a fallback for the entire packet cannot pass by chance. */
+                state.index_count=0;
+                if (!shape && elements<=255 && (n&3)) {
+                    const u32 prefix=(n&3)==2 && stream.first!=0;
+                    state.index_first=stream.first-prefix;
+                    state.index_count=elements+prefix-((n&3)==3);
+                    for (u32 j=0;j<state.index_count;++j)
+                        state.index_values[j]=(j*17+n)%VERTICES;
+                }
                 if (upload_tris_vp_ix(&state,&source,stream.first,count,part!=0,shape?&stream:NULL,shape==2)!=count) return 3;
                 for (u32 k=0;k<count;++k) ids[used++]=ix_element(&state,stream.first,shape?&stream:NULL,shape==2,k);
                 run[n].count+=count;++jobs;
