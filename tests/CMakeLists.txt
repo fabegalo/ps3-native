@@ -248,7 +248,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_
     target_compile_options(ps3-native-spu-regions-v3 PRIVATE ${options})
     target_link_libraries(ps3-native-spu-regions-v3 PRIVATE fixture_ppu)
     add_test(NAME spu.aot.register_regions.v3 COMMAND ps3-native-spu-regions-v3)
-    set_tests_properties(spu.aot.register_regions.v3 PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 30)
+    # The strict runtime stops with 86 too: only the message of native_isa.c is a reason to skip.
+    set_tests_properties(spu.aot.register_regions.v3 PROPERTIES SKIP_REGULAR_EXPRESSION "module was compiled for x86-64-v3" TIMEOUT 30)
 
     add_executable(ps3-native-spu-float_vector_scalar-rz "${PS3RECOMP_DIR}/runtime/spu/tests/test_spu_float_vector_scalar.c" ../src/native_isa.c)
     target_include_directories(ps3-native-spu-float_vector_scalar-rz PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
