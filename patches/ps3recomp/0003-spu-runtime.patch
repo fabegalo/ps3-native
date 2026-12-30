@@ -3739,21 +3739,21 @@
  
  #ifdef __cplusplus
  }
-@@ -2499,7 +3055,11 @@
- static inline u128 spu_mpyhh(u128 a, u128 b) { return spu_mpyhh_ref(a, b); }
- static inline u128 spu_mpyhhu(u128 a, u128 b) { return spu_mpyhhu_ref(a, b); }
- static inline u128 spu_mpys(u128 a, u128 b) { return spu_mpys_ref(a, b); }
+@@ -2391,7 +2947,11 @@
+ static inline u128 spu_mpys(u128 a, u128 b) {
+     return spu__xs(_mm_srai_epi32(_mm_madd_epi16(spu__xl(a), _mm_and_si128(spu__xl(b), _mm_set1_epi32(0xFFFF))), 16));
+ }
 -static inline u128 spu_sumb(u128 a, u128 b) { return spu_sumb_ref(a, b); }
 +static inline u128 spu_sumb(u128 a, u128 b) {
 +    const __m128i one = _mm_set1_epi8(1), two = _mm_set1_epi16(1);
 +    return spu__xs(_mm_or_si128(_mm_madd_epi16(_mm_maddubs_epi16(spu__xl(a), one), two),
 +                                _mm_slli_epi32(_mm_madd_epi16(_mm_maddubs_epi16(spu__xl(b), one), two), 16)));
 +}
- static inline u128 spu_ceqbi(u128 a, int32_t imm) { return spu_ceqbi_ref(a, imm); }
- static inline u128 spu_cgtbi(u128 a, int32_t imm) { return spu_cgtbi_ref(a, imm); }
- static inline u128 spu_clgtbi(u128 a, int32_t imm) { return spu_clgtbi_ref(a, imm); }
-@@ -2526,13 +3086,36 @@
- static inline u128 spu_xshw(u128 a) { return spu_xshw_ref(a); }
+ static inline u128 spu_ceqbi(u128 a, int32_t imm) {
+     return spu__xs(_mm_cmpeq_epi8(spu__xl(a), _mm_set1_epi8((char)imm)));
+ }
+@@ -2465,13 +3025,36 @@
+ }
  static inline u128 spu_clz(u128 a) { return spu_clz_ref(a); }
  static inline u128 spu_xswd(u128 a) { return spu_xswd_ref(a); }
 -static inline u128 spu_orx(u128 a) { return spu_orx_ref(a); }
@@ -3793,9 +3793,9 @@
 +    const __m128i v = _mm_shuffle_epi8(spu__xl(a), _mm_setr_epi8(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0));
 +    return spu__xs(_mm_cmpeq_epi8(_mm_and_si128(v, w), w));
 +}
- #endif
- 
- #endif /* SPU_HELPERS_H */
+ #else
+ static inline u128 spu_absdb(u128 a, u128 b) { return spu_absdb_ref(a, b); }
+ static inline u128 spu_avgb(u128 a, u128 b) { return spu_avgb_ref(a, b); }
 --- a/runtime/spu/spu_lifted_thread.c
 +++ b/runtime/spu/spu_lifted_thread.c
 @@ -3,13 +3,33 @@

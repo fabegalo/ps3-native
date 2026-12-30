@@ -219,6 +219,12 @@ add_executable(ps3-native-spu-float-est "${PS3RECOMP_DIR}/runtime/spu/tests/test
 target_include_directories(ps3-native-spu-float-est PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
 target_compile_options(ps3-native-spu-float-est PRIVATE $<TARGET_PROPERTY:ps3recomp_runtime,INTERFACE_COMPILE_OPTIONS>)
 add_test(NAME spu.float_est COMMAND ps3-native-spu-float-est)
+# Compile the fallback even when the build host has vector instructions.
+add_executable(ps3-native-spu-int-scalar spu_int_scalar.c)
+target_include_directories(ps3-native-spu-int-scalar PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
+target_compile_definitions(ps3-native-spu-int-scalar PRIVATE SPU_SCALAR_INT)
+add_test(NAME spu.int_scalar COMMAND ps3-native-spu-int-scalar)
+set_tests_properties(spu.int_scalar PROPERTIES TIMEOUT 15)
 # The same contracts in the x86-64-v3 form a locally prepared module may use, against the
 # scalar references; native_isa.c ends them (86) on a host without those instructions.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND
