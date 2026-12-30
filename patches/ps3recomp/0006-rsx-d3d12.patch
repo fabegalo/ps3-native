@@ -16157,9 +16157,11 @@
  
 --- a/libs/video/rsx_vertex_fetch.c
 +++ b/libs/video/rsx_vertex_fetch.c
-@@ -3,6 +3,11 @@
+@@ -2,7 +2,13 @@
+  * ps3recomp - RSX guest vertex fetch (see rsx_vertex_fetch.h)
   */
  #include "rsx_vertex_fetch.h"
++#include "ps3emu/endian.h"
  #include "rsx_vertex_formats.h"
 +#include "rsx_dispatch.h"
 +#include "rsx_vertex_compact.h"
@@ -16169,7 +16171,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +31,377 @@
+@@ -26,113 +32,385 @@
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -16546,9 +16548,17 @@
 +#endif
 +    u8 split[256*4];
 +    const u8* p = vertex_range(base,local,st->index_array_offset + first*width,count*width,split);
-+    if (width == 2) for (u32 i=0; i<count; ++i) out[i] = ((u32)p[2*i] << 8) | p[2*i+1];
-+    else for (u32 i=0; i<count; ++i)
-+        out[i] = ((u32)p[4*i] << 24) | ((u32)p[4*i+1] << 16) | ((u32)p[4*i+2] << 8) | p[4*i+3];
++    /* A packet can be unaligned, including at a split IO page. Use
++     * fixed-width copies so the compiler can swap whole lanes at once. */
++    if (width == 2) for (u32 i = 0; i < count; ++i) {
++        u16 value;
++        memcpy(&value, p + 2*i, sizeof value);
++        out[i] = ps3_bswap16(value);
++    } else for (u32 i = 0; i < count; ++i) {
++        u32 value;
++        memcpy(&value, p + 4*i, sizeof value);
++        out[i] = ps3_bswap32(value);
++    }
 +}
 +
 +u32 rsx_guest_index(const rsx_state* st, u32 element)
