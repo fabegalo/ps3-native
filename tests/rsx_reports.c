@@ -2572,7 +2572,20 @@ static int vp_constant_blocks_test(void)
         upload[0][512*4+2]!=0.25f || upload[1][512*4+2]!=0.5f) return 5;
     s_d3d.vp_vs_n=VP_VS_CACHE+2;
     for (int i=0;i<s_d3d.vp_vs_n;++i) s_d3d.vp_vs[i].constant_blocks=(u64)i;
+    /* A later upload can replace a program at the same address, and
+     * trimming the compiled programs moves the surviving slots. */
+    state.vp_ucode_bytes=32;
+    state.vp_ucode[12]=state.vp_ucode[28]=1;
+    state.vp_ucode[16]=7;
+    s_d3d.vp_vs[2].hash=vp_hash_ucode(state.vp_ucode,16);
+    s_d3d.vp_vs[3].hash=vp_hash_ucode(state.vp_ucode+16,16);
+    if(vp_get_vs(&state)!=2 || vp_get_vs(&state)!=2) return 6;
+    state.transform_program_start=1;
+    if(vp_get_vs(&state)!=3) return 7;
+    state.vp_ucode[16]=0;
+    if(vp_get_vs(&state)!=2) return 8;
     vp_trim_cache();
+    if(vp_get_vs(&state)!=0) return 9;
     if (s_d3d.vp_vs_n!=VP_VS_CACHE || s_d3d.vp_vs[0].constant_blocks!=2 ||
         s_d3d.vp_vs[VP_VS_CACHE-1].constant_blocks!=VP_VS_CACHE+1) return 4;
     return 0;
