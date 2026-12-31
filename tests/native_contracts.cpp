@@ -7810,7 +7810,38 @@ int main(int argc, char** argv) {
                     if(staggered) {
                         // The second recipient finishes, then takes unrelated work
                         // before the first recipient finishes its report.
-                        vm_write32(taskset+0x40,0x80000000);
+                        const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
+                        if(!kick) return 170;
+                        (void)WaitForSingleObject(kick,0);
+                        auto finish=[&](u32 ea,bool fail) {
+                            c.mfc_lsa=0x9000;c.mfc_eal=ea;c.mfc_size=128;
+                            spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+                            c.ls[0x9040]=0x80;
+                            if(fail) c.resv_valid=0;
+                            spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
+                            return bool(c.atomic_stat)==fail;
+                        };
+                        // The same address in another process must not wake our waiter.
+                        const auto owner=guest_process_current(),other=guest_process_create();
+                        if(!other || !guest_process_bind(other) ||
+                           !guest_process_map_private(0x30000,0x10000)) return 173;
+                        vm_write32(taskset+0x30,0xC0000000);
+                        vm_write32(taskset+0x40,0xC0000000);
+                        vm_write32(taskset+0x50,0xC0000000);
+                        if(!finish(taskset,false) || WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 174;
+                        const auto child_flags=vm_read32(taskset+0x40);
+                        if(!guest_process_bind(owner) || !guest_process_destroy(other)) return 175;
+                        if(child_flags!=0x80000000 || vm_read32(taskset+0x40)!=0xC0000000) {
+                            std::fprintf(stderr,"taskset flags child=%08X owner=%08X\n",child_flags,vm_read32(taskset+0x40));
+                            return 176;
+                        }
+                        vm_write32(0x34030,0xC0000000);
+                        vm_write32(0x34040,0xC0000000);
+                        vm_write32(0x34050,0xC0000000);
+                        if(!finish(0x34000,false) || !finish(taskset,true) ||
+                           WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 171;
+                        if(!finish(taskset,false) || WaitForSingleObject(kick,0)!=WAIT_OBJECT_0 ||
+                           vm_read32(taskset+0x40)!=0x80000000) return 172;
                         cellGcm_rsx_process_fifo();
                         if(synthetic_report_calls!=1) return 169;
                         vm_write32(taskset+0x50,0x80000000);

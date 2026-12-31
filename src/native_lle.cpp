@@ -38,6 +38,7 @@ extern "C" uint64_t ps3_native_input_automation_ldd_sample();
 extern "C" int32_t ps3_native_input_ldd_assign(uint32_t);
 extern "C" void cellGcm_set_original_round_observer(int (*)(uint32_t*,uint32_t*),void (*)(uint32_t,const uint8_t*),int (*)(void));
 extern "C" void cellGcm_set_report_deferrable(int (*)(uint32_t));
+extern "C" void cellGcm_wake_report_waiter(void);
 extern "C" void spu_set_report_observer(void (*)(const spu_context*,uint32_t,const uint8_t*,const uint8_t*));
 
 // Every lifecycle change of a resident starts a new generation. Static bindings
@@ -99,6 +100,7 @@ struct LleProcessState {
     uint64_t input_sample=0;
     bool input_inserted=false;
     std::mutex spurs_mutex;
+    std::atomic<uint32_t> report_waiter{0};
     struct Report { uint32_t address; uint8_t bytes[16]; };
     std::array<Report,64> reports{};
     uint64_t published=0;
@@ -193,6 +195,16 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
         uint32_t epoch,image;
     };
     static thread_local Read read{};
+    // Any SPU can return a task to waiting. A successful conditional
+    // store can wake the FIFO, but only report_pending retires recipients.
+    if(prior && ea && lle_state().report_waiter.load(std::memory_order_acquire)==ea) {
+        for(unsigned i=0;i<4;++i) {
+            if(pending_tasks(prior+4*i) & ~pending_tasks(data+4*i)) {
+                cellGcm_wake_report_waiter();
+                break;
+            }
+        }
+    }
     if(prior && (read.ctx!=ctx || read.epoch!=ctx->dcache_id || read.image!=uint32_t(ctx->image_id) || read.process!=guest_process_current() ||
         !std::memcmp(prior+CSTS_SIGNALLED,data+CSTS_SIGNALLED,16))) return;
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
@@ -254,6 +266,9 @@ static int report_pending() {
                 busy|=set.recipients[i]!=0;
             }
         }
+        // Arm under the same reservation lock as the snapshot, so the
+        // next taskset commit cannot land between the check and the arm.
+        if(busy) state.report_waiter.store(set.address,std::memory_order_release);
         spu_lockline_release(stripe,1);
         // Yield one drain pass at a time. Bound the scheduling opportunity
         // in case a recipient needs this FIFO to progress. Never acknowledge
@@ -268,6 +283,7 @@ static int report_pending() {
             (unsigned long long)set.report,set.address,int(busy));
         set.retired=set.report;set.report=0;set.deadline={};
     }
+    state.report_waiter.store(0,std::memory_order_release);
     return 0;
 }
 static int report_deferrable(uint32_t target) {
@@ -328,6 +344,8 @@ extern "C" void ps3_native_spurs_observe_taskset(uint32_t address,uint32_t spurs
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
     auto& objects=state.spurs_tasksets;
     const auto it=std::find_if(objects.begin(),objects.end(),[&](const auto& x){return x.address==address;});
+    if((!created || created==2) && state.report_waiter.load(std::memory_order_relaxed)==address)
+        state.report_waiter.store(0,std::memory_order_release);
     if(!created) { if(it!=objects.end()) objects.erase(it);return; }
     if(created==2 || created==3) {
         if(it!=objects.end()) it->destroying=created==2;
