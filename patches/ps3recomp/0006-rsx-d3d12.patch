@@ -17244,7 +17244,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +32,439 @@
+@@ -26,113 +32,445 @@
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -17701,13 +17701,14 @@
 +    backend->finish_releases(backend->userdata, RSX_FINISH_COPIES, ea, bytes < left ? (u32)bytes : left);
 +}
 +
-+/* Elements [first, end) of every guest vertex array. Before the first
++/* Keep an inclusive upper bound: a 32-bit index of UINT32_MAX can
++ * select a valid element after adding the base and masking to 20 bits. Before the first
 + * DRAW method of a primitive its batch may still end; afterwards one
 + * primitive never spans batches, so only submitted batches can be waited on. */
-+void rsx_observe_vertices(const rsx_state* st, u32 first, u32 end)
++static void observe_vertex_bounds(const rsx_state* st, u32 first, u32 last)
 +{
 +    const int flags = rsx_primitive_recorded ? RSX_FINISH_SUBMITTED : 0;
-+    if (end <= first || st->inline_stride) return;
++    if (st->inline_stride) return;
 +    u32 begin = 0;
 +    u64 limit = 0;
 +    const u32 base = st->index_count ? st->vertex_base_index : 0;
@@ -17717,11 +17718,11 @@
 +        if (!a->enabled || !a->stride || !(main || rsx_local_copies)) continue;
 +        const u32 n = a->size && a->size < 4 ? a->size : 4;
 +        const u32 modulo = (st->frequency_divider_op >> i) & 1u;
-+        u32 lo = 0, hi = end - 1;
++        u32 lo = 0, hi = last;
 +        if (rsx_vertex_freq_plain(a->frequency, modulo)) {
 +            lo = rsx_vertex_element_index(first, base, a->frequency, modulo);
-+            hi = rsx_vertex_element_index(end - 1, base, a->frequency, modulo);
-+            if (hi < lo || end - first > 0x100000u) { lo = 0; hi = 0xfffffu; }
++            hi = rsx_vertex_element_index(last, base, a->frequency, modulo);
++            if (hi < lo || last - first >= 0x100000u) { lo = 0; hi = 0xfffffu; }
 +        }
 +        const u32 off = rsx_dsp_resolve_vertex_offset(st->vertex_base_offset, a->offset);
 +        const u64 bytes = (u64)(hi - lo) * a->stride + rsx_vertex_attrib_size(a->type, n);
@@ -17747,6 +17748,11 @@
 +        }
 +    }
 +    if (limit) rsx_observe_main_io(begin, limit - begin, flags | RSX_FINISH_FORWARDED);
++}
++
++void rsx_observe_vertices(const rsx_state* st, u32 first, u32 end)
++{
++    if (end > first) observe_vertex_bounds(st, first, end - 1);
 +}
 +
 +void rsx_draw_index_range(rsx_state* st, const rsx_backend* backend, u32 first, u32 count)
@@ -17778,7 +17784,7 @@
 +            if (ix < lo) lo = ix;
 +            if (ix > hi) hi = ix;
 +        }
-+        if (lo <= hi) rsx_observe_vertices(st, lo, hi + 1);
++        if (lo <= hi) observe_vertex_bounds(st, lo, hi);
 +        st->index_min = lo;
 +        st->index_limit = split ? 0 : hi + 1;
 +    }

@@ -1583,6 +1583,22 @@ static int pending_vertex_write(void* user,u32 address,u8* copy,u32 bytes)
     return address<=0x12100000u && (u64)address+bytes>0x12100000u;
 }
 
+static unsigned limit_seen,limit_draws;
+static void limit_observe(void* user,int flags,u32 start,u32 bytes)
+{
+    (void)user;
+    if(start!=0x10000108u || bytes!=8 ||
+       !(flags&RSX_FINISH_MAIN) || !(flags&RSX_FINISH_FORWARDED)) ++geometry_errors;
+    ++limit_seen;
+}
+static void limit_draw(void* user,u32 primitive,u32 first,u32 count)
+{
+    const rsx_state* st=user;
+    if(!limit_seen || count!=1 || first || primitive!=RSX_PRIMITIVE_POINTS ||
+       rsx_guest_index(st,0)!=UINT32_MAX) ++geometry_errors;
+    ++limit_draws;
+}
+
 static int geometry_probe(void)
 {
     rsx_backend sink = {0};
@@ -1624,6 +1640,32 @@ static int geometry_probe(void)
     rsx_observe_vertices(&ranges,0,3);
     sink.finish_releases=NULL;
     if(observed_ranges!=4 || geometry_errors) return 70;
+    /* UINT32_MAX is a vertex when restart is disabled or has another
+     * marker. Adding one to its base selects element zero of this array. */
+    static rsx_state edge;
+    edge.vertex_attribs[0]=ranges.vertex_attribs[0];
+    edge.vertex_base_index=1;
+    edge.index_array_offset=0x500;
+    edge.primitive_type=RSX_PRIMITIVE_POINTS;
+    edge.restart_value=UINT32_MAX;
+    word(0xc0000500,UINT32_MAX);
+    sink.userdata=&edge;
+    sink.draw_indexed=limit_draw;
+    sink.finish_releases=limit_observe;
+    for(unsigned i=0;i<3;++i) {
+        edge.restart_enabled=i!=0;
+        edge.restart_value=i==2?7u:UINT32_MAX;
+        limit_seen=limit_draws=0;
+        rsx_draw_index_range(&edge,&sink,0,1);
+        const unsigned expected=i!=1;
+        if(limit_seen!=expected || limit_draws!=expected || geometry_errors) {
+            fprintf(stderr,"limit case=%u seen=%u draws=%u errors=%u\n",i,limit_seen,limit_draws,geometry_errors);
+            return 94;
+        }
+    }
+    sink.userdata=&state;
+    sink.draw_indexed=geometry_run;
+    sink.finish_releases=NULL;
     /* One 32-bit index packet, split across non-contiguous guest pages. */
     for (u32 i=0; i<3; ++i) word(0x100ffff4+i*4,i);
     word(0x11000000,0xffffffff);
