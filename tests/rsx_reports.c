@@ -3972,12 +3972,18 @@ int main(int argc, char** argv)
     if (argc == 2 && !strncmp(argv[1], "color_tile_", 11)) {
         extern int cellGcm_syscall_tile(u32, u32, u32, u32, u32, u32, u32, u32, int);
         const int single = strstr(argv[1], "single") != NULL;
+        const CellGcmTileInfo* tiles=cellGcmGetTileInfo(0);
+        for (u32 i=0;i<CELL_GCM_MAX_TILE_COUNT;++i)
+            if (cellGcmGetTileInfo((u8)i)!=tiles+i) return 174;
         const u32 samples = single ? 1 : 2, pitch = 512;
         local_word(0x100000, 0x12345678);
         if (cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1) ||
             cellGcmGetTileInfo(2)->format != 7 || !cellGcmGetTileInfo(2)->bound ||
+            compressed_tile_range(0xFFFFF,1)!=-1 || compressed_tile_range(0xFFFFF,2)!=2 ||
+            compressed_tile_range(0x10FFFF,1)!=2 || compressed_tile_range(0x110000,1)!=-1 ||
             cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1) ||
             cellGcm_syscall_tile(2, 0, 0, 0, 0, 0, 0, 0, 0) || guest_word(0xC0100000) != 0x12345678 ||
+            compressed_tile_range(0x100000,1)!=-1 ||
             cellGcm_syscall_tile(2, 0, 0x100000, 0x10000, pitch, 7, 16, 0, 1)) return 120;
         if (!strcmp(argv[1], "color_tile_cpu")) return *(volatile u32*)(vm_base + 0xC0100000);
         method(NV4097_SET_SURFACE_COLOR_AOFFSET, 0x100000);
