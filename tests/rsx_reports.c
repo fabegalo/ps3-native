@@ -2441,6 +2441,28 @@ static int texture_reuse(int wrong)
  * linear (rows padded to the pitch), one Morton block when swizzled. */
 static int volume_texture(int wrong)
 {
+    /* More distinct layouts than slots, then visit the same keys in reverse.
+     * A direct-mapped lookup must check every field after a collision. */
+    rsx_texture_state layout={0};
+    if(texture_storage_extent(&layout)!=0) return 70;
+    layout.format=(1u<<16)|(0xA5u<<8)|(2u<<4);
+    for(u32 pass=0;pass<2;++pass) for(u32 i=1;i<=257;++i) {
+        const u32 width=pass?258-i:i;
+        layout.image_rect=(width<<16)|8u;
+        if(texture_storage_extent(&layout)!=width*8u*4u) return 71;
+    }
+    layout.image_rect=(8u<<16)|8u;
+    layout.control3=(4u<<20)|64u;
+    if(texture_storage_extent(&layout)!=512) return 72;
+    layout.format|=1u<<4;  /* volume */
+    if(texture_storage_extent(&layout)!=2048) return 73;
+    layout.control3=(3u<<20)|32u;
+    if(texture_storage_extent(&layout)!=768) return 74;
+    layout.control3=0;
+    layout.format=(2u<<16)|(0x86u<<8)|(2u<<4);  /* DXT1 at 8x8 and 4x4 */
+    if(texture_storage_extent(&layout)!=40) return 75;
+    layout.format|=4u;
+    if(texture_storage_extent(&layout)!=6*128) return 76;
     enum { IO=0x40000,LOCAL=0x160000,W=8,H=8,D=4,PITCH=64 };
     /* Compressed volumes: 4x4 blocks of up to four layers follow each other. */
     rsx_tex_layout dxt;u8 blocks[6*4*8]={0},slice[4*8];u32 at=0;
