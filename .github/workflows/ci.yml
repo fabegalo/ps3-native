@@ -210,8 +210,7 @@ jobs:
 
       # Bounded evidence for failed tests: the CTest log (at most 4 MiB) and the
       # first three failures rerun once with the unwinding SPU longjmp, which
-      # separates a host unwind fault from a guest-visible failure. On Windows the
-      # reruns leave at most three minidumps of the test fixtures themselves.
+      # separates a host unwind fault from a guest-visible failure.
       - name: Collect the failed test logs
         if: failure() && steps.ctest.outcome == 'failure'
         shell: bash
@@ -219,12 +218,6 @@ jobs:
           out="$RUNNER_TEMP/ctest-logs"; mkdir -p "$out"
           head -c 4194304 build/Testing/Temporary/LastTest.log > "$out/LastTest.log" || true
           cp build/Testing/Temporary/LastTestsFailed.log "$out/" || true
-          if [ "$RUNNER_OS" = Windows ]; then  # minidumps name the faulting instruction
-            key='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-            reg add "$key" //v DumpFolder //t REG_EXPAND_SZ //d "$(cygpath -w "$out")" //f || true
-            reg add "$key" //v DumpType //t REG_DWORD //d 1 //f || true
-            reg add "$key" //v DumpCount //t REG_DWORD //d 3 //f || true
-          fi
           # CTest on Windows writes CRLF. Read the saved list because each rerun
           # can replace the live file. A missing match is not a passing test.
           while IFS=: read -r number name || [[ -n "$name" ]]; do
