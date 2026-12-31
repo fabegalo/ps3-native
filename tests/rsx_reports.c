@@ -546,7 +546,13 @@ static int square_roundtrip(void)
             square_clear(0,0,128,colours[4],depths[4]);
             for(u32 i=0;i<4;++i) square_clear(i&1,i>>1,1,colours[i],depths[i]);
         } else square_clear(127,127,1,colours[6],depths[6]);
-        if(!d3d12_submit(NULL)) return 41;
+        /* The second pass has a 4x surface and no unencoded draws. */
+        if(pass && !batches_in_flight()) return 54;
+        /* Leave the single-sample writes pending on the same queue. */
+        queue_draws();
+        const u32 producer=previous_slot();
+        const u64 producer_fence=s_d3d.batches[producer].fence;
+        if (!producer_fence) return 41;
         const int one_z=off_ds_find(0x100000),one_rt=off_rt_find(0x180000);
         if(one_z<0 || one_rt<0 || s_d3d.off_ds[one_z].samples!=1 || s_d3d.off_rt[one_rt].samples!=1) return 42;
         if(pass && (first_z!=one_z || first_rt!=one_rt)) return 43;
@@ -555,6 +561,8 @@ static int square_roundtrip(void)
         method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,64u<<16);method(NV4097_SET_SURFACE_CLIP_VERTICAL,64u<<16);
         const double start=perf_now();
         square_clear(1+pass,1,1,colours[5],depths[5]);
+        if(s_d3d.batches[producer].fence!=producer_fence ||
+           s_d3d.batches[previous_slot()].fence<=producer_fence) return 55;
         printf("1x to 4x RGBA8+D24S8 (128x128, %s) %.3f ms\n",pass?"warm":"first",(perf_now()-start)*1e3);
         if(!d3d12_submit(NULL)) return 44;
         const int four_z=off_ds_find(0x100000);
