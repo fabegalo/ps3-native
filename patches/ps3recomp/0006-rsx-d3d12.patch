@@ -16504,7 +16504,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +32,424 @@
+@@ -26,113 +32,439 @@
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -16853,8 +16853,23 @@
 +        if (!stream->stride || !rsx_vertex_decode_element(stream->type, stream->components, zeros, probe)) return 0;
 +        const u32 first = stream->offset + lo * stream->stride;
 +        const u64 span = (u64)(hi - lo) * stream->stride + stream->bytes;
-+        if (stream->main_memory && span > 0x100000u - (first & 0xfffffu)) return 0;
-+        const u32 ea = stream->main_memory ? cellGcmResolveLocated(0, first) : src->local_address + first;
++        const u32 left = 0x100000u - (first & 0xfffffu);
++        u32 ea;
++        if (stream->main_memory && span > left) {
++#ifdef PS3_NATIVE_STRICT
++            /* Probe both IO pages for this draw. Only issue a single read
++             * when the second mapping continues the guest address range. */
++            extern u32 cellGcmResolveIO(u32 offset);
++            if (span > left + 0x100000u || (u64)first + span > 0x100000000ull) return 0;
++            ea = cellGcmResolveIO(first);
++            if (!ea || (u64)ea + span > 0x100000000ull ||
++                cellGcmResolveIO(first + left) != ea + left) return 0;
++#else
++            return 0;
++#endif
++        } else {
++            ea = stream->main_memory ? cellGcmResolveLocated(0, first) : src->local_address + first;
++        }
 +        if ((u64)ea + span > 0x100000000ull ||
 +            (stream->main_memory && stores_ahead(ea, NULL, (u32)span))) return 0;
 +        job->stream[k] = *stream;

@@ -1577,10 +1577,17 @@ static void observe_range(void* user,int flags,u32 start,u32 bytes)
         ++geometry_errors;
 }
 
+static int pending_vertex_write(void* user,u32 address,u8* copy,u32 bytes)
+{
+    (void)user;(void)copy;
+    return address<=0x12100000u && (u64)address+bytes>0x12100000u;
+}
+
 static int geometry_probe(void)
 {
     rsx_backend sink = {0};
     sink.userdata = &state;
+    rsx_backend* original=rsx_get_backend();
     sink.draw_indexed = geometry_run;
     rsx_set_backend(&sink);
     rsx_state_init(&state);
@@ -1639,6 +1646,40 @@ static int geometry_probe(void)
      * modulo array, zero stride and a disabled nonzero current register. */
     rsx_vertex_source source;
     float all[RSX_MAX_VERTEX_ATTRIBS][4], single[4];
+    /* The same split float2 can only be prepared as one stream when
+     * the second IO page continues the first guest address range. */
+    rsx_fetch_job split_job;
+    const u32 order[]={1,0,1};
+    float split_out[3][RSX_MAX_VERTEX_ATTRIBS][4];
+    rsx_vertex_source_init(&source,&state);
+    if(rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 71;
+    if(vm_commit(0x12000000,0x200000) ||
+       cellGcmMapEaIoAddress(0x12000000,0x200000,0x200000)) return 72;
+    source.active[0].offset=0x2FFFFC;
+    word(0x120FFFFC,0x3FC00000);
+    word(0x12100000,0xC0000000);
+    word(0x12100008,0x40400000);
+    word(0x1210000C,0x3F800000);
+    if(!rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 73;
+    rsx_fetch_run(&split_job);
+    if(split_out[1][0][0]!=1.5f || split_out[1][0][1]!=-2.f ||
+       split_out[0][0][0]!=3.f || split_out[0][0][1]!=1.f ||
+       memcmp(split_out[0],split_out[2],sizeof split_out[0])) return 74;
+    word(0x12100000,0x40800000);
+    if(!rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 75;
+    rsx_fetch_run(&split_job);
+    if(split_out[1][0][1]!=4.f) return 76;
+    sink.forward_stores=pending_vertex_write;
+    rsx_queued_stores=1;
+    if(rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 79;
+    rsx_queued_stores=0;
+    sink.forward_stores=NULL;
+    rsx_set_backend(original);
+    cellGcm_syscall_iounmap(0x300000,0x100000);
+    if(rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 77;
+    cellGcm_syscall_iomap(0x10100000,0x300000,0x100000);
+    if(rsx_fetch_prepare(&source,order,3,split_out,&split_job)) return 78;
+    rsx_set_backend(&sink);
     state.vertex_data4f[7][2] = 17.f;
     state.vertex_attribs[1] = state.vertex_attribs[0];
     state.vertex_attribs[1].offset = 0x400;
