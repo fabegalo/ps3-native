@@ -2849,6 +2849,34 @@ static int worker_wakeup(void)
     return rc;
 }
 
+static int fp_page_constants(void)
+{
+    u8 code[4112]={0};
+    rsx_fp_constant_block block;
+    u32 offset=0;
+    rsx_test_fp_put_word(code,0x01000000u);
+    rsx_test_fp_put_word(code+4,2);
+    rsx_test_fp_put_word(code+16,0x3F800000u);
+    rsx_test_fp_put_word(code+4080,0x01000001u);
+    if(rsx_fp_program_size(code,4096)!=4096 ||
+       rsx_fp_collect_constants(code,4096,&block)!=1) return 81;
+    rsx_test_fp_put_word(code+4084,2);
+    rsx_test_fp_put_word(code+4096,0x40000000u);
+    if(rsx_fp_program_size(code,4096) ||
+       rsx_fp_collect_constants(code,4096,&block)!=-1) return 82;
+    if(rsx_fp_scan_constants(code,4096,&offset,&block)!=0 ||
+       offset!=4080 || block.count!=1 || block.values[0][0]!=0x3F800000u) return 83;
+    if(rsx_fp_scan_constants(code,4111,&offset,&block)!=0 ||
+       offset!=4080 || block.count!=1) return 84;
+    if(rsx_fp_scan_constants(code,sizeof code,&offset,&block)!=1 ||
+       offset!=sizeof code || block.count!=2 || block.values[1][0]!=0x40000000u ||
+       rsx_fp_program_size(code,sizeof code)!=offset) return 85;
+    rsx_test_fp_put_word(code+4096,0x40400000u);
+    if(rsx_fp_collect_constants(code,sizeof code,&block)!=2 ||
+       block.values[1][0]!=0x40400000u) return 86;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc==2 && !strcmp(argv[1],"vertex_constants")) return vp_constant_blocks_test();
@@ -2858,7 +2886,10 @@ int main(int argc, char** argv)
         const int wrong=!strcmp(argv[1],"position_precision_wrong_oracle"),rc=position_precision(wrong);
         return wrong?(rc==1?0:2):rc;
     }
-    if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) return fp_flow_units_probe();
+    if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) {
+        int rc=fp_page_constants();
+        return rc?rc:fp_flow_units_probe();
+    }
     if(argc==2 && !strncmp(argv[1],"fp_texture_components",21)) {
         u8 code[32];rsx_test_fp_tex_r0_tc0(code,2);
         const u32 original=rsx_fp_read_word(code),read=original&~(4u<<9);

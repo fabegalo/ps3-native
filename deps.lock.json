@@ -339,7 +339,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "4aba90d9d3d590493f9da38101c4dc5771a5ae55fe290f4ccb5eb668a249a328",
+        "sha256": "fd59ff30c1883ab345b60fd0fe97869fe4d2bedee6008c7e00fe5e2c923c38ee",
         "source_hash_normalization": "LF",
         "files": {
           "include/ps3emu/ps3_ftrace.h": {
@@ -372,7 +372,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "c25d166c025ce68e85a58d0b20c2041aad834f73c8444ae1f4a0ebbe587508c2"
+            "after": "de016784efb03f486d2969daf148b3c2930a0c099ff6d232aa35566f44324035"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",
@@ -404,7 +404,7 @@
           },
           "libs/video/rsx_fp_decompiler.c": {
             "before": "2009ffb28a4570be2aeed27563234bc50c15f1a37327db4bf2d7e6ab27e491cb",
-            "after": "bd164924ff8219bf9c8ba70d8a65164f11f6a006386fc1efc229b972f075e9bb"
+            "after": "ff14f41fc9aee22d46b1b0c84c1045596a2c10240647119c909cf252d96b2897"
           },
           "libs/video/rsx_draw_engine.c": {
             "before": "66e6b02219a5631dcfd4cae91af5ac78463283b0f682b268e67d14ecf684011b",
@@ -412,7 +412,7 @@
           },
           "libs/video/rsx_fp_decompiler.h": {
             "before": "f487fc44c86b096000d1aea15bb804ae57ca76b003b9111ba801d7f36fd15db3",
-            "after": "57500d9f14005d2aa76bf040c85e508c50b425d1a0c19ed4a09f942f9736c290"
+            "after": "d0f301ba84544dc00dc6d3dc6faec41ca595b3023042dbed166edd880bcd1835"
           },
           "libs/video/rsx_d3d12_replay.h": {
             "before": null,
