@@ -4026,6 +4026,16 @@ int main(int argc, char** argv)
         if(FAILED(s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain,&before))) return 167;
         const u64 fence=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
         if(!strcmp(argv[1],"color_download_no_backend")) s_d3d12_backend.copy_color_to_main=NULL;
+        /* One release aliases the first pixel and must be overwritten by
+         * the copy. A second release outside the rectangle must survive. */
+        const int ordered=!strcmp(argv[1],"color_download_reports");
+        const u32 marker=ea+pitch*64+64;
+        if(ordered) {
+            word(marker,0);
+            if(!d3d12_queue_release(NULL,marker,0x12345678u,1) ||
+               !d3d12_queue_main_store(NULL,ea,(const u8[]){0xAB,0xCD,0xEF,0},4) ||
+               guest_word(ea)!=0xA5A5A5A5u || guest_word(marker)) return 191;
+        }
         const int clipped=!strcmp(argv[1],"color_download_clip");
         for(u32 part=0;part<(clipped?1u:2u);++part) {
             const u32 width=clipped?64:32;
@@ -4042,6 +4052,8 @@ int main(int argc, char** argv)
             fifo_emit((6u<<13)|0x40C,0);
         }
         cellGcm_syscall_set_fifo(fifo_size,0);cellGcm_rsx_process_fifo();
+        if(ordered && (guest_word(marker)!=0x12345678u || d3d12_releases_outstanding(NULL) ||
+                       rsx_queued_stores || s_d3d.queue_dirty || batches_in_flight())) return 192;
         for(u32 y=0;y<64;++y) for(u32 x=0;x<pitch/4;++x) {
             const int copied=clipped?(x>=21 && x<41 && y>=12 && y<20):x<64;
             const u32 sx=clipped?x-1:x;
