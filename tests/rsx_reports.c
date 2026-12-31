@@ -296,9 +296,31 @@ static int context_probe(int wrong_oracle,int partial) {
         if (pass==5) fifo_emit(0x17CC,1);
         if (pass>=4) {
             fifo_emit(NV4097_SET_DEPTH_TEST_ENABLE,0);fifo_emit(NV4097_SET_STENCIL_TEST_ENABLE,1);
-            fifo_emit(NV4097_SET_STENCIL_FUNC,0x202);fifo_emit(NV4097_SET_STENCIL_FUNC_MASK,255);
+            const u32 ref=(n?0x6Bu:0x5Au)+(pass>=6);
             fifo_emit(NV4097_SET_STENCIL_MASK,0);
-            fifo_emit(NV4097_SET_STENCIL_FUNC_REF,(n?0x6B:0x5A)+(pass>=6));
+            if (partial) {
+                /* End an incrementing packet (passes 4/5) or a repeated
+                 * method (6/7) at byte 128, then cross it in the other context. */
+                const u32 start=(pass<6?112u:100u)+4*n;
+                while (fifo_size<start) {
+                    word(0x10000000u+fifo_size,0);
+                    fifo_size+=4;
+                }
+                word(0x10000000u+fifo_size,(3u<<18)|NV4097_SET_STENCIL_FUNC);
+                word(0x10000004u+fifo_size,0x202);
+                word(0x10000008u+fifo_size,pass<6?ref:0);
+                word(0x1000000Cu+fifo_size,0x7F);
+                fifo_size+=16;
+                if (pass>=6) {
+                    word(0x10000000u+fifo_size,0x40000000u|(2u<<18)|NV4097_SET_STENCIL_FUNC_REF);
+                    word(0x10000004u+fifo_size,ref-1);
+                    word(0x10000008u+fifo_size,ref);
+                    fifo_size+=12;
+                }
+            } else {
+                fifo_emit(NV4097_SET_STENCIL_FUNC,0x202);fifo_emit(NV4097_SET_STENCIL_FUNC_MASK,255);
+                fifo_emit(NV4097_SET_STENCIL_FUNC_REF,ref);
+            }
         }
         fifo_emit(0x17C8,1);context_draw_fifo();
         /* Seed an unused constant once in each process. Subsequent walks
@@ -329,6 +351,9 @@ static int context_probe(int wrong_oracle,int partial) {
         }
         if(!s_d3d.current_rsx_state || s_d3d.current_rsx_state->surface_color_dma[1] !=
             (n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER)) return 18;
+        if (partial && pass>=4 && (s_d3d.current_rsx_state->stencil_func!=0x202 ||
+            s_d3d.current_rsx_state->stencil_ref!=(n?0x6Bu:0x5Au)+(pass>=6) ||
+            s_d3d.current_rsx_state->stencil_mask!=0x7F)) return 25;
         for(u32 lane=0;lane<4;++lane) {
             u32 bits;
             memcpy(&bits,&s_d3d.current_rsx_state->vertex_constants[400][lane],sizeof bits);
