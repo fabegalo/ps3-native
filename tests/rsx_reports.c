@@ -2541,6 +2541,27 @@ static int volume_texture(int wrong)
     if(texture_storage_extent(&layout)!=40) return 75;
     layout.format|=4u;
     if(texture_storage_extent(&layout)!=6*128) return 76;
+    /* Upload may bind the same source as a single face. Recheck the
+     * currently bound local tile even when the mip layout hits. */
+    if(texture_layout_bytes(0x86,8,8,1,0,1,0)!=32 ||
+       texture_layout_bytes(0x86,8,8,1,0,2,0)!=40 ||
+       texture_layout_bytes(0x86,8,8,1,1,2,0)!=768) return 77;
+    CellGcmTileInfo* tile=cellGcmGetTileInfo(CELL_GCM_MAX_TILE_COUNT-1);
+    const CellGcmTileInfo saved=*tile;
+    extern u32 cellGcmResolveLocated(int,u32);
+    const u32 base=cellGcmResolveLocated(1,0),off=base+0x140000;
+    *tile=(CellGcmTileInfo){0};
+    tile->offset=0x140000;tile->size=0x10000;tile->format=7;tile->bound=1;
+    const int match=compressed_tile_at(base,off-32,40);
+    const int before=compressed_tile_at(base,off-32,32);
+    const int after=compressed_tile_at(base,off+0x10000,40);
+    tile->tile=1;
+    const int main_only=compressed_tile_at(base,off,40);
+    tile->tile=0;tile->bound=0;
+    const int unbound=compressed_tile_at(base,off,40);
+    *tile=saved;
+    if(match!=CELL_GCM_MAX_TILE_COUNT-1 || before!=-1 || after!=-1 ||
+       main_only!=-1 || unbound!=-1) return 78;
     enum { IO=0x40000,LOCAL=0x160000,W=8,H=8,D=4,PITCH=64 };
     /* Compressed volumes: 4x4 blocks of up to four layers follow each other. */
     rsx_tex_layout dxt;u8 blocks[6*4*8]={0},slice[4*8];u32 at=0;
