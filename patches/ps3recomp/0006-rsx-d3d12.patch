@@ -16500,7 +16500,7 @@
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -26,113 +32,403 @@
+@@ -26,113 +32,424 @@
      float o; memcpy(&o, &f, 4); return o;
  }
  
@@ -16949,6 +16949,8 @@
 +{
 +    const int flags = rsx_primitive_recorded ? RSX_FINISH_SUBMITTED : 0;
 +    if (end <= first || st->inline_stride) return;
++    u32 begin = 0;
++    u64 limit = 0;
 +    const u32 base = st->index_count ? st->vertex_base_index : 0;
 +    for (int i = 0; i < RSX_MAX_VERTEX_ATTRIBS; ++i) {
 +        const rsx_vertex_attrib* a = &st->vertex_attribs[i];
@@ -16964,9 +16966,28 @@
 +        }
 +        const u32 off = rsx_dsp_resolve_vertex_offset(st->vertex_base_offset, a->offset);
 +        const u64 bytes = (u64)(hi - lo) * a->stride + rsx_vertex_attrib_size(a->type, n);
-+        if (main) rsx_observe_main_io(off + lo * a->stride, bytes, flags | RSX_FINISH_FORWARDED);
-+        else rsx_observe_local(off + lo * a->stride, bytes);
++        const u32 start = off + lo * a->stride;
++        const u64 stop = (u64)start + bytes;
++        /* Interleaved attributes often observe overlapping bytes. Only
++         * join consecutive ranges with no gap and a single IO mapping.
++         * Resolve again for each draw, before reading any vertex data. */
++        if (main && bytes && bytes <= 0x100000u - (start & 0xfffffu)) {
++            if (limit && (start >> 20) == (begin >> 20) && start <= limit && begin <= stop) {
++                if (start < begin) begin = start;
++                if (stop > limit) limit = stop;
++                continue;
++            }
++            if (limit) rsx_observe_main_io(begin, limit - begin, flags | RSX_FINISH_FORWARDED);
++            begin = start;
++            limit = stop;
++        } else {
++            if (limit) rsx_observe_main_io(begin, limit - begin, flags | RSX_FINISH_FORWARDED);
++            limit = 0;
++            if (main) rsx_observe_main_io(start, bytes, flags | RSX_FINISH_FORWARDED);
++            else rsx_observe_local(start, bytes);
++        }
 +    }
++    if (limit) rsx_observe_main_io(begin, limit - begin, flags | RSX_FINISH_FORWARDED);
 +}
 +
 +void rsx_draw_index_range(rsx_state* st, const rsx_backend* backend, u32 first, u32 count)

@@ -1566,6 +1566,17 @@ static void geometry_run(void* user, u32 primitive, u32 first, u32 count)
     }
 }
 
+static unsigned observed_ranges;
+static void observe_range(void* user,int flags,u32 start,u32 bytes)
+{
+    (void)user;
+    const u32 ranges[][2]={{0x10000100,48},{0x10000140,40},{0x100FFFFC,4},{0x11000000,36}};
+    const unsigned i=observed_ranges++;
+    if(i>=4 || start!=ranges[i][0] || bytes!=ranges[i][1] ||
+       flags!=(RSX_FINISH_MAIN|RSX_FINISH_FORWARDED|(rsx_primitive_recorded?RSX_FINISH_SUBMITTED:0)))
+        ++geometry_errors;
+}
+
 static int geometry_probe(void)
 {
     rsx_backend sink = {0};
@@ -1593,6 +1604,19 @@ static int geometry_probe(void)
     if (geometry_errors || geometry_runs!=2 || state.index_count) return 1;
     if (vm_commit(0x11000000,0x100000) ||
         cellGcmMapEaIoAddress(0x11000000,0x100000,0x100000)) return 2;
+    /* Reverse order, a hole, then a span across two unrelated mappings. */
+    static rsx_state ranges;
+    const u32 offsets[]={0x108,0x100,0x140,0xFFFFC};
+    for(unsigned i=0;i<4;++i) {
+        ranges.vertex_attribs[i]=state.vertex_attribs[0];
+        ranges.vertex_attribs[i].offset=0x80000000u|offsets[i];
+        ranges.vertex_attribs[i].stride=16;
+        ranges.vertex_attribs[i].frequency=1;
+    }
+    sink.finish_releases=observe_range;
+    rsx_observe_vertices(&ranges,0,3);
+    sink.finish_releases=NULL;
+    if(observed_ranges!=4 || geometry_errors) return 70;
     /* One 32-bit index packet, split across non-contiguous guest pages. */
     for (u32 i=0; i<3; ++i) word(0x100ffff4+i*4,i);
     word(0x11000000,0xffffffff);
@@ -2179,6 +2203,19 @@ static int report_vertex_reads(int wrong)
        guest_word(0x10100300)==0xA5A5A5A5u) return 10;
     draw();
     if(!s_d3d12_backend.queue_report(NULL,0x1800,0x01100200,0x10100200,1) || s_d3d.open_releases!=1) return 6;
+    /* Two reads enclose a queued report without touching any of its bytes. */
+    static rsx_state gap;
+    for(unsigned i=0;i<2;++i) {
+        gap.vertex_attribs[i]=state.vertex_attribs[3];
+        gap.vertex_attribs[i].enabled=1;
+        gap.vertex_attribs[i].type=RSX_VTX_TYPE_FLOAT;
+        gap.vertex_attribs[i].size=4;
+        gap.vertex_attribs[i].stride=16;
+        gap.vertex_attribs[i].frequency=1;
+        gap.vertex_attribs[i].offset=i?0x80100210:0x801001E0;
+    }
+    rsx_observe_vertices(&gap,0,2);
+    if(s_d3d.open_releases!=1 || guest_word(0x10100208)!=0xA5A5A5A5) return 71;
     method(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET+12,0x80100410);       /* [0x10100410, 0x10100480) */
     draw();
     if(s_d3d.open_releases!=1 || s_d3d.draw_count!=2 || guest_word(0x10100208)!=0xA5A5A5A5) return 7;
