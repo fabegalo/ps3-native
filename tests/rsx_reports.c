@@ -2950,6 +2950,51 @@ static int fp_retained_draws(void)
     if(sampled_units(&draw)!=8 || s_main_fp_count!=1 ||
        draw.fp_code->key!=rsx_fp_structural_key(code,16)) return 92;
     main_sources_release();
+    /* The compressed view mask must follow the fragment program consumed by
+     * the draw, even across a page or an unretired main-memory write. */
+    CellGcmTileInfo* tile=cellGcmGetTileInfo(CELL_GCM_MAX_TILE_COUNT-1);
+    const CellGcmTileInfo saved=*tile;
+    *tile=(CellGcmTileInfo){0};
+    tile->bound=1;tile->format=10;tile->offset=0x100000;tile->size=0x10000;tile->pitch=512;
+    for(u32 unit=2;unit<=3;++unit) {
+        rsx_texture_state* t=&state.textures[unit];
+        t->offset=0x100000;t->format=0x1A529;
+        t->image_rect=(64u<<16)|64u;t->control0=0x80000000u;
+        t->control1=0xAAE4;t->control3=512;
+    }
+    state.shader_program=draw.fp_addr;
+    memset(code,0,8192);
+    rsx_test_fp_tex_r0_tc0(code+4096,2);
+    vp_record_cb(0,-1,&draw);
+    rec_zeta(&draw);
+    if(draw.fp_bytes!=4112 || sampled_units(&draw)!=4 ||
+       rsx_fp_texture_units(code,4096)!=0xFFFFu) return 94;
+    const u32 long_views=draw.sample_views;
+    main_sources_release();
+    rsx_test_fp_tex_r0_tc0(code,2);
+    MainStores* stores=&s_main_stores[s_d3d.vp_parity];
+    stores->bounds.first=0x10040000;stores->bounds.end=0x10040010;
+    stores->count=1;stores->used=16;
+    stores->item[0].address=0x10040000;stores->item[0].bytes=16;stores->item[0].at=0;
+    rsx_test_fp_tex_r0_tc0(stores->bytes,3);
+    rsx_queued_stores=1;
+    vp_record_cb(0,-1,&draw);
+    rec_zeta(&draw);
+    if(sampled_units(&draw)!=8 || rsx_fp_texture_units(code,16)!=4) return 95;
+    if(long_views!=4 || draw.sample_views!=8) {
+        fprintf(stderr,"FP view masks: long=%x forwarded=%x\n",long_views,draw.sample_views);
+        return 96;
+    }
+    memset(stores,0,sizeof *stores);
+    rsx_queued_stores=0;
+    state.textures[2].control0|=4u; /* alpha kill still observes unit 2 */
+    rec_zeta(&draw);
+    if(draw.sample_views!=12) return 97;
+    vp_record_cb(0,-1,&draw);
+    rec_zeta(&draw);
+    if(draw.sample_views!=4) return 98;
+    *tile=saved;
+    main_sources_release();
     cellGcmTerminate();vm_shutdown();
     return 0;
 }
