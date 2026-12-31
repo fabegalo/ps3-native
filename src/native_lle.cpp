@@ -103,6 +103,20 @@ struct LleProcessState {
     std::atomic<uint32_t> report_waiter{0};
     struct Report { uint32_t address; uint8_t bytes[16]; };
     std::array<Report,64> reports{};
+    // An address not marked here has never held a published report in
+    // this process. Collisions only send extra reads to the exact lookup.
+    std::array<std::atomic<uint64_t>,1024> report_seen{};
+    static uint32_t report_key(uint32_t ea) {
+        return ((ea >> 4) ^ (ea >> 16)) & 0xffffu;
+    }
+    bool possible_report(uint32_t ea) const {
+        const auto key=report_key(ea);
+        return report_seen[key>>6].load(std::memory_order_acquire) & (uint64_t{1}<<(key&63));
+    }
+    void mark_report(uint32_t ea) {
+        const auto key=report_key(ea);
+        report_seen[key>>6].fetch_or(uint64_t{1}<<(key&63),std::memory_order_release);
+    }
     uint64_t published=0;
     // Report addresses already published, and those whose SPU reads signalled
     // waiting tasks: a later report there may need the report hold.
@@ -242,7 +256,9 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
     if(prior) observe_return_to_waiting(lle_state(),ea,data,prior);
     if(prior && (read.ctx!=ctx || read.epoch!=ctx->dcache_id || read.image!=uint32_t(ctx->image_id) || read.process!=guest_process_current() ||
         !std::memcmp(prior+CSTS_SIGNALLED,data+CSTS_SIGNALLED,16))) return;
-    auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
+    auto& state=lle_state();
+    if(!prior && !state.possible_report(ea)) return;
+    std::lock_guard lock(state.spurs_mutex);
     if(state.spurs_tasksets.empty()) return;
     static const bool trace=std::getenv("GCM_RECDBG")!=nullptr;
     static thread_local unsigned logs=0;
@@ -334,6 +350,9 @@ static int report_deferrable(uint32_t target) {
 static void publish_report(uint32_t target,const uint8_t* bytes) {
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);
     // A reader of the completed DMA must also see its publication record.
+    // Mark before the coherent write. A GET that observes the new
+    // bytes must wait for this critical section to publish the slot.
+    state.mark_report(target);
     ppu_write_coherent(target,bytes,16);
     state.report_addresses.insert(target);
     auto& slot=state.reports[state.published++ % state.reports.size()];

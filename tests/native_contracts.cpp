@@ -7556,7 +7556,9 @@ int main(int argc, char** argv) {
             lv2_syscall(&memory);
             if (memory.gpr[3] || !memory.gpr[4] || memory.gpr[5] || memory.gpr[6] != 0x80 ||
                 memory.gpr[7] || vm_read32(driver + 0x12CC) != 0x12345678) return 12;
-            memory.gpr[11] = 348; memory.gpr[3] = 0x100000; memory.gpr[4] = 0x400; memory.gpr[5] = 0x31210;
+            const bool report_collision = strstr(argv[1], "_report_consumer_getl_collision") != nullptr;
+            memory.gpr[11] = 348; memory.gpr[3] = report_collision ? 0x200000 : 0x100000;
+            memory.gpr[4] = 0x400; memory.gpr[5] = 0x31210;
             lv2_syscall(&memory);
             if (memory.gpr[3]) return 14;
             const u32 mapped = vm_read32(0x31210), id = vm_read32(0x31100);
@@ -7801,9 +7803,18 @@ int main(int argc, char** argv) {
                     spu_ls_write32(&c,0x1C4,spurs);
                     spu_ls_write32(&c,0x1DC,4);
                 }
-                if(stale) vm_write32(mapped+0x201C,1);
-                read(0x2010);
-                if(stale) vm_write32(mapped+0x201C,0);
+                if(report_collision) {
+                    // Toggling bits 20 and 8 leaves the folded report key unchanged.
+                    // Identical bytes at that other address cannot signal a report.
+                    const u32 alias=(mapped+0x2010)^0x100100;
+                    if(alias<mapped || alias+16>mapped+0x200000) return 211;
+                    memcpy(vm_base+alias,vm_base+mapped+0x2010,16);
+                    read(alias-mapped);
+                } else {
+                    if(stale) vm_write32(mapped+0x201C,1);
+                    read(0x2010);
+                    if(stale) vm_write32(mapped+0x201C,0);
+                }
                 if(switched) spu_ls_write32(&c,0x1DC,12);
                 if(other_owner) spu_ls_write32(&c,0x1C4,spurs+128);
                 if(reread) read(0x2010);
@@ -7838,7 +7849,7 @@ int main(int argc, char** argv) {
                 cellGcm_rsx_process_fifo();
                 // Switching workload leaves the task signal intact but
                 // cannot hold the next report without a read of its own.
-                if(switched && !other_owner && !reread) {
+                if(((switched && !other_owner) || report_collision) && !reread) {
                     if(synthetic_report_calls!=2 || vm_read32(taskset+0x40)!=0x80000000) return 180;
                 } else if(!stale && !failed && !recreated) {
                     if(staggered && !early) {
