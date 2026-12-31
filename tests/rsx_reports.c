@@ -2911,6 +2911,49 @@ static int worker_wakeup(void)
     return rc;
 }
 
+static int fp_retained_draws(void)
+{
+    if(vm_init() || vm_commit(0xC0000000,0x200000) || vm_commit(0x10000000,0x100000) ||
+       cellGcmInit(0x100000,0x100000,0x10000000)) return 87;
+    static rsx_state state;
+    static float upload[VP_CB_STRIDE/sizeof(float)];
+    static u32 constants[2048];
+    s_d3d.current_rsx_state=&state;
+    s_d3d.vp_cb_mapped=upload;
+    s_d3d.vp_fpcb_mapped=constants;
+    u8* code=vm_base+0x10040000;
+    memset(code,0,8192);
+    rsx_test_fp_put_word(code+4080,0x01000001u);
+    rsx_test_fp_put_word(code+4084,2);
+    rsx_test_fp_put_word(code+4096,0x3F800000u);
+    D3D12DrawRecord draw={0};
+    draw.is_vp=1;draw.fp_addr=0x40002;
+    vp_record_cb(0,-1,&draw);
+    const RetainedFP* first=draw.fp_code;
+    if(!first || first->size!=4112 || first->key!=rsx_fp_structural_key(code,4112) ||
+       constants[0]!=0x3F800000u) return 88;
+    code[4112]=1; /* outside the literal */
+    vp_record_cb(0,-1,&draw);
+    if(draw.fp_code!=first || s_main_fp_count!=1 || draw.fp_cb_offset!=256 ||
+       constants[64]!=0x3F800000u) return 89;
+    rsx_test_fp_put_word(code+4096,0x40000000u);
+    vp_record_cb(0,-1,&draw);
+    if(draw.fp_code==first || first->key!=draw.fp_code->key ||
+       constants[128]!=0x40000000u || constants[0]!=0x3F800000u ||
+       rsx_fp_read_word(first->bytes+4096)!=0x3F800000u) return 90;
+    rsx_test_fp_tex_r0_tc0(code,2);
+    vp_record_cb(0,-1,&draw);
+    if(draw.fp_bytes!=16 || sampled_units(&draw)!=4 || s_main_fp_count!=3) return 91;
+    main_sources_release();
+    rsx_test_fp_tex_r0_tc0(code,3);
+    vp_record_cb(0,-1,&draw);
+    if(sampled_units(&draw)!=8 || s_main_fp_count!=1 ||
+       draw.fp_code->key!=rsx_fp_structural_key(code,16)) return 92;
+    main_sources_release();
+    cellGcmTerminate();vm_shutdown();
+    return 0;
+}
+
 static int fp_page_constants(void)
 {
     u8 code[4112]={0};
@@ -2950,7 +2993,8 @@ int main(int argc, char** argv)
     }
     if(argc==2 && !strcmp(argv[1],"fp_texture_flow")) {
         int rc=fp_page_constants();
-        return rc?rc:fp_flow_units_probe();
+        if(!rc) rc=fp_flow_units_probe();
+        return rc?rc:fp_retained_draws();
     }
     if(argc==2 && !strncmp(argv[1],"fp_texture_components",21)) {
         u8 code[32];rsx_test_fp_tex_r0_tc0(code,2);
