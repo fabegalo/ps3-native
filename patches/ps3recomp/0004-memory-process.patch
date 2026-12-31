@@ -1650,7 +1650,7 @@
  }
 --- /dev/null
 +++ b/runtime/memory/guest_process.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,105 @@
 +/* ps3recomp - isolated guest address spaces in the existing host runtime. */
 +#ifndef PS3RECOMP_GUEST_PROCESS_H
 +#define PS3RECOMP_GUEST_PROCESS_H
@@ -1691,6 +1691,9 @@
 + * only an access to the same addresses can then overlap it. Zero may also
 + * mean that the range crosses into other mappings. */
 +int guest_process_range_sole_view(guest_process_id process, uint32_t address, uint64_t size);
++/* A texture may rely on a sole view only while this generation is unchanged.
++ * UINT64_MAX disables reuse. */
++uint64_t guest_process_view_generation(void);
 +static inline uint32_t guest_process_current_memory_key(uint32_t address) {
 +    if(address<__atomic_load_n(&guest_memory_alias_low,__ATOMIC_RELAXED) ||
 +       (uint64_t)address>=__atomic_load_n(&guest_memory_alias_high,__ATOMIC_RELAXED)) return address;
@@ -1755,9 +1758,10 @@
 +#endif
 --- /dev/null
 +++ b/runtime/memory/guest_process.cpp
-@@ -0,0 +1,702 @@
+@@ -0,0 +1,711 @@
 +/* ps3recomp - process-owned VM and AOT registrations; no second executor. */
 +#include "guest_process.h"
++#include "vm_watch.h"
 +#include <algorithm>
 +#include <atomic>
 +#include <cstdio>
@@ -1996,7 +2000,13 @@
 +    processes.emplace(p->id, p);
 +    return p->id;
 +}
++extern "C" uint64_t guest_process_view_generation(void) {
++    return alias_generation.load(std::memory_order_acquire);
++}
 +extern "C" uint8_t* guest_process_root_reserve(uint32_t shared_begin,uint64_t shared_end) {
++#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
++    vm_watch_enable();
++#endif
 +    std::lock_guard lock(root.memory_mutex);
 +    if(root.base || !shared_begin || shared_end>=space_size || shared_begin>=shared_end ||
 +       !valid_range(shared_begin,shared_end-shared_begin) || !reserve_memory(root)) return nullptr;
@@ -2356,6 +2366,8 @@
 +    std::lock_guard lock(p.memory_mutex);
 +    auto it = p.regions.find(address);
 +    if (it == p.regions.end() || it->second.size != size || !it->second.mapped) return 0;
++    // Retire watched pages before a new backing can occupy this address.
++    if(!p.id) vm_watch_forget_host(p.base+address,size,1);
 +    invalidate_cache(p.memory_generation);
 +#ifdef _WIN32
 +    const bool ok = it->second.shared ? !!unmap2()(GetCurrentProcess(), p.base + address, MEM_PRESERVE_PLACEHOLDER) :
@@ -2488,3 +2500,30 @@
  }
  
  static inline uint8_t* vm_ptr8(uint32_t addr)  { return (uint8_t*)vm_translate(addr); }
+--- a/runtime/memory/vm_watch.c
++++ b/runtime/memory/vm_watch.c
+@@ -265,7 +265,12 @@
+     static int s_tried;
+     if (__atomic_load_n(&s_active, __ATOMIC_ACQUIRE)) return 1;
+     if (__atomic_exchange_n(&s_tried, 1, __ATOMIC_ACQ_REL)) return __atomic_load_n(&s_active, __ATOMIC_ACQUIRE);
++#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
++    /* The native RSX watches reused local textures. Keep a diagnostic opt-out. */
++    if (getenv("PS3RECOMP_VM_WRITE_WATCH") && !flag("PS3RECOMP_VM_WRITE_WATCH")) return 0;
++#else
+     if (!flag("PS3RECOMP_VM_WRITE_WATCH")) return 0;
++#endif
+ #ifdef _WIN32
+     SYSTEM_INFO si;
+     GetSystemInfo(&si);
+@@ -285,7 +290,11 @@
+         free(s_arm);
+         return 0;
+     }
++#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
++    s_strict = 1;
++#else
+     s_strict = flag("PS3RECOMP_VM_WRITE_WATCH_STRICT");
++#endif
+ #ifdef _WIN32
+     if (!AddVectoredExceptionHandler(1, veh)) return 0;
+ #else

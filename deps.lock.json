@@ -229,7 +229,7 @@
       },
       {
         "path": "patches/ps3recomp/0004-memory-process.patch",
-        "sha256": "8b38dc33389dc4dafdd326d935f3fe02198ebb691053df36b901a9da0ee6b285",
+        "sha256": "1c7146f8190d4d3c9d8ce758bd362d752db3dab9473921688d6dd0acca12c52b",
         "source_hash_normalization": "LF",
         "files": {
           "runtime/syscalls/sys_memory.c": {
@@ -246,15 +246,19 @@
           },
           "runtime/memory/guest_process.h": {
             "before": null,
-            "after": "f6bc09d4bd339b6f3ccd43233fa1f1cb5739469c113294e4cb0a50cf0d2f2006"
+            "after": "9ebbf1a92c2351580dcc7caca3c7cae60ff824de620bc2dd9395dbf18d23e6d3"
           },
           "runtime/memory/guest_process.cpp": {
             "before": null,
-            "after": "742596469a6ad55ad3c9f5c0b34565fdad634b5fdeb8b3bb9f1aab9b270ab8b1"
+            "after": "67265c2200ff1d3e5a1d842f99ac0ca8f261894bc6ea4754a4fa5946427c628f"
           },
           "runtime/ppu/ppu_memory.h": {
             "before": "a63cb33dc2508e2bb341f4286839319d8eb0c7ed43ba42174289f8e72d8812ed",
             "after": "98440087254beb9265bec23a3ed03c23d44d8c7bcd7a65cbbf62d2605e96792f"
+          },
+          "runtime/memory/vm_watch.c": {
+            "before": "60ef34a3101a6b64131b4302363e61ce77119a0c15c36bdf254326e184d49219",
+            "after": "337d177266db4630b1158afd3a1c707e54764027b6853d0590b00610282ebe81"
           }
         }
       },
@@ -339,7 +343,7 @@
       },
       {
         "path": "patches/ps3recomp/0006-rsx-d3d12.patch",
-        "sha256": "8dbabc22dfd463087ec9fec04f39c10bfe4338d9a57a912533a94bc87ca19ecf",
+        "sha256": "be2fdf81d683c5aecfbf25de7fa6ea4d3d81770f3e0c4fdf42af00492c4533b0",
         "source_hash_normalization": "LF",
         "files": {
           "include/ps3emu/ps3_ftrace.h": {
@@ -372,7 +376,7 @@
           },
           "libs/video/rsx_d3d12_backend.c": {
             "before": "de55366a98ea7e72abc6be5fb0bb7990376b23b5227fdc2379dcafe07870bbec",
-            "after": "e495d32fccaaac9ffd640d3d41db8a4b0b03ea12e93b1a05db54499d8181692b"
+            "after": "dd7e4297e24ac87efe6fbb5b107b868caaef75cfea81e05e0ea6888b5ba12dea"
           },
           "libs/video/rsx_commands.c": {
             "before": "f7de2750db4b3c0baedc35e92e0947c1b368da1de07a5a96ee0f715fe6ff0543",

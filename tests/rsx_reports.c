@@ -3094,8 +3094,39 @@ static int fp_page_constants(void)
     return 0;
 }
 
+static int watch_regression(void)
+{
+    const u32 addr=0xc1000000u,other=0xc2000000u,bytes=0x20000u;
+    if(!vm_watch_active()) return 50;
+    const guest_shared_id data=guest_shared_create(bytes), fresh=guest_shared_create(bytes);
+    if(!data || !fresh || !guest_process_map_shared(data,addr,0,bytes))return 51;
+    VPTexSlot slot={0};slot.off=addr;
+    for(unsigned i=0;i<4;i++)if(texture_unchanged(&slot,bytes))return 52;
+    if(!texture_unchanged(&slot,bytes))return 53;
+    vm_base[addr+bytes-1]=1;
+    if(texture_unchanged(&slot,bytes))return 54;
+    vm_watch_forget(addr,bytes,1);
+    slot.watch_nb=0;
+    if(texture_unchanged(&slot,bytes)||!texture_unchanged(&slot,bytes))return 55;
+    if(!guest_process_map_shared(data,other,0,bytes))return 56;
+    vm_base[other+4]=3;
+    if(!guest_process_unmap(other,bytes) || vm_base[addr+4]!=3 || texture_unchanged(&slot,bytes))return 57;
+    vm_watch_forget(addr,bytes,1);
+    slot.watch_nb=0;
+    if(texture_unchanged(&slot,bytes)||!texture_unchanged(&slot,bytes))return 58;
+    const u64 old=slot.watch_epoch;
+    if(!guest_process_unmap(addr,bytes) || !guest_process_map_shared(fresh,addr,0,bytes))return 59;
+    if(vm_clean_since(addr,bytes,old) || texture_unchanged(&slot,bytes) || vm_base[addr+4])return 60;
+    slot.watch_nb=0;
+    if(texture_unchanged(&slot,bytes)||!texture_unchanged(&slot,bytes))return 61;
+    if(vm_protect(addr,bytes,1,0,0)||texture_unchanged(&slot,bytes))return 62;
+    if(vm_protect(addr,bytes,1,1,0))return 63;
+    if(!guest_process_unmap(addr,bytes)||!guest_shared_close(data)||!guest_shared_close(fresh))return 64;
+    return 0;
+}
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strcmp(argv[1],"texture_watch"))return vm_init()?49:watch_regression();
     if(argc==2 && !strcmp(argv[1],"vertex_constants")) return vp_constant_blocks_test();
     if(argc==2 && !strcmp(argv[1],"worker_wakeup")) return worker_wakeup();
     if(argc==2 && !strcmp(argv[1],"vertex_streams")) { int rc=vp_packets();return rc?rc:vertex_streams(); }
@@ -3142,7 +3173,10 @@ int main(int argc, char** argv)
         const int rc=depth_prefix_invariant(wrong);
         return wrong?(rc==1?0:2):rc;
     }
-    if (argc == 2 && !strcmp(argv[1], "geometry")) return geometry_probe();
+    if (argc == 2 && !strcmp(argv[1], "geometry")) {
+        const int check=vm_watch_active()?watch_regression():0;
+        return check?check:geometry_probe();
+    }
     if (argc == 2 && !strcmp(argv[1], "spu_put_unlocked")) return spu_put_unlocked_probe();
     if (argc==2 && (!strcmp(argv[1],"contexts") || !strcmp(argv[1],"contexts_wrong_oracle") ||
         !strcmp(argv[1],"contexts_partial") || !strcmp(argv[1],"contexts_partial_wrong_oracle")))
