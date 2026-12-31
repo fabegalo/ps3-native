@@ -218,11 +218,25 @@ static void observe_return_to_waiting(LleProcessState& state,uint32_t ea,const u
     }
     if(state.report_waiter.load(std::memory_order_acquire)==ea) cellGcm_wake_report_waiter();
 }
+// A SPURS kernel can dispatch a different workload on the same SPU
+// without changing the host thread, context or kernel image. Use the
+// SpursKernelContext owner and wklCurrentId only for an identified
+// taskset of that same owner. Raw SPUs need no local-store inspection.
+struct ReportWorkload {
+    uint32_t owner, id;
+};
+static ReportWorkload report_workload(const spu_context* ctx) {
+    if(ctx->ls!=ctx->ls_store || be32(ctx->ls+0x1C0)) return {};
+    const uint32_t owner=be32(ctx->ls+0x1C4), id=be32(ctx->ls+0x1DC);
+    if(!owner || (owner&127) || id>=32) return {};
+    return {owner,id};
+}
 static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t* data,const uint8_t* prior) {
     struct Read {
         const spu_context* ctx;
         uint64_t process,report;
         uint32_t epoch,image;
+        ReportWorkload workload;
     };
     static thread_local Read read{};
     if(prior) observe_return_to_waiting(lle_state(),ea,data,prior);
@@ -238,6 +252,12 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
             if(set.address!=ea || set.destroying || read.report<=set.created || read.report<=set.retired || read.report<set.report ||
                state.published-read.report>=state.reports.size() || be32(data+CSTS_SPURS) ||
                be32(data+CSTS_SPURS+4)!=set.spurs) continue;
+            // The new workload's signal is real, but it does not prove
+            // that it read the previous workload's report.
+            if(read.workload.owner==set.spurs) {
+                const auto current=report_workload(ctx);
+                if(current.owner==set.spurs && current.id!=read.workload.id) continue;
+            }
             for(unsigned i=0;i<4;++i) {
                 const auto before=prior+i*4;
                 const auto raised=be32(data+CSTS_SIGNALLED+i*4) & ~be32(before+CSTS_SIGNALLED) &
@@ -265,7 +285,7 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
         break;
     }
     if(!seq || state.published-seq>=state.reports.size()) return;
-    read={ctx,guest_process_current(),seq,ctx->dcache_id,uint32_t(ctx->image_id)};
+    read={ctx,guest_process_current(),seq,ctx->dcache_id,uint32_t(ctx->image_id),report_workload(ctx)};
     if(trace && logs++<48) std::fprintf(stderr,"[report-read] spu=%u seq=%llu ea=%08X image=%u pc=%05X lsa=%05X\n",
         ctx->spu_id,(unsigned long long)seq,ea,read.image,ctx->pc,ctx->mfc_lsa);
 }

@@ -7793,9 +7793,20 @@ int main(int argc, char** argv) {
                         strstr(argv[1],"getf") ? MFC_GETF_CMD : MFC_GET_CMD;
                     spu_wrch(&c,MFC_Cmd,spu_splat_u32(command));
                 };
+                const bool workload=strstr(argv[1],"_workload")!=nullptr;
+                const bool switched=strstr(argv[1],"_switch")!=nullptr;
+                const bool other_owner=strstr(argv[1],"_other_owner")!=nullptr;
+                const bool reread=strstr(argv[1],"_reread")!=nullptr;
+                if(workload) {
+                    spu_ls_write32(&c,0x1C4,spurs);
+                    spu_ls_write32(&c,0x1DC,4);
+                }
                 if(stale) vm_write32(mapped+0x201C,1);
                 read(0x2010);
                 if(stale) vm_write32(mapped+0x201C,0);
+                if(switched) spu_ls_write32(&c,0x1DC,12);
+                if(other_owner) spu_ls_write32(&c,0x1C4,spurs+128);
+                if(reread) read(0x2010);
                 c.mfc_lsa=0x9000;c.mfc_eal=taskset;c.mfc_size=128;
                 spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
                 c.ls[0x9040]=staggered?0xC0:0x80;
@@ -7825,7 +7836,11 @@ int main(int argc, char** argv) {
                 }
                 vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1018);
                 cellGcm_rsx_process_fifo();
-                if(!stale && !failed && !recreated) {
+                // Switching workload leaves the task signal intact but
+                // cannot hold the next report without a read of its own.
+                if(switched && !other_owner && !reread) {
+                    if(synthetic_report_calls!=2 || vm_read32(taskset+0x40)!=0x80000000) return 180;
+                } else if(!stale && !failed && !recreated) {
                     if(staggered && !early) {
                         // The second recipient finishes, then takes unrelated work
                         // before the first recipient finishes its report.
