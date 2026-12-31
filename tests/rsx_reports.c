@@ -2620,6 +2620,26 @@ static int vertex_streams(void)
             if(memcmp(packet[i],expected[(i+1)%3],sizeof packet[i])) return 4;
         for (u32 i=0;i<sizeof packet[0];++i)
             if(packet[job.count][i]!=0xcc) return 5;
+        /* Eight nonconsecutive attributes, with one decoded and seven
+         * register values. Exercise the last slot and a partial group. */
+        for(u32 k=0;k<16;++k) for(u32 c=0;c<4;++c) job.registers[k][c]=k*17+c;
+        memset(packet,0xcc,sizeof packet);
+        fetch_packed(&job,0xc1b5);
+        for(u32 i=0;i<job.count;++i){
+            u32 n=0;
+            for(u32 k=0;k<16;++k) if(0xc1b5&(1u<<k)){
+                const float* q=k==7?expected[(i+1)%3][7]:job.registers[k];
+                if(memcmp(job.dst+i*128+n*16,q,16)) return 6;
+                ++n;
+            }
+        }
+        if(job.dst[job.count*128]!=0xcc) return 7;
+        u8 single[128];
+        pack_vertex(single,job.registers,0xc135);
+        memset(packet,0xcc,sizeof packet);
+        fetch_packed(&job,0xc135);
+        for (u32 i=0;i<job.count;++i)
+            if (memcmp(job.dst+i*128,single,sizeof single)) return 8;
     }
     VirtualFree(pages,0,MEM_RELEASE);
     return 0;
@@ -3022,6 +3042,8 @@ int main(int argc, char** argv)
                     start=i+1;
                 }
                 method(NV4097_SET_BEGIN_END,0);
+                if (c == 1 && !cut && ix_on() &&
+                    (!s_d3d.draw_count || !s_d3d.draws[s_d3d.draw_count-1].packed_inputs)) return 13;
                 u64 stamp;u32 samples;
                 if(!report(&stamp,&samples)) return 5;
                 if(!expected && samples>4096) expected=samples;
