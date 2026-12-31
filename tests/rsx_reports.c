@@ -301,6 +301,17 @@ static int context_probe(int wrong_oracle,int partial) {
             fifo_emit(NV4097_SET_STENCIL_FUNC_REF,(n?0x6B:0x5A)+(pass>=6));
         }
         fifo_emit(0x17C8,1);context_draw_fifo();
+        /* Seed an unused constant once in each process. Subsequent walks
+         * alternate owners and must retain the entire original packet. */
+        if (pass<2) {
+            fifo_emit(NV4097_SET_TRANSFORM_CONSTANT_LOAD,400);
+            word(0x10000000u+fifo_size,(4u<<18)|NV4097_SET_TRANSFORM_CONSTANT);
+            fifo_size+=4;
+            for(u32 lane=0;lane<4;++lane) {
+                word(0x10000000u+fifo_size,0x3F800000u+(n<<12)+lane);
+                fifo_size+=4;
+            }
+        }
         cellGcm_syscall_set_fifo(fifo_size,0);
         if (pass==2 || pass==3) {
             u64 previous_stamp=0;u32 previous_samples=UINT32_MAX;
@@ -318,6 +329,11 @@ static int context_probe(int wrong_oracle,int partial) {
         }
         if(!s_d3d.current_rsx_state || s_d3d.current_rsx_state->surface_color_dma[1] !=
             (n?0:CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER)) return 18;
+        for(u32 lane=0;lane<4;++lane) {
+            u32 bits;
+            memcpy(&bits,&s_d3d.current_rsx_state->vertex_constants[400][lane],sizeof bits);
+            if(bits!=0x3F800000u+(n<<12)+lane) return 24;
+        }
         if(!s_d3d.current_rsx_state->anti_alias_control_known ||
            s_d3d.current_rsx_state->anti_alias_control!=(n?0x00020000u:0x00010001u)) return 19;
         if(!s_d3d.current_rsx_state->color_mask_mrt_known || !s_d3d.current_rsx_state->blend_enable_mrt_known ||
