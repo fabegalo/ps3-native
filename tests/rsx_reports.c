@@ -1703,12 +1703,61 @@ static int snapshot_storage(void)
     return !s_spare_count && !s_spare_bytes;
 }
 
+/* Compare complete packets and restart slices with the scalar element rule,
+ * including translations across the 20-bit wrap. */
+static void check_index_slice(void* user,u32 primitive,u32 first,u32 count)
+{
+    (void)primitive;
+    int* calls=user;
+    const u32* ids=state.index_values+(first-state.index_first);
+    rsx_vertex_source src;
+    rsx_vertex_source_init(&src,&state);
+    rsx_fetch_job job;
+    if(*calls<0 || !count || !rsx_fetch_prepare(&src,ids,count,NULL,&job)) { *calls=-1;return; }
+    u32 lo=UINT32_MAX;
+    for(u32 i=0;i<count;++i) {
+        const u32 e=(ids[i]+state.vertex_base_index)&0xfffff;
+        if(e<lo) lo=e;
+    }
+    for(u32 i=0;i<count;++i) {
+        const u32 e=(ids[i]+state.vertex_base_index)&0xfffff;
+        if(job.elements[i]!=e-lo) { *calls=-1;return; }
+    }
+    if(count<state.index_count ? state.index_limit!=0 :
+       (state.index_min!=3 || state.index_limit!=18)) { *calls=-1;return; }
+    ++*calls;
+}
+
+static int index_packet_bounds(void)
+{
+    int calls=0;
+    rsx_backend probe={0};
+    probe.userdata=&calls;probe.draw_indexed=check_index_slice;
+    rsx_state_init(&state);
+    state.index_array_offset=0x60000;state.index_array_dma=0x10;
+    const u8 data[]={0,8,0,3,0,17,0,6};
+    memcpy(vm_base+0xC0060000u+2,data,sizeof data);
+    const u32 bases[]={0,7,0xffff0,0xfffff,0x100000,0xfffffffa,UINT32_MAX};
+    for(u32 i=0;i<sizeof bases/sizeof *bases;++i) {
+        state.vertex_base_index=bases[i];
+        rsx_draw_index_range(&state,&probe,1,4);
+        if(calls!=(int)i+1 || state.index_count || state.index_limit) return 0;
+    }
+    state.restart_enabled=1;state.restart_value=0xffff;
+    rsx_draw_index_range(&state,&probe,1,4);
+    if(calls!=8) return 0;
+    state.restart_value=3;
+    rsx_draw_index_range(&state,&probe,1,4);
+    return calls==10 && !state.index_count && !state.index_limit;
+}
+
 /* What the draw helper leaves of a frame's worth of jobs against a direct read of
  * every index when it was asked for: lists, strips and fans that share vertices
  * across batches, and copies of memory the guest changes once they are done. */
 static int helper_jobs(int wrong)
 {
     if(!snapshot_storage()) return 8;
+    if(!index_packet_bounds()) return 9;
     enum { VERTICES=400, STRIDE=80, RUNS=64, PARTS=6, INDICES=RUNS*PARTS*3*RSX_FETCH_ELEMENTS, COPIES=12, ROWS=9, ROW=600, APART=704 };
     static u8 copied[COPIES][ROWS*ROW],before[COPIES][ROWS*ROW];
     typedef float Vertex[RSX_MAX_VERTEX_ATTRIBS][4];
@@ -1757,13 +1806,19 @@ static int helper_jobs(int wrong)
                 /* Cover full and partial decoded packets, including a list
                  * starting inside one. Keep cached values different from RAM
                  * so a fallback for the entire packet cannot pass by chance. */
-                state.index_count=0;
+                state.index_count=state.index_limit=0;
                 if (!shape && elements<=255 && (n&3)) {
                     const u32 prefix=(n&3)==2 && stream.first!=0;
                     state.index_first=stream.first-prefix;
                     state.index_count=elements+prefix-((n&3)==3);
                     for (u32 j=0;j<state.index_count;++j)
                         state.index_values[j]=(j*17+n)%VERTICES;
+                    state.index_min=UINT32_MAX;
+                    for (u32 j=0;j<state.index_count;++j) {
+                        const u32 v=state.index_values[j];
+                        if (v<state.index_min) state.index_min=v;
+                        if (v>=state.index_limit) state.index_limit=v+1;
+                    }
                 }
                 if (upload_tris_vp_ix(&state,&source,stream.first,count,part!=0,shape?&stream:NULL,shape==2)!=count) return 3;
                 for (u32 k=0;k<count;++k) ids[used++]=ix_element(&state,stream.first,shape?&stream:NULL,shape==2,k);
