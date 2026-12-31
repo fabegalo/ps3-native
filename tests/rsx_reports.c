@@ -3880,6 +3880,24 @@ int main(int argc, char** argv)
             if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,io,pitch,64,64)) return 175;
             for(u32 y=0;y<64;++y) for(u32 x=0;x<pitch/4;++x)
                 if(guest_word(ea+y*pitch+x*4)!=(x<64?0xFEDCBA98u:0xA5A5A5A5u)) return 176;
+            /* The rest of a wide source is private until requested. A draw
+             * between two transfers must retire the old readback. */
+            const u32 out=io+0x10000,base=cellGcmResolveIO(out);
+            memset(vm_base+base,0xA5,512*64);
+            method(NV4097_SET_SCISSOR_HORIZONTAL,32u<<16|96u);
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFF345678);method(NV4097_CLEAR_SURFACE,0xF0);
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,out,512,96,64)) return 185;
+            const u64 ready=s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+            for(u32 y=0;y<64;++y) for(u32 x=0;x<128;++x)
+                if(guest_word(base+y*512+x*4)!=(x<96?0xFEDCBA98u:0xA5A5A5A5u)) return 186;
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source+384,512,out+384,512,32,64) ||
+               s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence)!=ready) return 187;
+            for(u32 y=0;y<64;++y) for(u32 x=96;x<128;++x)
+                if(guest_word(base+y*512+x*4)!=0xFF345678) return 188;
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source,512,out,512,96,64)) return 189;
+            method(NV4097_SET_COLOR_CLEAR_VALUE,0xFFAABBCC);method(NV4097_CLEAR_SURFACE,0xF0);
+            if(!s_d3d12_backend.copy_color_to_main(NULL,source+384,512,out+384,512,32,64) ||
+               guest_word(base+384)!=0xFFAABBCC) return 190;
         }
         if(!strcmp(argv[1],"color_download_initial_wrap")) {
             if(s_d3d12_backend.copy_color_to_main(NULL,source+500,512,io,pitch,32,64)) return 177;
