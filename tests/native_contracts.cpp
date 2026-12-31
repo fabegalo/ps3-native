@@ -7768,6 +7768,8 @@ int main(int argc, char** argv) {
                 const bool recreated=strstr(argv[1],"recreated")!=nullptr;
                 const bool expired=strstr(argv[1],"expired")!=nullptr;
                 const bool staggered=strstr(argv[1],"staggered")!=nullptr;
+                const bool early=strstr(argv[1],"staggered_early")!=nullptr;
+                const bool renewed=strstr(argv[1],"staggered_early_renewed")!=nullptr;
                 vm_write64(taskset+0x60,spurs);vm_write32(taskset+0x30,0xC0000000);
                 vm_write32(taskset+0x50,staggered?0xC0000000:0x80000000);
                 ps3_native_spurs_observe_taskset(taskset,spurs,1);
@@ -7800,6 +7802,23 @@ int main(int argc, char** argv) {
                 if(failed) c.resv_valid=0;
                 spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
                 if(bool(c.atomic_stat)!=failed || vm_read32(taskset+0x40)!=(failed?0:staggered?0xC0000000:0x80000000)) return 165;
+                if(early) {
+                    // Task two finishes before the first report poll. A new
+                    // unrelated job must not inherit its old dependency.
+                    spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+                    c.ls[0x9040]=0x80;
+                    spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
+                    if(c.atomic_stat) return 177;
+                    if(renewed) {
+                        // A fresh observed signal really does need a second wait.
+                        read(0x2010);
+                        c.mfc_lsa=0x9000;c.mfc_eal=taskset;c.mfc_size=128;
+                        spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
+                        c.ls[0x9040]=0xC0;
+                        spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xB4));
+                        if(c.atomic_stat) return 178;
+                    } else vm_write32(taskset+0x50,0x80000000);
+                }
                 if(recreated) {
                     ps3_native_spurs_observe_taskset(taskset,spurs,0);
                     ps3_native_spurs_observe_taskset(taskset,spurs,1);
@@ -7807,7 +7826,7 @@ int main(int argc, char** argv) {
                 vm_write32(VM_RSX_CONTEXT_BASE+0x40,0x1018);
                 cellGcm_rsx_process_fifo();
                 if(!stale && !failed && !recreated) {
-                    if(staggered) {
+                    if(staggered && !early) {
                         // The second recipient finishes, then takes unrelated work
                         // before the first recipient finishes its report.
                         const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
@@ -7848,14 +7867,19 @@ int main(int argc, char** argv) {
                     }
                     read(0x2010); // Even the signalling SPU must remain runnable.
                     cellGcm_rsx_process_fifo();
-                    if(synthetic_report_calls!=1 || vm_read32(taskset+0x40)!=0x80000000 ||
+                    if(synthetic_report_calls!=1 || vm_read32(taskset+0x40)!=(renewed?0xC0000000:0x80000000) ||
                        vm_read64(mapped+0x2300)==0x12345678ABCDEF01ull) return 166;
                     if(expired) std::this_thread::sleep_for(std::chrono::milliseconds(300));
                     else {
+                        if(renewed) {
+                            vm_write32(taskset+0x40,0x40000000);
+                            cellGcm_rsx_process_fifo();
+                            if(synthetic_report_calls!=1) return 179;
+                        }
                         const u32 zero=0;ppu_write_coherent(taskset+0x40,&zero,4);
                     }
                     cellGcm_rsx_process_fifo();
-                    if(ps3_native_spurs_round_busy(nullptr,nullptr)!=(expired?2:1) ||
+                    if(ps3_native_spurs_round_busy(nullptr,nullptr)!=(expired?2:renewed?0:1) ||
                        vm_read32(taskset+0x40)!=(expired?0x80000000:0)) return 167;
                 }
                 read(0x2300);

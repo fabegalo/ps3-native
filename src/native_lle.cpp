@@ -188,6 +188,36 @@ static uint32_t pending_tasks(const uint8_t* lane) {
     return be32(lane+CSTS_ENABLED) & (be32(lane+CSTS_RUNNING) | be32(lane+CSTS_READY) |
         be32(lane+CSTS_PENDING_READY) | be32(lane+CSTS_SIGNALLED) | ~be32(lane+CSTS_WAITING));
 }
+// A recipient can return to waiting and take unrelated work before
+// the FIFO checks the report. Observe that edge at a successful PUTLLC.
+// The callback follows unlock, so confirm the transition under the
+// same lock order as report_pending before clearing any association.
+static void observe_return_to_waiting(LleProcessState& state,uint32_t ea,const uint8_t* data,const uint8_t* prior) {
+    if(be32(data+CSTS_SPURS) || !be32(data+CSTS_SPURS+4)) return;
+    std::array<uint32_t,4> done{};
+    if(!ea) return;
+    bool any=false;
+    for(unsigned i=0;i<4;i++) {
+        done[i]=pending_tasks(prior+4*i) & ~pending_tasks(data+4*i);
+        any|=done[i]!=0;
+    }
+    if(!any) return;
+    {
+        std::lock_guard lock(state.spurs_mutex);
+        for(auto& set:state.spurs_tasksets) {
+            if(set.address!=ea || !set.report || set.destroying ||
+               be32(data+CSTS_SPURS+4)!=set.spurs || !ps3_native_guest_range_backed(ea,128)) continue;
+            const auto stripe=spu_lockline_pair(ea,ea,1);
+            const auto line=guest_process_base()+ea;
+            if(!be32(line+CSTS_SPURS) && be32(line+CSTS_SPURS+4)==set.spurs)
+                for(unsigned i=0;i<4;i++)
+                    set.recipients[i]&=~done[i] | pending_tasks(line+i*4);
+            spu_lockline_release(stripe,1);
+            break;
+        }
+    }
+    if(state.report_waiter.load(std::memory_order_acquire)==ea) cellGcm_wake_report_waiter();
+}
 static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t* data,const uint8_t* prior) {
     struct Read {
         const spu_context* ctx;
@@ -195,16 +225,7 @@ static void observe_report_dma(const spu_context* ctx,uint32_t ea,const uint8_t*
         uint32_t epoch,image;
     };
     static thread_local Read read{};
-    // Any SPU can return a task to waiting. A successful conditional
-    // store can wake the FIFO, but only report_pending retires recipients.
-    if(prior && ea && lle_state().report_waiter.load(std::memory_order_acquire)==ea) {
-        for(unsigned i=0;i<4;++i) {
-            if(pending_tasks(prior+4*i) & ~pending_tasks(data+4*i)) {
-                cellGcm_wake_report_waiter();
-                break;
-            }
-        }
-    }
+    if(prior) observe_return_to_waiting(lle_state(),ea,data,prior);
     if(prior && (read.ctx!=ctx || read.epoch!=ctx->dcache_id || read.image!=uint32_t(ctx->image_id) || read.process!=guest_process_current() ||
         !std::memcmp(prior+CSTS_SIGNALLED,data+CSTS_SIGNALLED,16))) return;
     auto& state=lle_state();std::lock_guard lock(state.spurs_mutex);

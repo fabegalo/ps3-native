@@ -26,6 +26,8 @@ for slow in (False, True):
         ('rsx_context_report_consumer_getf', None, {}),
         ('rsx_context_report_consumer_getl', None, {}),
         ('rsx_context_report_consumer_staggered', None, {}),
+        ('rsx_context_report_consumer_staggered_early', None, {}),
+        ('rsx_context_report_consumer_staggered_early_renewed', None, {}),
         ('rsx_context_report_consumer_stale', None, {}),
         ('rsx_context_report_consumer_failed', None, {}),
         ('rsx_context_report_consumer_recreated', None, {}),
