@@ -3896,6 +3896,29 @@ int main(int argc, char** argv)
         }
         for(u32 n=0;n<16;++n) if(vm_base[ea-16+n]!=0xA5 || vm_base[ea+pitch*64+n]!=0xA5) return 169;
         if(!strcmp(argv[1],"color_download_initial_retained")) {
+            /* Odd height, partial rows and a crossing of a 1 MiB IO page.
+             * Neither worker may touch the padding or outlive its scratch. */
+            enum { W=509, H=131, P=2112, S=2048 };
+            if (vm_commit(0x10100000, 0x200000)) return 190;
+            cellGcm_syscall_iomap(0x10100000,0x100000,0x200000);
+            const u32 dest=cellGcmResolveIO(0x1e0000u);
+            if(!dest || cellGcmResolveIO(0x200000u)!=dest+0x20000u) return 191;
+            u8* input=malloc(S*H);
+            if(!input) return 192;
+            memset(vm_base+dest,0x9a,P*H);
+            for(u32 y=0;y<H;++y) for(u32 x=0;x<W;++x) {
+                const u32 v=(y<<24)|(x<<8)|0x4b;
+                memcpy(input+y*S+4*x,&v,4);
+            }
+            u8 scratch[8*W];
+            const ColorRows rows={input,scratch,guest_process_current(),dest+4,S,W*4,H,P};
+            publish_split(rows);
+            free(input);
+            for(u32 y=0;y<H;++y) for(u32 x=0;x<P/4;++x) {
+                const u32 actual=guest_word(dest+y*P+x*4);
+                const u32 expected=x && x<=W ? (y<<24)|(0x4bu<<16)|(((x-1)&255)<<8)|((x-1)>>8) : 0x9a9a9a9a;
+                if(actual!=expected) return 193;
+            }
             method(NV4097_SET_SURFACE_CLIP_HORIZONTAL,128u<<16);
             method(NV4097_SET_SCISSOR_HORIZONTAL,128u<<16);method(NV4097_SET_SCISSOR_VERTICAL,64u<<16);
             method(NV4097_SET_COLOR_CLEAR_VALUE,0xFEDCBA98);method(NV4097_CLEAR_SURFACE,0xF0);
