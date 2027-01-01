@@ -1907,6 +1907,36 @@ static int index_packet_bounds(void)
     return calls==10 && !state.index_count && !state.index_limit;
 }
 
+/* Run dependent copies without starting a worker so that every intermediate
+ * fence is observable. Cross both the slot boundary and the u32 wrap. */
+static int helper_copy_fences(void)
+{
+    enum { COPIES=FETCH_BATCH+5 };
+    u8 data[COPIES+1]={0xB7};
+    const u32 base=0u-5u;
+    if (s_fetch.thread || s_fetch.head!=s_fetch.tail || s_fetch.turn) return 0;
+    const LONG saved=s_fetch.head;
+    s_fetch.head=s_fetch.tail=(LONG)base;
+    for (u32 i=0;i<COPIES;++i) {
+        FetchJob* job=fetch_slot();
+        job->kind=FETCH_COPY;
+        job->copy.dst=data+i+1;job->copy.src=data+i;
+        job->copy.row=job->copy.rows=job->copy.dst_stride=job->copy.src_stride=1;
+        __atomic_store_n(&s_fetch.tail,(LONG)(base+i+1u),__ATOMIC_RELEASE);
+    }
+    fetch_wait(base+3u);
+    if ((u32)s_fetch.head!=base+3u || data[3]!=data[0] || data[4]) return 0;
+    /* The helper may have passed the fence before the caller took the turn. */
+    if (fetch_step(0,base+2u) || (u32)s_fetch.head!=base+3u || data[4]) return 0;
+    if (!fetch_step(1,0) || (u32)s_fetch.head!=base+3u+FETCH_BATCH ||
+        data[3+FETCH_BATCH]!=data[0] || data[4+FETCH_BATCH]) return 0;
+    fetch_join();
+    if (s_fetch.head!=s_fetch.tail || s_fetch.turn) return 0;
+    for (u32 i=1;i<=COPIES;++i) if (data[i]!=data[0]) return 0;
+    s_fetch.head=s_fetch.tail=saved;
+    return 1;
+}
+
 /* What the draw helper leaves of a frame's worth of jobs against a direct read of
  * every index when it was asked for: lists, strips and fans that share vertices
  * across batches, and copies of memory the guest changes once they are done. */
@@ -1914,6 +1944,7 @@ static int helper_jobs(int wrong)
 {
     if(!snapshot_storage()) return 8;
     if(!index_packet_bounds()) return 9;
+    if(!helper_copy_fences()) return 10;
     enum { VERTICES=400, STRIDE=80, RUNS=64, PARTS=6, INDICES=RUNS*PARTS*3*RSX_FETCH_ELEMENTS, COPIES=12, ROWS=9, ROW=600, APART=704 };
     static u8 copied[COPIES][ROWS*ROW],before[COPIES][ROWS*ROW];
     typedef float Vertex[RSX_MAX_VERTEX_ATTRIBS][4];
