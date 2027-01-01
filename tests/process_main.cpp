@@ -1,6 +1,7 @@
 #define PPU_NO_INLINE_LOADS
 #include "ppu_recomp.h"
 #include "guest_process.h"
+#include "spu_coherency.h"
 #include "native_lle.h"
 #include "native_scheduler.h"
 #include "cellGcmSys.h"
@@ -478,6 +479,27 @@ int main(int argc, char** argv) {
         CHECK(vm_commit(0x40000000,0x3000)==CELL_OK);
         vm_base[0x40001000]=0x7B;
         CHECK(vm_commit(0x40001000,0x1000)==CELL_OK && vm_base[0x40001000]==0x7B);
+        // A split PPU store must wake a watch on the second 128-byte line
+        // even when its first byte is on an unmarked line (a different bitmap byte).
+        constexpr uint32_t boundary=0x40000400;
+        const ppu_mm mm{vm_base,0x40000000,0x40000000,0,0};
+        unsigned wakes=0;
+        spu_coh_watch watch{};
+        spu_lockline_lock();
+        spu_coh_watch_add(&watch,boundary,[](void* p){++*static_cast<unsigned*>(p);},&wakes);
+        spu_lockline_unlock();
+        CHECK(vm_mm_st_ok(&mm,boundary-4,4));
+        vm_write32_mm(&mm,boundary-4,0x12345678);
+        CHECK(wakes==0 && vm_read32(boundary-4)==0x12345678);
+        vm_write16_mm(&mm,boundary-1,0xABCD);
+        CHECK(wakes==1 && vm_read16(boundary-1)==0xABCD);
+        vm_write32_mm(&mm,boundary-2,0x01234567);
+        CHECK(wakes==2 && vm_read32(boundary-2)==0x01234567);
+        vm_write64_mm(&mm,boundary-7,0xAABBCCDDEEFF0011ull);
+        CHECK(wakes==3 && vm_read64(boundary-7)==0xAABBCCDDEEFF0011ull);
+        spu_lockline_lock();
+        spu_coh_watch_remove(&watch);
+        spu_lockline_unlock();
         CHECK(vm_commit(0x40003010,24)==CELL_OK);
         vm_base[0x40003010]=0x6C;
         CHECK(vm_commit(0x40003020,24)==CELL_OK && vm_base[0x40003010]==0x6C);
