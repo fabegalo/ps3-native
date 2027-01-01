@@ -2272,7 +2272,13 @@ static void report_queue_pass(u32 io)
     fifo_emit(NV4097_SET_SURFACE_FORMAT,0x148);fifo_emit(NV4097_SET_SURFACE_PITCH_A,256);
     fifo_emit(NV4097_SET_SURFACE_PITCH_Z,256);fifo_emit(NV4097_SET_ANTI_ALIASING_CONTROL,0xFFFF0000u);
     fifo_emit(0xA74,1);fifo_emit(0xA70,0);fifo_emit(0xA6C,0x201);fifo_emit(0x1D8C,0xFFFFFF00);fifo_emit(0x1D94,0xF3);
-    fifo_emit(0x1A8,0xFEED0001u);fifo_emit(0x17C8,1);fifo_emit(0x17CC,1);
+    /* A non-incrementing packet can change the DMA target twice on
+     * the captured line. The last write must direct all reports to main. */
+    word(0x10000000u+fifo_size,0x40080000u|0x1A8u);
+    word(0x10000004u+fifo_size,0x66626660u);
+    word(0x10000008u+fifo_size,0xFEED0001u);
+    fifo_size+=12;
+    fifo_emit(0x17C8,1);fifo_emit(0x17CC,1);
     probe_draw(fifo_emit);fifo_emit(0x1800,r);                                  /* 0: 4096, later reused */
     probe_draw(fifo_emit);fifo_emit(0x1800,r+16);                               /* 1: 8192 */
     probe_draw(fifo_emit);fifo_emit(0x17C8,1);probe_draw(fifo_emit);fifo_emit(0x1800,r+32); /* 2: 4096 */
