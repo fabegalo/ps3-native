@@ -1113,6 +1113,11 @@ int main(int argc, char** argv) {
         spu_ls_write32(&ctx, 0x5404, 1);
         if (ctx.code_proved[image + 1] != 2 || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5400)]) return 131;
         if (argc > 1 && !strcmp(argv[1], "code_listed_mutation")) { spu_code_enter_listed(&ctx, &listed[0], &image, 10, 8); return 132; }
+        const uint32_t limit = SPU_CODE_PROVED_IMAGE * 8u;
+        if (argc > 1 && !strcmp(argv[1], "code_oversize_mutation")) {
+            spu_code_enter_listed(&ctx, &listed[0], &large, limit + 1, limit);
+            return 152;
+        }
         spu_ls_write32(&ctx, 0x5404, 0);
         spu_code_enter_listed(&ctx, &listed[0], &image, 10, 8);
         if (ctx.code_proved[image + 1] != 3) return 133;
@@ -1121,9 +1126,12 @@ int main(int argc, char** argv) {
         /* An image too large for the run it may take, and one that finds none left, ask by address. */
         spu_code_enter_listed(&ctx, &listed[0], &large, SPU_CODE_PROVED_IMAGE * 8 + 1, 3);
         if (large != SPU_CODE_PROVED_BYTES || ctx.active_code != &listed[0]) return 135;
+        spu_code_enter_listed(&ctx, &listed[1], &large, limit + 1, limit);
+        if (large != SPU_CODE_PROVED_BYTES || ctx.active_code != &listed[1] || ctx.active_code_delta) return 153;
         for (unsigned i = 0; i < SPU_CODE_PROVED_BYTES / SPU_CODE_PROVED_IMAGE; ++i) {
             large = SPU_CODE_PROVED_BYTES;
-            spu_code_enter_listed(&ctx, &listed[0], &large, SPU_CODE_PROVED_IMAGE * 8, 3);
+            spu_code_enter_listed(&ctx, &listed[0], &large, limit, limit - 1);
+            if (!i && (large == SPU_CODE_PROVED_BYTES || !(ctx.code_proved[large + SPU_CODE_PROVED_IMAGE - 1] & 0x80))) return 154;
         }
         if (large != SPU_CODE_PROVED_BYTES || ctx.code_known[SPU_CODE_KNOWN_SLOT(0x5400)] != &listed[0]) return 136;
         for (unsigned i = 0; i < SPU_CODE_PROVED_IMAGE; ++i) if (ctx.code_proved[SPU_CODE_PROVED_BYTES + i]) return 137;

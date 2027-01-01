@@ -4158,7 +4158,7 @@
  
      /* Resident SPURS-taskset TASK image id (0 = none) retires the id-0 wildcard
       * for co-resident tasks. A taskset may hold several tasks that all lift at the
-@@ -439,7 +464,155 @@
+@@ -439,7 +464,160 @@
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -4297,6 +4297,11 @@
 +SPU_STORE_INLINE void spu_code_enter_listed(spu_context* ctx,const spu_overlay_code_segment* code,
 +                                            uint32_t* first,uint32_t count,uint32_t index)
 +{
++    /* The unassigned image has only one image-sized run of clear bits. */
++    if (count > SPU_CODE_PROVED_IMAGE * 8u || index >= count) {
++        spu_code_enter_inline(ctx, code, 0);
++        return;
++    }
 +    const uint32_t at=__atomic_load_n(first,__ATOMIC_RELAXED)+(index>>3);
 +    if(__builtin_expect(!(ctx->code_proved[at]&(1u<<(index&7u))),0)) { spu_code_prove(ctx,code,first,count,index); return; }
 +    ctx->active_code=code;ctx->active_code_delta=0;
@@ -4314,7 +4319,7 @@
  
  /* event_status is written from more than one host thread: the SPU's own
   * (Sn from a list stall, Tg, its own Lr poll, WrEventAck) and others (a PPU
-@@ -519,14 +692,27 @@
+@@ -519,14 +697,27 @@
             ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
  }
  
@@ -4348,7 +4353,7 @@
  }
  
  /* Local-store quadword access.
-@@ -597,8 +783,9 @@
+@@ -597,8 +788,9 @@
  SPU_GATE int g_spu_smc_watch  = -1;  /* spu_ls_write_probe_smc (SPU_SMC_WATCH)  */
  SPU_GATE int g_wws_code_probe = 0;   /* WWS code-buffer resolution, capped      */
  SPU_GATE int g_wws_read_probe = 0;
@@ -4360,7 +4365,7 @@
  SPU_GATE int g_spu_wws_probe  = -1;  /* SPU_WWS_PROBE: the WWS buffer/code logs */
  static inline int spu_ls_wws_probe_on(void)
  {
-@@ -655,13 +842,71 @@
+@@ -655,13 +847,71 @@
      g_spu_ls_rdiag = g_spu_ls_probe || spu_ls_wws_probe_on() || g_spu_ls_watch_n != 0;
  }
  
@@ -4437,7 +4442,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));     /* ldr q; rev32 */
  #elif SPU_LS_VEC
-@@ -682,14 +927,19 @@
+@@ -682,14 +932,19 @@
  #endif
      return v;
  }
@@ -4460,7 +4465,7 @@
              #define _RD32(o) (((uint32_t)ctx->ls[o]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
                                ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
              uint32_t loadJob = _RD32(0x12D0), nextLoad = _RD32(0x12C0), runJob = _RD32(0x12E0);
-@@ -737,7 +987,7 @@
+@@ -737,7 +992,7 @@
  }
  
  /* The write diagnostics, after the store, then g_spu_ls_wdiag recomputed. */
@@ -4469,7 +4474,7 @@
  {
      const uint8_t* p = &ctx->ls[lsa];
      /* WWS code-buffer probe (SPU_WWS_PROBE=1): LBP's ChangeLoadToRunJob
-@@ -749,7 +999,7 @@
+@@ -749,7 +1004,7 @@
       * buffer set. None of those is the stored line, so it can run after the
       * store. */
      if (spu_ls_wws_probe_on() && lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
@@ -4478,7 +4483,7 @@
      spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK);
      if (g_spu_smc_watch != 0)                      /* -1 until the probe reads it */
-@@ -757,10 +1007,8 @@
+@@ -757,10 +1012,8 @@
      g_spu_ls_wdiag = spu_ls_wws_probe_on() || g_spu_smc_watch || g_spu_ls_watch_n != 0;
  }
  
@@ -4491,7 +4496,7 @@
  #if defined(__ARM_NEON)
      vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));   /* rev32; str q */
  #elif SPU_LS_VEC
-@@ -779,8 +1027,190 @@
+@@ -779,8 +1032,190 @@
          p[i*4 + 3] = (uint8_t)w;
      }
  #endif
@@ -4683,7 +4688,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -880,7 +1310,11 @@
+@@ -880,7 +1315,11 @@
  
  static inline int spu_channel_has_data(const spu_channel* ch)
  {
@@ -4696,7 +4701,7 @@
  }
  
  /* ---------------------------------------------------------------------------
-@@ -895,10 +1329,29 @@
+@@ -895,10 +1334,29 @@
   * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
   * in later milestones.
   * -----------------------------------------------------------------------*/
@@ -4730,7 +4735,7 @@
  #endif
  
  /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
-@@ -929,6 +1382,15 @@
+@@ -929,6 +1387,15 @@
  /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
   * persistent LS-0xA00 workload module if one is set. */
  void spu_img_restore(spu_context* ctx, int32_t saved_img);
@@ -4746,7 +4751,7 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -962,7 +1424,21 @@
+@@ -962,7 +1429,21 @@
  void spu_irqwait_diag(spu_context* ctx);
  
  /* Drain a translated call up to its explicit architectural return PC. */
@@ -4768,7 +4773,7 @@
  /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
   *
   * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
-@@ -1052,12 +1528,13 @@
+@@ -1052,12 +1533,13 @@
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -4784,7 +4789,7 @@
  extern uint8_t g_spu_stack_reset_hint[1024];     /* spu_channels.c, by (entry >> 2) & 1023 */
  void spu_direct_init(void);
  #if defined(__clang__) && defined(__has_attribute)
-@@ -1065,23 +1542,45 @@
+@@ -1065,23 +1547,45 @@
  #    define SPU_DIRECT_TAILCALLS 1
  #  endif
  #endif
