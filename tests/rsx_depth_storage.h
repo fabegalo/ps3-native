@@ -142,6 +142,18 @@ static int depth_storage_probe(const char* mode)
     method(NV4097_CLEAR_SURFACE,mask);
     if(!report(&timestamp,&count) || count || off_ds_find(0x100000)!=slot ||
        s_d3d.off_ds[slot].res!=storage) return 5;
+    if(strstr(mode,"zcull")) {
+        /* The union is 514 wide through row 251, then 372 through row 667.
+         * A rectangle just one row taller must not inherit the wider clear. */
+        const u32 h=s_d3d.zcull_clear_heights[0];
+        if(h!=704 || !s_d3d.zcull_clear_rows[0]) return 31;
+        for(u32 plane=0;plane<2;++plane) {
+            const u32* rows=s_d3d.zcull_clear_rows[0]+plane*h;
+            if(!zcull_prefix_covered(rows,h,514,252) || zcull_prefix_covered(rows,h,514,253) ||
+               !zcull_prefix_covered(rows,h,372,668) || zcull_prefix_covered(rows,h,372,669) ||
+               !zcull_prefix_covered(rows,h,514,0) || zcull_prefix_covered(rows,h,1,h+1)) return 32;
+        }
+    }
     const u32 top_depth=(mask&1)?second:first,top_stencil=(mask&2)?second_stencil:first_stencil;
     const u8 top[4]={(u8)(top_depth>>8),(u8)top_depth,(u8)top_stencil,(u8)(top_depth>>16)};
     if(!depth_storage_pixel(372,668,100,100,pixel) || memcmp(pixel,top,4)) return 6;
@@ -177,10 +189,20 @@ static int depth_storage_probe(const char* mode)
                 method(NV4097_SET_STENCIL_FUNC_MASK,255);method(NV4097_SET_STENCIL_MASK,0);
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 19;
                 draw();if(!report(&timestamp,&count) || count!=(strstr(mode,"bad_result")?0u:4096u)) return strstr(mode,"bad_result")?1:20;
+                /* The overlapping region claimed both planes. A new, smaller
+                 * claim must not restore the earlier 514-wide coverage. */
+                if(s_d3d.zcull_clear_owner & 0x101u) return 33;
+                for(u32 i=0;i<2*s_d3d.zcull_clear_heights[0];++i)
+                    if(s_d3d.zcull_clear_rows[0][i]) return 34;
                 method(NV4097_SET_SURFACE_ZETA_OFFSET,0x100000);method(NV4097_SET_SURFACE_PITCH_Z,6144);
                 method(NV4097_SET_DEPTH_FUNC,0x202);method(NV4097_SET_STENCIL_FUNC_REF,second_stencil);
                 if(!d3d12_report(NULL,0x17C8,1,NULL,NULL)) return 21;
                 draw();if(!report(&timestamp,&count) || count!=4096) return 22;
+                const u32 h=s_d3d.zcull_clear_heights[0];
+                for(u32 plane=0;plane<2;++plane) {
+                    const u32* rows=s_d3d.zcull_clear_rows[0]+plane*h;
+                    if(!zcull_prefix_covered(rows,h,64,64) || zcull_prefix_covered(rows,h,65,64)) return 35;
+                }
             }
         }
     }
