@@ -3102,7 +3102,36 @@ static int fp_retained_draws(void)
     const u32 long_views=draw.sample_views;
     main_sources_release();
     rsx_test_fp_tex_r0_tc0(code,2);
+    /* An exact hit must still use this draw's controls and constants.
+     * The last program byte and unretired writes are part of the image. */
+    vp_record_cb(0,-1,&draw);
+    const RetainedFP* short_fp=draw.fp_code;
+    if(!short_fp || short_fp->size!=16) return 110;
+    state.shader_window=0x11000u|720u;
+    vp_record_cb(0,-1,&draw);
+    float window[4];
+    memcpy(window,constants+draw.fp_cb_offset/4+4,sizeof window);
+    if(draw.fp_code!=short_fp || sampled_units(&draw)!=4 ||
+       window[1]!=720.0f || window[2]!=-0.5f) return 111;
+    state.shader_window=0;
+    code[15]^=1;
+    vp_record_cb(0,-1,&draw);
+    if(draw.fp_code==short_fp || memcmp(draw.fp_code->bytes,code,16)) return 112;
+    code[15]^=1;
+    vp_record_cb(0,-1,&draw);
+    if(memcmp(draw.fp_code->bytes,code,16)) return 113;
     MainStores* stores=&s_main_stores[s_d3d.vp_parity];
+    stores->bounds.first=0x1004000F;stores->bounds.end=0x10040010;
+    stores->count=1;stores->used=1;
+    stores->item[0].address=0x1004000F;stores->item[0].bytes=1;stores->item[0].at=0;
+    stores->bytes[0]=code[15]^1u;
+    rsx_queued_stores=1;
+    vp_record_cb(0,-1,&draw);
+    if(draw.fp_code->bytes[15]!=stores->bytes[0] || memcmp(draw.fp_code->bytes,code,15)) return 114;
+    memset(stores,0,sizeof *stores);
+    rsx_queued_stores=0;
+    vp_record_cb(0,-1,&draw);
+    if(memcmp(draw.fp_code->bytes,code,16)) return 115;
     stores->bounds.first=0x10040000;stores->bounds.end=0x10040010;
     stores->count=1;stores->used=16;
     stores->item[0].address=0x10040000;stores->item[0].bytes=16;stores->item[0].at=0;
