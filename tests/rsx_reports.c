@@ -3094,6 +3094,46 @@ static int fp_page_constants(void)
     return 0;
 }
 
+/* Two clipped rows cross page boundaries. The gap and the source stay clean. */
+static int watched_local_rows(void)
+{
+    const u32 source=0x140000, dest=0x180000, base=0xC0000000u, pitch=0x4000;
+    const u32 from=fifo_size, size=2*pitch;
+    u8* src=vm_base+base+source;
+    u8* dst=vm_base+base+dest;
+    for(u32 i=0;i<size;++i) src[i]=(u8)(i*7u+(i>>8));
+    memset(dst,0xA5,size);
+    const u64 se=vm_watch(base+source,size), de=vm_watch(base+dest,size);
+    if(!se || !de) return 201;
+    fifo_emit(0x6184,0xFEED0000);fifo_emit(0x6300,0xA);
+    fifo_emit(0x6304,(pitch<<16)|pitch);fifo_emit(0x630C,dest);
+    fifo_emit(0xC184,0xFEED0000);fifo_emit(0xC198,0x313371C3);
+    fifo_emit(0xC300,3);fifo_emit(0xC304,3);
+    fifo_emit(0xC308,960);fifo_emit(0xC30C,(2u<<16)|128);
+    fifo_emit(0xC310,0);fifo_emit(0xC314,(2u<<16)|1152);
+    fifo_emit(0xC318,0x100000);fifo_emit(0xC31C,0x100000);
+    fifo_emit(0xC400,(2u<<16)|1152);fifo_emit(0xC404,0x20000|pitch);
+    fifo_emit(0xC408,source);fifo_emit(0xC40C,0);
+    vm_watch_stats_t before,after;
+    vm_watch_stats(&before);
+    cellGcm_syscall_set_fifo(fifo_size,from);cellGcm_rsx_process_fifo();
+    vm_watch_stats(&after);
+    for(u32 i=0;i<size;++i) {
+        const u32 col=i%pitch;
+        if(dst[i]!=(col>=3840 && col<4352 ? src[i] : 0xA5)) return 202;
+    }
+    if(!vm_clean_since(base+source,size,se)) return 203;
+    for(u32 y=0;y<2;y++) {
+        const u32 row=base+dest+y*pitch;
+        if(vm_clean_since(row,4096,de) || vm_clean_since(row+4096,4096,de) ||
+           !vm_clean_since(row+8192,8192,de)) return 204;
+    }
+    vm_watch_forget(base+source,size,1);
+    vm_watch_forget(base+dest,size,1);
+    if(after.notes-before.notes!=4 || after.faults!=before.faults) return 205;
+    return 0;
+}
+
 static int watch_regression(void)
 {
     const u32 addr=0xc1000000u,other=0xc2000000u,bytes=0x20000u;
@@ -4207,6 +4247,12 @@ int main(int argc, char** argv)
            !cellGcm_syscall_bind_context(VM_RSX_CONTEXT_BASE+0x40,VM_RSX_CONTEXT_BASE+0x200000)) return 165;
         const u32 io=0x80000,ea=cellGcmResolveIO(io),pitch=320;
         memset(vm_base+ea-16,0xA5,pitch*64+32);
+        if(!strcmp(argv[1],"color_download_full") && vm_watch_active()) {
+            const int check=watched_local_rows();
+            if(check) return check;
+            cellGcm_syscall_set_fifo(0,0);
+            fifo_size=0;
+        }
         const int initial=strstr(argv[1],"_initial")!=NULL;
         const int alias=!strcmp(argv[1],"color_download_initial_alias");
         const int wrong=strstr(argv[1],"wrong_oracle")!=NULL;
