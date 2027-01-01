@@ -19113,6 +19113,35 @@
  }
  
  void rsx_texture_layout(u32 rsx_fmt, u32 w, u32 h, rsx_tex_layout* out)
+@@ -323,6 +356,28 @@
+     }
+ #endif
+ 
++    /* Four x/y bits select one 4x4 Morton tile. Each adjacent
++     * horizontal pair is contiguous, even on rectangular images. */
++    if (tl->swizzled && tl->fmt == RSX_TEXFMT_R8 && sbpp == 1 && dbpp == 1 &&
++        !(w & 3u) && !(h & 3u)) {
++        const u32 mask = rsx_swizzle_offset((1u << l2w) - 4u, 0, l2w, l2h);
++        for (u32 y = 0; y < h; y += 4) {
++            const u32 row = rsx_swizzle_offset(0, y, l2w, l2h);
++            u32 col = 0;
++            for (u32 x = 0; x < w; x += 4) {
++                const u8* tile = src + (row | col);
++                u8* out = d + (size_t)y * dst_pitch + x;
++                for (u32 i = 0; i < 4; ++i) {
++                    const u8* pair = tile + (i & 1u) * 2 + (i >> 1) * 8;
++                    memcpy(out + (size_t)i * dst_pitch, pair, 2);
++                    memcpy(out + (size_t)i * dst_pitch + 2, pair + 4, 2);
++                }
++                col = (col - mask) & mask;
++            }
++        }
++        return;
++    }
++
+     /* Morton order interleaves the low bits of x and y, so a swizzled image
+      * has to be walked texel by texel; so does anything the host cannot take
+      * as stored. x's and y's bits land on separate positions of the swizzled
 --- a/libs/video/rsx_texture_layout.h
 +++ b/libs/video/rsx_texture_layout.h
 @@ -144,6 +144,13 @@

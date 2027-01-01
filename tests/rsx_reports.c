@@ -1940,8 +1940,34 @@ static int helper_copy_fences(void)
 /* What the draw helper leaves of a frame's worth of jobs against a direct read of
  * every index when it was asked for: lists, strips and fans that share vertices
  * across batches, and copies of memory the guest changes once they are done. */
+/* Exercise the texture job with non-aligned, padded output. The oracle
+ * interleaves every coordinate independently of the decoder's tile walk. */
+static int helper_swizzled_bytes(void)
+{
+    const u32 sizes[][2]={{4,4},{16,8},{8,32},{2,16},{32,2},{64,64}};
+    u8 src[64*64],out[1+67*64],expected[sizeof out];
+    u32 seed=17;
+    for (u32 i=0;i<sizeof src;++i) src[i]=(u8)((seed=seed*1664525u+1013904223u)>>24);
+    for (u32 i=0;i<sizeof sizes/sizeof sizes[0];++i) {
+        const u32 w=sizes[i][0],h=sizes[i][1],pitch=w+3;
+        FetchJob job={0};
+        job.kind=FETCH_TEXELS;
+        job.texels.src=src;job.texels.dst=out+1;
+        job.texels.w=w;job.texels.h=h;job.texels.pitch=pitch;
+        rsx_texture_layout(0x81,w,h,&job.texels.layout);
+        memset(out,0xa5,sizeof out);
+        memset(expected,0xa5,sizeof expected);
+        for (u32 y=0;y<h;++y) for (u32 x=0;x<w;++x)
+            expected[1+y*pitch+x]=src[rsx_swizzle_offset(x,y,rsx_log2_ceil(w),rsx_log2_ceil(h))];
+        fetch_run(&job);
+        if (memcmp(out,expected,sizeof out)) return 0;
+    }
+    return 1;
+}
+
 static int helper_jobs(int wrong)
 {
+    if(!helper_swizzled_bytes()) return 11;
     if(!snapshot_storage()) return 8;
     if(!index_packet_bounds()) return 9;
     if(!helper_copy_fences()) return 10;
