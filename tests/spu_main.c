@@ -497,13 +497,33 @@ int main(int argc, char** argv) {
         spu_wrch(&ctx,MFC_Size,spu_make_preferred_u32(128));
         spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_GETLLAR_CMD));
         if (!ctx.resv_valid || ctx.ls[0x2000]!=1 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]!=4) return 111;
+        const unsigned long skipped = g_spu_coh_live_skips;
         ctx.ls[0x2000]=2;
         spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
+        if (ctx.coh_live_counted || g_spu_coh_live_skips-skipped != (unsigned long)spu_coh_live_enabled()) return 155;
         if (ctx.resv_valid || vm_base[0x10000]!=2 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]) return 112;
         ctx.ls[0x2000]=3;
         spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
         if (vm_base[0x10000]!=2 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]!=1) return 113;
         if (g_spu_putllc_count-attempts != (getenv("SPURS_PM_FLOW") ? 2u : 0u)) return 114;
+        // A second holder on this line must still lose its reservation.
+        static spu_context peer;
+        spu_context_init(&peer,112);
+        spu_wrch(&peer,MFC_LSA,spu_make_preferred_u32(0x2000));
+        spu_wrch(&peer,MFC_EAL,spu_make_preferred_u32(0x10000));
+        spu_wrch(&peer,MFC_Size,spu_make_preferred_u32(128));
+        spu_wrch(&peer,MFC_Cmd,spu_make_preferred_u32(MFC_GETLLAR_CMD));
+        spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_GETLLAR_CMD));
+        if (spu_rdch(&peer,MFC_RdAtomicStat)._u32[0]!=4 || spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0]!=4 ||
+            !peer.resv_valid || !ctx.resv_valid || peer.event_status&SPU_EVENT_LR) return 156;
+        ctx.ls[0x2000]=4;
+        spu_wrch(&ctx,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
+        if (spu_rdch(&ctx,MFC_RdAtomicStat)._u32[0] || peer.resv_valid ||
+            !(peer.event_status&SPU_EVENT_LR)) return 157;
+        spu_wrch(&peer,MFC_Cmd,spu_make_preferred_u32(MFC_PUTLLC_CMD));
+        if (spu_rdch(&peer,MFC_RdAtomicStat)._u32[0]!=1 || vm_base[0x10000]!=4 ||
+            peer.coh_live_counted) return 158;
+        spu_coh_unregister(&peer);
         spu_coh_unregister(&ctx);
         free(vm_base);vm_base=NULL;
         puts("SPU reservation poll detects an unannounced changed line and ignores unchanged bytes");return 0;
