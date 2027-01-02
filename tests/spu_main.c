@@ -226,6 +226,72 @@ static int verified_copy(const char* mode)
        spu_lifted_lookup(&ctx,donor)!=own_reloc_spu_func_00010000) return 126;
     puts("Verified SPU LS copy executes original AOT and rejects later code changes");return 0;
 }
+static void whole_entry(spu_context* c) { (void)c; }
+static int whole_proved(uint32_t image, unsigned index) {
+    return ctx.code_proved[image + index / 8] >> (index & 7) & 1;
+}
+/* A streamed program compared whole proves every segment it holds at once, also after it is
+ * loaded again, until this thread or another one writes over its code. */
+static int whole_program(const char* mode)
+{
+    enum { base = 0x12000, size = 0x80, source = 0xA0000, other_base = 0x14000 };
+    static uint8_t bytes[size], changed[size];
+    for (unsigned i = 0; i < size; ++i) changed[i] = bytes[i] = (uint8_t)(i * 7 + 1);
+    changed[0x44] ^= 1;
+    /* Two adjacent parts and a gap: a lifted segment may span the first two, none of the gap. */
+    const spu_overlay_code_segment parts[] = {{base, 0x20, bytes}, {base + 0x20, 0x30, bytes + 0x20}, {base + 0x60, 0x20, bytes + 0x60}};
+    const spu_overlay_code_segment listed[] = {{base, 8, bytes}, {base + 0x18, 0x10, bytes + 0x18},
+        {base + 0x40, 0x10, bytes + 0x40}, {base + 0x58, 0x10, bytes + 0x58}, {base + 0x70, 0x10, bytes + 0x70}};
+    const spu_overlay_code_segment other = {other_base, 0x10, bytes}, loader = {0x15000, 0x10, bytes};
+    static uint32_t image = SPU_CODE_PROVED_BYTES;
+    if (!spu_overlay_register_verified_region(source, base, size, 171, parts, 3) ||
+        !spu_overlay_register_verified_region(source + 0x1000, other_base, 0x10, 172, &other, 1)) return 101;
+    spu_begin_image(171); spu_register_function(base, whole_entry); spu_begin_image(0);
+    spu_context_init(&ctx, 0); ctx.image_id = 123;
+#define WHOLE_LOAD(from) (spu_code_get(&ctx, base, from, size), spu_overlay_note_get(&ctx, source, ctx.ls + base, size), \
+                          spu_lifted_lookup(&ctx, base) == whole_entry)
+    if (!WHOLE_LOAD(bytes)) return 102;
+    for (unsigned i = 0; i < 5; ++i) spu_code_enter_listed(&ctx, &listed[i], &image, 5, i);
+    if (image >= SPU_CODE_PROVED_BYTES || ctx.code_proved[image] != 0x1F) return 103;
+    /* Another program in its place, then the same one again: one entry proves what it holds. */
+    memcpy(ctx.ls + 0x15000, bytes, 0x10); spu_code_enter_inline(&ctx, &loader, 0);
+    memset(ctx.ls + base, 0, size); spu_code_write_check(&ctx, base, size);
+    if (ctx.code_proved[image]) return 104;
+    if (!WHOLE_LOAD(bytes)) return 105;
+    spu_code_enter_listed(&ctx, &listed[1], &image, 5, 1);
+    if (ctx.active_code != &listed[1] || ctx.active_code_delta || ctx.code_proved[image] != 0x17 ||
+        ctx.code_known[SPU_CODE_KNOWN_SLOT(base + 0x18)]) return 106;
+    /* The segment that reaches into the gap is always compared for itself. */
+    spu_code_enter_listed(&ctx, &listed[3], &image, 5, 3);
+    if (!whole_proved(image, 3) || ctx.code_known[SPU_CODE_KNOWN_SLOT(base + 0x58)] != &listed[3]) return 107;
+    /* A new resident program ends the run. Its own comparison is found again. */
+    memcpy(ctx.ls + other_base, bytes, 0x10);
+    spu_overlay_note_get(&ctx, source + 0x1000, ctx.ls + other_base, 0x10);
+    if (ctx.code_proved[image] || ctx.code_run_count) return 108;
+    spu_code_enter_listed(&ctx, &listed[3], &image, 5, 3);
+    spu_code_enter_listed(&ctx, &listed[0], &image, 5, 0);
+    if (ctx.code_proved[image] != 0x1F) return 109;
+    /* Stores beside the code leave the run, a store with the same bytes too. Only the comparison
+     * of the segment in the same quadword goes. */
+    spu_ls_write32(&ctx, base + 0x50, 5); spu_ls_write32(&ctx, base + 0x44, spu_ls_read32(&ctx, base + 0x44));
+    if (ctx.code_proved[image] != 0x17) return 110;
+    /* A write over code that is not running ends it, and only changed segments are refused. */
+    if (!strcmp(mode, "whole_load")) { if (WHOLE_LOAD(changed)) return 111; }
+    else if (!strcmp(mode, "whole_foreign")) { ctx.ls[base + 0x44] ^= 1; spu_code_known_forget(&ctx); }
+    else spu_ls_write32(&ctx, base + 0x44, 0);
+    if (ctx.code_proved[image]) return 112;
+    spu_code_enter_listed(&ctx, &listed[0], &image, 5, 0);
+    if (ctx.code_proved[image] != 1) return 113;
+    if (strcmp(mode, "whole")) { spu_code_enter_listed(&ctx, &listed[2], &image, 5, 2); return 114; }
+    /* A complete load proves it again, also one that follows a write from another thread. */
+    spu_code_known_forget(&ctx);
+    if (!WHOLE_LOAD(bytes)) return 115;
+    spu_code_enter_listed(&ctx, &listed[4], &image, 5, 4);
+    if (ctx.code_proved[image] != 0x17) return 116;
+#undef WHOLE_LOAD
+    puts("Whole program comparison proves its segments until its code changes");
+    return 0;
+}
 /* A job binary unpacked to guest heap memory: only its bytes identify it, and
  * the job module enters it at whatever base it was placed. */
 static int content_reloc(void)
@@ -473,6 +539,7 @@ int main(int argc, char** argv) {
 #endif
     if(argc>1 && !strncmp(argv[1],"copy",4)) return verified_copy(argv[1]);
     if(argc>1 && !strcmp(argv[1],"content_reloc")) return content_reloc();
+    if(argc>1 && !strncmp(argv[1],"whole",5)) return whole_program(argv[1]);
     if(argc>1 && !strcmp(argv[1],"target_diagnostic")) {
         spu_context_init(&ctx,112);ctx.pc=SPU_LS_SIZE-16;
         for(unsigned word=0;word<16;++word)

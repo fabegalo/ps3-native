@@ -684,6 +684,11 @@ for mode in ('code_listed_mutation', 'code_oversize_mutation'):
     if (result.returncode != 86 or b'SPU compiled code changed' not in result.stderr or
             b'first=0x7 expected=0x00 actual=0x01' not in result.stderr):
         raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
+for mode in ('whole_write', 'whole_load', 'whole_foreign'):
+    result = subprocess.run([sys.argv[2], mode], capture_output=True, timeout=15)
+    if (result.returncode != 86 or b'canonical=0x12040' not in result.stderr or
+            b'SPU compiled code changed' not in result.stderr):
+        raise AssertionError((mode, result.returncode, result.stderr[-2000:]))
 result = subprocess.run([sys.argv[2], 'code_moved_mutation'], capture_output=True, timeout=15)
 if (result.returncode != 86 or b'canonical=0x07000 delta=4096' not in result.stderr or
         b'SPU compiled code changed' not in result.stderr):
