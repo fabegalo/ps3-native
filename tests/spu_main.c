@@ -528,11 +528,13 @@ int main(int argc, char** argv) {
         vm_base = calloc(1, 0x20000);
         if (!vm_base) return 2;
         vm_base[0x10007] = 42;
-        spu_context_init(&ctx, 0);
-        ctx.image_id = 157; ctx.pc = 0x800; ctx.drain_ret_pc = 0x400;
-        ctx.gpr[0] = spu_make_preferred_u32(ctx.drain_ret_pc);
-        spu_indirect_branch(&ctx);
-        spu_drain_call(&ctx, 0x400);
+        for (unsigned call = 0; call < 6; ++call) {
+            spu_context_init(&ctx, 0);
+            ctx.image_id = 157; ctx.pc = 0x800; ctx.drain_ret_pc = 0x400;
+            ctx.gpr[0] = spu_make_preferred_u32(ctx.drain_ret_pc);
+            spu_indirect_branch(&ctx);
+            spu_drain_call(&ctx, 0x400);
+        }
         return vm_base[0x11007] != 43 || vm_base[0x11008] != 77 ||
             vm_base[0x11009] != 88 || ctx.gpr[4]._u32[0] != 0;
     }
