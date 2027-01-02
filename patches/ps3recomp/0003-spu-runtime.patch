@@ -5239,6 +5239,33 @@
  static inline __attribute__((cold, noinline)) void spu__ff_count(int op, int why) {
      static const char* const ops[3] = { "fa/fs", "fm", "fma/fms/fnms" };
      __atomic_fetch_add(&spu_floatfix_stats[op][why], 1, __ATOMIC_RELAXED);
+@@ -979,10 +1071,10 @@ SPU__NV_INLINE u128 spu__nv_fa(u128 a, u128 b, uint32_t negb) {
+     const uint32x4_t yn = veorq_u32(yb, vdupq_n_u32(negb));
+     const float32x4_t x = spu__nv_f(vbicq_u32(xa, spu__nv_z(xa))), y = spu__nv_f(vbicq_u32(yn, spu__nv_z(yn)));
+     const uint32x4_t xbig = vcageq_f32(x, y);
+-    const float32x4_t big = vbslq_f32(xbig, x, y), small = vbslq_f32(xbig, y, x);
++    const float32x4_t big = vbslq_f32(xbig, x, y), smaller_operand = vbslq_f32(xbig, y, x);
+     const float32x4_t s = vaddq_f32(x, y), t = vsubq_f32(s, big);
+     const uint32x4_t su = spu__nv_u(s), sg = vandq_u32(su, vdupq_n_u32(SPU__NV_SIGN));
+-    const uint32x4_t dec = vcgtq_f32(spu__nv_f(veorq_u32(spu__nv_u(t), sg)), spu__nv_f(veorq_u32(spu__nv_u(small), sg)));
++    const uint32x4_t dec = vcgtq_f32(spu__nv_f(veorq_u32(spu__nv_u(t), sg)), spu__nv_f(veorq_u32(spu__nv_u(smaller_operand), sg)));
+     const uint32x4_t ok = spu__nv_inrange(s);
+     uint32x4_t r = spu__nv_flush(vaddq_u32(su, dec));
+     if (!spu__nv_all4(ok)) r = spu__fa_fix(r, ok, xa, yb, negb);
+@@ -1050,11 +1142,11 @@ SPU__NV_INLINE u128 spu__nv_fm(u128 a, u128 b) {
+ SPU__NV_INLINE float64x2_t spu__nv_fma2(float64x2_t x, float64x2_t y, float64x2_t z) {
+     const float64x2_t p = vmulq_f64(x, y);
+     const uint64x2_t pbig = vcageq_f64(p, z);
+-    const float64x2_t big = vbslq_f64(pbig, p, z), small = vbslq_f64(pbig, z, p);
++    const float64x2_t big = vbslq_f64(pbig, p, z), smaller_operand = vbslq_f64(pbig, z, p);
+     const float64x2_t s = vaddq_f64(p, z), t = vsubq_f64(s, big);
+     const uint64x2_t u = vreinterpretq_u64_f64(s), sg = vandq_u64(u, vdupq_n_u64(1ull << 63));
+     const uint64x2_t dec = vcgtq_f64(vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(t), sg)),
+-                                     vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(small), sg)));
++                                     vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(smaller_operand), sg)));
+     return vreinterpretq_f64_u64(vbicq_u64(vaddq_u64(u, dec), vdupq_n_u64(0x1FFFFFFFull)));
+ }
+ /* (+-a*b) + (+-c). A zero product (a or b an SPU zero) gives the addend as it is -- extended
 @@ -1196,6 +1288,137 @@ SPU__X8_INLINE u128 spu__x8_fa(u128 a, u128 b, uint32_t negb) {
      ok = _mm_and_si128(ok, pre);
      return spu__x8_all4(ok) ? spu__x8_st(r) : spu__x8_fa_fix(spu__x8_st(r), ok, a, b, negb);
