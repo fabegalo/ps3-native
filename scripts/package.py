@@ -3,14 +3,13 @@
 The package holds the Qt launcher, the ps3n CLI front end, the CLI and its offline
 AOT/preparation sources, verified title profiles, the pinned and patched ps3recomp tree
 (exported with a SHA-256 manifest, including its LGPL-2.1 ATRAC3plus sources so the
-locally linked module can always be rebuilt) and, on Windows, the pinned Python, CMake,
+locally linked module can always be rebuilt) and pinned CMake. Windows also includes Python,
 Ninja and LLVM plus the Microsoft C++ runtime. Games, firmware, decrypted modules, keys,
 saves, caches and generated translations are never included: every native module is
 generated and linked on the user's computer from the user's own files.
 """
 import argparse
 import configparser
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -21,11 +20,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'src'))
+from ps3native.build_tools import cached, sha, stage_cmake  # noqa: E402
 from verify_package import verify  # noqa: E402
 import compute_version  # noqa: E402
 
@@ -40,11 +40,6 @@ SOURCES = ['CMakeLists.txt', 'deps.lock.json', 'LICENSE', 'README.md', 'README.p
 SOURCE_DIRS = ['src', 'scripts', 'docs', 'cmake', 'patches', 'tests', 'launcher']
 
 
-def sha(path):
-    with open(path, 'rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
 def git(*args, cwd=ROOT, binary=False):
     return subprocess.check_output(['git', *args], cwd=cwd, text=not binary)
 
@@ -52,23 +47,6 @@ def git(*args, cwd=ROOT, binary=False):
 def copy(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
-
-
-def cached(entry, cache):
-    """A pinned archive from the cache, downloaded once and always SHA-256 verified."""
-    cache.mkdir(parents=True, exist_ok=True)
-    path = cache / entry.get('filename', entry['url'].rsplit('/', 1)[1])
-    if not path.exists():
-        pending = path.with_suffix(path.suffix + '.pending')
-        with urllib.request.urlopen(entry['url'], timeout=120) as source, pending.open('wb') as output:
-            shutil.copyfileobj(source, output, 1024 * 1024)
-        if sha(pending) != entry['sha256']:
-            pending.unlink()
-            raise ValueError('download hash mismatch: ' + entry['url'])
-        pending.replace(path)
-    if sha(path) != entry['sha256']:
-        raise ValueError('cached archive hash mismatch: ' + str(path))
-    return path
 
 
 def safe_member(name, prefix=''):
@@ -114,7 +92,7 @@ X64_ONLY = {'vcruntime140_1.dll'}
 
 
 def windows_runtime(output, architecture, cache):
-    """Pinned Python/CMake/Ninja under tools/, and the Microsoft C++ runtime next to the launcher."""
+    """Pinned Python/Ninja under tools/, and the Microsoft C++ runtime next to the launcher."""
     pins = json.loads((ROOT / 'deps.lock.json').read_text())['release_tools']['windows-' + architecture]
     tools, licenses = output / 'tools', output / 'licenses'
     sys.path.insert(0, str(ROOT / "src"))
@@ -136,20 +114,6 @@ def windows_runtime(output, architecture, cache):
     pth.write_text(pth.read_text(encoding='utf-8').rstrip('\n') + '\n../../src\n../../external/ps3recomp/tools\n../../scripts\n',
                    encoding='utf-8')
     copy(tools / 'python/LICENSE.txt', licenses / 'Python/LICENSE.txt')
-    with zipfile.ZipFile(cached(pins['cmake'], cache)) as archive:
-        for item in archive.infolist():
-            relative = PurePosixPath(*safe_member(item.filename).parts[1:])
-            if item.is_dir() or not relative.parts:
-                continue
-            # cmake.exe and its modules; the HTML/manual documentation is not needed to build.
-            if relative.as_posix() == 'bin/cmake.exe' or (relative.parts[:2] == ('share', 'cmake-3.31') and relative.parts[2:3] != ('Help',)):
-                target = tools / 'cmake' / relative
-            elif relative.parts[0] == 'doc' and 'html' not in relative.parts and relative.name.lower().startswith(('copying', 'copyright', 'license')):
-                target = licenses / 'CMake' / PurePosixPath(*relative.parts[2:])
-            else:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(item))
     with zipfile.ZipFile(cached(pins['ninja'], cache)) as archive:
         (tools / 'ninja.exe').write_bytes(archive.read('ninja.exe'))
     # The official Windows zip omits COPYING from ninja-build/ninja v1.13.2.
@@ -167,7 +131,7 @@ def windows_runtime(output, architecture, cache):
     redist = sorted(r for path in installs for r in Path(path).glob('Licenses/*/Redist.txt'))
     if redist:
         copy(redist[0], licenses / 'Microsoft/Redist.txt')
-    return dict(llvm=llvm.pin(ROOT)['version'], **{name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')})
+    return dict(llvm=llvm.pin(ROOT)['version'], **{name: pins[name]['version'] for name in ('python', 'ninja')})
 
 
 def qt_licenses(output, cache):
@@ -297,6 +261,7 @@ def main():
     export_ps3recomp(output)
     qt_version = deploy_qt(launcher, build, output, qt_values, target)
     tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else {}
+    tools['cmake'] = stage_cmake(ROOT, target, output, args.cache)
     qt_licenses(output, args.cache)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='ps3-native', version=version, platform=target,

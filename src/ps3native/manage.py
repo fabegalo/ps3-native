@@ -17,6 +17,7 @@ import sys
 import time
 import zipfile
 
+from ps3native import build_tools
 from ps3native.catalog import digest, linked, pup, sfo
 from ps3native.dependency import dependency
 from ps3native import title
@@ -73,8 +74,10 @@ def doctor(root, data):
     def check(identifier, ok, detail, required=True):
         checks.append(dict(id=identifier, ok=bool(ok), required=required, detail=detail))
     check('python', sys.version_info >= (3, 11), sys.version.split()[0])
-    cmake = _tool('cmake', environment)
-    check('cmake', cmake, cmake or 'CMake 3.25+ not found')
+    try:
+        check('cmake', True, build_tools.cmake(root, prepare=False))
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        check('cmake', False, f'Check the private CMake installation: {exc}')
     ninja = _tool('ninja', environment)
     check('ninja', ninja, ninja or 'Ninja not found')
     compiler = _tool('clang-cl' if os.name == 'nt' else 'clang', environment)

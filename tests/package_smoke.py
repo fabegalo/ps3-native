@@ -59,6 +59,8 @@ def main():
         return call([python, package / 'src/ps3native/cli.py', *arguments], **options)
 
     assert cli('--version').stdout.strip() == manifest['version']
+    cmake = package / 'tools/cmake/bin' / ('cmake.exe' if os.name == 'nt' else 'cmake')
+    assert call([cmake, '--version']).stdout.splitlines()[0] == 'cmake version ' + manifest['bundled_tools']['cmake']
     # Identification and refusals with owned inputs only.
     pup = work / 'PS3UPDAT.PUP'
     pup.write_bytes(make_pup())
@@ -94,7 +96,7 @@ def main():
     build = work / 'build'
     compiler = ['-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl'] if os.name == 'nt' else \
         ['-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++']
-    call(['cmake', '-S', package, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', f'-DPython3_EXECUTABLE={python}',
+    call([cmake, '-S', package, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', f'-DPython3_EXECUTABLE={python}',
           *compiler, f'-DPS3_NATIVE_RECOMP_DIR={fixture}', f'-DPS3_NATIVE_SPU_DIR={spu}'])
     if os.name == 'nt':
         cache = (build / 'CMakeCache.txt').read_text(encoding='utf-8')
@@ -102,7 +104,7 @@ def main():
             value = next(line.split('=', 1)[1] for line in cache.splitlines()
                          if line.startswith(f'CMAKE_{lang}_COMPILER:'))
             assert Path(value).samefile(package / 'tools/llvm/bin/clang-cl.exe'), value
-    call(['cmake', '--build', build, '--target', 'ps3-native-module', '--parallel', args.jobs], timeout=7200)
+    call([cmake, '--build', build, '--target', 'ps3-native-module', '--parallel', args.jobs], timeout=7200)
     cli('prepare', fixture / 'ppu.elf', '--bind-native', '--elf', fixture / 'ppu.elf', '--aot-dir', fixture, '--build-dir', build)
     session = json.loads(cli('run', fixture / 'ppu.elf', '--build-dir', build, timeout=600).stdout)
     assert session.get('diagnostic_only') is True, session

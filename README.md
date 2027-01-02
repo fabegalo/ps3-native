@@ -125,11 +125,12 @@ Logs from a session are kept in the data folder's `session/` folder. They derive
 <details>
 <summary>Build and test</summary>
 
-To build from source, use Git, CMake 3.25+, Ninja and Python 3.11+. On Windows, open an x64 developer prompt with MSVC and the Windows SDK. CMake fetches and verifies Clang 23.1.7. On Linux and macOS, install Clang with C++20 and SDL2 development files.
+To build from source, use Git, Ninja and Python 3.11+. The setup below verifies CMake and CTest 4.5.2 in a private directory. On Windows, open an x64 developer prompt with MSVC and the Windows SDK. CMake fetches and verifies Clang 23.1.7. On Linux and macOS, install Clang with C++20 and SDL2 development files.
 
 ```sh
 git clone --recurse-submodules https://github.com/fabegalo/ps3-native.git
 cd ps3-native
+cmake_bin=$(python3 src/ps3native/build_tools.py) && export PATH="$cmake_bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
@@ -138,6 +139,9 @@ ctest --test-dir build --output-on-failure
 On Windows, replace the configure command with:
 
 ```powershell
+$cmakeBin = python src/ps3native/build_tools.py
+if ($LASTEXITCODE) { throw "CMake setup failed" }
+$env:PATH = "$cmakeBin;$env:PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 ```
 

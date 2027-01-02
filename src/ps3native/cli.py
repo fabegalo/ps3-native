@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from ps3native import build_tools
 from ps3native.catalog import digest, inventory
 from ps3native.preparation import dependency, prepare
 from ps3native.session import bind, build_native, run
@@ -150,7 +151,7 @@ def main(argv=None):
             build = args.build_dir.resolve()
             if args.command == 'prepare':
                 # CMake owns compiler/tool/input dependencies and incremental invalidation.
-                return subprocess.run(['cmake', '--build', str(build), '--config', 'Release',
+                return subprocess.run([build_tools.cmake(ROOT), '--build', str(build), '--config', 'Release',
                                        '--target', f'ps3-native-{args.fixture}'], check=False).returncode
             dependency(ROOT)
             receipt = json.loads((build / 'tests/generated/fixture.json').read_text(encoding='utf-8'))

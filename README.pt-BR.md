@@ -130,11 +130,12 @@ Os logs das sessões ficam na pasta `session/` dentro da pasta de dados. Eles de
 <details>
 <summary>Compilar e testar</summary>
 
-Para compilar o projeto, use Git, CMake 3.25+, Ninja e Python 3.11+. No Windows, abra um terminal de desenvolvedor x64 com MSVC e Windows SDK. O CMake obtém e verifica o Clang 23.1.7. No Linux e no macOS, instale Clang com C++20 e os arquivos de desenvolvimento do SDL2.
+Para compilar o projeto, use Git, Ninja e Python 3.11+. Os comandos abaixo verificam o CMake e o CTest 4.5.2 em uma pasta privada. No Windows, abra um terminal de desenvolvedor x64 com MSVC e Windows SDK. O CMake obtém e verifica o Clang 23.1.7. No Linux e no macOS, instale Clang com C++20 e os arquivos de desenvolvimento do SDL2.
 
 ```sh
 git clone --recurse-submodules https://github.com/fabegalo/ps3-native.git
 cd ps3-native
+cmake_bin=$(python3 src/ps3native/build_tools.py) && export PATH="$cmake_bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
@@ -143,6 +144,9 @@ ctest --test-dir build --output-on-failure
 No Windows, substitua o comando de configuração por:
 
 ```powershell
+$cmakeBin = python src/ps3native/build_tools.py
+if ($LASTEXITCODE) { throw "CMake setup failed" }
+$env:PATH = "$cmakeBin;$env:PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 ```
 

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 
+from ps3native import build_tools
 from ps3native.catalog import digest, inventory, linked, sfo
 from ps3native.dependency import dependency
 from ps3native.firmware import prepare_prx
@@ -270,11 +271,9 @@ def spu_stage(root, profile, sources, data):
 def compile_module(root, build, values, jobs):
     environment = dict(os.environ)
     tools = root / 'tools'
-    if tools.is_dir():  # packages carry CMake and Ninja
+    if tools.is_dir():  # Windows packages also carry Ninja
         environment['PATH'] = os.pathsep.join([str(tools / 'cmake/bin'), str(tools), environment.get('PATH', '')])
-    cmake = shutil.which('cmake', path=environment['PATH'])
-    if not cmake:
-        raise ValueError('CMake was not found; run diagnostics')
+    cmake = build_tools.cmake(root)
     configure = [cmake, '-S', str(root), '-B', str(build), '-DCMAKE_BUILD_TYPE=Release',
                  f'-DPython3_EXECUTABLE={sys.executable}', *[f'-D{k}={v}' for k, v in values.items()]]
     cache = build / 'CMakeCache.txt'

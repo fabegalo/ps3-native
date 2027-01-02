@@ -107,7 +107,16 @@ def verify(root):
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
     verify_ps3recomp_export(root, manifest['ps3recomp_commit'])
-    if manifest['platform'].startswith('windows-'):
+    from ps3native import build_tools
+    target = manifest['platform']
+    version = build_tools.pin(root, target)['version']
+    required = {'tools/cmake/' + build_tools.executable(target),
+                f'tools/cmake/share/{build_tools.module_dir(version)}/Modules/CMake.cmake',
+                'src/ps3native/build_tools.py', 'licenses/CMake/LICENSE.rst',
+                'licenses/CMake/cmcppdap/NOTICE', 'licenses/CMake/cmrapidhash/LICENSE'}
+    if manifest['bundled_tools'].get('cmake') != version or not required <= set(manifest['files']):
+        raise ValueError('Missing CMake binary, modules, notices or wrong version')
+    if target.startswith('windows-'):
         from ps3native import llvm
         lock = llvm.pin(root)
         if 'licenses/LLVM.txt' not in expected or manifest['bundled_tools'].get('llvm') != lock['version']:

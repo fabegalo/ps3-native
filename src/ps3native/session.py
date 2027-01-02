@@ -9,6 +9,7 @@ import time
 import re
 import struct
 
+from ps3native import build_tools
 from ps3native.catalog import digest, inventory, linked, verify_prepared_artifacts
 from ps3native.dependency import dependency
 from ps3native.boot_subset import pointer_table_seeds, select_boot
@@ -475,6 +476,7 @@ def build_native(root, original, elf, generation, build, *, dev_flash=None):
         if not priority:
             limit = len(seeds)
     output = select_boot(generation, entry, limit, seeds=sorted(seeds), pages=priority)
-    subprocess.run(['cmake', '-S', str(root), '-B', str(build), f'-DPS3_NATIVE_RECOMP_DIR={output}'], check=True, timeout=120)
-    subprocess.run(['cmake', '--build', str(build), '--target', 'ps3-native-module', '--parallel', '4'], check=True, timeout=1200)
+    cmake = build_tools.cmake(root)
+    subprocess.run([cmake, '-S', str(root), '-B', str(build), f'-DPS3_NATIVE_RECOMP_DIR={output}'], check=True, timeout=120)
+    subprocess.run([cmake, '--build', str(build), '--target', 'ps3-native-module', '--parallel', '4'], check=True, timeout=1200)
     return bind(root, original, elf, output, build, dev_flash=dev_flash)

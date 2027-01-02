@@ -63,6 +63,12 @@ jobs:
           echo "PS3N_VERSION=$version" >> "$GITHUB_ENV"
           echo "PS3N_PACKAGE=ps3-native-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
 
+      - name: Prepare pinned CMake and CTest
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -B src/ps3native/build_tools.py --github-path --cache "$RUNNER_TEMP/release-cache"
+
       - name: Select Xcode 26.3 for SPU tail calls on both Mac architectures
         if: runner.os == 'macOS'
         run: |
@@ -81,7 +87,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang ninja-build libarchive-tools libsdl2-dev \
             libgl-dev libegl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3
 
-      - name: Build verified SDL2 with the runner's CMake and Ninja (macOS)
+      - name: Build verified SDL2 with pinned CMake and Ninja (macOS)
         if: runner.os == 'macOS'
         run: |
           # Avoid a source build of Homebrew CMake on Intel runners.
@@ -190,6 +196,8 @@ jobs:
       - name: Configure (Release)
         shell: bash
         run: |
+          cmake --version | tr -d '\r' | grep -Fx 'cmake version 4.5.2'
+          ctest --version | tr -d '\r' | grep -Fx 'ctest version 4.5.2'
           extra=()
           if [ "$RUNNER_OS" = Windows ]; then
             extra+=(-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl)

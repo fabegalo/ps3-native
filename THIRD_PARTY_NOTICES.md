@@ -56,7 +56,7 @@ own code (sources and the `ps3-native`/`ps3n` executables), a package contains:
 | ps3recomp source export at the pinned commit, with the hash-locked patches applied | MIT, plus the licenses of its `third_party/` code (ATRAC3plus LGPL-2.1, SMAA) | `external/ps3recomp/LICENSE`, `external/ps3recomp/third_party/*/`; `external/ps3recomp-source.json` lists every file with SHA-256 |
 | Qt 6.8.3 libraries and plugins | LGPL-3.0, with third-party code under the licenses in its `LICENSES/` | `licenses/Qt/<module>/` (license texts and `ATTRIBUTIONS.txt`); `licenses/Qt/SOURCES.txt` lists the exact source archives and SHA-256 |
 | Python embeddable distribution (Windows) | PSF License 2.0 and the licenses of its bundled libraries | `licenses/Python/LICENSE.txt` |
-| CMake 3.31 (Windows) | BSD-3-Clause and its bundled libraries | `licenses/CMake/` |
+| CMake 4.5.2 (all platforms) | BSD-3-Clause and its bundled libraries | `licenses/CMake/` |
 | Ninja (Windows) | Apache-2.0 | `licenses/Ninja/LICENSE.txt` |
 | LLVM Clang and LLD (Windows) | Apache-2.0 WITH LLVM-exception | `licenses/LLVM.txt` |
 | Microsoft Visual C++ runtime DLLs (Windows) | Visual Studio redistribution terms | `licenses/Microsoft/Redist.txt` |
