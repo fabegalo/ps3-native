@@ -179,7 +179,7 @@ static uint8_t external[2][SPU_LS_SIZE], code_bytes[@SIZE@];
 int main(int argc, char** argv)
 {
 #ifdef SPU_FLOAT_RZ_CODE
-    _mm_setcsr(SPU_MXCSR_RZFZ);
+    _mm_setcsr(_mm_getcsr() | SPU_MXCSR_RZFZ);
 #endif
     unsigned runs = 0, taken = 0, interrupted = 0, last_round = argc > 1 ? 400 : 40;
     for (unsigned i = 0; i < sizeof code_bytes; ++i) code_bytes[i] = (uint8_t)(i * 7);

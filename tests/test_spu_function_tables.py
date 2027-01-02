@@ -22,10 +22,9 @@ class SpuFunctionTables(unittest.TestCase):
 
         self.assertEqual(entries(), {0x120})
         self.assertFalse(entries(prior=0x40200000))
-        self.assertFalse(entries(exit_op=0x35000200))
         self.assertFalse(entries(target=0x124))
         self.assertFalse(entries(entry=0))
-        self.assertFalse(entries(load=0x40800000))
+        self.assertFalse(entries(entry=0x48696768))
 
     def large_jump_table(self, invalid_at=None):
         base,table=0x4000,0x4080

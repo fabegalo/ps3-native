@@ -1,580 +1,6 @@
---- a/libs/input/cellPad.c
-+++ b/libs/input/cellPad.c
-@@ -20,6 +20,9 @@
- #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX */
- #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
- #include "ps3emu/log_first.h"
-+#ifdef PS3_NATIVE_STRICT
-+_Noreturn void ps3_native_stop(void);
-+#endif
- 
- /* PAD_CLOCK=flips: PAD_SCRIPT and PAD_STICK times count guest flips instead of
-  * wall-clock seconds. A loaded machine runs a title at a third of its usual
-@@ -71,32 +74,14 @@ static double pad_clock(unsigned long long t0_ms)
- 
- #define PAD_MAX_HOST_PORTS  4  /* XInput supports max 4; SDL may support more */
- 
--typedef struct {
--    int  connected;
--    u16  buttons;           /* CELL_PAD_CTRL_* bitmask */
--    u8   analog_lx;         /* 0-255, center=128 */
--    u8   analog_ly;
--    u8   analog_rx;
--    u8   analog_ry;
--    u8   trigger_l2;        /* 0-255 */
--    u8   trigger_r2;        /* 0-255 */
--    /* Pressure-sensitive face buttons (0-255) */
--    u8   press_right;
--    u8   press_left;
--    u8   press_up;
--    u8   press_down;
--    u8   press_triangle;
--    u8   press_circle;
--    u8   press_cross;
--    u8   press_square;
--    u8   press_l1;
--    u8   press_r1;
--} PadHostState;
-+typedef CellPadHostState PadHostState;
- 
- static int           s_pad_initialized = 0;
- static u32           s_max_connect = 0;
- static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
- static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
-+static u64 s_host_generation[PAD_MAX_HOST_PORTS];
-+static unsigned s_backend_owners;
- /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
- static int s_data_fresh[PAD_MAX_HOST_PORTS];
- 
-@@ -148,7 +133,11 @@ static int s_port_changed[PAD_MAX_HOST_PORTS];
- static void pad_track_assign(void)
- {
-     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
--        const int on = s_host_state[i].connected || i == 0;   /* port 0: the virtual pad */
-+        const int on = s_host_state[i].connected
-+#ifndef PS3_NATIVE_STRICT
-+            || i == 0
-+#endif
-+            ;
-         if (on != s_port_reported[i]) { s_port_reported[i] = on; s_port_changed[i] = 1; }
-     }
- }
-@@ -365,8 +354,20 @@ static void pad_poll_keyboard(void)
-  * points, means every slot reads as unplugged. */
- typedef DWORD (WINAPI *pad_xi_get_state_fn)(DWORD, XINPUT_STATE*);
- typedef DWORD (WINAPI *pad_xi_set_state_fn)(DWORD, XINPUT_VIBRATION*);
-+typedef DWORD (WINAPI *pad_xi_get_caps_fn)(DWORD, DWORD, XINPUT_CAPABILITIES*);
- static pad_xi_get_state_fn p_xi_get_state;
- static pad_xi_set_state_fn p_xi_set_state;
-+static pad_xi_get_caps_fn p_xi_get_caps;
-+/* XInput 1.4 ordinal 108 ABI is also used by SDL's Windows input adapter.
-+ * Only measured VID/PID are consumed; no synthesized identity fixups. */
-+typedef struct {
-+    XINPUT_CAPABILITIES capabilities;
-+    WORD vendor, product, version, reserved;
-+    DWORD reserved2;
-+} PadXInputIdentity;
-+_Static_assert(sizeof(PadXInputIdentity) == 32, "XInput identity ABI");
-+typedef DWORD (WINAPI *pad_xi_identity_fn)(DWORD, DWORD, DWORD, PadXInputIdentity*);
-+static pad_xi_identity_fn p_xi_identity;
- static int s_xi_tried;
- 
- static int pad_xinput_load(void)
-@@ -375,36 +376,40 @@ static int pad_xinput_load(void)
-     if (s_xi_tried) return p_xi_get_state != NULL;
-     s_xi_tried = 1;
-     for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
-+#ifdef PS3_NATIVE_STRICT
-+        /* XInput 9.1.0 fabricates a fixed capability set for every device. */
-+        if (k == 2) break;
-+#endif
-         HMODULE m = LoadLibraryExW(names[k], NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-         pad_xi_get_state_fn g;
-         pad_xi_set_state_fn st;
-         if (!m) continue;
-         g  = (pad_xi_get_state_fn)(void (*)(void))GetProcAddress(m, "XInputGetState");
-         st = (pad_xi_set_state_fn)(void (*)(void))GetProcAddress(m, "XInputSetState");
--        if (!g || !st) { FreeLibrary(m); continue; }
-+        pad_xi_get_caps_fn caps = (pad_xi_get_caps_fn)(void (*)(void))GetProcAddress(m, "XInputGetCapabilities");
-+        if (!g || !st || !caps) { FreeLibrary(m); continue; }
-         p_xi_get_state = g;
-         p_xi_set_state = st;
-+        p_xi_get_caps = caps;
-+        if (k == 0) p_xi_identity = (pad_xi_identity_fn)(void (*)(void))GetProcAddress(m, (LPCSTR)(uintptr_t)108);
-         printf("[cellPad] XInput from %ls\n", names[k]);
-         return 1;
-     }
-+#ifdef PS3_NATIVE_STRICT
-+    fprintf(stderr, "[native-blocked] a capability-reporting XInput backend is unavailable\n");
-+    fflush(stderr); ps3_native_stop();
-+#endif
-     printf("[cellPad] no XInput DLL (XInput1_4, XInput1_3, XInput9_1_0): no XInput pads\n");
-     return 0;
- }
- 
--static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
-+static u8 pad_xinput_stick_to_u8(short raw, short deadzone, int invert)
- {
--    float normalized;
-+    int val = 128;
-     if (raw > deadzone)
--        normalized = (float)(raw - deadzone) / (float)(32767 - deadzone);
-+        val += ((int)raw - deadzone) * (invert ? -128 : 127) / (32767 - deadzone);
-     else if (raw < -deadzone)
--        normalized = (float)(raw + deadzone) / (float)(32767 - deadzone);
--    else
--        normalized = 0.0f;
--
--    /* Map -1.0..1.0 to 0..255 with center at 128 */
--    int val = (int)(normalized * 127.0f) + 128;
--    if (val < 0) val = 0;
--    if (val > 255) val = 255;
-+        val += (-(int)raw - deadzone) * (invert ? 127 : -128) / (32768 - deadzone);
-     return (u8)val;
- }
- 
-@@ -431,6 +436,13 @@ static void pad_poll_xinput(void)
-         DWORD result = p_xi_get_state ? p_xi_get_state((DWORD)i, &state)
-                                       : ERROR_DEVICE_NOT_CONNECTED;
-         if (result != ERROR_SUCCESS) {
-+#ifdef PS3_NATIVE_STRICT
-+            if (result != ERROR_DEVICE_NOT_CONNECTED) {
-+                fprintf(stderr, "[native-blocked] XInput state query failed port=%d status=0x%08lX\n",
-+                        i, (unsigned long)result);
-+                fflush(stderr); ps3_native_stop();
-+            }
-+#endif
-             pad_host_release(&s_host_state[i]);
-             s_pad_empty_until[i] = now + PAD_EMPTY_RECHECK_MS
-                                  + (unsigned long long)i * (PAD_EMPTY_RECHECK_MS / PAD_MAX_HOST_PORTS);
-@@ -438,6 +450,25 @@ static void pad_poll_xinput(void)
-         }
-         s_pad_empty_until[i] = 0;
- 
-+        XINPUT_CAPABILITIES caps;
-+        memset(&caps, 0, sizeof caps);
-+        result = p_xi_get_caps ? p_xi_get_caps((DWORD)i, 0, &caps) : ERROR_DEVICE_NOT_CONNECTED;
-+        if (result != ERROR_SUCCESS) {
-+            pad_host_release(&s_host_state[i]);
-+#ifdef PS3_NATIVE_STRICT
-+            if (result != ERROR_DEVICE_NOT_CONNECTED) {
-+                fprintf(stderr, "[native-blocked] XInput capability query failed\n");
-+                fflush(stderr); ps3_native_stop();
-+            }
-+#endif
-+            continue;
-+        }
-+        s_host_state[i].capabilities = CELL_PAD_CAPABILITY_PS3_CONFORMITY;
-+        if (caps.Gamepad.sThumbLX && caps.Gamepad.sThumbLY && caps.Gamepad.sThumbRX && caps.Gamepad.sThumbRY)
-+            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_HP_ANALOG_STICK;
-+        if (p_xi_set_state && caps.Vibration.wLeftMotorSpeed && caps.Vibration.wRightMotorSpeed)
-+            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_ACTUATOR;
-+
-         s_host_state[i].connected = 1;
-         XINPUT_GAMEPAD* gp = &state.Gamepad;
- 
-@@ -460,16 +491,18 @@ static void pad_poll_xinput(void)
-         if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
-         if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
- 
-+        if (gp->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) btns |= CELL_PAD_CTRL_L2;
-+        if (gp->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) btns |= CELL_PAD_CTRL_R2;
-         s_host_state[i].buttons = btns;
- 
-         /* Analog sticks. PS3 Y axis is inverted vs XInput (up = 0). Reflect about
-          * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
-          * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
-          * (via sagemono, PR #42) */
--        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
--        s_host_state[i].analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
--        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
--        s_host_state[i].analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
-+        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE, 0);
-+        s_host_state[i].analog_ly = pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE, 1);
-+        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE, 0);
-+        s_host_state[i].analog_ry = pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE, 1);
- 
-         /* Triggers */
-         s_host_state[i].trigger_l2 = gp->bLeftTrigger;
-@@ -511,7 +544,7 @@ static void pad_shutdown_backend(void)
- static u8 pad_sdl_axis_to_u8(int raw)
- {
-     /* SDL axis: -32768..32767 -> 0..255 with center at 128 */
--    int val = ((raw + 32768) * 255) / 65535;
-+    int val = ((raw + 32768) * 255 + 32767) / 65535;
-     if (val < 0) val = 0;
-     if (val > 255) val = 255;
-     return (u8)val;
-@@ -659,6 +692,20 @@ static void pad_poll_sdl2(void)
-         s_host_state[i].connected = 1;
- 
-         /* Keep a rumble the title set going (see PAD_RUMBLE_HOLD_MS). */
-+        s_host_state[i].capabilities = CELL_PAD_CAPABILITY_PS3_CONFORMITY;
-+#if SDL_VERSION_ATLEAST(2, 0, 14)
-+        if (SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_LEFTX) &&
-+            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_LEFTY) &&
-+            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX) &&
-+            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY))
-+            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_HP_ANALOG_STICK;
-+#elif defined(PS3_NATIVE_STRICT)
-+        fprintf(stderr, "[native-blocked] SDL controller capability query requires SDL 2.0.14\n");
-+        fflush(stderr); ps3_native_stop();
-+#endif
-+#if SDL_VERSION_ATLEAST(2, 0, 18)
-+        if (SDL_GameControllerHasRumble(gc)) s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_ACTUATOR;
-+#endif
-         if (s_rumble[i].sent_ms && pad_now_ms() - s_rumble[i].sent_ms >= PAD_RUMBLE_RENEW_MS)
-             pad_sdl_rumble_send(i);
- 
-@@ -739,7 +786,15 @@ static void pad_init_backend(void)
-              * cared. SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0 in the
-              * environment still wins over this. */
-             SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
--            SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
-+            int result = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
-+#ifdef PS3_NATIVE_STRICT
-+            if (result != 0) {
-+                fprintf(stderr, "[native-blocked] SDL controller initialization failed: %s\n", SDL_GetError());
-+                fflush(stderr); ps3_native_stop();
-+            }
-+#else
-+            (void)result;
-+#endif
-         }
-         s_sdl_inited = 1;
-     }
-@@ -777,6 +832,18 @@ static void pad_shutdown_backend(void)
-  * including one sampling for button-press edges. */
- #define PAD_POLL_INTERVAL_MS 4
- 
-+/* Bit 1 is the HLE client, bit 2 the session's original-input host adapter. */
-+static void pad_backend_acquire(unsigned owner)
-+{
-+    pad_lock();
-+    if (!s_backend_owners) {
-+        for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i) pad_host_release(&s_host_state[i]);
-+        pad_init_backend();
-+    }
-+    s_backend_owners |= owner;
-+    pad_unlock();
-+}
-+
- static unsigned long long pad_now_ms(void)
- {
- #ifdef _WIN32
-@@ -793,21 +860,32 @@ static void pad_poll_backend(void)
- {
-     static unsigned long long s_last_ms = 0;
-     unsigned long long now = pad_now_ms();
--    if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) return;
-     if (!pad_lock_try()) return;   /* another thread is polling: its result serves this read */
-+    if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) { pad_unlock(); return; }
-     s_last_ms = now;
-     /* A real pad streams reports at roughly this rate whether or not anything
-      * changed, and libpad buffers them; a fresh sweep is a fresh report for
-      * every port. cellPadGetData hands each one out exactly once. */
-+    PadHostState before[PAD_MAX_HOST_PORTS]; memcpy(before, s_host_state, sizeof before);
-+#ifndef PS3_NATIVE_STRICT
-     for (int _i = 0; _i < PAD_MAX_HOST_PORTS; _i++) s_data_fresh[_i] = 1;
-+#endif
- 
- #if PAD_BACKEND_XINPUT
-     pad_poll_xinput();
- #elif PAD_BACKEND_SDL2
-     pad_poll_sdl2();
- #endif
-+#ifndef PS3_NATIVE_STRICT
-     if (!s_host_state[0].connected) pad_poll_keyboard();
-+#endif
-     pad_track_assign();
-+    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
-+        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) ++s_host_generation[i];
-+#ifdef PS3_NATIVE_STRICT
-+    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
-+        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) s_data_fresh[i] = 1;
-+#endif
-     pad_unlock();
- }
- 
-@@ -832,19 +910,18 @@ s32 cellPadInit(u32 max_connect)
-     s_pad_initialized = 1;
-     s_max_connect = max_connect > CELL_PAD_MAX_PORT_NUM ? CELL_PAD_MAX_PORT_NUM : max_connect;
-     memset(s_port_setting, 0, sizeof(s_port_setting));
--    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++)
--        pad_host_release(&s_host_state[i]);
--
--    pad_lock();
--    pad_init_backend();
--    pad_unlock();
-+    pad_backend_acquire(1);
- 
-     /* Do an initial poll to detect connected controllers */
-     pad_poll_backend();
-     /* What is there at start is the baseline; only later changes are
-      * flagged CELL_PAD_STATUS_ASSIGN_CHANGES. */
-     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
--        s_port_reported[i] = s_host_state[i].connected || i == 0;
-+        s_port_reported[i] = s_host_state[i].connected
-+#ifndef PS3_NATIVE_STRICT
-+            || i == 0
-+#endif
-+            ;
-         s_port_changed[i] = 0;
-     }
- 
-@@ -859,7 +936,8 @@ s32 cellPadEnd(void)
-         return CELL_PAD_ERROR_NOT_OPENED;
- 
-     pad_lock();
--    pad_shutdown_backend();
-+    s_backend_owners &= ~1u;
-+    if (!s_backend_owners) pad_shutdown_backend();
-     pad_unlock();
- 
-     s_pad_initialized = 0;
-@@ -874,6 +952,81 @@ void cellPad_poll(void)
-     }
- }
- 
-+int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation)
-+{
-+    if (port >= PAD_MAX_HOST_PORTS || !state || !generation) return 0;
-+    pad_backend_acquire(2);
-+    pad_poll_backend();
-+    pad_lock();
-+    *state = s_host_state[port];
-+    *generation = s_host_generation[port];
-+    pad_unlock();
-+    return 1;
-+}
-+
-+int cellPadHostIdentity(u32 port, u16* vendor, u16* product)
-+{
-+    if (port >= PAD_MAX_HOST_PORTS || !vendor || !product) return -1;
-+    pad_backend_acquire(2);
-+    pad_lock();
-+    int result = -1;
-+#if PAD_BACKEND_XINPUT
-+    if (p_xi_identity) {
-+        PadXInputIdentity identity;
-+        memset(&identity, 0, sizeof identity);
-+        const DWORD status = p_xi_identity(1, port, 0, &identity);
-+        if (status == ERROR_SUCCESS && identity.vendor && identity.product) {
-+            *vendor = identity.vendor; *product = identity.product; result = 1;
-+        } else if (status == ERROR_DEVICE_NOT_CONNECTED) result = 0;
-+    }
-+#elif PAD_BACKEND_SDL2
-+    SDL_GameController* controller = s_sdl_controllers[port];
-+    if (controller && SDL_GameControllerGetAttached(controller)) {
-+        const u16 found_vendor = SDL_GameControllerGetVendor(controller);
-+        const u16 found_product = SDL_GameControllerGetProduct(controller);
-+        if (found_vendor && found_product) {
-+            *vendor = found_vendor; *product = found_product; result = 1;
-+        }
-+    } else result = 0;
-+#endif
-+    pad_unlock();
-+    return result;
-+}
-+
-+/* Caller holds the device lock; both original-client and HLE requests use it. */
-+static int pad_host_rumble_locked(u32 port, u8 small, u8 large)
-+{
-+    if (!s_host_state[port].connected) return 0;
-+    if (!(s_host_state[port].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) return -1;
-+    u16 lo, hi;
-+    pad_rumble_levels(small, large, &lo, &hi);
-+#if PAD_BACKEND_XINPUT
-+    if (p_xi_set_state) {
-+        XINPUT_VIBRATION vibration = {lo, hi};
-+        const DWORD result = p_xi_set_state(port, &vibration);
-+        if (result == ERROR_DEVICE_NOT_CONNECTED) return 0;
-+        if (result != ERROR_SUCCESS) return -1;
-+    } else return -1;
-+#elif PAD_BACKEND_SDL2
-+    if (!s_sdl_controllers[port] ||
-+        SDL_GameControllerRumble(s_sdl_controllers[port], lo, hi, (lo || hi) ? PAD_RUMBLE_HOLD_MS : 0)) return -1;
-+    s_rumble[port].sent_ms = (lo || hi) ? pad_now_ms() : 0;
-+#endif
-+    s_rumble[port].lo = lo; s_rumble[port].hi = hi;
-+    return 1;
-+}
-+
-+int cellPadHostRumble(u32 port, u8 small, u8 large)
-+{
-+    if (port >= PAD_MAX_HOST_PORTS) return -1;
-+    pad_backend_acquire(2);
-+    pad_poll_backend();
-+    pad_lock();
-+    const int result = pad_host_rumble_locked(port, small, large);
-+    pad_unlock();
-+    return result;
-+}
-+
- /* HLE args are GUEST effective addresses; guest structs are BIG-ENDIAN. The
-  * vm_write helpers from ppu_memory.h translate + byte-swap. (cellPad was
-  * written for host pointers and was never actually invoked until its NIDs
-@@ -882,6 +1035,35 @@ void cellPad_poll(void)
- 
- s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern int ps3_native_guest_range_backed(u32, u32);
-+    pad_poll_backend();
-+    pad_lock();
-+    if (!s_pad_initialized) { pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED; }
-+    const uintptr_t address = (uintptr_t)data_guest;
-+    if (port_no >= CELL_PAD_MAX_PORT_NUM || address > UINT32_MAX ||
-+        !ps3_native_guest_range_backed((u32)address, sizeof(CellPadData))) {
-+        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
-+    }
-+    if (port_no >= s_max_connect || port_no >= PAD_MAX_HOST_PORTS || !s_host_state[port_no].connected) {
-+        pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE;
-+    }
-+    if (s_port_setting[port_no]) {
-+        fprintf(stderr, "[native-blocked] controller data mode is not backed by measured host fields\n");
-+        fflush(stderr); ps3_native_stop();
-+    }
-+    const int fresh = s_data_fresh[port_no];
-+    const PadHostState* host = &s_host_state[port_no];
-+    const u16 buttons[8] = {0, 0x74, host->buttons & 255, host->buttons >> 8,
-+        host->analog_rx, host->analog_ry, host->analog_lx, host->analog_ly};
-+    vm_write32(address, fresh ? CELL_PAD_LEN_CHANGE_DEFAULT : CELL_PAD_LEN_NO_CHANGE);
-+    if (fresh) {
-+        for (unsigned i = 0; i < 8; ++i) vm_write16(address + 4 + i * 2, buttons[i]);
-+        for (unsigned i = 8; i < 20; ++i) vm_write16(address + 4 + i * 2, 0);
-+        s_data_fresh[port_no] = 0;
-+    }
-+    pad_unlock(); return CELL_OK;
-+#else
-     { static int _once = 0;
-       if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
-     if (!s_pad_initialized)
-@@ -1228,6 +1410,7 @@ emit:
-             vm_write16((unsigned long long)ea + 4 + (unsigned int)_i * 2, data->button[_i]);
-     }
-     return CELL_OK;
-+#endif
- }
- 
- /* cellPadGetInfo (v1 API, NID 0x3AAAD464) — used by PSL1GHT's ioPadGetInfo.
-@@ -1288,6 +1471,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
- 
-     /* Poll to get latest connection state */
-     pad_poll_backend();
-+    pad_lock();
- 
-     /* Build in a local host struct, then copy to guest memory big-endian. */
-     CellPadInfo2 _in; CellPadInfo2* info = &_in;
-@@ -1295,18 +1479,24 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
-     info->max_connect = s_max_connect;
- 
-     u32 connected = 0;
--    for (u32 i = 0; i < s_max_connect && i < PAD_MAX_HOST_PORTS; i++) {
--        /* Always present a virtual pad on port 0 (standard emulator behavior) so
--         * boot flows that block until a controller is connected can proceed even
--         * with no physical device attached. */
--        if (s_host_state[i].connected || i == 0) {
-+    for (u32 i = 0; i < s_max_connect && i < CELL_PAD_MAX_PORT_NUM; i++) {
-+        info->port_setting[i] = s_port_setting[i];
-+        /* Native execution reports the measured host state; the unverified
-+         * legacy path retains its implicit virtual port. */
-+        if ((i < PAD_MAX_HOST_PORTS && s_host_state[i].connected)
-+#ifndef PS3_NATIVE_STRICT
-+            || i == 0
-+#endif
-+            ) {
-             info->port_status[i]       = CELL_PAD_STATUS_CONNECTED | pad_status_take(i);
--            info->port_setting[i]      = s_port_setting[i];
-+            info->device_capability[i] = s_host_state[i].capabilities;
-+#ifndef PS3_NATIVE_STRICT
-             info->device_capability[i] = CELL_PAD_CAPABILITY_PS3_CONFORMITY
-                                        | CELL_PAD_CAPABILITY_PRESS_MODE
-                                        | CELL_PAD_CAPABILITY_SENSOR_MODE
-                                        | CELL_PAD_CAPABILITY_HP_ANALOG_STICK
-                                        | CELL_PAD_CAPABILITY_ACTUATOR;
-+#endif
-             info->device_type[i]       = CELL_PAD_DEV_TYPE_STANDARD;
-             connected++;
-         } else {
-@@ -1314,6 +1504,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
-         }
-     }
-     info->now_connect = connected;
-+    pad_unlock();
- 
-     /* copy to guest big-endian (CellPadInfo2 is all u32 fields) */
-     {
-@@ -1388,13 +1579,17 @@ s32 cellPadSetPortSetting(u32 port_no, u32 port_setting)
-     printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
-            port_no, port_setting);
- 
--    if (!s_pad_initialized)
--        return CELL_PAD_ERROR_NOT_OPENED;
-+    pad_lock();
-+    if (!s_pad_initialized) {
-+        pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED;
-+    }
- 
--    if (port_no >= CELL_PAD_MAX_PORT_NUM)
--        return CELL_PAD_ERROR_INVALID_PARAMETER;
-+    if (port_no >= CELL_PAD_MAX_PORT_NUM) {
-+        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
-+    }
- 
--    s_port_setting[port_no] = port_setting;
-+    s_port_setting[port_no] = port_setting & (CELL_PAD_SETTING_PRESS_ON | CELL_PAD_SETTING_SENSOR_ON);
-+    pad_unlock();
-     return CELL_OK;
- }
- 
-@@ -1488,6 +1683,35 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
- 
- s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern int ps3_native_guest_range_backed(u32, u32);
-+    extern u32 g_ps3_sdk_version;
-+    extern void ps3_native_stop(void);
-+    pad_poll_backend();
-+    pad_lock();
-+    if (!s_pad_initialized) { pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED; }
-+    const uintptr_t address = (uintptr_t)param;
-+    if (port_no >= CELL_PAD_MAX_PORT_NUM || address > UINT32_MAX ||
-+        !ps3_native_guest_range_backed((u32)address, sizeof *param)) {
-+        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
-+    }
-+    param = (CellPadActParam*)(vm_base + address);
-+    if ((s32)g_ps3_sdk_version > 0x1FFFFF) {
-+        for (unsigned i = 0; i < sizeof param->reserved; ++i)
-+            if (param->reserved[i]) { pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER; }
-+    }
-+    if (port_no >= s_max_connect || port_no >= PAD_MAX_HOST_PORTS || !s_host_state[port_no].connected) {
-+        pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE;
-+    }
-+    if (!(s_host_state[port_no].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) {
-+        pad_unlock(); return CELL_PAD_ERROR_UNSUPPORTED_GAMEPAD;
-+    }
-+    const int result = pad_host_rumble_locked(port_no, param->motor[0], param->motor[1]);
-+    if (result == 0) { pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE; }
-+    if (result == 1) { pad_unlock(); return CELL_OK; }
-+    fprintf(stderr, "[native-blocked] controller actuator request did not reach the host device\n");
-+    fflush(stderr); ps3_native_stop();
-+#else
-     if (!s_pad_initialized)
-         return CELL_PAD_ERROR_NOT_OPENED;
- 
-@@ -1522,6 +1746,7 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
- #endif
- 
-     return CELL_OK;
-+#endif
- }
- 
- s32 cellPadClearBuf(u32 port_no)
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -33,6 +33,16 @@ extern int      sys_event_queue_push_by_id(uint32_t queue_id,
+@@ -34,6 +34,16 @@ extern int      sys_event_queue_push_by_id(uint32_t queue_id,
  extern uint32_t sys_event_find_queue_by_key(uint64_t key);
  extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
  
@@ -591,7 +17,7 @@
  /* ---------------------------------------------------------------------------
   * Backend selection
   * -----------------------------------------------------------------------*/
-@@ -133,6 +143,26 @@ typedef struct {
+@@ -134,6 +144,26 @@ typedef struct {
  } AudioPortSlot;
  
  static int            s_audio_initialized = 0;
@@ -618,7 +44,7 @@
  static AudioPortSlot  s_ports[CELL_AUDIO_PORT_MAX];
  
  /* Event queue notification */
-@@ -163,6 +193,15 @@ static mutex_t       s_audio_mutex;
+@@ -164,6 +194,15 @@ static mutex_t       s_audio_mutex;
  /* Output mix buffer (stereo, one block worth) */
  static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
  
@@ -634,7 +60,7 @@
  /* ---------------------------------------------------------------------------
   * Host audio output backend
   * -----------------------------------------------------------------------*/
-@@ -209,9 +248,15 @@ static void audio_backend_shutdown(void)
+@@ -210,9 +249,15 @@ static void audio_backend_shutdown(void)
  static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
  {
      if (s_sdl_audio_dev) {
@@ -652,7 +78,7 @@
  }
  
  /* SDL queues without bound: keep about four blocks ahead of the device. */
-@@ -240,6 +285,8 @@ static IAudioClient*        s_wasapi_client = NULL;
+@@ -241,6 +286,8 @@ static IAudioClient*        s_wasapi_client = NULL;
  static IAudioRenderClient*  s_wasapi_render = NULL;
  static HANDLE               s_wasapi_event  = NULL;
  static UINT32               s_wasapi_buf_frames = 0;
@@ -661,7 +87,7 @@
  
  static int audio_backend_init(void)
  {
-@@ -250,6 +297,10 @@ static int audio_backend_init(void)
+@@ -251,6 +298,10 @@ static int audio_backend_init(void)
          printf("[cellAudio] CoInitializeEx failed: 0x%08lX\n", hr);
          return -1;
      }
@@ -672,7 +98,7 @@
  
      IMMDeviceEnumerator* enumerator = NULL;
      hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
-@@ -293,6 +344,7 @@ static int audio_backend_init(void)
+@@ -294,6 +345,7 @@ static int audio_backend_init(void)
      { const char* e = getenv("PS3_AUDIO_BUF_MS"); const int ms = e ? atoi(e) : 0;
        if (ms >= 10 && ms <= 500) buf_duration = (REFERENCE_TIME)ms * 10000; }
      s_wasapi_event = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -680,7 +106,7 @@
  
      /* Shared mode only takes the device's own mix format unless the stream
       * asks the audio engine to convert: on a device not running 48 kHz stereo
-@@ -328,10 +380,12 @@ static int audio_backend_init(void)
+@@ -329,10 +381,12 @@ static int audio_backend_init(void)
          CloseHandle(s_wasapi_event);
          s_wasapi_event = NULL;
      } else {
@@ -695,7 +121,7 @@
  
      hr = s_wasapi_client->lpVtbl->GetService(
          s_wasapi_client, &IID_IAudioRenderClient, (void**)&s_wasapi_render);
-@@ -342,12 +396,20 @@ static int audio_backend_init(void)
+@@ -343,12 +397,20 @@ static int audio_backend_init(void)
          return -1;
      }
  
@@ -717,7 +143,7 @@
      if (s_wasapi_client) {
          s_wasapi_client->lpVtbl->Stop(s_wasapi_client);
      }
-@@ -363,17 +425,31 @@ static void audio_backend_shutdown(void)
+@@ -364,17 +426,31 @@ static void audio_backend_shutdown(void)
          CloseHandle(s_wasapi_event);
          s_wasapi_event = NULL;
      }
@@ -751,7 +177,7 @@
          g_audio_dropped += num_samples - available;
          num_samples = available;
      }
-@@ -389,9 +465,13 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+@@ -390,9 +466,13 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
          static int mute = -1;
          if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
          memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
@@ -767,7 +193,7 @@
  }
  
  /* Frames the device can take right now; -1 with no device open. */
-@@ -420,6 +500,151 @@ static void audio_backend_wait(void)
+@@ -421,6 +501,151 @@ static void audio_backend_wait(void)
  
  #endif /* AUDIO_BACKEND_WASAPI */
  
@@ -919,16 +345,7 @@
  /* ---------------------------------------------------------------------------
   * Mixing
   * -----------------------------------------------------------------------*/
-@@ -470,7 +695,7 @@ static void audio_mix_one_block(void)
-         u32 nch    = (u32)port->param.nChannel;
-         u32 nblock = (u32)port->param.nBlock;
-         float level = port->param.level;
--        if (level <= 0.0f) level = 1.0f;
-+        if (level < 0.0f) level = 0.0f;
-         if (level > 1.0f) level = 1.0f;
- 
-         /* Read one block at the current read_index */
-@@ -518,16 +743,14 @@ static void audio_mix_one_block(void)
+@@ -521,16 +746,14 @@ static void audio_mix_one_block(void)
                  left = right = ld_be_f32(&src[s]) * level;
              }
  
@@ -952,7 +369,7 @@
              }
  
              s_mix_buffer[s * 2 + 0] += left;
-@@ -537,7 +760,8 @@ static void audio_mix_one_block(void)
+@@ -540,7 +763,8 @@ static void audio_mix_one_block(void)
          /* Firmware clears a ring-buffer block after consuming it. Besides
           * preventing stale PCM from replaying when a producer stalls, the
           * cleared block is an observable consumption signal for producers. */
@@ -962,7 +379,7 @@
  
          /* Keep the monotonic counter for tags/timestamps, but publish the
           * ring slot to the guest. SurMixer multiplies this value by the block
-@@ -603,17 +827,18 @@
+@@ -606,17 +830,18 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
      ps3_thread_name("audio mix");
      printf("[cellAudio] Mixing thread started\n");
  
@@ -992,7 +409,7 @@
  
      /* Pace to the device clock. The PS3 consumes one block every 5.33 ms;
       * the old Sleep(2)/Sleep(5) loop keyed on a queue depth the 1056-frame
-@@ -623,8 +848,11 @@
+@@ -626,8 +851,11 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
       * With no device, pace on the performance counter instead. */
      LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
      unsigned long long blocks = 0;
@@ -1005,7 +422,7 @@
          if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
  #if AUDIO_BACKEND_WASAPI
          /* Device queue under half a block: it is about to play silence (an
-@@ -676,6 +904,9 @@
+@@ -679,6 +907,9 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
          audio_notify_event_queues();
      }
  
@@ -1015,7 +432,7 @@
      printf("[cellAudio] Mixing thread stopped\n");
      return 0;
  }
-@@ -700,13 +931,16 @@ static void* audio_mix_thread_func(void* arg)
+@@ -703,13 +934,16 @@ static void* audio_mix_thread_func(void* arg)
      audio_pace_init(&pacer, now_ns);
  
      unsigned long blocks = 0; float peak = 0.0f;
@@ -1033,7 +450,7 @@
          const u32 queued_blocks = has_device
              ? audio_backend_queued_samples() / CELL_AUDIO_BLOCK_SAMPLES : 0;
  
-@@ -748,18 +982,18 @@ static void* audio_mix_thread_func(void* arg)
+@@ -751,18 +985,18 @@ static void* audio_mix_thread_func(void* arg)
  
  static int audio_start_mix_thread(void)
  {
@@ -1055,7 +472,7 @@
          return -1;
      }
      s_mix_thread_live = 1;
-@@ -769,10 +1003,18 @@ static int audio_start_mix_thread(void)
+@@ -772,10 +1006,18 @@ static int audio_start_mix_thread(void)
  
  static void audio_stop_mix_thread(void)
  {
@@ -1075,7 +492,7 @@
          CloseHandle(s_mix_thread);
          s_mix_thread = NULL;
      }
-@@ -801,6 +1043,11 @@ s32 cellAudioInit(void)
+@@ -804,6 +1046,11 @@ s32 cellAudioInit(void)
       * waiting on work we cannot yet complete; failing here lets a title take its
       * silent path and keep going. Diagnostic first, workaround second. */
      if (getenv("PS3_NO_AUDIO")) {
@@ -1087,7 +504,7 @@
          printf("[cellAudio] PS3_NO_AUDIO -- reporting audio unavailable\n");
          return (s32)CELL_AUDIO_ERROR_NOT_INIT;
      }
-@@ -808,12 +1055,24 @@ s32 cellAudioInit(void)
+@@ -811,12 +1058,24 @@ s32 cellAudioInit(void)
  
      if (s_audio_initialized)
          return CELL_AUDIO_ERROR_ALREADY_INIT;
@@ -1112,7 +529,7 @@
          printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
          /* Don't fail -- games should still run without audio */
      }
-@@ -829,10 +1088,16 @@ s32 cellAudioInit(void)
+@@ -832,10 +1091,16 @@ s32 cellAudioInit(void)
        s_audio_start_us = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL; }
  #endif
      if (audio_start_mix_thread() < 0) {
@@ -1129,7 +546,7 @@
      return CELL_OK;
  }
  
-@@ -856,6 +1121,7 @@ s32 cellAudioQuit(void)
+@@ -859,6 +1124,7 @@ s32 cellAudioQuit(void)
  
      mutex_destroy(&s_audio_mutex);
      s_audio_initialized = 0;
@@ -1137,17 +554,7 @@
      return CELL_OK;
  }
  
-@@ -904,6 +1170,9 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
-     memset(&port->param, 0, sizeof(port->param));
-     port->param.nChannel = nch;
-     port->param.nBlock   = nblk;
-+#ifdef PS3_NATIVE_STRICT
-+    port->param.level = 1.0f; /* Default gain; nonzero attributes are gated before allocation. */
-+#endif
-     port->read_index  = 0;
-     port->write_index = 0;
- 
-@@ -920,14 +1189,15 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+@@ -930,14 +1196,15 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
                     "Audio port storage exceeds its reserved VM window");
      u32 guest_buf = VM_AUDIO_BASE + (u32)found * VM_AUDIO_PORT_SIZE;
      u32 guest_ridx = guest_buf + 0x100000u;
@@ -1165,7 +572,7 @@
      vm_write64(guest_ridx, 0);                        /* read index counter (u64, see below) */
  
      port->port_addr     = guest_buf;
-@@ -939,6 +1209,22 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+@@ -949,6 +1216,22 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
      return CELL_OK;
  }
  
@@ -1188,7 +595,7 @@
  s32 cellAudioPortClose(u32 portNum)
  {
      printf("[cellAudio] PortClose(port=%u)\n", portNum);
-@@ -947,7 +1233,7 @@ s32 cellAudioPortClose(u32 portNum)
+@@ -957,7 +1240,7 @@ s32 cellAudioPortClose(u32 portNum)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
      if (portNum >= CELL_AUDIO_PORT_MAX)
@@ -1197,7 +604,7 @@
  
      mutex_lock(&s_audio_mutex);
  
-@@ -975,13 +1261,19 @@ s32 cellAudioPortStart(u32 portNum)
+@@ -985,13 +1268,19 @@ s32 cellAudioPortStart(u32 portNum)
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
@@ -1222,7 +629,7 @@
      s_ports[portNum].running = 1;
      mutex_unlock(&s_audio_mutex);
  
-@@ -995,13 +1287,18 @@ s32 cellAudioPortStop(u32 portNum)
+@@ -1005,13 +1294,18 @@ s32 cellAudioPortStop(u32 portNum)
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  
@@ -1246,9 +653,664 @@
      s_ports[portNum].running = 0;
      mutex_unlock(&s_audio_mutex);
  
+--- a/libs/audio/cellAudio.h
++++ b/libs/audio/cellAudio.h
+@@ -72,6 +72,26 @@ typedef struct CellAudioPortConfig {
+  * Functions
+  * -----------------------------------------------------------------------*/
+ 
++#ifdef PS3_NATIVE_STRICT
++/* Original firmware owns mixing; these functions only transport host-endian
++ * stereo float PCM to the existing 48 kHz output. All calls, including close,
++ * must run on the thread that opened it, while output owner 2 remains held. */
++typedef struct CellAudioOriginalOutputStatus {
++    u32 capacity_frames;
++    u32 available_frames;
++    u64 submitted_frames;
++    u64 consumed_frames; /* Submitted frames removed from the endpoint buffer. */
++} CellAudioOriginalOutputStatus;
++
++/* 0 success, -1 failure/unsupported. Close discards any unread endpoint data;
++ * discarded frames are never added to consumed_frames. */
++int ps3_audio_output_original_open(void);
++int ps3_audio_output_original_status(CellAudioOriginalOutputStatus* status);
++int ps3_audio_output_original_close(void);
++/* Exactly 128 stereo frames: 1 accepted, 0 backpressure, -1 failure. */
++int ps3_audio_output_original_submit128(const float stereo_samples[256]);
++#endif
++
+ /* NID: 0x0B168F92 */
+ s32 cellAudioInit(void);
+ 
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -20,6 +20,9 @@
+ #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX */
+ #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
+ #include "ps3emu/log_first.h"
++#ifdef PS3_NATIVE_STRICT
++_Noreturn void ps3_native_stop(void);
++#endif
+ #if defined(__APPLE__) && defined(PS3RECOMP_NATIVE_OSK_MACOS) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)
+ #include "../misc/osk_native.h"                   /* the OSK sheet owns the keyboard */
+ #define PAD_OSK_OWNS_KEYBOARD() osk_native_macos_input_active()
+@@ -75,27 +78,7 @@ static double pad_clock(unsigned long long t0_ms)
+ 
+ #define PAD_MAX_HOST_PORTS  4  /* XInput supports max 4; SDL may support more */
+ 
+-typedef struct {
+-    int  connected;
+-    u16  buttons;           /* CELL_PAD_CTRL_* bitmask */
+-    u8   analog_lx;         /* 0-255, center=128 */
+-    u8   analog_ly;
+-    u8   analog_rx;
+-    u8   analog_ry;
+-    u8   trigger_l2;        /* 0-255 */
+-    u8   trigger_r2;        /* 0-255 */
+-    /* Pressure-sensitive face buttons (0-255) */
+-    u8   press_right;
+-    u8   press_left;
+-    u8   press_up;
+-    u8   press_down;
+-    u8   press_triangle;
+-    u8   press_circle;
+-    u8   press_cross;
+-    u8   press_square;
+-    u8   press_l1;
+-    u8   press_r1;
+-} PadHostState;
++typedef CellPadHostState PadHostState;
+ 
+ static int           s_pad_initialized = 0;
+ static u32           s_max_connect = 0;
+@@ -105,6 +88,8 @@ static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];   /* what the title reads
+  * (see pad_thread_main), which is published whole. A poll clears a port with no
+  * controller before the keyboard fills it, so a title must not read it midway. */
+ static PadHostState* s_poll_state = s_host_state;
++static u64 s_host_generation[PAD_MAX_HOST_PORTS];
++static unsigned s_backend_owners;
+ /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
+ static int s_data_fresh[PAD_MAX_HOST_PORTS];
+ 
+@@ -171,7 +156,11 @@ static int s_port_changed[PAD_MAX_HOST_PORTS];
+ static void pad_track_assign(void)
+ {
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+-        const int on = s_host_state[i].connected || i == 0;   /* port 0: the virtual pad */
++        const int on = s_host_state[i].connected
++#ifndef PS3_NATIVE_STRICT
++            || i == 0
++#endif
++            ;
+         if (on != s_port_reported[i]) { s_port_reported[i] = on; s_port_changed[i] = 1; }
+     }
+ }
+@@ -427,8 +416,20 @@ static void pad_poll_keyboard(void)
+  * points, means every slot reads as unplugged. */
+ typedef DWORD (WINAPI *pad_xi_get_state_fn)(DWORD, XINPUT_STATE*);
+ typedef DWORD (WINAPI *pad_xi_set_state_fn)(DWORD, XINPUT_VIBRATION*);
++typedef DWORD (WINAPI *pad_xi_get_caps_fn)(DWORD, DWORD, XINPUT_CAPABILITIES*);
+ static pad_xi_get_state_fn p_xi_get_state;
+ static pad_xi_set_state_fn p_xi_set_state;
++static pad_xi_get_caps_fn p_xi_get_caps;
++/* XInput 1.4 ordinal 108 ABI is also used by SDL's Windows input adapter.
++ * Only measured VID/PID are consumed; no synthesized identity fixups. */
++typedef struct {
++    XINPUT_CAPABILITIES capabilities;
++    WORD vendor, product, version, reserved;
++    DWORD reserved2;
++} PadXInputIdentity;
++_Static_assert(sizeof(PadXInputIdentity) == 32, "XInput identity ABI");
++typedef DWORD (WINAPI *pad_xi_identity_fn)(DWORD, DWORD, DWORD, PadXInputIdentity*);
++static pad_xi_identity_fn p_xi_identity;
+ static int s_xi_tried;
+ 
+ static int pad_xinput_load(void)
+@@ -437,36 +438,40 @@ static int pad_xinput_load(void)
+     if (s_xi_tried) return p_xi_get_state != NULL;
+     s_xi_tried = 1;
+     for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
++#ifdef PS3_NATIVE_STRICT
++        /* XInput 9.1.0 fabricates a fixed capability set for every device. */
++        if (k == 2) break;
++#endif
+         HMODULE m = LoadLibraryExW(names[k], NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+         pad_xi_get_state_fn g;
+         pad_xi_set_state_fn st;
+         if (!m) continue;
+         g  = (pad_xi_get_state_fn)(void (*)(void))GetProcAddress(m, "XInputGetState");
+         st = (pad_xi_set_state_fn)(void (*)(void))GetProcAddress(m, "XInputSetState");
+-        if (!g || !st) { FreeLibrary(m); continue; }
++        pad_xi_get_caps_fn caps = (pad_xi_get_caps_fn)(void (*)(void))GetProcAddress(m, "XInputGetCapabilities");
++        if (!g || !st || !caps) { FreeLibrary(m); continue; }
+         p_xi_get_state = g;
+         p_xi_set_state = st;
++        p_xi_get_caps = caps;
++        if (k == 0) p_xi_identity = (pad_xi_identity_fn)(void (*)(void))GetProcAddress(m, (LPCSTR)(uintptr_t)108);
+         printf("[cellPad] XInput from %ls\n", names[k]);
+         return 1;
+     }
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr, "[native-blocked] a capability-reporting XInput backend is unavailable\n");
++    fflush(stderr); ps3_native_stop();
++#endif
+     printf("[cellPad] no XInput DLL (XInput1_4, XInput1_3, XInput9_1_0): no XInput pads\n");
+     return 0;
+ }
+ 
+-static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
++static u8 pad_xinput_stick_to_u8(short raw, short deadzone, int invert)
+ {
+-    float normalized;
++    int val = 128;
+     if (raw > deadzone)
+-        normalized = (float)(raw - deadzone) / (float)(32767 - deadzone);
++        val += ((int)raw - deadzone) * (invert ? -128 : 127) / (32767 - deadzone);
+     else if (raw < -deadzone)
+-        normalized = (float)(raw + deadzone) / (float)(32767 - deadzone);
+-    else
+-        normalized = 0.0f;
+-
+-    /* Map -1.0..1.0 to 0..255 with center at 128 */
+-    int val = (int)(normalized * 127.0f) + 128;
+-    if (val < 0) val = 0;
+-    if (val > 255) val = 255;
++        val += (-(int)raw - deadzone) * (invert ? 127 : -128) / (32768 - deadzone);
+     return (u8)val;
+ }
+ 
+@@ -493,6 +498,13 @@ static void pad_poll_xinput(void)
+         DWORD result = p_xi_get_state ? p_xi_get_state((DWORD)i, &state)
+                                       : ERROR_DEVICE_NOT_CONNECTED;
+         if (result != ERROR_SUCCESS) {
++#ifdef PS3_NATIVE_STRICT
++            if (result != ERROR_DEVICE_NOT_CONNECTED) {
++                fprintf(stderr, "[native-blocked] XInput state query failed port=%d status=0x%08lX\n",
++                        i, (unsigned long)result);
++                fflush(stderr); ps3_native_stop();
++            }
++#endif
+             pad_host_release(&s_host_state[i]);
+             s_pad_empty_until[i] = now + PAD_EMPTY_RECHECK_MS
+                                  + (unsigned long long)i * (PAD_EMPTY_RECHECK_MS / PAD_MAX_HOST_PORTS);
+@@ -500,6 +512,25 @@ static void pad_poll_xinput(void)
+         }
+         s_pad_empty_until[i] = 0;
+ 
++        XINPUT_CAPABILITIES caps;
++        memset(&caps, 0, sizeof caps);
++        result = p_xi_get_caps ? p_xi_get_caps((DWORD)i, 0, &caps) : ERROR_DEVICE_NOT_CONNECTED;
++        if (result != ERROR_SUCCESS) {
++            pad_host_release(&s_host_state[i]);
++#ifdef PS3_NATIVE_STRICT
++            if (result != ERROR_DEVICE_NOT_CONNECTED) {
++                fprintf(stderr, "[native-blocked] XInput capability query failed\n");
++                fflush(stderr); ps3_native_stop();
++            }
++#endif
++            continue;
++        }
++        s_host_state[i].capabilities = CELL_PAD_CAPABILITY_PS3_CONFORMITY;
++        if (caps.Gamepad.sThumbLX && caps.Gamepad.sThumbLY && caps.Gamepad.sThumbRX && caps.Gamepad.sThumbRY)
++            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_HP_ANALOG_STICK;
++        if (p_xi_set_state && caps.Vibration.wLeftMotorSpeed && caps.Vibration.wRightMotorSpeed)
++            s_host_state[i].capabilities |= CELL_PAD_CAPABILITY_ACTUATOR;
++
+         s_host_state[i].connected = 1;
+         XINPUT_GAMEPAD* gp = &state.Gamepad;
+ 
+@@ -522,16 +553,18 @@ static void pad_poll_xinput(void)
+         if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
+         if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
+ 
++        if (gp->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) btns |= CELL_PAD_CTRL_L2;
++        if (gp->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) btns |= CELL_PAD_CTRL_R2;
+         s_host_state[i].buttons = btns;
+ 
+         /* Analog sticks. PS3 Y axis is inverted vs XInput (up = 0). Reflect about
+          * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
+          * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
+          * (via sagemono, PR #42) */
+-        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
+-        s_host_state[i].analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
+-        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
+-        s_host_state[i].analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
++        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE, 0);
++        s_host_state[i].analog_ly = pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE, 1);
++        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE, 0);
++        s_host_state[i].analog_ry = pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE, 1);
+ 
+         /* Triggers */
+         s_host_state[i].trigger_l2 = gp->bLeftTrigger;
+@@ -573,7 +606,7 @@ static void pad_shutdown_backend(void)
+ static u8 pad_sdl_axis_to_u8(int raw)
+ {
+     /* SDL axis: -32768..32767 -> 0..255 with center at 128 */
+-    int val = ((raw + 32768) * 255) / 65535;
++    int val = ((raw + 32768) * 255 + 32767) / 65535;
+     if (val < 0) val = 0;
+     if (val > 255) val = 255;
+     return (u8)val;
+@@ -720,6 +753,20 @@ static void pad_poll_sdl2(void)
+ 
+         s_poll_state[i].connected = 1;
+ 
++        s_poll_state[i].capabilities = CELL_PAD_CAPABILITY_PS3_CONFORMITY;
++#if SDL_VERSION_ATLEAST(2, 0, 14)
++        if (SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_LEFTX) &&
++            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_LEFTY) &&
++            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX) &&
++            SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY))
++            s_poll_state[i].capabilities |= CELL_PAD_CAPABILITY_HP_ANALOG_STICK;
++#elif defined(PS3_NATIVE_STRICT)
++        fprintf(stderr, "[native-blocked] SDL controller capability query requires SDL 2.0.14\n");
++        fflush(stderr); ps3_native_stop();
++#endif
++#if SDL_VERSION_ATLEAST(2, 0, 18)
++        if (SDL_GameControllerHasRumble(gc)) s_poll_state[i].capabilities |= CELL_PAD_CAPABILITY_ACTUATOR;
++#endif
+         /* Keep a rumble the title set going (see PAD_RUMBLE_HOLD_MS) while
+          * the title polls: the input thread would go on without it. */
+         const int polling = s_poll_state == s_host_state ||
+@@ -805,7 +852,15 @@ static void pad_init_backend(void)
+              * cared. SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0 in the
+              * environment still wins over this. */
+             SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+-            SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
++            int result = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
++#ifdef PS3_NATIVE_STRICT
++            if (result != 0) {
++                fprintf(stderr, "[native-blocked] SDL controller initialization failed: %s\n", SDL_GetError());
++                fflush(stderr); ps3_native_stop();
++            }
++#else
++            (void)result;
++#endif
+         }
+         s_sdl_inited = 1;
+     }
+@@ -843,6 +898,24 @@ static void pad_shutdown_backend(void)
+  * including one sampling for button-press edges. */
+ #define PAD_POLL_INTERVAL_MS 4
+ 
++/* Bit 1 is the HLE client, bit 2 the session's original-input host adapter. */
++static void pad_backend_acquire(unsigned owner)
++{
++    pad_lock();
++    if (!s_backend_owners) {
++        for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i) pad_host_release(&s_host_state[i]);
++#if PAD_BACKEND_SDL2
++        ps3recomp_sdl_lock();
++#endif
++        pad_init_backend();
++#if PAD_BACKEND_SDL2
++        ps3recomp_sdl_unlock();
++#endif
++    }
++    s_backend_owners |= owner;
++    pad_unlock();
++}
++
+ static unsigned long long pad_now_ms(void)
+ {
+ #ifdef _WIN32
+@@ -930,13 +1003,16 @@ static void pad_poll_backend(void)
+ #endif
+     static unsigned long long s_last_ms = 0;
+     unsigned long long now = pad_now_ms();
+-    if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) return;
+     if (!pad_lock_try()) return;   /* another thread is polling: its result serves this read */
++    if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) { pad_unlock(); return; }
+     s_last_ms = now;
+     /* A real pad streams reports at roughly this rate whether or not anything
+      * changed, and libpad buffers them; a fresh sweep is a fresh report for
+      * every port. cellPadGetData hands each one out exactly once. */
++    PadHostState before[PAD_MAX_HOST_PORTS]; memcpy(before, s_host_state, sizeof before);
++#ifndef PS3_NATIVE_STRICT
+     for (int _i = 0; _i < PAD_MAX_HOST_PORTS; _i++) s_data_fresh[_i] = 1;
++#endif
+ 
+ #if PAD_BACKEND_XINPUT
+     pad_poll_xinput();
+@@ -944,11 +1020,19 @@ static void pad_poll_backend(void)
+     ps3recomp_sdl_lock();
+     pad_poll_sdl2();
+ #endif
++#ifndef PS3_NATIVE_STRICT
+     if (!s_host_state[0].connected) pad_poll_keyboard();
++#endif
+ #if PAD_BACKEND_SDL2
+     ps3recomp_sdl_unlock();
+ #endif
+     pad_track_assign();
++    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
++        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) ++s_host_generation[i];
++#ifdef PS3_NATIVE_STRICT
++    for (unsigned i = 0; i < PAD_MAX_HOST_PORTS; ++i)
++        if (memcmp(&before[i], &s_host_state[i], sizeof before[i])) s_data_fresh[i] = 1;
++#endif
+     pad_unlock();
+ }
+ 
+@@ -973,25 +1057,18 @@ s32 cellPadInit(u32 max_connect)
+     s_pad_initialized = 1;
+     s_max_connect = max_connect > CELL_PAD_MAX_PORT_NUM ? CELL_PAD_MAX_PORT_NUM : max_connect;
+     memset(s_port_setting, 0, sizeof(s_port_setting));
+-    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++)
+-        pad_host_release(&s_host_state[i]);
+-
+-    pad_lock();
+-#if PAD_BACKEND_SDL2
+-    ps3recomp_sdl_lock();
+-#endif
+-    pad_init_backend();
+-#if PAD_BACKEND_SDL2
+-    ps3recomp_sdl_unlock();
+-#endif
+-    pad_unlock();
++    pad_backend_acquire(1);
+ 
+     /* Do an initial poll to detect connected controllers */
+     pad_poll_backend();
+     /* What is there at start is the baseline; only later changes are
+      * flagged CELL_PAD_STATUS_ASSIGN_CHANGES. */
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+-        s_port_reported[i] = s_host_state[i].connected || i == 0;
++        s_port_reported[i] = s_host_state[i].connected
++#ifndef PS3_NATIVE_STRICT
++            || i == 0
++#endif
++            ;
+         s_port_changed[i] = 0;
+     }
+ #if PAD_BACKEND_SDL2
+@@ -1015,7 +1092,8 @@ s32 cellPadEnd(void)
+ #if PAD_BACKEND_SDL2
+     ps3recomp_sdl_lock();
+ #endif
+-    pad_shutdown_backend();
++    s_backend_owners &= ~1u;
++    if (!s_backend_owners) pad_shutdown_backend();
+ #if PAD_BACKEND_SDL2
+     ps3recomp_sdl_unlock();
+ #endif
+@@ -1033,6 +1111,81 @@ void cellPad_poll(void)
+     }
+ }
+ 
++int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation)
++{
++    if (port >= PAD_MAX_HOST_PORTS || !state || !generation) return 0;
++    pad_backend_acquire(2);
++    pad_poll_backend();
++    pad_lock();
++    *state = s_host_state[port];
++    *generation = s_host_generation[port];
++    pad_unlock();
++    return 1;
++}
++
++int cellPadHostIdentity(u32 port, u16* vendor, u16* product)
++{
++    if (port >= PAD_MAX_HOST_PORTS || !vendor || !product) return -1;
++    pad_backend_acquire(2);
++    pad_lock();
++    int result = -1;
++#if PAD_BACKEND_XINPUT
++    if (p_xi_identity) {
++        PadXInputIdentity identity;
++        memset(&identity, 0, sizeof identity);
++        const DWORD status = p_xi_identity(1, port, 0, &identity);
++        if (status == ERROR_SUCCESS && identity.vendor && identity.product) {
++            *vendor = identity.vendor; *product = identity.product; result = 1;
++        } else if (status == ERROR_DEVICE_NOT_CONNECTED) result = 0;
++    }
++#elif PAD_BACKEND_SDL2
++    SDL_GameController* controller = s_sdl_controllers[port];
++    if (controller && SDL_GameControllerGetAttached(controller)) {
++        const u16 found_vendor = SDL_GameControllerGetVendor(controller);
++        const u16 found_product = SDL_GameControllerGetProduct(controller);
++        if (found_vendor && found_product) {
++            *vendor = found_vendor; *product = found_product; result = 1;
++        }
++    } else result = 0;
++#endif
++    pad_unlock();
++    return result;
++}
++
++/* Caller holds the device lock; both original-client and HLE requests use it. */
++static int pad_host_rumble_locked(u32 port, u8 small, u8 large)
++{
++    if (!s_host_state[port].connected) return 0;
++    if (!(s_host_state[port].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) return -1;
++    u16 lo, hi;
++    pad_rumble_levels(small, large, &lo, &hi);
++#if PAD_BACKEND_XINPUT
++    if (p_xi_set_state) {
++        XINPUT_VIBRATION vibration = {lo, hi};
++        const DWORD result = p_xi_set_state(port, &vibration);
++        if (result == ERROR_DEVICE_NOT_CONNECTED) return 0;
++        if (result != ERROR_SUCCESS) return -1;
++    } else return -1;
++#elif PAD_BACKEND_SDL2
++    if (!s_sdl_controllers[port] ||
++        SDL_GameControllerRumble(s_sdl_controllers[port], lo, hi, (lo || hi) ? PAD_RUMBLE_HOLD_MS : 0)) return -1;
++    s_rumble[port].sent_ms = (lo || hi) ? pad_now_ms() : 0;
++#endif
++    s_rumble[port].lo = lo; s_rumble[port].hi = hi;
++    return 1;
++}
++
++int cellPadHostRumble(u32 port, u8 small, u8 large)
++{
++    if (port >= PAD_MAX_HOST_PORTS) return -1;
++    pad_backend_acquire(2);
++    pad_poll_backend();
++    pad_lock();
++    const int result = pad_host_rumble_locked(port, small, large);
++    pad_unlock();
++    return result;
++}
++
+ /* HLE args are GUEST effective addresses; guest structs are BIG-ENDIAN. The
+  * vm_write helpers from ppu_memory.h translate + byte-swap. (cellPad was
+  * written for host pointers and was never actually invoked until its NIDs
+@@ -1041,6 +1194,35 @@ void cellPad_poll(void)
+ 
+ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    pad_poll_backend();
++    pad_lock();
++    if (!s_pad_initialized) { pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED; }
++    const uintptr_t address = (uintptr_t)data_guest;
++    if (port_no >= CELL_PAD_MAX_PORT_NUM || address > UINT32_MAX ||
++        !ps3_native_guest_range_backed((u32)address, sizeof(CellPadData))) {
++        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
++    }
++    if (port_no >= s_max_connect || port_no >= PAD_MAX_HOST_PORTS || !s_host_state[port_no].connected) {
++        pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE;
++    }
++    if (s_port_setting[port_no]) {
++        fprintf(stderr, "[native-blocked] controller data mode is not backed by measured host fields\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    const int fresh = s_data_fresh[port_no];
++    const PadHostState* host = &s_host_state[port_no];
++    const u16 buttons[8] = {0, 0x74, host->buttons & 255, host->buttons >> 8,
++        host->analog_rx, host->analog_ry, host->analog_lx, host->analog_ly};
++    vm_write32(address, fresh ? CELL_PAD_LEN_CHANGE_DEFAULT : CELL_PAD_LEN_NO_CHANGE);
++    if (fresh) {
++        for (unsigned i = 0; i < 8; ++i) vm_write16(address + 4 + i * 2, buttons[i]);
++        for (unsigned i = 8; i < 20; ++i) vm_write16(address + 4 + i * 2, 0);
++        s_data_fresh[port_no] = 0;
++    }
++    pad_unlock(); return CELL_OK;
++#else
+     { static int _once = 0;
+       if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
+     if (!s_pad_initialized)
+@@ -1404,6 +1586,7 @@ emit:
+             vm_write16((unsigned long long)ea + 4 + (unsigned int)_i * 2, data->button[_i]);
+     }
+     return CELL_OK;
++#endif
+ }
+ 
+ /* cellPadGetInfo (v1 API, NID 0x3AAAD464) — used by PSL1GHT's ioPadGetInfo.
+@@ -1464,6 +1647,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
+ 
+     /* Poll to get latest connection state */
+     pad_poll_backend();
++    pad_lock();
+ 
+     /* Build in a local host struct, then copy to guest memory big-endian. */
+     CellPadInfo2 _in; CellPadInfo2* info = &_in;
+@@ -1471,18 +1655,24 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
+     info->max_connect = s_max_connect;
+ 
+     u32 connected = 0;
+-    for (u32 i = 0; i < s_max_connect && i < PAD_MAX_HOST_PORTS; i++) {
+-        /* Always present a virtual pad on port 0 (standard emulator behavior) so
+-         * boot flows that block until a controller is connected can proceed even
+-         * with no physical device attached. */
+-        if (s_host_state[i].connected || i == 0) {
++    for (u32 i = 0; i < s_max_connect && i < CELL_PAD_MAX_PORT_NUM; i++) {
++        info->port_setting[i] = s_port_setting[i];
++        /* Native execution reports the measured host state; the unverified
++         * legacy path retains its implicit virtual port. */
++        if ((i < PAD_MAX_HOST_PORTS && s_host_state[i].connected)
++#ifndef PS3_NATIVE_STRICT
++            || i == 0
++#endif
++            ) {
+             info->port_status[i]       = CELL_PAD_STATUS_CONNECTED | pad_status_take(i);
+-            info->port_setting[i]      = s_port_setting[i];
++            info->device_capability[i] = s_host_state[i].capabilities;
++#ifndef PS3_NATIVE_STRICT
+             info->device_capability[i] = CELL_PAD_CAPABILITY_PS3_CONFORMITY
+                                        | CELL_PAD_CAPABILITY_PRESS_MODE
+                                        | CELL_PAD_CAPABILITY_SENSOR_MODE
+                                        | CELL_PAD_CAPABILITY_HP_ANALOG_STICK
+                                        | CELL_PAD_CAPABILITY_ACTUATOR;
++#endif
+             info->device_type[i]       = CELL_PAD_DEV_TYPE_STANDARD;
+             connected++;
+         } else {
+@@ -1490,6 +1680,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
+         }
+     }
+     info->now_connect = connected;
++    pad_unlock();
+ 
+     /* copy to guest big-endian (CellPadInfo2 is all u32 fields) */
+     {
+@@ -1564,13 +1755,17 @@ s32 cellPadSetPortSetting(u32 port_no, u32 port_setting)
+     printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
+            port_no, port_setting);
+ 
+-    if (!s_pad_initialized)
+-        return CELL_PAD_ERROR_NOT_OPENED;
++    pad_lock();
++    if (!s_pad_initialized) {
++        pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED;
++    }
+ 
+-    if (port_no >= CELL_PAD_MAX_PORT_NUM)
+-        return CELL_PAD_ERROR_INVALID_PARAMETER;
++    if (port_no >= CELL_PAD_MAX_PORT_NUM) {
++        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
++    }
+ 
+-    s_port_setting[port_no] = port_setting;
++    s_port_setting[port_no] = port_setting & (CELL_PAD_SETTING_PRESS_ON | CELL_PAD_SETTING_SENSOR_ON);
++    pad_unlock();
+     return CELL_OK;
+ }
+ 
+@@ -1664,6 +1859,35 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
+ 
+ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(u32, u32);
++    extern u32 g_ps3_sdk_version;
++    extern void ps3_native_stop(void);
++    pad_poll_backend();
++    pad_lock();
++    if (!s_pad_initialized) { pad_unlock(); return CELL_PAD_ERROR_NOT_OPENED; }
++    const uintptr_t address = (uintptr_t)param;
++    if (port_no >= CELL_PAD_MAX_PORT_NUM || address > UINT32_MAX ||
++        !ps3_native_guest_range_backed((u32)address, sizeof *param)) {
++        pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER;
++    }
++    param = (CellPadActParam*)(vm_base + address);
++    if ((s32)g_ps3_sdk_version > 0x1FFFFF) {
++        for (unsigned i = 0; i < sizeof param->reserved; ++i)
++            if (param->reserved[i]) { pad_unlock(); return CELL_PAD_ERROR_INVALID_PARAMETER; }
++    }
++    if (port_no >= s_max_connect || port_no >= PAD_MAX_HOST_PORTS || !s_host_state[port_no].connected) {
++        pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE;
++    }
++    if (!(s_host_state[port_no].capabilities & CELL_PAD_CAPABILITY_ACTUATOR)) {
++        pad_unlock(); return CELL_PAD_ERROR_UNSUPPORTED_GAMEPAD;
++    }
++    const int result = pad_host_rumble_locked(port_no, param->motor[0], param->motor[1]);
++    if (result == 0) { pad_unlock(); return CELL_PAD_ERROR_NO_DEVICE; }
++    if (result == 1) { pad_unlock(); return CELL_OK; }
++    fprintf(stderr, "[native-blocked] controller actuator request did not reach the host device\n");
++    fflush(stderr); ps3_native_stop();
++#else
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -1704,6 +1928,7 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ #endif
+ 
+     return CELL_OK;
++#endif
+ }
+ 
+ s32 cellPadClearBuf(u32 port_no)
+--- a/libs/input/cellPad.h
++++ b/libs/input/cellPad.h
+@@ -166,6 +166,7 @@ typedef struct CellPadCapabilityInfo {
+ /* Actuator (vibration) parameter */
+ typedef struct CellPadActParam {
+     u8 motor[CELL_PAD_ACTUATOR_MAX];
++    u8 reserved[6];
+ } CellPadActParam;
+ 
+ /* ---------------------------------------------------------------------------
+@@ -204,6 +205,23 @@ s32 cellPadClearBuf(u32 port_no);
+ /* Internal: call once per frame to update pad state from host input */
+ void cellPad_poll(void);
+ 
++/* Host adapters share the same device samples without consuming guest reports. */
++typedef struct CellPadHostState {
++    int connected;
++    u32 capabilities;
++    u16 buttons;
++    u8 analog_lx, analog_ly, analog_rx, analog_ry;
++    u8 trigger_l2, trigger_r2;
++    u8 press_right, press_left, press_up, press_down;
++    u8 press_triangle, press_circle, press_cross, press_square;
++    u8 press_l1, press_r1;
++} CellPadHostState;
++int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation);
++/* 1: measured identifiers; 0: disconnected; -1: identifiers unavailable. */
++int cellPadHostIdentity(u32 port, u16* vendor, u16* product);
++/* 1: host accepted; 0: disconnected; -1: unsupported or host error. */
++int cellPadHostRumble(u32 port, u8 small, u8 large);
++
+ #ifdef __cplusplus
+ }
+ #endif
 --- a/libs/misc/cellAvconfExt.c
 +++ b/libs/misc/cellAvconfExt.c
-@@ -27,6 +27,13 @@ extern u8* vm_base;
+@@ -28,6 +28,13 @@ extern u8* vm_base;
   * -----------------------------------------------------------------------*/
  
  static float s_gamma = 1.0f;
@@ -1259,10 +1321,10 @@
 +extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
 +static u32 s_native_audio_downmixer; /* One native stereo output shared by the session. */
 +#endif
- 
- /* ---------------------------------------------------------------------------
-  * API implementations
-@@ -34,6 +41,19 @@ static float s_gamma = 1.0f;
+ static u8    s_audio_channel   = CELL_AUDIO_OUT_CHNUM_2;
+ static u8    s_audio_encoder   = CELL_AUDIO_OUT_CODING_TYPE_LPCM;
+ static u32   s_audio_downmixer = CELL_AUDIO_OUT_DOWNMIXER_NONE;
+@@ -45,6 +52,19 @@ static u32 audio_layout_for_channels(u8 ch)
  
  s32 cellAudioOutGetSoundAvailability(u32 audioOut, u32 type, u32 fs, u32 option)
  {
@@ -1282,7 +1344,7 @@
      (void)audioOut;
      (void)option;
  
-@@ -70,9 +90,45 @@ s32 cellAudioOutGetSoundAvailability2(u32 audioOut, u32 type, u32 fs, u32 ch, u3
+@@ -81,9 +101,45 @@ s32 cellAudioOutGetSoundAvailability2(u32 audioOut, u32 type, u32 fs, u32 ch, u3
      return 0;
  }
  
@@ -1328,7 +1390,7 @@
      (void)audioOut;
      (void)deviceIndex;
  
-@@ -110,6 +166,15 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
+@@ -125,6 +181,15 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
                                    CellAudioOutConfiguration* config,
                                    void* option, u32 optionSize)
  {
@@ -1344,10 +1406,10 @@
      (void)audioOut;
      (void)option;
      (void)optionSize;
-@@ -136,8 +201,40 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
-  * CellAudioOutState { u8 state; u8 encoder; u8 reserved[2]; u32 downMixer;
-  *                     CellAudioOutSoundMode soundMode; } -- written big-endian
-  * a byte at a time, which needs no struct definition to get right. */
+@@ -159,8 +224,39 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
+  *         +0x0E u8  fs
+  *         +0x0F u8  reserved
+  *         +0x10 u32 layout (1 = 2CH, 3 = 6CH, 7 = 8CH) */
 +#ifdef PS3_NATIVE_STRICT
 +s32 cellAudioOutGetStateHost(u32 audioOut, u32 deviceIndex, void* state)
 +{
@@ -1371,7 +1433,6 @@
 +    return CELL_OK;
 +}
 +#endif
-+
  s32 cellAudioOutGetState(u32 audioOut, u32 deviceIndex, void* state)
  {
 +#ifdef PS3_NATIVE_STRICT
@@ -1385,7 +1446,7 @@
      (void)deviceIndex;
      uint32_t ea = (uint32_t)(uintptr_t)state;
      printf("[cellAvconfExt] AudioOutGetState(audioOut=%u)\n", audioOut);
-@@ -164,8 +261,27 @@ s32 cellAudioOutSetCopyControl(u32 audioOut, u32 control)
+@@ -186,8 +282,27 @@ s32 cellAudioOutSetCopyControl(u32 audioOut, u32 control)
      return CELL_OK;
  }
  
@@ -1413,7 +1474,7 @@
      (void)audioOut;
      return 1; /* one audio output device */
  }
-@@ -213,11 +329,44 @@ float cellAvconfExt_display_gamma(void)
+@@ -235,11 +350,44 @@ float cellAvconfExt_display_gamma(void)
      return env > 0.0f ? env : s_gamma;
  }
  
@@ -1458,64 +1519,14 @@
 +    u8 bytes[16];for(u32 i=0;i<16;++i) bytes[i]=vm_read8((u32)address+i);
 +    return ps3_native_audio_configure(audioOut,bytes,(u32)(uintptr_t)option,waitForEvent);
 +#endif
-     (void)config; (void)option; (void)waitForEvent;
-     printf("[cellAvconfExt] AudioOutConfigure(audioOut=%u) -> ok\n", audioOut);
-     return 0;
---- a/libs/input/cellPad.h
-+++ b/libs/input/cellPad.h
-@@ -166,6 +166,7 @@ typedef struct CellPadCapabilityInfo {
- /* Actuator (vibration) parameter */
- typedef struct CellPadActParam {
-     u8 motor[CELL_PAD_ACTUATOR_MAX];
-+    u8 reserved[6];
- } CellPadActParam;
- 
- /* ---------------------------------------------------------------------------
-@@ -204,6 +205,23 @@ s32 cellPadClearBuf(u32 port_no);
- /* Internal: call once per frame to update pad state from host input */
- void cellPad_poll(void);
- 
-+/* Host adapters share the same device samples without consuming guest reports. */
-+typedef struct CellPadHostState {
-+    int connected;
-+    u32 capabilities;
-+    u16 buttons;
-+    u8 analog_lx, analog_ly, analog_rx, analog_ry;
-+    u8 trigger_l2, trigger_r2;
-+    u8 press_right, press_left, press_up, press_down;
-+    u8 press_triangle, press_circle, press_cross, press_square;
-+    u8 press_l1, press_r1;
-+} CellPadHostState;
-+int cellPadHostSnapshot(u32 port, CellPadHostState* state, u64* generation);
-+/* 1: measured identifiers; 0: disconnected; -1: identifiers unavailable. */
-+int cellPadHostIdentity(u32 port, u16* vendor, u16* product);
-+/* 1: host accepted; 0: disconnected; -1: unsupported or host error. */
-+int cellPadHostRumble(u32 port, u8 small, u8 large);
-+
- #ifdef __cplusplus
- }
- #endif
+     (void)option; (void)waitForEvent;
+     uint32_t cfg_ea = (uint32_t)(uintptr_t)config;
+     if (cfg_ea) {
 --- a/libs/misc/cellAvconfExt.h
 +++ b/libs/misc/cellAvconfExt.h
-@@ -49,6 +49,7 @@ typedef struct CellAudioOutSoundMode {
-     u8  channel;
-     u8  fs;
-     u8  reserved;
-+    u32 layout; /* Guest big endian. */
- } CellAudioOutSoundMode;
- 
- typedef struct CellAudioOutDeviceInfo {
-@@ -56,6 +57,7 @@ typedef struct CellAudioOutDeviceInfo {
-     u8  availableModeCount;
-     u8  state;
-     u8  reserved[3];
-+    u16 latency; /* Guest big endian. */
-     CellAudioOutSoundMode availableModes[16];
- } CellAudioOutDeviceInfo;
- 
-@@ -79,6 +81,9 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
-                                   CellAudioOutConfiguration* config,
+@@ -92,6 +92,9 @@ s32 cellAudioOutGetConfiguration(u32 audioOut,
                                    void* option, u32 optionSize);
+ s32 cellAudioOutConfigure(u32 audioOut, void* config, void* option, u32 waitForEvent);
  s32 cellAudioOutGetState(u32 audioOut, u32 deviceIndex, void* state);
 +#ifdef PS3_NATIVE_STRICT
 +s32 cellAudioOutGetStateHost(u32 audioOut, u32 deviceIndex, void* state);
@@ -1523,32 +1534,3 @@
  s32 cellAudioOutSetCopyControl(u32 audioOut, u32 control);
  
  /* HDMI/display audio */
---- a/libs/audio/cellAudio.h
-+++ b/libs/audio/cellAudio.h
-@@ -69,6 +69,26 @@ typedef struct CellAudioPortConfig {
-  * Functions
-  * -----------------------------------------------------------------------*/
- 
-+#ifdef PS3_NATIVE_STRICT
-+/* Original firmware owns mixing; these functions only transport host-endian
-+ * stereo float PCM to the existing 48 kHz output. All calls, including close,
-+ * must run on the thread that opened it, while output owner 2 remains held. */
-+typedef struct CellAudioOriginalOutputStatus {
-+    u32 capacity_frames;
-+    u32 available_frames;
-+    u64 submitted_frames;
-+    u64 consumed_frames; /* Submitted frames removed from the endpoint buffer. */
-+} CellAudioOriginalOutputStatus;
-+
-+/* 0 success, -1 failure/unsupported. Close discards any unread endpoint data;
-+ * discarded frames are never added to consumed_frames. */
-+int ps3_audio_output_original_open(void);
-+int ps3_audio_output_original_status(CellAudioOriginalOutputStatus* status);
-+int ps3_audio_output_original_close(void);
-+/* Exactly 128 stereo frames: 1 accepted, 0 backpressure, -1 failure. */
-+int ps3_audio_output_original_submit128(const float stereo_samples[256]);
-+#endif
-+
- /* NID: 0x0B168F92 */
- s32 cellAudioInit(void);
- 

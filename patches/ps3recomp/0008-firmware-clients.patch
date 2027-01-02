@@ -1,3 +1,31 @@
+--- a/libs/filesystem/cellFs.c
++++ b/libs/filesystem/cellFs.c
+@@ -135,6 +135,10 @@ static int host_path_is_absolute(const char* path)
+  * Also exposed publicly as cellfs_translate_path() for use by other modules. */
+ static int translate_path(const char* ps3_path, char* host_buf, size_t buf_size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_storage_translate(const char*,char*,size_t,const char*);
++    if(ps3_native_storage_translate(ps3_path,host_buf,buf_size,s_root_path)) return 0;
++#endif
+     init_default_mappings();
+ 
+     if (!ps3_path || !host_buf || buf_size == 0)
+@@ -754,6 +758,14 @@ s32 cellFsGetBlockSize(const char* path, u64* sector_size, u64* block_size)
+ /* NID: 0xAA3B4BCD */
+ s32 cellFsGetFreeSize(const char* path, u32* block_size, u64* free_block_count)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ps3_native_storage_free_size(const char*,uint32_t*,uint64_t*);
++    if(!path || !block_size || !free_block_count) return CELL_EFAULT;
++    uint32_t measured_unit;uint64_t measured_blocks;
++    const int32_t status=ps3_native_storage_free_size(gpath(path),&measured_unit,&measured_blocks);
++    if(!status) { vm_write32((u32)(uintptr_t)block_size,measured_unit);vm_write64((u32)(uintptr_t)free_block_count,measured_blocks); }
++    return status;
++#endif
+     printf("[cellFs] GetFreeSize(path='%s')\n", gpath(path) ? gpath(path) : "<null>");
+ 
+     if (!path)
 --- a/libs/filesystem/edat.c
 +++ b/libs/filesystem/edat.c
 @@ -1,3 +1,4 @@
@@ -5,7 +33,7 @@
  /* edat.c -- NPDRM (EDAT/SDAT) decryption. See edat.h for why this lives in the FS layer.
   *
   * The algorithm is the published one (RPCS3's Crypto/unedat.cpp is the clearest
-@@ -675,7 +676,13 @@
+@@ -675,7 +676,13 @@ const char* edat_resolve(const char* host_path, char* buf, size_t cap)
          const char* e = getenv("PS3_EDAT");
          enabled = (e && e[0] == '0') ? 0 : 1;
      }
@@ -30,7 +58,7 @@
  static int  s_score_initialized = 0;
  static char s_fake_username[SCE_NP_ONLINEID_MAX_LENGTH + 1] = "PS3Player";
  
-@@ -57,16 +58,16 @@
+@@ -57,16 +58,16 @@ static void np_build_fake_id(SceNpId* npId)
  
  s32 sceNpInit(u32 poolSize, void* poolPtr)
  {
@@ -54,7 +82,7 @@
      return CELL_OK;
  }
  
-@@ -81,6 +82,7 @@
+@@ -81,6 +82,7 @@ s32 sceNpTerm(void)
          return SCE_NP_ERROR_NOT_INITIALIZED;
  
      s_np_initialized = 0;
@@ -62,1189 +90,6 @@
      return CELL_OK;
  }
  
---- a/libs/system/cellGame.c
-+++ b/libs/system/cellGame.c
-@@ -14,6 +14,10 @@
- #include <limits.h>
- #include <errno.h>
- #include <sys/stat.h>
-+#ifdef PS3_NATIVE_STRICT
-+extern _Noreturn void ps3_native_stop(void);
-+extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
-+#endif
- 
- #ifdef _WIN32
- #  include <windows.h>
-@@ -34,11 +38,16 @@
-  * Internal state
-  * -----------------------------------------------------------------------*/
- 
--static char s_title_id[64]  = "BLES00000";
-+#ifdef PS3_NATIVE_STRICT
-+static char s_title_id[64] = "";
-+#else
-+static char s_title_id[64] = "BLES00000";
-+#endif
- static char s_title[256]    = "Unknown Title";
- static char s_version[16]   = "01.00";
- static char s_system_ver[16] = "00.0000";
- static char s_app_ver[16]   = "01.00";
-+static unsigned s_parameter_strings_present;
- 
- /* Content info / usrdir paths.
-  *
-@@ -57,7 +66,7 @@
-  *
-  * The literal below is only the fallback for a host with no VFS configured;
-  * content_root() resolves the real one on first use. */
--static char s_content_path[CELL_GAME_PATH_MAX] = "./gamedata/dev_hdd0/game";
-+static char s_content_path[32768] = "./gamedata/dev_hdd0/game";
- static int  s_content_path_resolved = 0;
- 
- /* Resolved the same way ppu_fs.cpp resolves the /dev_hdd0 mount: $PS3_HDD0_ROOT
-@@ -70,6 +79,23 @@
-     if (!s_content_path_resolved) {
-         s_content_path_resolved = 1;
-         const char* hdd0 = getenv("PS3_HDD0_ROOT");
-+#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
-+        char utf8[32768];
-+        const wchar_t* wide = _wgetenv(L"PS3_HDD0_ROOT");
-+        if (wide && *wide) {
-+            if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, sizeof utf8, NULL, NULL)) {
-+                fprintf(stderr, "[native-blocked] HDD root cannot be represented as UTF-8\n");
-+                fflush(stderr); ps3_native_stop();
-+            }
-+            hdd0 = utf8;
-+        }
-+#endif
-+#ifdef PS3_NATIVE_STRICT
-+        if (hdd0 && strlen(hdd0) + 6 > sizeof s_content_path) {
-+            fprintf(stderr, "[native-blocked] HDD root exceeds host path capacity\n");
-+            fflush(stderr); ps3_native_stop();
-+        }
-+#endif
-         if (hdd0 && *hdd0)
-             snprintf(s_content_path, sizeof s_content_path, "%s/game", hdd0);
-         else if (ppu_vfs_root && *ppu_vfs_root && strcmp(ppu_vfs_root, ".") != 0)
-@@ -99,6 +125,26 @@
-  * semaphore forever. */
- static int  s_check_is_disc = 1;
- static char s_check_dir[64] = "";
-+#ifdef PS3_NATIVE_STRICT
-+static int s_check_state; /* 0 idle, 1 pending permit, 2 executing */
-+static int s_check_exists, s_check_created;
-+int cellGameReleaseCheck(void)
-+{
-+    int state = __atomic_load_n(&s_check_state, __ATOMIC_ACQUIRE);
-+    if (state == 2 || !__atomic_compare_exchange_n(&s_check_state, &state, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
-+    if (s_check_created) { __atomic_store_n(&s_check_state, state, __ATOMIC_RELEASE); return 0; }
-+    s_check_dir[0] = 0; s_check_exists = 0; s_boot_checked = 0;
-+    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
-+    return 1;
-+}
-+extern int32_t ps3_native_install_create(const char*, const uint8_t*, char*, char*);
-+extern int32_t ps3_native_install_permit(const char*, char*, char*);
-+static int begin_check(void)
-+{
-+    int idle = 0;
-+    return __atomic_compare_exchange_n(&s_check_state, &idle, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-+}
-+#endif
- 
- static void ensure_dirs(const char* path)
- {
-@@ -133,12 +179,14 @@
-  * so installation checks use the destination volume, without creating data. */
- static s32 content_free_kb(void)
- {
--    char path[CELL_GAME_PATH_MAX];
-+    char path[sizeof s_content_path];
-     snprintf(path, sizeof(path), "%s", s_content_path[0] ? s_content_path : ".");
-     for (;;) {
- #ifdef _WIN32
-         ULARGE_INTEGER available;
--        if (GetDiskFreeSpaceExA(path, &available, NULL, NULL)) {
-+        wchar_t wide[32768];
-+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 32768)) break;
-+        if (GetDiskFreeSpaceExW(wide, &available, NULL, NULL)) {
-             u64 kb = available.QuadPart / 1024;
-             return kb > INT32_MAX ? INT32_MAX : (s32)kb;
-         }
-@@ -181,6 +229,10 @@
-             *slash = 0;
-         }
-     }
-+#ifdef PS3_NATIVE_STRICT
-+    fprintf(stderr, "[native-blocked] host free-space query failed\n");
-+    fflush(stderr); ps3_native_stop();
-+#endif
-     return 0;
- }
- 
-@@ -200,6 +252,9 @@
- static s32 content_free_kb_reported(void)
- {
-     const s32 kb = content_free_kb();
-+#ifdef PS3_NATIVE_STRICT
-+    return kb;
-+#endif
-     const char* raw = getenv("PS3_GAME_FREE_SPACE_RAW");
-     if (raw && *raw && *raw != '0') return kb;
-     return kb >= CELL_GAME_FREE_KB_WRAP ? CELL_GAME_FREE_KB_REPORTED : kb;
-@@ -259,7 +314,14 @@
- static int sfo_read_string(const char* sfo_path, const char* key,
-                            char* out, int out_size)
- {
--    FILE* fp = fopen(sfo_path, "rb");
-+    FILE* fp;
-+#ifdef _WIN32
-+    wchar_t wide[32768];
-+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo_path, -1, wide, 32768)) return -1;
-+    fp = _wfopen(wide, L"rb");
-+#else
-+    fp = fopen(sfo_path, "rb");
-+#endif
-     if (!fp) return -1;
-     fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
-     if (sz < 0x14 || sz > (1 << 20)) { fclose(fp); return -1; }
-@@ -282,10 +344,12 @@
-             u32 key_off  = SFO_RD16(e + 0x00);
-             u32 data_len = SFO_RD32(e + 0x04);
-             u32 data_off = SFO_RD32(e + 0x0C);
--            if (key_tab + key_off >= (u32)sz) continue;
--            if (strcmp((const char*)(d + key_tab + key_off), key) != 0) continue;
--            u32 src = data_tab + data_off;
--            if (src >= (u32)sz) break;
-+            u64 key_pos = (u64)key_tab + key_off;
-+            if (key_pos >= (u64)sz || !memchr(d + key_pos, 0, (size_t)sz - (size_t)key_pos)) continue;
-+            if (strcmp((const char*)(d + key_pos), key) != 0) continue;
-+            u64 src = (u64)data_tab + data_off;
-+            if (src >= (u64)sz || !data_len || data_len > (u64)sz - src ||
-+                SFO_RD16(e + 2) != 0x204 || d[src + data_len - 1] != 0) break;
-             int copy = (int)data_len;
-             if (copy > (int)((u32)sz - src)) copy = (int)((u32)sz - src);
-             if (copy >= out_size) copy = out_size - 1;
-@@ -308,6 +372,7 @@
- void cellGame_init_from_paramsfo(const char* sfo_path)
- {
-     char tmp[256];
-+    s_parameter_strings_present = 0;
-     if (sfo_read_string(sfo_path, "TITLE_ID", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-         strncpy(s_title_id, tmp, sizeof(s_title_id) - 1);
-         s_title_id[sizeof(s_title_id) - 1] = '\0';
-@@ -323,25 +388,52 @@
-     if (sfo_read_string(sfo_path, "CATEGORY", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-         if (strcmp(tmp, "HG") == 0)      s_game_type = CELL_GAME_GAMETYPE_HDD;
-         else if (strcmp(tmp, "DG") == 0) s_game_type = CELL_GAME_GAMETYPE_DISC;
-+        if (!strcmp(tmp, "DG") || !strcmp(tmp, "HG")) s_parameter_strings_present |= 8;
-         printf("[cellGame] CATEGORY '%s' -> game type %u\n", tmp, (unsigned)s_game_type);
-     }
-     if (sfo_read_string(sfo_path, "TITLE", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-         strncpy(s_title, tmp, sizeof(s_title) - 1); s_title[sizeof(s_title) - 1] = '\0';
-     }
-     if (sfo_read_string(sfo_path, "VERSION", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-+        if (strlen(tmp) < sizeof s_version) s_parameter_strings_present |= 1;
-         strncpy(s_version, tmp, sizeof(s_version) - 1); s_version[sizeof(s_version) - 1] = '\0';
-     }
-     if (sfo_read_string(sfo_path, "PS3_SYSTEM_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-+        if (strlen(tmp) < sizeof s_system_ver) s_parameter_strings_present |= 2;
-         strncpy(s_system_ver, tmp, sizeof(s_system_ver) - 1);
-         s_system_ver[sizeof(s_system_ver) - 1] = '\0';
-     }
-     if (sfo_read_string(sfo_path, "APP_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-+        if (strlen(tmp) < sizeof s_app_ver) s_parameter_strings_present |= 4;
-         strncpy(s_app_ver, tmp, sizeof(s_app_ver) - 1); s_app_ver[sizeof(s_app_ver) - 1] = '\0';
-     }
- }
-+
-+#ifdef PS3_NATIVE_STRICT
-+int cellGameDataIdentityHost(const char* directory, const char* title)
-+{
-+    extern int ps3_native_install_validate(const char*);
-+    if (!directory || !title || !*title || !ps3_native_install_validate(directory)) return 0;
-+    char path[sizeof s_content_path], identity[64];
-+    const int length = snprintf(path, sizeof path, "%s/%s/PARAM.SFO", content_root(), directory);
-+    return length > 0 && (size_t)length < sizeof path &&
-+        !sfo_read_string(path, "TITLE_ID", identity, sizeof identity) && !strcmp(identity, title);
-+}
-+#endif
- 
- /* Central title-id accessor so other modules (cellSysutil etc.) don't hardcode it. */
- const char* cellGame_get_title_id(void) { return s_title_id; }
-+const char* cellGame_get_parameter_string(s32 id)
-+{
-+    switch (id) {
-+    case CELL_GAME_PARAMID_TITLE_ID: return s_title_id[0] ? s_title_id : NULL;
-+    case CELL_GAME_PARAMID_VERSION: return s_parameter_strings_present & 1 ? s_version : NULL;
-+    case CELL_GAME_PARAMID_PS3_SYSTEM_VER: return s_parameter_strings_present & 2 ? s_system_ver : NULL;
-+    case CELL_GAME_PARAMID_APP_VER: return s_parameter_strings_present & 4 ? s_app_ver : NULL;
-+    default: return NULL;
-+    }
-+}
-+
- /* The title id when the booted title is an HDD game (CATEGORY "HG"), else NULL:
-  * its /dev_hdd0/game/<id>/ IS the booted game directory (sys_fs.c). */
- const char* cellGame_get_hdd_title_id(void)
-@@ -349,32 +441,60 @@
-     return s_game_type == CELL_GAME_GAMETYPE_HDD && s_title_id[0] ? s_title_id : NULL;
- }
- 
--/* Whether the title was started as a game patch (CATEGORY GP over a disc
-- * game). The port boots the title itself, never a patch.
-- *
-- * libsysutil_game (FW 4.93) cellGamePatchCheck(size, reserved): a non-NULL
-- * `reserved` is PARAM (0x8002CB07), tested before anything else. `size` is not
-- * tested up front: the firmware looks at it only once the title is known to be
-- * a patch, to decide whether to write the sizes, so a NULL `size` changes
-- * nothing on a non-patch boot. RPCS3 does not test `reserved`. The non-patch
-- * answer stays the local NOTPATCH: the firmware's static non-patch literal
-- * (0x8002CB06, its INTERNAL value) was only proven on a successful lookup and
-- * the live boot value is unobserved, so that mapping awaits a console probe. */
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGamePatchCheckHost(CellGameContentSize* size)
-+{
-+    (void)size;
-+    const char* path = getenv("PS3_BOOT_PATH");
-+    // basic_plugins 4.93 0x2D624: plain disc -> type 1/attributes 0;
-+    // 0x2D314 -> 0x2D4AC -> 0x2D46C returns CB27 before any size write.
-+    if ((s_parameter_strings_present & 8) && s_game_type == CELL_GAME_GAMETYPE_DISC &&
-+        path && !strcmp(path, "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN")) return CELL_GAME_ERROR_NOTPATCH;
-+    fprintf(stderr, "[native-blocked] patch check requires a verified plain-disc launch; patch/other boot contexts remain unaudited\n");
-+    fflush(stderr); ps3_native_stop();
-+}
-+#endif
- s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved)
- {
-+    // The original client rejects reserved before submitting GAME patchCheck.
-+    if (reserved) return CELL_GAME_ERROR_PARAM;
-+#ifdef PS3_NATIVE_STRICT
-+    return cellGamePatchCheckHost(size);
-+#else
-     (void)size;
--    if (reserved) {
--        printf("[cellGame] PatchCheck(reserved=0x%X) -> PARAM\n", reserved);
--        return CELL_GAME_ERROR_PARAM;
--    }
--    printf("[cellGame] PatchCheck() -> not a patch\n");
-     return CELL_GAME_ERROR_NOTPATCH;
--}
--
--s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
-+#endif
-+}
-+
-+s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size, char* dirName)
-+{
-+    u32 host_type = 0, host_attributes = 0;
-+    CellGameContentSize host_size;
-+    char host_directory[CELL_GAME_DIRNAME_SIZE];
-+    s32 result = cellGameBootCheckHost(&host_type, &host_attributes, &host_size, host_directory);
-+    if (result) return result;
-+    if (type) vm_write32((u32)(uintptr_t)type, host_type);
-+    if (attributes) vm_write32((u32)(uintptr_t)attributes, host_attributes);
-+    if (size) {
-+        const u32 address = (u32)(uintptr_t)size;
-+        vm_write32(address, (u32)host_size.hddFreeSizeKB);
-+        vm_write32(address + 4, (u32)host_size.sizeKB);
-+        vm_write32(address + 8, (u32)host_size.sysSizeKB);
-+    }
-+    /* Original client 4.93 0x35B8 only publishes dirName for HDD content. */
-+    if (dirName && host_type == CELL_GAME_GAMETYPE_HDD)
-+        memcpy(vm_base + (u32)(uintptr_t)dirName, host_directory, strlen(host_directory) + 1);
-+    return result;
-+}
-+
-+s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size,
-                        char* dirName)
- {
-     printf("[cellGame] BootCheck()\n");
-+#ifdef PS3_NATIVE_STRICT
-+    if (!s_title_id[0]) return CELL_GAME_ERROR_BROKEN;
-+    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
-+#endif
- 
-     /* Build paths based on title ID */
-     snprintf(s_content_info_path, sizeof(s_content_info_path),
-@@ -390,29 +510,18 @@
-     for (char* p = s_tmp_path; *p; p++) if (*p == '/') *p = '\\';
- #endif
- 
--    /* The HLE bridge passes the GUEST addresses of these out-params (the PPC
--     * r3-r6 values), not host pointers. Translate through vm_base and write
--     * big-endian via vm_write32 -- dereferencing them directly would fault on
--     * the guest stack address (e.g. 0x0FEFFB60). */
--    uint32_t type_ea = (uint32_t)(uintptr_t)type;
--    uint32_t attr_ea = (uint32_t)(uintptr_t)attributes;
--    uint32_t size_ea = (uint32_t)(uintptr_t)size;
--    uint32_t dir_ea  = (uint32_t)(uintptr_t)dirName;
--
--    if (type_ea) vm_write32(type_ea, (uint32_t)s_game_type);
--    if (attr_ea) vm_write32(attr_ea, 0);
--
--    if (size_ea) {
--        vm_write32(size_ea + 0, (u32)content_free_kb_reported());
--        vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
--        vm_write32(size_ea + 8, 0);                           /* sysSizeKB */
--    }
--
--    if (dir_ea) {
--        size_t len = strlen(s_title_id);
--        if (len > CELL_GAME_DIRNAME_SIZE - 1) len = CELL_GAME_DIRNAME_SIZE - 1;
--        memcpy(vm_base + dir_ea, s_title_id, len);
--        vm_base[dir_ea + len] = '\0';
-+    if (type) *type = s_game_type;
-+    if (attributes) *attributes = 0;
-+    if (size) {
-+        size->hddFreeSizeKB = content_free_kb_reported();
-+        /* basic_plugins 4.93 0x2D86C skips both size writes for DISC;
-+         * VSH 0x12C0E0 initialized them to zero before the call. */
-+        size->sizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : CELL_GAME_SIZEKB_NOTCALC;
-+        size->sysSizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : 4;
-+    }
-+    if (dirName) {
-+        strncpy(dirName, s_game_type == CELL_GAME_GAMETYPE_DISC ? "PS3_GAME" : s_title_id, CELL_GAME_DIRNAME_SIZE - 1);
-+        dirName[CELL_GAME_DIRNAME_SIZE - 1] = 0;
-     }
- 
-     s_boot_checked = 1;
-@@ -422,11 +531,52 @@
-     strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
-     s_check_dir[sizeof(s_check_dir) - 1] = '\0';
-     printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
-+#ifdef PS3_NATIVE_STRICT
-+    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
-+#endif
-     return CELL_OK;
- }
- 
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath)
-+{
-+    int pending = 1;
-+    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-+        return CELL_GAME_ERROR_FAILURE;
-+    char info[128] = "", user[128] = "";
-+    s32 result = CELL_OK;
-+    if (s_check_is_disc) {
-+        strcpy(info, "/dev_bdvd/PS3_GAME"); strcpy(user, "/dev_bdvd/PS3_GAME/USRDIR");
-+    } else if (s_check_created) result = ps3_native_install_permit(s_check_dir, info, user);
-+    else if (s_check_exists) {
-+        snprintf(info, sizeof info, "/dev_hdd0/game/%s", s_check_dir);
-+        snprintf(user, sizeof user, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
-+    }
-+    if (!result) {
-+        if (!s_check_is_disc && info[0]) {
-+            extern void ps3_native_storage_content_permit(const char*);
-+            ps3_native_storage_content_permit(s_check_dir);
-+        }
-+        if (contentInfoPath) memcpy(contentInfoPath, info, strlen(info) + 1);
-+        if (usrdirPath) memcpy(usrdirPath, user, strlen(user) + 1);
-+    }
-+    s_check_created = 0;
-+    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
-+    return result;
-+}
-+#endif
-+
- s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    char info[128], user[128];
-+    s32 result = cellGameContentPermitHost(info, user);
-+    if (!result) {
-+        if (contentInfoPath) ppu_write_coherent((u32)(uintptr_t)contentInfoPath, info, (u32)strlen(info) + 1);
-+        if (usrdirPath) ppu_write_coherent((u32)(uintptr_t)usrdirPath, user, (u32)strlen(user) + 1);
-+    }
-+    return result;
-+#endif
-     printf("[cellGame] ContentPermit() -> %s\n",
-            s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
- 
-@@ -467,11 +617,82 @@
-         memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
-     }
- 
-+#ifdef PS3_NATIVE_STRICT
-+    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
-+#endif
-     return CELL_OK;
- }
- 
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGameDataCheckHost(u32 type, const char* name, CellGameContentSize* size)
-+{
-+    if (type != CELL_GAME_GAMETYPE_GAMEDATA) {
-+        fprintf(stderr, "[native-blocked] unreviewed content-check type\n");
-+        fflush(stderr); ps3_native_stop();
-+    }
-+    extern int ps3_native_install_validate(const char*);
-+    size_t length = 0;
-+    if (name) while (length < CELL_GAME_DIRNAME_SIZE && name[length]) ++length;
-+    if (!length || length >= CELL_GAME_DIRNAME_SIZE || !ps3_native_install_validate(name)) return CELL_GAME_ERROR_PARAM;
-+    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
-+    char sfo[sizeof s_content_path];
-+    int n = snprintf(sfo, sizeof sfo, "%s/%s/PARAM.SFO", content_root(), name);
-+    if (n < 0 || (size_t)n >= sizeof sfo) {
-+        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
-+        return CELL_GAME_ERROR_PARAM;
-+    }
-+    HOST_STAT_T st;
-+#ifdef _WIN32
-+    wchar_t wide[32768];
-+    int rc = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo, -1, wide, 32768) ? _wstat64(wide, &st) : -1;
-+#else
-+    int rc = HOST_STAT(sfo, &st);
-+#endif
-+    int exists = rc == 0;
-+    char category[8];
-+    if (!exists && errno != ENOENT && errno != ENOTDIR) {
-+        fprintf(stderr, "[native-blocked] host game-data metadata lookup failed\n");
-+        fflush(stderr); ps3_native_stop();
-+    }
-+    if (exists && (st.st_size > (1 << 20) ||
-+                   sfo_read_string(sfo, "CATEGORY", category, sizeof category) || strcmp(category, "GD"))) {
-+        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
-+        return CELL_GAME_ERROR_BROKEN;
-+    }
-+    if (size) {
-+        /* Original basic_plugins (ELF SHA256 29a7fec140c26b1b574fff6e05459935ec25498709a8efc08d5cc5da9c83bc3c):
-+         * game interface 1 slot 72 -> 0x2D250 -> 0x33674; 0x33740..0x33764
-+         * assigns sysSizeKB=3 for GAMEDATA, independently of host allocation.
-+         * 0x33F74..0x33F90 preserves NOTCALC when directory size is unknown. */
-+        size->hddFreeSizeKB = content_free_kb_reported();
-+        size->sizeKB = exists ? CELL_GAME_SIZEKB_NOTCALC : 0;
-+        size->sysSizeKB = 3;
-+    }
-+    s_check_is_disc = 0;
-+    snprintf(s_check_dir, sizeof s_check_dir, "%s", name);
-+    s_check_exists = exists; s_check_created = 0;
-+    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
-+    return exists ? CELL_OK : CELL_GAME_RET_NONE;
-+}
-+#endif
-+
- s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    const char* name = dirName ? (const char*)(vm_base + (uint32_t)(uintptr_t)dirName) : NULL;
-+    CellGameContentSize measured;
-+    const s32 result = cellGameDataCheckHost(type, name, size ? &measured : NULL);
-+    if (result >= 0 && size) {
-+        const u32 values[3] = {(u32)measured.hddFreeSizeKB, (u32)measured.sizeKB, (u32)measured.sysSizeKB};
-+        uint8_t data[12];
-+        for (unsigned i = 0; i < 3; ++i) {
-+            data[i * 4] = (uint8_t)(values[i] >> 24); data[i * 4 + 1] = (uint8_t)(values[i] >> 16);
-+            data[i * 4 + 2] = (uint8_t)(values[i] >> 8); data[i * 4 + 3] = (uint8_t)values[i];
-+        }
-+        ppu_write_coherent((uint32_t)(uintptr_t)size, data, sizeof data);
-+    }
-+    return result;
-+#endif
-     /* dirName is a GUEST address -- translate BEFORE any use. The old code
-      * printf'd the raw EA as a host char* and crashed (LBP: read fault at
-      * 0x94AEA0 = the guest EA of its dir string). */
-@@ -652,8 +873,23 @@
-  * returns what the title wrote. ponytail: in memory only, not persisted to a
-  * PARAM.SFO on disk. Add that when a title is found that writes the data, exits,
-  * and expects to read it back on the next run. */
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGameSetParamStringHost(s32 id, const char* value)
-+{
-+    extern int32_t ps3_native_install_string(int32_t, const char*);
-+    int pending = 1;
-+    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-+        return CELL_GAME_ERROR_FAILURE;
-+    const s32 result = s_check_created ? ps3_native_install_string(id, value) : CELL_GAME_ERROR_NOTSUPPORTED;
-+    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
-+    return result;
-+}
-+#endif
- s32 cellGameSetParamString(s32 id, const char* buf)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    return cellGameSetParamStringHost(id, buf ? (const char*)vm_base + (u32)(uintptr_t)buf : NULL);
-+#endif
-     /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
-      * dereference here faults. See [[guest-pointer-abi]]. */
-     uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
-@@ -741,9 +977,35 @@
-     return CELL_OK;
- }
- 
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGameCreateGameDataHost(const CellGameSetInitParams* init, char* info, char* user)
-+{
-+    int pending = 1;
-+    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-+        return CELL_GAME_ERROR_FAILURE;
-+    s32 result;
-+    if (s_check_is_disc) result = CELL_GAME_ERROR_NOTSUPPORTED;
-+    else if (s_check_exists || s_check_created) result = CELL_GAME_ERROR_EXIST;
-+    else {
-+        result = ps3_native_install_create(s_check_dir, (const uint8_t*)init, info, user);
-+        if (!result) s_check_created = 1;
-+    }
-+    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
-+    return result;
-+}
-+#endif
- s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
-                             char* tmp_usrdirPath)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    char info[128], user[128];
-+    const s32 result = cellGameCreateGameDataHost(init ? (const CellGameSetInitParams*)(vm_base + (u32)(uintptr_t)init) : NULL, info, user);
-+    if (!result) {
-+        if (tmp_contentInfoPath) ppu_write_coherent((u32)(uintptr_t)tmp_contentInfoPath, info, (u32)strlen(info) + 1);
-+        if (tmp_usrdirPath) ppu_write_coherent((u32)(uintptr_t)tmp_usrdirPath, user, (u32)strlen(user) + 1);
-+    }
-+    return result;
-+#endif
-     printf("[cellGame] CreateGameData()\n");
- 
-     uint32_t init_ea = (uint32_t)(uintptr_t)init;   /* guest addrs */
---- a/libs/system/sysPrxForUser.c
-+++ b/libs/system/sysPrxForUser.c
-@@ -8,6 +8,7 @@
- 
- #include "../../runtime/memory/vm_watch_hooks.h"
- #include "sysPrxForUser.h"
-+s32 sys_process_is_stack(u32 address) { return (address >> 28) == 0xDu; }
- #include "../../runtime/memory/vm.h"
- #include <ps3emu/guest_call.h>
- #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32: translate + byte-swap */
-@@ -59,6 +60,31 @@
- static void slot_lock(void)   { pthread_mutex_lock(&s_slot_lock); }
- static void slot_unlock(void) { pthread_mutex_unlock(&s_slot_lock); }
- #endif
-+
-+static u32 s_spu_printf_callbacks[4];
-+s32 _sys_spu_printf_initialize(u32 attach_group, u32 detach_group, u32 attach_thread, u32 detach_thread)
-+{
-+    slot_lock();
-+    s_spu_printf_callbacks[0] = attach_group;
-+    s_spu_printf_callbacks[1] = detach_group;
-+    s_spu_printf_callbacks[2] = attach_thread;
-+    s_spu_printf_callbacks[3] = detach_thread;
-+    slot_unlock();
-+    return CELL_OK;
-+}
-+
-+s32 _sys_spu_printf_finalize(void)
-+{
-+    return _sys_spu_printf_initialize(0, 0, 0, 0);
-+}
-+
-+u32 ps3_spu_printf_callback(u32 index)
-+{
-+    slot_lock();
-+    u32 callback = index < 4 ? s_spu_printf_callbacks[index] : 0;
-+    slot_unlock();
-+    return callback;
-+}
- 
- /* Reset all lwmutex/lwcond state — call before CRT redirect to game main */
- void sys_lwmutex_reset_all(void)
-@@ -175,7 +201,7 @@
-     g_sys_process_exit_code   = exitcode;
-     g_sys_process_exit_called = 1;
-     printf("[sysPrxForUser] sys_process_exit(code=%d)\n", exitcode);
--#ifdef _WIN32
-+#if defined(_WIN32) && !defined(PS3_NATIVE_STRICT)
-     /* The RSX present thread runs at ~60Hz; a title that finishes in a few ms
-      * would tear down before the first frame is ever presented. Hold
-      * indefinitely with CELLMARK_HOLD so the last rendered frame is
-@@ -186,6 +212,7 @@
-      * teardown assert triggered by incomplete SPU/SPURS state (a timing race).
-      * Ignoring the exit on the calling thread lets the render loop keep running
-      * so we can see whether sustained execution produces on-screen content. */
-+#ifndef PS3_NATIVE_STRICT
-     if (getenv("YDKJ_NOEXIT")) {
-         printf("[sysPrxForUser] sys_process_exit IGNORED (YDKJ_NOEXIT) -- parking thread\n");
-         fflush(stdout);
-@@ -197,12 +224,23 @@
- #endif
-         }
-     }
-+#endif
-     exit(exitcode);
- }
- 
- s32 sys_process_getpid(void)
- {
--    return 1001;
-+#ifdef PS3_NATIVE_STRICT
-+    extern uint32_t guest_process_pid(void);
-+    return (s32)guest_process_pid();
-+#else
-+    /* The currently supported guest session owns this native process. */
-+#ifdef _WIN32
-+    return (s32)GetCurrentProcessId();
-+#else
-+    return (s32)getpid();
-+#endif
-+#endif
- }
- 
- s32 sys_process_get_number_of_object(u32 object_type, u32* count)
-@@ -374,6 +412,7 @@
- 
- s32 _sys_strncmp(const char* s1, const char* s2, u32 size)
- {
-+    if (!size) return 0;
-     const char* a = (const char*)yz_g2h(s1); const char* b = (const char*)yz_g2h(s2);
-     if (!a || !b) return -1;
-     return strncmp(a, b, size);
-@@ -381,15 +420,25 @@
- 
- void* _sys_memset(void* dst, s32 val, u32 size)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern void ppu_memset_coherent(u32, int, u32);
-+    ppu_memset_coherent((u32)(uintptr_t)dst, val, size);
-+#else
-     void* d = yz_g2h(dst);
-     if (d) memset(d, val, size);
-+#endif
-     return dst;
- }
- 
- void* _sys_memcpy(void* dst, const void* src, u32 size)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern void ppu_memcpy_coherent(u32, u32, u32);
-+    ppu_memcpy_coherent((u32)(uintptr_t)dst, (u32)(uintptr_t)src, size);
-+#else
-     void* d = yz_g2h(dst); const void* s = yz_g2h(src);
-     if (d && s) memcpy(d, s, size);
-+#endif
-     return dst;
- }
- 
-@@ -456,44 +505,33 @@
-     return CELL_EAGAIN;
- }
- 
--/* sys_ppu_thread_once(once_ctrl, init)
-- *
-- * Runs `init` exactly once, the pthread_once of the lv2 user library. It was
-- * not implemented at all, so it fell through to the unresolved-NID handler,
-- * which returns CELL_OK -- success, without ever running the initialiser. Every
-- * subsystem that brings itself up this way was therefore left uninitialised
-- * while its caller was told the init had happened, and the failure only shows
-- * up later as a state error from the first call that needs it.
-- *
-- * Tokyo Jungle reaches its SPURS bring-up through one of these; with the
-- * initialiser skipped, the very next check returns CELL_ESTAT and the whole
-- * bring-up -- including the allocation of the buffer its loader reads into --
-- * is abandoned.
-- *
-- * `once_ctrl` is a guest word, zero before the first call (SYS_PPU_THREAD_ONCE_
-- * INIT). `init` is a function DESCRIPTOR, so it goes through the guest caller.
-- * ponytail: reuses the slot lock rather than a per-control one -- the call is
-- * rare and only ever contended at start-up. */
-+/* The once service serializes initializers independently of slot allocation.
-+ * Publish DONE only after the guest initializer has returned. */
-+#ifdef _WIN32
-+static SRWLOCK s_once_lock = SRWLOCK_INIT;
-+#define once_lock() AcquireSRWLockExclusive(&s_once_lock)
-+#define once_unlock() ReleaseSRWLockExclusive(&s_once_lock)
-+#else
-+static pthread_mutex_t s_once_lock = PTHREAD_MUTEX_INITIALIZER;
-+#define once_lock() pthread_mutex_lock(&s_once_lock)
-+#define once_unlock() pthread_mutex_unlock(&s_once_lock)
-+#endif
- 
- s32 sys_ppu_thread_once(u32 once_ctrl_ea, u32 init_opd)
- {
--    if (!once_ctrl_ea)
--        return (s32)CELL_EINVAL;
--
--    slot_lock();
--    const int first = (vm_read32(once_ctrl_ea) == 0);
--    if (first)
--        vm_write32(once_ctrl_ea, 1);
--    slot_unlock();
--
--    if (first && init_opd && g_ps3_guest_caller) {
--        static int n = 0;
--        if (PS3_LOG_FIRST(n, 8))
--            printf("[sysPrxForUser] sys_ppu_thread_once: running init 0x%08X"
--                   " (ctrl 0x%08X)\n", init_opd, once_ctrl_ea);
--        g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
--    }
--    return CELL_OK;
-+    if (!once_ctrl_ea || (once_ctrl_ea & 3)) return (s32)CELL_EINVAL;
-+    once_lock();
-+    s32 result = CELL_OK;
-+    if (vm_read32(once_ctrl_ea) == 0) {
-+        if (!init_opd || !g_ps3_guest_caller) {
-+            result = (s32)CELL_EINVAL;
-+        } else {
-+            g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
-+            vm_write32(once_ctrl_ea, 1);
-+        }
-+    }
-+    once_unlock();
-+    return result;
- }
- 
- s32 sys_lwmutex_create(sys_lwmutex_t_hle* lwmutex, const sys_lwmutex_attribute_t* attr)
-@@ -947,6 +985,15 @@
-     return 1;
- }
- 
-+int ps3_sysprx_heap_range_backed(u32 address, u32 size)
-+{
-+    if (!size || address < YZ_HEAP_BASE || (u64)address + size > YZ_HEAP_END) return 0;
-+    slot_lock();
-+    int backed = size && address >= YZ_HEAP_BASE && (u64)address + size <= s_heap_bump;
-+    slot_unlock();
-+    return backed;
-+}
-+
- static u32 yz_bin_for(u32 need)
- {
-     u32 b = 4;                            /* 16 bytes minimum */
-@@ -958,6 +1005,7 @@
- static u32 yz_heap_alloc_locked(u32 size, u32 align)
- {
-     if (align < 16) align = 16;
-+    if (align & (align - 1u)) return 0;
-     /* Anything larger than the window can never fit, and letting it through
-      * wrapped `need` (size + align + 16 in 32 bits) to a tiny bin: a block far
-      * smaller than the caller asked for. */
-@@ -976,6 +1024,7 @@
-          * YZ_HEAP_END and hand out an address outside the window. */
-         if ((1u << b) > YZ_HEAP_END - s_heap_bump) return 0;
-         raw = s_heap_bump;
-+        if (vm_commit(raw, 1u << b) != CELL_OK) { slot_unlock(); return 0; }
-         s_heap_bump += (1u << b);
-     }
- 
-@@ -1315,8 +1364,13 @@
- 
- s32 sys_process_get_paramsfo(void* buf)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern int32_t ppu_process_get_paramsfo(uint64_t);
-+    return ppu_process_get_paramsfo((uintptr_t)buf);
-+#else
-     /* PARAM.SFO data — return a minimal valid SFO with title ID */
-     if (!buf) return CELL_EFAULT;
-     memset(yz_g2h(buf), 0, 256);
-     return CELL_OK;
--}
-+#endif
-+}
---- a/libs/system/cellSysutil.c
-+++ b/libs/system/cellSysutil.c
-@@ -113,6 +113,29 @@
- static GuestCompletion* s_completion_head;
- static GuestCompletion* s_completion_tail;
- 
-+/* Retail 4.93 libsysutil 4914/4988: a local client callback registry,
-+ * distinct from public callback slots and from the VSH transport. */
-+static struct { u32 service, opd; } s_internal_clients[32];
-+s32 ps3_sysutil_client_register(u32 service, u32 opd)
-+{
-+    COMPLETION_LOCK();
-+    for (unsigned i = 0; i < 32; ++i) if (!s_internal_clients[i].service) {
-+        s_internal_clients[i].opd = opd;
-+        s_internal_clients[i].service = service;
-+        COMPLETION_UNLOCK(); return CELL_OK;
-+    }
-+    COMPLETION_UNLOCK(); return (s32)0x8002B004u;
-+}
-+s32 ps3_sysutil_client_unregister(u32 service)
-+{
-+    COMPLETION_LOCK();
-+    for (unsigned i = 0; i < 32; ++i) if (s_internal_clients[i].service == service) {
-+        s_internal_clients[i].opd = s_internal_clients[i].service = 0;
-+        COMPLETION_UNLOCK(); return CELL_OK;
-+    }
-+    COMPLETION_UNLOCK(); return (s32)0x8002B005u;
-+}
-+
- s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
- {
-     if (!opd) return CELL_OK;
-@@ -381,8 +404,12 @@
- 
- static s32 sysutil_language(void)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    s32 lang = -1;
-+#else
-     static s32 lang = -1;
-     if (lang >= 0) return lang;
-+#endif
-     static const struct { const char* code; s32 id; } k[] = {
-         {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
-         {"en-us", CELL_SYSUTIL_LANG_ENGLISH_US}, {"fr", CELL_SYSUTIL_LANG_FRENCH},
-@@ -416,22 +443,85 @@
-         for (unsigned i = 0; host[0] && i < sizeof k / sizeof k[0]; i++)
-             if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
-     }
-+#ifdef PS3_NATIVE_STRICT
-+    if (!strcmp(from, "default")) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr, "[native-blocked] no supported configured or host system language\n");
-+        fflush(stderr); ps3_native_stop();
-+    }
-+#endif
-     printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
-     return lang;
- }
- 
-+s32 cellSysutilGetSystemLanguageHost(s32 parameter)
-+{
-+    const s32 language = sysutil_language();
-+    /* VSH 4.93 0x123510..0x1236C4; libsysutil 0x14898..0x14920
-+     * selects the wire parameter from the caller's SDK version. */
-+    switch (parameter) {
-+    case 0x111: return language;
-+    case 0x2101:
-+        if (language == CELL_SYSUTIL_LANG_POLISH) return CELL_SYSUTIL_LANG_ENGLISH_US;
-+        /* fall through */
-+    case 0x2102:
-+        if (language == CELL_SYSUTIL_LANG_PORTUGUESE_BR) return CELL_SYSUTIL_LANG_PORTUGUESE_PT;
-+        if (language >= CELL_SYSUTIL_LANG_ENGLISH_GB) return CELL_SYSUTIL_LANG_ENGLISH_US;
-+        return language;
-+    case 0x2103: return language == CELL_SYSUTIL_LANG_TURKISH ? 18 : language;
-+    default: return CELL_SYSUTIL_ERROR_VALUE;
-+    }
-+}
-+
-+s32 cellSysutilGetInputPreferenceHost(s32 id)
-+{
-+    if(id==CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN) {
-+        const char* configured=getenv("PS3_ENTER_BUTTON");
-+        if(configured && !strcmp(configured,"cross")) return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
-+        if(configured && !strcmp(configured,"circle")) return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CIRCLE;
-+#ifdef PS3_NATIVE_STRICT
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] enter button requires an explicit cross/circle preference\n");
-+        fflush(stderr);ps3_native_stop();
-+#endif
-+        return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
-+    }
-+    const char* configured = id == CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE ? getenv("PS3_PAD_RUMBLE") :
-+        id == CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER ? getenv("PS3_MAGNETOMETER") : NULL;
-+    if (configured && !strcmp(configured, "on")) return 1;
-+    if (configured && !strcmp(configured, "off")) return 0;
-+#ifdef PS3_NATIVE_STRICT
-+    extern void ps3_native_stop(void);
-+    fprintf(stderr, "[native-blocked] input preference 0x%X requires a persisted on/off value\n", id);
-+    fflush(stderr); ps3_native_stop();
-+#endif
-+    return 1;
-+}
-+
- s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
- {
-+#ifdef PS3_NATIVE_STRICT
-+    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
-+    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN &&
-+        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER &&
-+        (id < 0x2101 || id > 0x2103)) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr, "[native-blocked] system preference requires audit id=0x%X\n", id);
-+        fflush(stderr); ps3_native_stop();
-+    }
-+    if (!value_ea || !ps3_native_guest_range_backed(value_ea, 4)) return CELL_SYSUTIL_ERROR_VALUE;
-+#endif
-     if (!value_ea)
-         return CELL_SYSUTIL_ERROR_VALUE;
- 
-     s32 v = 0;
-     switch (id) {
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
--        v = sysutil_language();
-+    case 0x2101: case 0x2102: case 0x2103:
-+        v = cellSysutilGetSystemLanguageHost(id);
-         break;
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
--        v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
-+        v=cellSysutilGetInputPreferenceHost(id);
-         break;
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
-@@ -448,7 +538,8 @@
-     }
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
--    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
-+    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:
-+    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
-     case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
-     default:
-@@ -457,7 +548,14 @@
-         break;
-     }
- 
-+#ifdef PS3_NATIVE_STRICT
-+    extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
-+    const uint8_t data[4] = {(uint8_t)((u32)v >> 24), (uint8_t)((u32)v >> 16),
-+                              (uint8_t)((u32)v >> 8), (uint8_t)v};
-+    ppu_write_coherent(value_ea, data, 4);
-+#else
-     vm_write32(value_ea, (uint32_t)v);
-+#endif
-     return CELL_OK;
- }
- 
-@@ -497,43 +595,74 @@
-  * BGM playback control
-  * -----------------------------------------------------------------------*/
- 
-+s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled)
-+{
-+    if(enabled>1) return CELL_SYSUTIL_ERROR_VALUE;
-+#ifdef PS3_NATIVE_STRICT
-+    if(__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] background music policy with active playback needs its player protocol\n");
-+        fflush(stderr);ps3_native_stop();
-+    }
-+#endif
-+    __atomic_store_n(&s_bgm_enabled,(s32)enabled,__ATOMIC_RELEASE);
-+    return CELL_OK;
-+}
-+u32 cellSysutilGetBgmPlaybackPolicyHost(void) { return (u32)__atomic_load_n(&s_bgm_enabled,__ATOMIC_ACQUIRE); }
- s32 cellSysutilEnableBgmPlayback(void)
- {
-     printf("[cellSysutil] EnableBgmPlayback()\n");
--    s_bgm_enabled = 1;
--    return CELL_OK;
-+    return cellSysutilSetBgmPlaybackPolicyHost(1);
- }
- 
- s32 cellSysutilDisableBgmPlayback(void)
- {
-     printf("[cellSysutil] DisableBgmPlayback()\n");
--    s_bgm_enabled = 0;
-+#ifdef PS3_NATIVE_STRICT
-+    return cellSysutilSetBgmPlaybackPolicyHost(0);
-+#else
-+    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
-     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
-     return CELL_OK;
-+#endif
- }
- 
--s32 cellSysutilGetBgmPlaybackStatus(s32* status)
-+s32 ps3_native_bgm_status(void* output)
- {
--    /* `status` is a GUEST address (YDKJ's "FMOD BGM status query thread" passes its
--     * own stack, e.g. 0xD011FF00) -- the old `*status = ...` dereferenced it as a
--     * HOST pointer and segfaulted (same bug the GetSystemParamInt comment above
--     * describes). It is also NOT an s32 out-param: the real API fills a
--     * CellSysutilBgmPlaybackStatus (guest, big-endian):
--     *   +0x00 u8  playerState        +0x01 u8 reserved[7]
--     *   +0x08 char contentId[16]     +0x18 u8 reserved2[8]
--     *   +0x20 s32 currentFadeRatio   +0x24 u8 reserved3[4]     (0x28 bytes)
--     */
--    uint32_t out_ea = (uint32_t)(uintptr_t)status;
--    if (!out_ea)
--        return CELL_SYSUTIL_ERROR_VALUE;
--
--    for (uint32_t o = 0; o < 0x28; o += 4)
--        vm_write32(out_ea + o, 0);
--    vm_write8(out_ea + 0x00, (uint8_t)s_bgm_status);   /* playerState */
--    vm_write32(out_ea + 0x20, 0);                      /* currentFadeRatio */
-+    if (!output) return CELL_SYSUTIL_ERROR_TYPE;
-+    if (__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] background music status with active playback needs its player protocol\n");
-+        fflush(stderr);ps3_native_stop();
-+    }
-+    /* Original VSH 17BC98..17BD98: absent content retains FF; no player
-+     * leaves fade 0. Only the existing session's stopped state is implemented. */
-+    uint8_t* bytes=(uint8_t*)output;
-+    memset(bytes,0,32);
-+    bytes[0]=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
-+    bytes[1]=(uint8_t)!cellSysutilGetBgmPlaybackPolicyHost();
-+    memset(bytes+2,0xFF,16);
-     return CELL_OK;
- }
- 
-+s32 cellSysutilGetBgmPlaybackStatus(s32* status)
-+{
-+    const uintptr_t address=(uintptr_t)status;
-+    if (!address) return CELL_SYSUTIL_ERROR_TYPE;
-+#ifdef PS3_NATIVE_STRICT
-+    extern int ps3_native_guest_range_backed(uint32_t,uint32_t);
-+    if (address>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)address,32)) {
-+        extern void ps3_native_stop(void);
-+        fprintf(stderr,"[native-blocked] background music status guest output is not backed\n");
-+        fflush(stderr);ps3_native_stop();
-+    }
-+#endif
-+    uint8_t bytes[32];
-+    const s32 result=ps3_native_bgm_status(bytes);
-+    if (!result) for (unsigned i=0;i<sizeof bytes;++i) vm_write8(address+i,bytes[i]);
-+    return result;
-+}
-+
- s32 cellSysutilSetBgmPlaybackExtraParam(void* param)
- {
-     (void)param;
-@@ -545,16 +674,19 @@
- {
-     (void)param;
-     printf("[cellSysutil] EnableBgmPlaybackEx(%d)\n", param);
--    s_bgm_enabled = 1;
--    return CELL_OK;
-+    return cellSysutilSetBgmPlaybackPolicyHost(1);
- }
- 
- s32 cellSysutilDisableBgmPlaybackEx(void)
- {
-     printf("[cellSysutil] DisableBgmPlaybackEx()\n");
--    s_bgm_enabled = 0;
-+#ifdef PS3_NATIVE_STRICT
-+    return cellSysutilSetBgmPlaybackPolicyHost(0);
-+#else
-+    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
-     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
-     return CELL_OK;
-+#endif
- }
- 
- /* ---------------------------------------------------------------------------
-@@ -732,11 +864,29 @@
-  * calls sys_process_exit, which ends the process here (exit()). A title that
-  * has not done so within PS3_QUIT_GRACE_MS (default 3000) is ended for it,
-  * as the console does: once no save is being written (cellSaveData.c
-- * ps3_savedata_busy, waited on for up to 10 s), with stdio flushed and the
-- * atexit handlers run, exit(0) -- a normal end for whatever launched the
-- * game. Runs on its own thread, so the caller (the main thread, the frame
-- * clock) returns at once; a second request is ignored.
-+ * ps3_savedata_busy or a host save backend registered through
-+ * ps3_host_set_quit_busy, waited on for up to 10 s), with stdio flushed, the
-+ * process ends with status 0 -- a normal end for whatever launched the game.
-+ * Guest, audio and GPU threads are still running then, so process teardown
-+ * (atexit handlers, static destructors) must not run under them: the process
-+ * is ended at once, as the console ends a title. Runs on its own thread, so
-+ * the caller (the main thread, the frame clock) returns at once; a second
-+ * request is ignored.
-  * -----------------------------------------------------------------------*/
-+static int (*volatile s_quit_busy)(void);
-+
-+void ps3_host_set_quit_busy(int (*busy)(void))
-+{
-+    __atomic_store_n(&s_quit_busy, busy, __ATOMIC_RELEASE);
-+}
-+
-+static int host_quit_save_busy(void)
-+{
-+    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
-+    int (*busy)(void) = __atomic_load_n(&s_quit_busy, __ATOMIC_ACQUIRE);
-+    return ps3_savedata_busy() || (busy && busy());
-+}
-+
- #ifdef _WIN32
- static DWORD WINAPI host_quit_thread(LPVOID unused)
- #else
-@@ -745,7 +895,6 @@
- #endif
- {
-     (void)unused;
--    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
-     int grace = 3000;
-     { const char* e = getenv("PS3_QUIT_GRACE_MS"); if (e && *e) grace = atoi(e); }
-     if (grace < 0) grace = 0;
-@@ -768,7 +917,7 @@
- #endif
-     }
-     int waited = 0;
--    while (ps3_savedata_busy() && waited < 10000) {
-+    while (host_quit_save_busy() && waited < 10000) {
- #ifdef _WIN32
-         Sleep(step);
- #else
-@@ -777,9 +926,12 @@
-         waited += step;
-     }
-     printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit 0\n",
--           ps3_savedata_busy() ? "yes, gave up" : "no", waited);
-+           host_quit_save_busy() ? "yes, gave up" : "no", waited);
-     fflush(NULL);
--    exit(0);
-+#ifdef _WIN32
-+    TerminateProcess(GetCurrentProcess(), 0);
-+#endif
-+    _Exit(0);
- #ifdef _WIN32
-     return 0;
- #else
---- a/libs/system/cellGame.h
-+++ b/libs/system/cellGame.h
-@@ -96,9 +96,7 @@
- #define CELL_GAME_ERROR_IN_SHUTDOWN    (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x24)
- #define CELL_GAME_ERROR_INVALID_ID     (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x25)
- #define CELL_GAME_ERROR_EXIST          (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x26)
--/* The firmware's static non-patch literal is 0x8002CB06 (its INTERNAL value),
-- * but the live boot lookup value is unobserved; see the PatchCheck notes. The
-- * local name keeps the SDK's 0xCB27 until a console probe settles the mapping. */
-+/* basic_plugins 4.93 plain-disc branch; other launch contexts require audit. */
- #define CELL_GAME_ERROR_NOTPATCH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x27)
- #define CELL_GAME_ERROR_INVALID_THEME_FILE (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x28)
- #define CELL_GAME_ERROR_BOOTPATH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x50)
-@@ -135,6 +133,9 @@
- 
- /* Central title-id accessor (so other modules don't hardcode placeholders). */
- const char* cellGame_get_title_id(void);
-+/* NULL when unsupported or absent; version fields require actual PARAM.SFO data. */
-+const char* cellGame_get_parameter_string(s32 id);
-+int cellGameDataIdentityHost(const char* directory, const char* title);
- const char* cellGame_get_hdd_title_id(void);
- const char* cellGame_get_title(void);
- 
-@@ -148,13 +149,19 @@
-  * Functions
-  * -----------------------------------------------------------------------*/
- 
-+s32 cellGamePatchCheckHost(CellGameContentSize* size);
- s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved);
- s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
-                        char* dirName);
-+s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size, char* dirName);
- 
- s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath);
-+#ifdef PS3_NATIVE_STRICT
-+s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath);
-+#endif
- 
- s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size);
-+s32 cellGameDataCheckHost(u32 type, const char* dirName, CellGameContentSize* size);
- 
- s32 cellGameDataCheckCreate(u32 version, const char* dirName, u32 errDialog,
-                             void* funcStat, u32 container);
-@@ -167,7 +174,10 @@
- s32 cellGameGetParamInt(s32 id, s32* value);
- 
- s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);
--
-+s32 cellGameSetParamStringHost(s32 id, const char* value);
-+s32 cellGameSetParamString(s32 id, const char* buf);
-+
-+s32 cellGameCreateGameDataHost(const CellGameSetInitParams* init, char* info, char* user);
- s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
-                             char* tmp_usrdirPath);
- 
---- a/libs/system/sysPrxForUser.h
-+++ b/libs/system/sysPrxForUser.h
-@@ -15,6 +15,7 @@
- #ifdef __cplusplus
- extern "C" {
- #endif
-+s32 sys_process_is_stack(u32 address);
- 
- /* ---------------------------------------------------------------------------
-  * Types
 --- a/libs/network/sceNpTrophy.c
 +++ b/libs/network/sceNpTrophy.c
 @@ -9,6 +9,9 @@
@@ -1257,7 +102,7 @@
  #include "../system/cellSysutil.h"
  #include "ps3emu/guest_call.h"
  #include <stdio.h>
-@@ -65,15 +68,32 @@
+@@ -65,15 +68,32 @@ typedef struct {
      u8                       unlocked[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
      u64                      unlock_time[SCE_NP_TROPHY_MAX_NUM_TROPHIES];
      u32                      total_trophies;
@@ -1290,7 +135,7 @@
  
  /* ---------------------------------------------------------------------------
   * Persistent storage helpers
-@@ -212,6 +232,23 @@
+@@ -231,6 +251,23 @@ void sceNpTrophySetStoragePath(const char* path)
  
  s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
  {
@@ -1314,7 +159,7 @@
      (void)poolPtr; (void)poolSize; (void)containerId; (void)options;
  
      printf("[sceNpTrophy] Init()\n");
-@@ -227,6 +264,22 @@
+@@ -246,6 +283,22 @@ s32 sceNpTrophyInit(void* poolPtr, u32 poolSize, u32 containerId, u64 options)
  
  s32 sceNpTrophyTerm(void)
  {
@@ -1337,7 +182,7 @@
      printf("[sceNpTrophy] Term()\n");
  
      if (!s_trophy_initialized)
-@@ -244,11 +297,42 @@
+@@ -263,11 +316,42 @@ s32 sceNpTrophyTerm(void)
      return CELL_OK;
  }
  
@@ -1380,7 +225,7 @@
      (void)commSign; (void)options;
  
      if (!s_trophy_initialized)
-@@ -291,8 +375,156 @@
+@@ -310,8 +394,156 @@ s32 sceNpTrophyDestroyContext(SceNpTrophyContext context)
      return CELL_OK;
  }
  
@@ -1539,7 +384,7 @@
  
 --- a/libs/network/sceNpTrophy.h
 +++ b/libs/network/sceNpTrophy.h
-@@ -18,8 +18,9 @@
+@@ -18,8 +18,9 @@ extern "C" {
  /* ---------------------------------------------------------------------------
   * Error codes
   * -----------------------------------------------------------------------*/
@@ -1551,7 +396,7 @@
  #define SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT        0x80551603
  #define SCE_NP_TROPHY_ERROR_OUT_OF_MEMORY           0x80551604
  #define SCE_NP_TROPHY_ERROR_INVALID_CONTEXT         0x80551605
-@@ -64,6 +65,15 @@
+@@ -64,6 +65,15 @@ extern "C" {
  typedef s32 SceNpTrophyContext;
  typedef s32 SceNpTrophyHandle;
  typedef s32 SceNpTrophyId;
@@ -1567,37 +412,944 @@
  
  typedef struct SceNpTrophyDetails {
      u32  trophyId;
---- a/libs/filesystem/cellFs.c
-+++ b/libs/filesystem/cellFs.c
-@@ -135,6 +135,10 @@
-  * Also exposed publicly as cellfs_translate_path() for use by other modules. */
- static int translate_path(const char* ps3_path, char* host_buf, size_t buf_size)
+--- a/libs/system/cellGame.c
++++ b/libs/system/cellGame.c
+@@ -14,6 +14,10 @@
+ #include <limits.h>
+ #include <errno.h>
+ #include <sys/stat.h>
++#ifdef PS3_NATIVE_STRICT
++extern _Noreturn void ps3_native_stop(void);
++extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
++#endif
+ 
+ #ifdef _WIN32
+ #  include <windows.h>
+@@ -34,11 +38,16 @@
+  * Internal state
+  * -----------------------------------------------------------------------*/
+ 
+-static char s_title_id[64]  = "BLES00000";
++#ifdef PS3_NATIVE_STRICT
++static char s_title_id[64] = "";
++#else
++static char s_title_id[64] = "BLES00000";
++#endif
+ static char s_title[256]    = "Unknown Title";
+ static char s_version[16]   = "01.00";
+ static char s_system_ver[16] = "00.0000";
+ static char s_app_ver[16]   = "01.00";
++static unsigned s_parameter_strings_present;
+ 
+ /* Content info / usrdir paths.
+  *
+@@ -57,7 +66,7 @@ static char s_app_ver[16]   = "01.00";
+  *
+  * The literal below is only the fallback for a host with no VFS configured;
+  * content_root() resolves the real one on first use. */
+-static char s_content_path[CELL_GAME_PATH_MAX] = "./gamedata/dev_hdd0/game";
++static char s_content_path[32768] = "./gamedata/dev_hdd0/game";
+ static int  s_content_path_resolved = 0;
+ 
+ /* Resolved the same way ppu_fs.cpp resolves the /dev_hdd0 mount: $PS3_HDD0_ROOT
+@@ -70,6 +79,23 @@ static const char* content_root(void)
+     if (!s_content_path_resolved) {
+         s_content_path_resolved = 1;
+         const char* hdd0 = getenv("PS3_HDD0_ROOT");
++#if defined(_WIN32) && defined(PS3_NATIVE_STRICT)
++        char utf8[32768];
++        const wchar_t* wide = _wgetenv(L"PS3_HDD0_ROOT");
++        if (wide && *wide) {
++            if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, sizeof utf8, NULL, NULL)) {
++                fprintf(stderr, "[native-blocked] HDD root cannot be represented as UTF-8\n");
++                fflush(stderr); ps3_native_stop();
++            }
++            hdd0 = utf8;
++        }
++#endif
++#ifdef PS3_NATIVE_STRICT
++        if (hdd0 && strlen(hdd0) + 6 > sizeof s_content_path) {
++            fprintf(stderr, "[native-blocked] HDD root exceeds host path capacity\n");
++            fflush(stderr); ps3_native_stop();
++        }
++#endif
+         if (hdd0 && *hdd0)
+             snprintf(s_content_path, sizeof s_content_path, "%s/game", hdd0);
+         else if (ppu_vfs_root && *ppu_vfs_root && strcmp(ppu_vfs_root, ".") != 0)
+@@ -99,6 +125,26 @@ static u32  s_game_type = CELL_GAME_GAMETYPE_DISC;
+  * semaphore forever. */
+ static int  s_check_is_disc = 1;
+ static char s_check_dir[64] = "";
++#ifdef PS3_NATIVE_STRICT
++static int s_check_state; /* 0 idle, 1 pending permit, 2 executing */
++static int s_check_exists, s_check_created;
++int cellGameReleaseCheck(void)
++{
++    int state = __atomic_load_n(&s_check_state, __ATOMIC_ACQUIRE);
++    if (state == 2 || !__atomic_compare_exchange_n(&s_check_state, &state, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
++    if (s_check_created) { __atomic_store_n(&s_check_state, state, __ATOMIC_RELEASE); return 0; }
++    s_check_dir[0] = 0; s_check_exists = 0; s_boot_checked = 0;
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++    return 1;
++}
++extern int32_t ps3_native_install_create(const char*, const uint8_t*, char*, char*);
++extern int32_t ps3_native_install_permit(const char*, char*, char*);
++static int begin_check(void)
++{
++    int idle = 0;
++    return __atomic_compare_exchange_n(&s_check_state, &idle, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++}
++#endif
+ 
+ static void ensure_dirs(const char* path)
+ {
+@@ -133,12 +179,14 @@ static int dir_exists(const char* path)
+  * so installation checks use the destination volume, without creating data. */
+ static s32 content_free_kb(void)
+ {
+-    char path[CELL_GAME_PATH_MAX];
++    char path[sizeof s_content_path];
+     snprintf(path, sizeof(path), "%s", s_content_path[0] ? s_content_path : ".");
+     for (;;) {
+ #ifdef _WIN32
+         ULARGE_INTEGER available;
+-        if (GetDiskFreeSpaceExA(path, &available, NULL, NULL)) {
++        wchar_t wide[32768];
++        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 32768)) break;
++        if (GetDiskFreeSpaceExW(wide, &available, NULL, NULL)) {
+             u64 kb = available.QuadPart / 1024;
+             return kb > INT32_MAX ? INT32_MAX : (s32)kb;
+         }
+@@ -181,6 +229,10 @@ static s32 content_free_kb(void)
+             *slash = 0;
+         }
+     }
++#ifdef PS3_NATIVE_STRICT
++    fprintf(stderr, "[native-blocked] host free-space query failed\n");
++    fflush(stderr); ps3_native_stop();
++#endif
+     return 0;
+ }
+ 
+@@ -200,6 +252,9 @@ static s32 content_free_kb(void)
+ static s32 content_free_kb_reported(void)
+ {
+     const s32 kb = content_free_kb();
++#ifdef PS3_NATIVE_STRICT
++    return kb;
++#endif
+     const char* raw = getenv("PS3_GAME_FREE_SPACE_RAW");
+     if (raw && *raw && *raw != '0') return kb;
+     return kb >= CELL_GAME_FREE_KB_WRAP ? CELL_GAME_FREE_KB_REPORTED : kb;
+@@ -259,7 +314,14 @@ void cellGame_set_content_path(const char* path)
+ static int sfo_read_string(const char* sfo_path, const char* key,
+                            char* out, int out_size)
+ {
+-    FILE* fp = fopen(sfo_path, "rb");
++    FILE* fp;
++#ifdef _WIN32
++    wchar_t wide[32768];
++    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo_path, -1, wide, 32768)) return -1;
++    fp = _wfopen(wide, L"rb");
++#else
++    fp = fopen(sfo_path, "rb");
++#endif
+     if (!fp) return -1;
+     fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+     if (sz < 0x14 || sz > (1 << 20)) { fclose(fp); return -1; }
+@@ -282,10 +344,12 @@ static int sfo_read_string(const char* sfo_path, const char* key,
+             u32 key_off  = SFO_RD16(e + 0x00);
+             u32 data_len = SFO_RD32(e + 0x04);
+             u32 data_off = SFO_RD32(e + 0x0C);
+-            if (key_tab + key_off >= (u32)sz) continue;
+-            if (strcmp((const char*)(d + key_tab + key_off), key) != 0) continue;
+-            u32 src = data_tab + data_off;
+-            if (src >= (u32)sz) break;
++            u64 key_pos = (u64)key_tab + key_off;
++            if (key_pos >= (u64)sz || !memchr(d + key_pos, 0, (size_t)sz - (size_t)key_pos)) continue;
++            if (strcmp((const char*)(d + key_pos), key) != 0) continue;
++            u64 src = (u64)data_tab + data_off;
++            if (src >= (u64)sz || !data_len || data_len > (u64)sz - src ||
++                SFO_RD16(e + 2) != 0x204 || d[src + data_len - 1] != 0) break;
+             int copy = (int)data_len;
+             if (copy > (int)((u32)sz - src)) copy = (int)((u32)sz - src);
+             if (copy >= out_size) copy = out_size - 1;
+@@ -308,6 +372,7 @@ static int sfo_read_string(const char* sfo_path, const char* key,
+ void cellGame_init_from_paramsfo(const char* sfo_path)
+ {
+     char tmp[256];
++    s_parameter_strings_present = 0;
+     if (sfo_read_string(sfo_path, "TITLE_ID", tmp, sizeof(tmp)) == 0 && tmp[0]) {
+         strncpy(s_title_id, tmp, sizeof(s_title_id) - 1);
+         s_title_id[sizeof(s_title_id) - 1] = '\0';
+@@ -323,25 +388,52 @@ void cellGame_init_from_paramsfo(const char* sfo_path)
+     if (sfo_read_string(sfo_path, "CATEGORY", tmp, sizeof(tmp)) == 0 && tmp[0]) {
+         if (strcmp(tmp, "HG") == 0)      s_game_type = CELL_GAME_GAMETYPE_HDD;
+         else if (strcmp(tmp, "DG") == 0) s_game_type = CELL_GAME_GAMETYPE_DISC;
++        if (!strcmp(tmp, "DG") || !strcmp(tmp, "HG")) s_parameter_strings_present |= 8;
+         printf("[cellGame] CATEGORY '%s' -> game type %u\n", tmp, (unsigned)s_game_type);
+     }
+     if (sfo_read_string(sfo_path, "TITLE", tmp, sizeof(tmp)) == 0 && tmp[0]) {
+         strncpy(s_title, tmp, sizeof(s_title) - 1); s_title[sizeof(s_title) - 1] = '\0';
+     }
+     if (sfo_read_string(sfo_path, "VERSION", tmp, sizeof(tmp)) == 0 && tmp[0]) {
++        if (strlen(tmp) < sizeof s_version) s_parameter_strings_present |= 1;
+         strncpy(s_version, tmp, sizeof(s_version) - 1); s_version[sizeof(s_version) - 1] = '\0';
+     }
+     if (sfo_read_string(sfo_path, "PS3_SYSTEM_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
++        if (strlen(tmp) < sizeof s_system_ver) s_parameter_strings_present |= 2;
+         strncpy(s_system_ver, tmp, sizeof(s_system_ver) - 1);
+         s_system_ver[sizeof(s_system_ver) - 1] = '\0';
+     }
+     if (sfo_read_string(sfo_path, "APP_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
++        if (strlen(tmp) < sizeof s_app_ver) s_parameter_strings_present |= 4;
+         strncpy(s_app_ver, tmp, sizeof(s_app_ver) - 1); s_app_ver[sizeof(s_app_ver) - 1] = '\0';
+     }
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++int cellGameDataIdentityHost(const char* directory, const char* title)
++{
++    extern int ps3_native_install_validate(const char*);
++    if (!directory || !title || !*title || !ps3_native_install_validate(directory)) return 0;
++    char path[sizeof s_content_path], identity[64];
++    const int length = snprintf(path, sizeof path, "%s/%s/PARAM.SFO", content_root(), directory);
++    return length > 0 && (size_t)length < sizeof path &&
++        !sfo_read_string(path, "TITLE_ID", identity, sizeof identity) && !strcmp(identity, title);
++}
++#endif
++
+ /* Central title-id accessor so other modules (cellSysutil etc.) don't hardcode it. */
+ const char* cellGame_get_title_id(void) { return s_title_id; }
++const char* cellGame_get_parameter_string(s32 id)
++{
++    switch (id) {
++    case CELL_GAME_PARAMID_TITLE_ID: return s_title_id[0] ? s_title_id : NULL;
++    case CELL_GAME_PARAMID_VERSION: return s_parameter_strings_present & 1 ? s_version : NULL;
++    case CELL_GAME_PARAMID_PS3_SYSTEM_VER: return s_parameter_strings_present & 2 ? s_system_ver : NULL;
++    case CELL_GAME_PARAMID_APP_VER: return s_parameter_strings_present & 4 ? s_app_ver : NULL;
++    default: return NULL;
++    }
++}
++
+ /* The title id when the booted title is an HDD game (CATEGORY "HG"), else NULL:
+  * its /dev_hdd0/game/<id>/ IS the booted game directory (sys_fs.c). */
+ const char* cellGame_get_hdd_title_id(void)
+@@ -349,32 +441,60 @@ const char* cellGame_get_hdd_title_id(void)
+     return s_game_type == CELL_GAME_GAMETYPE_HDD && s_title_id[0] ? s_title_id : NULL;
+ }
+ 
+-/* Whether the title was started as a game patch (CATEGORY GP over a disc
+- * game). The port boots the title itself, never a patch.
+- *
+- * libsysutil_game (FW 4.93) cellGamePatchCheck(size, reserved): a non-NULL
+- * `reserved` is PARAM (0x8002CB07), tested before anything else. `size` is not
+- * tested up front: the firmware looks at it only once the title is known to be
+- * a patch, to decide whether to write the sizes, so a NULL `size` changes
+- * nothing on a non-patch boot. RPCS3 does not test `reserved`. The non-patch
+- * answer stays the local NOTPATCH: the firmware's static non-patch literal
+- * (0x8002CB06, its INTERNAL value) was only proven on a successful lookup and
+- * the live boot value is unobserved, so that mapping awaits a console probe. */
++#ifdef PS3_NATIVE_STRICT
++s32 cellGamePatchCheckHost(CellGameContentSize* size)
++{
++    (void)size;
++    const char* path = getenv("PS3_BOOT_PATH");
++    // basic_plugins 4.93 0x2D624: plain disc -> type 1/attributes 0;
++    // 0x2D314 -> 0x2D4AC -> 0x2D46C returns CB27 before any size write.
++    if ((s_parameter_strings_present & 8) && s_game_type == CELL_GAME_GAMETYPE_DISC &&
++        path && !strcmp(path, "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN")) return CELL_GAME_ERROR_NOTPATCH;
++    fprintf(stderr, "[native-blocked] patch check requires a verified plain-disc launch; patch/other boot contexts remain unaudited\n");
++    fflush(stderr); ps3_native_stop();
++}
++#endif
+ s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved)
+ {
++    // The original client rejects reserved before submitting GAME patchCheck.
++    if (reserved) return CELL_GAME_ERROR_PARAM;
++#ifdef PS3_NATIVE_STRICT
++    return cellGamePatchCheckHost(size);
++#else
+     (void)size;
+-    if (reserved) {
+-        printf("[cellGame] PatchCheck(reserved=0x%X) -> PARAM\n", reserved);
+-        return CELL_GAME_ERROR_PARAM;
+-    }
+-    printf("[cellGame] PatchCheck() -> not a patch\n");
+     return CELL_GAME_ERROR_NOTPATCH;
++#endif
+ }
+ 
+-s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
++s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size, char* dirName)
++{
++    u32 host_type = 0, host_attributes = 0;
++    CellGameContentSize host_size;
++    char host_directory[CELL_GAME_DIRNAME_SIZE];
++    s32 result = cellGameBootCheckHost(&host_type, &host_attributes, &host_size, host_directory);
++    if (result) return result;
++    if (type) vm_write32((u32)(uintptr_t)type, host_type);
++    if (attributes) vm_write32((u32)(uintptr_t)attributes, host_attributes);
++    if (size) {
++        const u32 address = (u32)(uintptr_t)size;
++        vm_write32(address, (u32)host_size.hddFreeSizeKB);
++        vm_write32(address + 4, (u32)host_size.sizeKB);
++        vm_write32(address + 8, (u32)host_size.sysSizeKB);
++    }
++    /* Original client 4.93 0x35B8 only publishes dirName for HDD content. */
++    if (dirName && host_type == CELL_GAME_GAMETYPE_HDD)
++        memcpy(vm_base + (u32)(uintptr_t)dirName, host_directory, strlen(host_directory) + 1);
++    return result;
++}
++
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size,
+                        char* dirName)
+ {
+     printf("[cellGame] BootCheck()\n");
++#ifdef PS3_NATIVE_STRICT
++    if (!s_title_id[0]) return CELL_GAME_ERROR_BROKEN;
++    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
++#endif
+ 
+     /* Build paths based on title ID */
+     snprintf(s_content_info_path, sizeof(s_content_info_path),
+@@ -390,29 +510,18 @@ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+     for (char* p = s_tmp_path; *p; p++) if (*p == '/') *p = '\\';
+ #endif
+ 
+-    /* The HLE bridge passes the GUEST addresses of these out-params (the PPC
+-     * r3-r6 values), not host pointers. Translate through vm_base and write
+-     * big-endian via vm_write32 -- dereferencing them directly would fault on
+-     * the guest stack address (e.g. 0x0FEFFB60). */
+-    uint32_t type_ea = (uint32_t)(uintptr_t)type;
+-    uint32_t attr_ea = (uint32_t)(uintptr_t)attributes;
+-    uint32_t size_ea = (uint32_t)(uintptr_t)size;
+-    uint32_t dir_ea  = (uint32_t)(uintptr_t)dirName;
+-
+-    if (type_ea) vm_write32(type_ea, (uint32_t)s_game_type);
+-    if (attr_ea) vm_write32(attr_ea, 0);
+-
+-    if (size_ea) {
+-        vm_write32(size_ea + 0, (u32)content_free_kb_reported());
+-        vm_write32(size_ea + 4, (uint32_t)CELL_GAME_SIZEKB_NOTCALC);
+-        vm_write32(size_ea + 8, 4);                           /* sysSizeKB (PS3/RPCS3: 4 KB) */
++    if (type) *type = s_game_type;
++    if (attributes) *attributes = 0;
++    if (size) {
++        size->hddFreeSizeKB = content_free_kb_reported();
++        /* basic_plugins 4.93 0x2D86C skips both size writes for DISC;
++         * VSH 0x12C0E0 initialized them to zero before the call. */
++        size->sizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : CELL_GAME_SIZEKB_NOTCALC;
++        size->sysSizeKB = s_game_type == CELL_GAME_GAMETYPE_DISC ? 0 : 4;
+     }
+-
+-    if (dir_ea) {
+-        size_t len = strlen(s_title_id);
+-        if (len > CELL_GAME_DIRNAME_SIZE - 1) len = CELL_GAME_DIRNAME_SIZE - 1;
+-        memcpy(vm_base + dir_ea, s_title_id, len);
+-        vm_base[dir_ea + len] = '\0';
++    if (dirName) {
++        strncpy(dirName, s_game_type == CELL_GAME_GAMETYPE_DISC ? "PS3_GAME" : s_title_id, CELL_GAME_DIRNAME_SIZE - 1);
++        dirName[CELL_GAME_DIRNAME_SIZE - 1] = 0;
+     }
+ 
+     s_boot_checked = 1;
+@@ -422,11 +531,52 @@ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+     strncpy(s_check_dir, s_title_id, sizeof(s_check_dir) - 1);
+     s_check_dir[sizeof(s_check_dir) - 1] = '\0';
+     printf("[cellGame] BootCheck: type=%u, titleId='%s'\n", s_game_type, s_title_id);
++#ifdef PS3_NATIVE_STRICT
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++#endif
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath)
++{
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    char info[128] = "", user[128] = "";
++    s32 result = CELL_OK;
++    if (s_check_is_disc) {
++        strcpy(info, "/dev_bdvd/PS3_GAME"); strcpy(user, "/dev_bdvd/PS3_GAME/USRDIR");
++    } else if (s_check_created) result = ps3_native_install_permit(s_check_dir, info, user);
++    else if (s_check_exists) {
++        snprintf(info, sizeof info, "/dev_hdd0/game/%s", s_check_dir);
++        snprintf(user, sizeof user, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
++    }
++    if (!result) {
++        if (!s_check_is_disc && info[0]) {
++            extern void ps3_native_storage_content_permit(const char*);
++            ps3_native_storage_content_permit(s_check_dir);
++        }
++        if (contentInfoPath) memcpy(contentInfoPath, info, strlen(info) + 1);
++        if (usrdirPath) memcpy(usrdirPath, user, strlen(user) + 1);
++    }
++    s_check_created = 0;
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++    return result;
++}
++#endif
++
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
  {
 +#ifdef PS3_NATIVE_STRICT
-+    extern int ps3_native_storage_translate(const char*,char*,size_t,const char*);
-+    if(ps3_native_storage_translate(ps3_path,host_buf,buf_size,s_root_path)) return 0;
++    char info[128], user[128];
++    s32 result = cellGameContentPermitHost(info, user);
++    if (!result) {
++        if (contentInfoPath) ppu_write_coherent((u32)(uintptr_t)contentInfoPath, info, (u32)strlen(info) + 1);
++        if (usrdirPath) ppu_write_coherent((u32)(uintptr_t)usrdirPath, user, (u32)strlen(user) + 1);
++    }
++    return result;
 +#endif
-     init_default_mappings();
+     printf("[cellGame] ContentPermit() -> %s\n",
+            s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
  
-     if (!ps3_path || !host_buf || buf_size == 0)
-@@ -754,6 +758,14 @@
- /* NID: 0xAA3B4BCD */
- s32 cellFsGetFreeSize(const char* path, u32* block_size, u64* free_block_count)
+@@ -467,11 +617,82 @@ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
+         memcpy(vm_base + usr_ea, tmp, (size_t)n + 1);
+     }
+ 
++#ifdef PS3_NATIVE_STRICT
++    __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++#endif
+     return CELL_OK;
+ }
+ 
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameDataCheckHost(u32 type, const char* name, CellGameContentSize* size)
++{
++    if (type != CELL_GAME_GAMETYPE_GAMEDATA) {
++        fprintf(stderr, "[native-blocked] unreviewed content-check type\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    extern int ps3_native_install_validate(const char*);
++    size_t length = 0;
++    if (name) while (length < CELL_GAME_DIRNAME_SIZE && name[length]) ++length;
++    if (!length || length >= CELL_GAME_DIRNAME_SIZE || !ps3_native_install_validate(name)) return CELL_GAME_ERROR_PARAM;
++    if (!begin_check()) return CELL_GAME_ERROR_BUSY;
++    char sfo[sizeof s_content_path];
++    int n = snprintf(sfo, sizeof sfo, "%s/%s/PARAM.SFO", content_root(), name);
++    if (n < 0 || (size_t)n >= sizeof sfo) {
++        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++        return CELL_GAME_ERROR_PARAM;
++    }
++    HOST_STAT_T st;
++#ifdef _WIN32
++    wchar_t wide[32768];
++    int rc = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sfo, -1, wide, 32768) ? _wstat64(wide, &st) : -1;
++#else
++    int rc = HOST_STAT(sfo, &st);
++#endif
++    int exists = rc == 0;
++    char category[8];
++    if (!exists && errno != ENOENT && errno != ENOTDIR) {
++        fprintf(stderr, "[native-blocked] host game-data metadata lookup failed\n");
++        fflush(stderr); ps3_native_stop();
++    }
++    if (exists && (st.st_size > (1 << 20) ||
++                   sfo_read_string(sfo, "CATEGORY", category, sizeof category) || strcmp(category, "GD"))) {
++        __atomic_store_n(&s_check_state, 0, __ATOMIC_RELEASE);
++        return CELL_GAME_ERROR_BROKEN;
++    }
++    if (size) {
++        /* Original basic_plugins (ELF SHA256 29a7fec140c26b1b574fff6e05459935ec25498709a8efc08d5cc5da9c83bc3c):
++         * game interface 1 slot 72 -> 0x2D250 -> 0x33674; 0x33740..0x33764
++         * assigns sysSizeKB=3 for GAMEDATA, independently of host allocation.
++         * 0x33F74..0x33F90 preserves NOTCALC when directory size is unknown. */
++        size->hddFreeSizeKB = content_free_kb_reported();
++        size->sizeKB = exists ? CELL_GAME_SIZEKB_NOTCALC : 0;
++        size->sysSizeKB = 3;
++    }
++    s_check_is_disc = 0;
++    snprintf(s_check_dir, sizeof s_check_dir, "%s", name);
++    s_check_exists = exists; s_check_created = 0;
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return exists ? CELL_OK : CELL_GAME_RET_NONE;
++}
++#endif
++
+ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
  {
 +#ifdef PS3_NATIVE_STRICT
-+    extern int32_t ps3_native_storage_free_size(const char*,uint32_t*,uint64_t*);
-+    if(!path || !block_size || !free_block_count) return CELL_EFAULT;
-+    uint32_t measured_unit;uint64_t measured_blocks;
-+    const int32_t status=ps3_native_storage_free_size(gpath(path),&measured_unit,&measured_blocks);
-+    if(!status) { vm_write32((u32)(uintptr_t)block_size,measured_unit);vm_write64((u32)(uintptr_t)free_block_count,measured_blocks); }
-+    return status;
++    const char* name = dirName ? (const char*)(vm_base + (uint32_t)(uintptr_t)dirName) : NULL;
++    CellGameContentSize measured;
++    const s32 result = cellGameDataCheckHost(type, name, size ? &measured : NULL);
++    if (result >= 0 && size) {
++        const u32 values[3] = {(u32)measured.hddFreeSizeKB, (u32)measured.sizeKB, (u32)measured.sysSizeKB};
++        uint8_t data[12];
++        for (unsigned i = 0; i < 3; ++i) {
++            data[i * 4] = (uint8_t)(values[i] >> 24); data[i * 4 + 1] = (uint8_t)(values[i] >> 16);
++            data[i * 4 + 2] = (uint8_t)(values[i] >> 8); data[i * 4 + 3] = (uint8_t)values[i];
++        }
++        ppu_write_coherent((uint32_t)(uintptr_t)size, data, sizeof data);
++    }
++    return result;
 +#endif
-     printf("[cellFs] GetFreeSize(path='%s')\n", gpath(path) ? gpath(path) : "<null>");
+     /* dirName is a GUEST address -- translate BEFORE any use. The old code
+      * printf'd the raw EA as a host char* and crashed (LBP: read fault at
+      * 0x94AEA0 = the guest EA of its dir string). */
+@@ -652,8 +873,23 @@ s32 cellHddGameCheck(u32 version, const char* dirName, u32 errDialog,
+  * returns what the title wrote. ponytail: in memory only, not persisted to a
+  * PARAM.SFO on disk. Add that when a title is found that writes the data, exits,
+  * and expects to read it back on the next run. */
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameSetParamStringHost(s32 id, const char* value)
++{
++    extern int32_t ps3_native_install_string(int32_t, const char*);
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    const s32 result = s_check_created ? ps3_native_install_string(id, value) : CELL_GAME_ERROR_NOTSUPPORTED;
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return result;
++}
++#endif
+ s32 cellGameSetParamString(s32 id, const char* buf)
+ {
++#ifdef PS3_NATIVE_STRICT
++    return cellGameSetParamStringHost(id, buf ? (const char*)vm_base + (u32)(uintptr_t)buf : NULL);
++#endif
+     /* `buf` is a GUEST address (raw r4), like GetParamString's -- a host
+      * dereference here faults. See [[guest-pointer-abi]]. */
+     uint32_t buf_ea = (uint32_t)(uintptr_t)buf;
+@@ -741,9 +977,35 @@ s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize)
+     return CELL_OK;
+ }
  
-     if (!path)
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameCreateGameDataHost(const CellGameSetInitParams* init, char* info, char* user)
++{
++    int pending = 1;
++    if (!__atomic_compare_exchange_n(&s_check_state, &pending, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        return CELL_GAME_ERROR_FAILURE;
++    s32 result;
++    if (s_check_is_disc) result = CELL_GAME_ERROR_NOTSUPPORTED;
++    else if (s_check_exists || s_check_created) result = CELL_GAME_ERROR_EXIST;
++    else {
++        result = ps3_native_install_create(s_check_dir, (const uint8_t*)init, info, user);
++        if (!result) s_check_created = 1;
++    }
++    __atomic_store_n(&s_check_state, 1, __ATOMIC_RELEASE);
++    return result;
++}
++#endif
+ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
+                             char* tmp_usrdirPath)
+ {
++#ifdef PS3_NATIVE_STRICT
++    char info[128], user[128];
++    const s32 result = cellGameCreateGameDataHost(init ? (const CellGameSetInitParams*)(vm_base + (u32)(uintptr_t)init) : NULL, info, user);
++    if (!result) {
++        if (tmp_contentInfoPath) ppu_write_coherent((u32)(uintptr_t)tmp_contentInfoPath, info, (u32)strlen(info) + 1);
++        if (tmp_usrdirPath) ppu_write_coherent((u32)(uintptr_t)tmp_usrdirPath, user, (u32)strlen(user) + 1);
++    }
++    return result;
++#endif
+     printf("[cellGame] CreateGameData()\n");
+ 
+     uint32_t init_ea = (uint32_t)(uintptr_t)init;   /* guest addrs */
+--- a/libs/system/cellGame.h
++++ b/libs/system/cellGame.h
+@@ -96,9 +96,7 @@ extern "C" {
+ #define CELL_GAME_ERROR_IN_SHUTDOWN    (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x24)
+ #define CELL_GAME_ERROR_INVALID_ID     (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x25)
+ #define CELL_GAME_ERROR_EXIST          (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x26)
+-/* The firmware's static non-patch literal is 0x8002CB06 (its INTERNAL value),
+- * but the live boot lookup value is unobserved; see the PatchCheck notes. The
+- * local name keeps the SDK's 0xCB27 until a console probe settles the mapping. */
++/* basic_plugins 4.93 plain-disc branch; other launch contexts require audit. */
+ #define CELL_GAME_ERROR_NOTPATCH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x27)
+ #define CELL_GAME_ERROR_INVALID_THEME_FILE (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x28)
+ #define CELL_GAME_ERROR_BOOTPATH       (s32)(CELL_ERROR_BASE_SYSUTIL_GAME | 0x50)
+@@ -135,6 +133,9 @@ void cellGame_init_from_paramsfo(const char* sfo_path);
+ 
+ /* Central title-id accessor (so other modules don't hardcode placeholders). */
+ const char* cellGame_get_title_id(void);
++/* NULL when unsupported or absent; version fields require actual PARAM.SFO data. */
++const char* cellGame_get_parameter_string(s32 id);
++int cellGameDataIdentityHost(const char* directory, const char* title);
+ const char* cellGame_get_hdd_title_id(void);
+ const char* cellGame_get_title(void);
+ 
+@@ -148,13 +149,19 @@ void cellGame_set_content_path(const char* path);
+  * Functions
+  * -----------------------------------------------------------------------*/
+ 
++s32 cellGamePatchCheckHost(CellGameContentSize* size);
+ s32 cellGamePatchCheck(CellGameContentSize* size, u32 reserved);
+ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
+                        char* dirName);
++s32 cellGameBootCheckHost(u32* type, u32* attributes, CellGameContentSize* size, char* dirName);
+ 
+ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath);
++#ifdef PS3_NATIVE_STRICT
++s32 cellGameContentPermitHost(char* contentInfoPath, char* usrdirPath);
++#endif
+ 
+ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size);
++s32 cellGameDataCheckHost(u32 type, const char* dirName, CellGameContentSize* size);
+ 
+ s32 cellGameDataCheckCreate(u32 version, const char* dirName, u32 errDialog,
+                             void* funcStat, u32 container);
+@@ -167,7 +174,10 @@ s32 cellGameDataCheckCreate2(u32 version, const char* dirName, u32 errDialog,
+ s32 cellGameGetParamInt(s32 id, s32* value);
+ 
+ s32 cellGameGetParamString(s32 id, char* buf, u32 bufsize);
++s32 cellGameSetParamStringHost(s32 id, const char* value);
++s32 cellGameSetParamString(s32 id, const char* buf);
+ 
++s32 cellGameCreateGameDataHost(const CellGameSetInitParams* init, char* info, char* user);
+ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPath,
+                             char* tmp_usrdirPath);
+ 
+--- a/libs/system/cellSysutil.c
++++ b/libs/system/cellSysutil.c
+@@ -113,6 +113,29 @@ typedef struct GuestCompletion {
+ static GuestCompletion* s_completion_head;
+ static GuestCompletion* s_completion_tail;
+ 
++/* Retail 4.93 libsysutil 4914/4988: a local client callback registry,
++ * distinct from public callback slots and from the VSH transport. */
++static struct { u32 service, opd; } s_internal_clients[32];
++s32 ps3_sysutil_client_register(u32 service, u32 opd)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (!s_internal_clients[i].service) {
++        s_internal_clients[i].opd = opd;
++        s_internal_clients[i].service = service;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B004u;
++}
++s32 ps3_sysutil_client_unregister(u32 service)
++{
++    COMPLETION_LOCK();
++    for (unsigned i = 0; i < 32; ++i) if (s_internal_clients[i].service == service) {
++        s_internal_clients[i].opd = s_internal_clients[i].service = 0;
++        COMPLETION_UNLOCK(); return CELL_OK;
++    }
++    COMPLETION_UNLOCK(); return (s32)0x8002B005u;
++}
++
+ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
+ {
+     if (!opd) return CELL_OK;
+@@ -381,8 +404,12 @@ static void sysutil_host_language(char* out, size_t n)
+ 
+ static s32 sysutil_language(void)
+ {
++#ifdef PS3_NATIVE_STRICT
++    s32 lang = -1;
++#else
+     static s32 lang = -1;
+     if (lang >= 0) return lang;
++#endif
+     static const struct { const char* code; s32 id; } k[] = {
+         {"ja", CELL_SYSUTIL_LANG_JAPANESE}, {"en", CELL_SYSUTIL_LANG_ENGLISH_US},
+         {"en-us", CELL_SYSUTIL_LANG_ENGLISH_US}, {"fr", CELL_SYSUTIL_LANG_FRENCH},
+@@ -416,22 +443,85 @@ static s32 sysutil_language(void)
+         for (unsigned i = 0; host[0] && i < sizeof k / sizeof k[0]; i++)
+             if (sysutil_ieq(host, k[i].code)) { lang = k[i].id; from = "host"; break; }
+     }
++#ifdef PS3_NATIVE_STRICT
++    if (!strcmp(from, "default")) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] no supported configured or host system language\n");
++        fflush(stderr); ps3_native_stop();
++    }
++#endif
+     printf("[cellSysutil] system language %d (%s)\n", (int)lang, from);
+     return lang;
+ }
+ 
++s32 cellSysutilGetSystemLanguageHost(s32 parameter)
++{
++    const s32 language = sysutil_language();
++    /* VSH 4.93 0x123510..0x1236C4; libsysutil 0x14898..0x14920
++     * selects the wire parameter from the caller's SDK version. */
++    switch (parameter) {
++    case 0x111: return language;
++    case 0x2101:
++        if (language == CELL_SYSUTIL_LANG_POLISH) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        /* fall through */
++    case 0x2102:
++        if (language == CELL_SYSUTIL_LANG_PORTUGUESE_BR) return CELL_SYSUTIL_LANG_PORTUGUESE_PT;
++        if (language >= CELL_SYSUTIL_LANG_ENGLISH_GB) return CELL_SYSUTIL_LANG_ENGLISH_US;
++        return language;
++    case 0x2103: return language == CELL_SYSUTIL_LANG_TURKISH ? 18 : language;
++    default: return CELL_SYSUTIL_ERROR_VALUE;
++    }
++}
++
++s32 cellSysutilGetInputPreferenceHost(s32 id)
++{
++    if(id==CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN) {
++        const char* configured=getenv("PS3_ENTER_BUTTON");
++        if(configured && !strcmp(configured,"cross")) return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
++        if(configured && !strcmp(configured,"circle")) return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CIRCLE;
++#ifdef PS3_NATIVE_STRICT
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] enter button requires an explicit cross/circle preference\n");
++        fflush(stderr);ps3_native_stop();
++#endif
++        return CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
++    }
++    const char* configured = id == CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE ? getenv("PS3_PAD_RUMBLE") :
++        id == CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER ? getenv("PS3_MAGNETOMETER") : NULL;
++    if (configured && !strcmp(configured, "on")) return 1;
++    if (configured && !strcmp(configured, "off")) return 0;
++#ifdef PS3_NATIVE_STRICT
++    extern void ps3_native_stop(void);
++    fprintf(stderr, "[native-blocked] input preference 0x%X requires a persisted on/off value\n", id);
++    fflush(stderr); ps3_native_stop();
++#endif
++    return 1;
++}
++
+ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(uint32_t, uint32_t);
++    if (id != CELL_SYSUTIL_SYSTEMPARAM_ID_LANG && id != CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN &&
++        id != CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE && id != CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER &&
++        (id < 0x2101 || id > 0x2103)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr, "[native-blocked] system preference requires audit id=0x%X\n", id);
++        fflush(stderr); ps3_native_stop();
++    }
++    if (!value_ea || !ps3_native_guest_range_backed(value_ea, 4)) return CELL_SYSUTIL_ERROR_VALUE;
++#endif
+     if (!value_ea)
+         return CELL_SYSUTIL_ERROR_VALUE;
+ 
+     s32 v = 0;
+     switch (id) {
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
+-        v = sysutil_language();
++    case 0x2101: case 0x2102: case 0x2103:
++        v = cellSysutilGetSystemLanguageHost(id);
+         break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
+-        v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
++        v=cellSysutilGetInputPreferenceHost(id);
+         break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break; /* YYYYMMDD */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break; /* 24-hour */
+@@ -448,7 +538,8 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+     }
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break; /* 60Hz */
+-    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break; /* Rumble on */
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:
++    case CELL_SYSUTIL_SYSTEMPARAM_ID_MAGNETOMETER:  v = cellSysutilGetInputPreferenceHost(id); break;
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break; /* US/101 */
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break; /* Disabled */
+     default:
+@@ -457,7 +548,14 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+         break;
+     }
+ 
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_write_coherent(uint32_t, const void*, uint32_t);
++    const uint8_t data[4] = {(uint8_t)((u32)v >> 24), (uint8_t)((u32)v >> 16),
++                              (uint8_t)((u32)v >> 8), (uint8_t)v};
++    ppu_write_coherent(value_ea, data, 4);
++#else
+     vm_write32(value_ea, (uint32_t)v);
++#endif
+     return CELL_OK;
+ }
+ 
+@@ -497,43 +595,74 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
+  * BGM playback control
+  * -----------------------------------------------------------------------*/
+ 
++s32 cellSysutilSetBgmPlaybackPolicyHost(u32 enabled)
++{
++    if(enabled>1) return CELL_SYSUTIL_ERROR_VALUE;
++#ifdef PS3_NATIVE_STRICT
++    if(__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music policy with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++#endif
++    __atomic_store_n(&s_bgm_enabled,(s32)enabled,__ATOMIC_RELEASE);
++    return CELL_OK;
++}
++u32 cellSysutilGetBgmPlaybackPolicyHost(void) { return (u32)__atomic_load_n(&s_bgm_enabled,__ATOMIC_ACQUIRE); }
+ s32 cellSysutilEnableBgmPlayback(void)
+ {
+     printf("[cellSysutil] EnableBgmPlayback()\n");
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+ s32 cellSysutilDisableBgmPlayback(void)
+ {
+     printf("[cellSysutil] DisableBgmPlayback()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
+-s32 cellSysutilGetBgmPlaybackStatus(s32* status)
++s32 ps3_native_bgm_status(void* output)
+ {
+-    /* `status` is a GUEST address (YDKJ's "FMOD BGM status query thread" passes its
+-     * own stack, e.g. 0xD011FF00) -- the old `*status = ...` dereferenced it as a
+-     * HOST pointer and segfaulted (same bug the GetSystemParamInt comment above
+-     * describes). It is also NOT an s32 out-param: the real API fills a
+-     * CellSysutilBgmPlaybackStatus (guest, big-endian):
+-     *   +0x00 u8  playerState        +0x01 u8 reserved[7]
+-     *   +0x08 char contentId[16]     +0x18 u8 reserved2[8]
+-     *   +0x20 s32 currentFadeRatio   +0x24 u8 reserved3[4]     (0x28 bytes)
+-     */
+-    uint32_t out_ea = (uint32_t)(uintptr_t)status;
+-    if (!out_ea)
+-        return CELL_SYSUTIL_ERROR_VALUE;
+-
+-    for (uint32_t o = 0; o < 0x28; o += 4)
+-        vm_write32(out_ea + o, 0);
+-    vm_write8(out_ea + 0x00, (uint8_t)s_bgm_status);   /* playerState */
+-    vm_write32(out_ea + 0x20, 0);                      /* currentFadeRatio */
++    if (!output) return CELL_SYSUTIL_ERROR_TYPE;
++    if (__atomic_load_n(&s_bgm_status,__ATOMIC_ACQUIRE)!=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music status with active playback needs its player protocol\n");
++        fflush(stderr);ps3_native_stop();
++    }
++    /* Original VSH 17BC98..17BD98: absent content retains FF; no player
++     * leaves fade 0. Only the existing session's stopped state is implemented. */
++    uint8_t* bytes=(uint8_t*)output;
++    memset(bytes,0,32);
++    bytes[0]=CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
++    bytes[1]=(uint8_t)!cellSysutilGetBgmPlaybackPolicyHost();
++    memset(bytes+2,0xFF,16);
+     return CELL_OK;
+ }
+ 
++s32 cellSysutilGetBgmPlaybackStatus(s32* status)
++{
++    const uintptr_t address=(uintptr_t)status;
++    if (!address) return CELL_SYSUTIL_ERROR_TYPE;
++#ifdef PS3_NATIVE_STRICT
++    extern int ps3_native_guest_range_backed(uint32_t,uint32_t);
++    if (address>UINT32_MAX || !ps3_native_guest_range_backed((uint32_t)address,32)) {
++        extern void ps3_native_stop(void);
++        fprintf(stderr,"[native-blocked] background music status guest output is not backed\n");
++        fflush(stderr);ps3_native_stop();
++    }
++#endif
++    uint8_t bytes[32];
++    const s32 result=ps3_native_bgm_status(bytes);
++    if (!result) for (unsigned i=0;i<sizeof bytes;++i) vm_write8(address+i,bytes[i]);
++    return result;
++}
++
+ s32 cellSysutilSetBgmPlaybackExtraParam(void* param)
+ {
+     (void)param;
+@@ -545,16 +674,19 @@ s32 cellSysutilEnableBgmPlaybackEx(s32 param)
+ {
+     (void)param;
+     printf("[cellSysutil] EnableBgmPlaybackEx(%d)\n", param);
+-    s_bgm_enabled = 1;
+-    return CELL_OK;
++    return cellSysutilSetBgmPlaybackPolicyHost(1);
+ }
+ 
+ s32 cellSysutilDisableBgmPlaybackEx(void)
+ {
+     printf("[cellSysutil] DisableBgmPlaybackEx()\n");
+-    s_bgm_enabled = 0;
++#ifdef PS3_NATIVE_STRICT
++    return cellSysutilSetBgmPlaybackPolicyHost(0);
++#else
++    __atomic_store_n(&s_bgm_enabled,0,__ATOMIC_RELEASE);
+     s_bgm_status = CELL_SYSUTIL_BGMPLAYBACK_STATUS_STOP;
+     return CELL_OK;
++#endif
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -732,11 +864,29 @@ s32 cellSysutilIsMeetingApp(void)
+  * calls sys_process_exit, which ends the process here (exit()). A title that
+  * has not done so within PS3_QUIT_GRACE_MS (default 3000) is ended for it,
+  * as the console does: once no save is being written (cellSaveData.c
+- * ps3_savedata_busy, waited on for up to 10 s), with stdio flushed and the
+- * atexit handlers run, exit(0) -- a normal end for whatever launched the
+- * game. Runs on its own thread, so the caller (the main thread, the frame
+- * clock) returns at once; a second request is ignored.
++ * ps3_savedata_busy or a host save backend registered through
++ * ps3_host_set_quit_busy, waited on for up to 10 s), with stdio flushed, the
++ * process ends with status 0 -- a normal end for whatever launched the game.
++ * Guest, audio and GPU threads are still running then, so process teardown
++ * (atexit handlers, static destructors) must not run under them: the process
++ * is ended at once, as the console ends a title. Runs on its own thread, so
++ * the caller (the main thread, the frame clock) returns at once; a second
++ * request is ignored.
+  * -----------------------------------------------------------------------*/
++static int (*volatile s_quit_busy)(void);
++
++void ps3_host_set_quit_busy(int (*busy)(void))
++{
++    __atomic_store_n(&s_quit_busy, busy, __ATOMIC_RELEASE);
++}
++
++static int host_quit_save_busy(void)
++{
++    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
++    int (*busy)(void) = __atomic_load_n(&s_quit_busy, __ATOMIC_ACQUIRE);
++    return ps3_savedata_busy() || (busy && busy());
++}
++
+ #ifdef _WIN32
+ static DWORD WINAPI host_quit_thread(LPVOID unused)
+ #else
+@@ -745,7 +895,6 @@ static void* host_quit_thread(void* unused)
+ #endif
+ {
+     (void)unused;
+-    extern int ps3_savedata_busy(void);   /* cellSaveData.c */
+     int grace = 3000;
+     { const char* e = getenv("PS3_QUIT_GRACE_MS"); if (e && *e) grace = atoi(e); }
+     if (grace < 0) grace = 0;
+@@ -768,7 +917,7 @@ static void* host_quit_thread(void* unused)
+ #endif
+     }
+     int waited = 0;
+-    while (ps3_savedata_busy() && waited < 10000) {
++    while (host_quit_save_busy() && waited < 10000) {
+ #ifdef _WIN32
+         Sleep(step);
+ #else
+@@ -777,9 +926,12 @@ static void* host_quit_thread(void* unused)
+         waited += step;
+     }
+     printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit 0\n",
+-           ps3_savedata_busy() ? "yes, gave up" : "no", waited);
++           host_quit_save_busy() ? "yes, gave up" : "no", waited);
+     fflush(NULL);
+-    exit(0);
++#ifdef _WIN32
++    TerminateProcess(GetCurrentProcess(), 0);
++#endif
++    _Exit(0);
+ #ifdef _WIN32
+     return 0;
+ #else
 --- a/libs/system/cellSysutil.h
 +++ b/libs/system/cellSysutil.h
-@@ -45,6 +45,7 @@
+@@ -45,6 +45,7 @@ extern "C" {
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_JAPANESE_KEYBOARD_ENTRY_METHOD  0x0154
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_CHINESE_KEYBOARD_ENTRY_METHOD  0x0155
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF          0x0156
@@ -1605,7 +1357,7 @@
  
  /* System parameter string IDs (cellSysutilGetSystemParamString) */
  #define CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME             0x0113
-@@ -90,9 +91,8 @@
+@@ -90,9 +91,8 @@ extern "C" {
  #define CELL_SYSUTIL_MAX_CALLBACKS  4
  
  /* BGM playback */
@@ -1617,7 +1369,7 @@
  
  /* System cache path size */
  #define CELL_SYSCACHE_PATH_MAX  1055
-@@ -141,6 +141,9 @@
+@@ -141,6 +141,9 @@ void cellSysutil_set_osk_pump(void (*pump)(void));
   * does nothing. ps3_host_quitting(): 1 once asked. */
  void ps3_host_quit(const char* why);
  int  ps3_host_quitting(void);
@@ -1627,7 +1379,7 @@
  
  /* value_ea / buf_ea are GUEST addresses, not host pointers: both write into
   * the title's own memory through vm_write*. Spelt u32 so a caller cannot
-@@ -153,6 +156,8 @@
+@@ -153,6 +156,8 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize);
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilEnableBgmPlayback(void);
@@ -1636,7 +1388,7 @@
  s32 cellSysutilDisableBgmPlayback(void);
  s32 cellSysutilGetBgmPlaybackStatus(s32* status);
  s32 cellSysutilSetBgmPlaybackExtraParam(void* param);
-@@ -189,6 +194,8 @@
+@@ -189,6 +194,8 @@ s32 cellSysconfAbort(void);
   * -----------------------------------------------------------------------*/
  
  s32 cellSysutilGetLicenseArea(void);
@@ -1645,6 +1397,248 @@
  s32 cellSysutilIsMeetingApp(void);
  
  #ifdef __cplusplus
+--- a/libs/system/sysPrxForUser.c
++++ b/libs/system/sysPrxForUser.c
+@@ -8,6 +8,7 @@
+ 
+ #include "../../runtime/memory/vm_watch_hooks.h"
+ #include "sysPrxForUser.h"
++s32 sys_process_is_stack(u32 address) { return (address >> 28) == 0xDu; }
+ #include "../../runtime/memory/vm.h"
+ #include <ps3emu/guest_call.h>
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32: translate + byte-swap */
+@@ -61,6 +62,31 @@ static void slot_lock(void)   { pthread_mutex_lock(&s_slot_lock); }
+ static void slot_unlock(void) { pthread_mutex_unlock(&s_slot_lock); }
+ #endif
+ 
++static u32 s_spu_printf_callbacks[4];
++s32 _sys_spu_printf_initialize(u32 attach_group, u32 detach_group, u32 attach_thread, u32 detach_thread)
++{
++    slot_lock();
++    s_spu_printf_callbacks[0] = attach_group;
++    s_spu_printf_callbacks[1] = detach_group;
++    s_spu_printf_callbacks[2] = attach_thread;
++    s_spu_printf_callbacks[3] = detach_thread;
++    slot_unlock();
++    return CELL_OK;
++}
++
++s32 _sys_spu_printf_finalize(void)
++{
++    return _sys_spu_printf_initialize(0, 0, 0, 0);
++}
++
++u32 ps3_spu_printf_callback(u32 index)
++{
++    slot_lock();
++    u32 callback = index < 4 ? s_spu_printf_callbacks[index] : 0;
++    slot_unlock();
++    return callback;
++}
++
+ /* Reset all lwmutex/lwcond state — call before CRT redirect to game main */
+ void sys_lwmutex_reset_all(void)
+ {
+@@ -176,7 +202,7 @@ void sys_process_exit(s32 exitcode)
+     g_sys_process_exit_code   = exitcode;
+     g_sys_process_exit_called = 1;
+     printf("[sysPrxForUser] sys_process_exit(code=%d)\n", exitcode);
+-#ifdef _WIN32
++#if defined(_WIN32) && !defined(PS3_NATIVE_STRICT)
+     /* The RSX present thread runs at ~60Hz; a title that finishes in a few ms
+      * would tear down before the first frame is ever presented. Hold
+      * indefinitely with CELLMARK_HOLD so the last rendered frame is
+@@ -187,6 +213,7 @@ void sys_process_exit(s32 exitcode)
+      * teardown assert triggered by incomplete SPU/SPURS state (a timing race).
+      * Ignoring the exit on the calling thread lets the render loop keep running
+      * so we can see whether sustained execution produces on-screen content. */
++#ifndef PS3_NATIVE_STRICT
+     if (getenv("YDKJ_NOEXIT")) {
+         printf("[sysPrxForUser] sys_process_exit IGNORED (YDKJ_NOEXIT) -- parking thread\n");
+         fflush(stdout);
+@@ -198,12 +225,23 @@ void sys_process_exit(s32 exitcode)
+ #endif
+         }
+     }
++#endif
+     exit(exitcode);
+ }
+ 
+ s32 sys_process_getpid(void)
+ {
+-    return 1001;
++#ifdef PS3_NATIVE_STRICT
++    extern uint32_t guest_process_pid(void);
++    return (s32)guest_process_pid();
++#else
++    /* The currently supported guest session owns this native process. */
++#ifdef _WIN32
++    return (s32)GetCurrentProcessId();
++#else
++    return (s32)getpid();
++#endif
++#endif
+ }
+ 
+ s32 sys_process_get_number_of_object(u32 object_type, u32* count)
+@@ -375,6 +413,7 @@ char* _sys_strncat(char* dst, const char* src, u32 size)
+ 
+ s32 _sys_strncmp(const char* s1, const char* s2, u32 size)
+ {
++    if (!size) return 0;
+     const char* a = (const char*)yz_g2h(s1); const char* b = (const char*)yz_g2h(s2);
+     if (!a || !b) return -1;
+     return strncmp(a, b, size);
+@@ -382,15 +421,25 @@ s32 _sys_strncmp(const char* s1, const char* s2, u32 size)
+ 
+ void* _sys_memset(void* dst, s32 val, u32 size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_memset_coherent(u32, int, u32);
++    ppu_memset_coherent((u32)(uintptr_t)dst, val, size);
++#else
+     void* d = yz_g2h(dst);
+     if (d) memset(d, val, size);
++#endif
+     return dst;
+ }
+ 
+ void* _sys_memcpy(void* dst, const void* src, u32 size)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern void ppu_memcpy_coherent(u32, u32, u32);
++    ppu_memcpy_coherent((u32)(uintptr_t)dst, (u32)(uintptr_t)src, size);
++#else
+     void* d = yz_g2h(dst); const void* s = yz_g2h(src);
+     if (d && s) memcpy(d, s, size);
++#endif
+     return dst;
+ }
+ 
+@@ -457,44 +506,33 @@ static s32 lwmutex_register_locked(sys_lwmutex_t_hle* lwmutex,
+     return CELL_EAGAIN;
+ }
+ 
+-/* sys_ppu_thread_once(once_ctrl, init)
+- *
+- * Runs `init` exactly once, the pthread_once of the lv2 user library. It was
+- * not implemented at all, so it fell through to the unresolved-NID handler,
+- * which returns CELL_OK -- success, without ever running the initialiser. Every
+- * subsystem that brings itself up this way was therefore left uninitialised
+- * while its caller was told the init had happened, and the failure only shows
+- * up later as a state error from the first call that needs it.
+- *
+- * Tokyo Jungle reaches its SPURS bring-up through one of these; with the
+- * initialiser skipped, the very next check returns CELL_ESTAT and the whole
+- * bring-up -- including the allocation of the buffer its loader reads into --
+- * is abandoned.
+- *
+- * `once_ctrl` is a guest word, zero before the first call (SYS_PPU_THREAD_ONCE_
+- * INIT). `init` is a function DESCRIPTOR, so it goes through the guest caller.
+- * ponytail: reuses the slot lock rather than a per-control one -- the call is
+- * rare and only ever contended at start-up. */
++/* The once service serializes initializers independently of slot allocation.
++ * Publish DONE only after the guest initializer has returned. */
++#ifdef _WIN32
++static SRWLOCK s_once_lock = SRWLOCK_INIT;
++#define once_lock() AcquireSRWLockExclusive(&s_once_lock)
++#define once_unlock() ReleaseSRWLockExclusive(&s_once_lock)
++#else
++static pthread_mutex_t s_once_lock = PTHREAD_MUTEX_INITIALIZER;
++#define once_lock() pthread_mutex_lock(&s_once_lock)
++#define once_unlock() pthread_mutex_unlock(&s_once_lock)
++#endif
+ 
+ s32 sys_ppu_thread_once(u32 once_ctrl_ea, u32 init_opd)
+ {
+-    if (!once_ctrl_ea)
+-        return (s32)CELL_EINVAL;
+-
+-    slot_lock();
+-    const int first = (vm_read32(once_ctrl_ea) == 0);
+-    if (first)
+-        vm_write32(once_ctrl_ea, 1);
+-    slot_unlock();
+-
+-    if (first && init_opd && g_ps3_guest_caller) {
+-        static int n = 0;
+-        if (PS3_LOG_FIRST(n, 8))
+-            printf("[sysPrxForUser] sys_ppu_thread_once: running init 0x%08X"
+-                   " (ctrl 0x%08X)\n", init_opd, once_ctrl_ea);
+-        g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
++    if (!once_ctrl_ea || (once_ctrl_ea & 3)) return (s32)CELL_EINVAL;
++    once_lock();
++    s32 result = CELL_OK;
++    if (vm_read32(once_ctrl_ea) == 0) {
++        if (!init_opd || !g_ps3_guest_caller) {
++            result = (s32)CELL_EINVAL;
++        } else {
++            g_ps3_guest_caller(init_opd, 0, 0, 0, 0, 0, 0, 0, 0);
++            vm_write32(once_ctrl_ea, 1);
++        }
+     }
+-    return CELL_OK;
++    once_unlock();
++    return result;
+ }
+ 
+ s32 sys_lwmutex_create(sys_lwmutex_t_hle* lwmutex, const sys_lwmutex_attribute_t* attr)
+@@ -957,6 +995,15 @@ static int heap_block_own_locked(u32 id, u32 user)
+     return 1;
+ }
+ 
++int ps3_sysprx_heap_range_backed(u32 address, u32 size)
++{
++    if (!size || address < YZ_HEAP_BASE || (u64)address + size > YZ_HEAP_END) return 0;
++    slot_lock();
++    int backed = size && address >= YZ_HEAP_BASE && (u64)address + size <= s_heap_bump;
++    slot_unlock();
++    return backed;
++}
++
+ static u32 yz_bin_for(u32 need)
+ {
+     u32 b = 4;                            /* 16 bytes minimum */
+@@ -968,6 +1015,7 @@ static u32 yz_bin_for(u32 need)
+ static u32 yz_heap_alloc_locked(u32 size, u32 align)
+ {
+     if (align < 16) align = 16;
++    if (align & (align - 1u)) return 0;
+     /* Anything larger than the window can never fit, and letting it through
+      * wrapped `need` (size + align + 16 in 32 bits) to a tiny bin: a block far
+      * smaller than the caller asked for. */
+@@ -986,6 +1034,7 @@ static u32 yz_heap_alloc_locked(u32 size, u32 align)
+          * YZ_HEAP_END and hand out an address outside the window. */
+         if ((1u << b) > YZ_HEAP_END - s_heap_bump) return 0;
+         raw = s_heap_bump;
++        if (vm_commit(raw, 1u << b) != CELL_OK) { slot_unlock(); return 0; }
+         s_heap_bump += (1u << b);
+     }
+ 
+@@ -1325,8 +1374,13 @@ s32 console_write(const void* buf, u32 len)
+ 
+ s32 sys_process_get_paramsfo(void* buf)
+ {
++#ifdef PS3_NATIVE_STRICT
++    extern int32_t ppu_process_get_paramsfo(uint64_t);
++    return ppu_process_get_paramsfo((uintptr_t)buf);
++#else
+     /* PARAM.SFO data — return a minimal valid SFO with title ID */
+     if (!buf) return CELL_EFAULT;
+     memset(yz_g2h(buf), 0, 256);
+     return CELL_OK;
++#endif
+ }
+--- a/libs/system/sysPrxForUser.h
++++ b/libs/system/sysPrxForUser.h
+@@ -15,6 +15,7 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++s32 sys_process_is_stack(u32 address);
+ 
+ /* ---------------------------------------------------------------------------
+  * Types
 --- a/libs/system/tests/test_host_quit.c
 +++ b/libs/system/tests/test_host_quit.c
 @@ -5,8 +5,10 @@
@@ -1660,7 +1654,7 @@
  #include "../cellSysutil.h"
  #include "ps3emu/guest_call.h"
  #include <stdint.h>
-@@ -23,6 +25,8 @@
+@@ -23,6 +25,8 @@ void ps3_np_eula_tick(void) {}
  static volatile int s_busy = 1;       /* a save is being written */
  static volatile int s_busy_cleared;   /* ...and it has finished */
  int ps3_savedata_busy(void) { return s_busy; }
@@ -1669,7 +1663,7 @@
  
  static volatile unsigned s_exitgame, s_other;
  static volatile u64 s_userdata;
-@@ -33,14 +37,24 @@
+@@ -33,14 +37,24 @@ static void caller(u32 opd, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64
      else s_other++;
  }
  
@@ -1699,7 +1693,7 @@
  }
  
  static unsigned long long ms_now(void)
-@@ -58,18 +72,20 @@
+@@ -58,18 +72,20 @@ int main(void)
                                      (void*)(uintptr_t)0x4444u) != CELL_OK) {
          puts("[FAIL] register"); return 1;
      }

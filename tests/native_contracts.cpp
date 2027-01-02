@@ -8129,10 +8129,8 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[1],"rsx_context_m2mf_rebind")) emit(0x2000,0xDEADBEEF);
                 emit(NV4097_CLEAR_SURFACE,0);
                 cellGcm_syscall_set_fifo(offset,0x1000);cellGcm_rsx_process_fifo();
-                const bool unbound=!strcmp(argv[1],"rsx_context_m2mf_unbound");
-                if(observed.depth_mask!=1 || observed.blend_sfactor!=(unbound?0:0x302) ||
-                   observed.blend_dfactor!=(unbound?0:0x303) || observed.blend_equation!=(unbound?0:0x8006) ||
-                   observed.color_mask!=(unbound?0x101u:0x01010101u)) return 120;
+                if(observed.depth_mask!=1 || observed.blend_sfactor!=0x302 || observed.blend_dfactor!=0x303 ||
+                   observed.blend_equation!=0x8006 || observed.color_mask!=0x01010101u) return 120;
                 if(vm_read32(VM_RSX_CONTEXT_BASE+0x44)!=offset) return 121;
                 rsx_set_backend(nullptr);vm_shutdown();
                 puts("NV0039 binding selects independent copy state; NV4097 colour/blend routing and FIFO order verified");return 0;

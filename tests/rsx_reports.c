@@ -1029,14 +1029,14 @@ static int tiled_main_probe(const char* mode)
     ID3D12Resource* storage=source->res;
     main_texture_invalidate(ea,tile.size);
     if(!storage || source->res!=storage || !source->source_bytes) return 71;
-    const u32 old_hash=tex_csum(source->source_bytes,source->source_size);
+    const u64 old_hash=tex_csum(source->source_bytes,source->source_size);
     u8* changed=malloc(source->source_size);if(!changed) return 47;
     memcpy(changed,source->source_bytes,source->source_size);
     const u32 pixel=24*256+25*4;changed[pixel]=255;changed[pixel+1]=0;changed[pixel+2]=255;changed[pixel+3]=0;
-    if(tex_csum(changed,source->source_size)!=old_hash) return 48;
+    if(tex_csum(changed,source->source_size)==old_hash) return 48;
     free(changed);
     draw();
-    /* Equal checksums still refresh the bytes; batching may place them in another slot. */
+    /* One changed pixel refreshes the bytes; batching may place them in another slot. */
     int fresh=-1;
     for(u32 i=0;i<VP_TEX_SLOTS;++i) if(s_d3d.vp_tex[i].source_bytes && s_d3d.vp_tex[i].source_io==tile.offset &&
         s_d3d.vp_tex[i].source_size>pixel+2 && s_d3d.vp_tex[i].source_bytes[pixel+2]==255) fresh=(int)i;
@@ -2984,13 +2984,13 @@ static int vp_constant_blocks_test(void)
     state.vp_ucode[16]=7;
     s_d3d.vp_vs[2].hash=vp_hash_ucode(state.vp_ucode,16);
     s_d3d.vp_vs[3].hash=vp_hash_ucode(state.vp_ucode+16,16);
-    if(vp_get_vs(&state)!=2 || vp_get_vs(&state)!=2) return 6;
+    if(vp_get_vs(&state, 0)!=2 || vp_get_vs(&state, 0)!=2) return 6;
     state.transform_program_start=1;
-    if(vp_get_vs(&state)!=3) return 7;
+    if(vp_get_vs(&state, 0)!=3) return 7;
     state.vp_ucode[16]=0;
-    if(vp_get_vs(&state)!=2) return 8;
+    if(vp_get_vs(&state, 0)!=2) return 8;
     vp_trim_cache();
-    if(vp_get_vs(&state)!=0) return 9;
+    if(vp_get_vs(&state, 0)!=0) return 9;
     if (s_d3d.vp_vs_n!=VP_VS_CACHE || s_d3d.vp_vs[0].constant_blocks!=2 ||
         s_d3d.vp_vs[VP_VS_CACHE-1].constant_blocks!=VP_VS_CACHE+1) return 4;
     return 0;
@@ -3253,6 +3253,26 @@ static int watch_regression(void)
     if(texture_unchanged(&slot,bytes)||!texture_unchanged(&slot,bytes))return 61;
     if(vm_protect(addr,bytes,1,0,0)||texture_unchanged(&slot,bytes))return 62;
     if(vm_protect(addr,bytes,1,1,0))return 63;
+    /* Packed textures share a page, in either order: watching one must not
+     * refuse the other, and a page the runtime made read-only still must. */
+    const u32 part=0x10000u,wide=part*4;
+    const guest_shared_id packed=guest_shared_create(wide);
+    if(!packed || !guest_process_map_shared(packed,other,0,wide))return 65;
+    VPTexSlot first={0},middle={0},last={0};
+    first.off=other+0x80u;middle.off=first.off+part;last.off=middle.off+part;
+    for(unsigned i=0;i<4;i++)
+        if(texture_unchanged(&first,part)||texture_unchanged(&last,part))return 66;
+    for(unsigned i=0;i<4;i++)if(texture_unchanged(&middle,part))return 67;
+    if(!texture_unchanged(&first,part)||!texture_unchanged(&middle,part)||!texture_unchanged(&last,part))return 68;
+    vm_base[middle.off+part/2]=1;
+    if(texture_unchanged(&middle,part)||!texture_unchanged(&first,part)||!texture_unchanged(&last,part))return 69;
+    vm_base[last.off]=1;
+    if(texture_unchanged(&last,part)||!texture_unchanged(&first,part))return 70;
+    if(vm_protect(middle.off&~0xfffu,0x1000u,1,0,0))return 71;
+    middle.watch_nb=0;
+    if(texture_unchanged(&middle,part)||middle.watch_epoch)return 72;
+    if(vm_protect(middle.off&~0xfffu,0x1000u,1,1,0)||
+       !guest_process_unmap(other,wide)||!guest_shared_close(packed))return 73;
     if(!guest_process_unmap(addr,bytes)||!guest_shared_close(data)||!guest_shared_close(fresh))return 64;
     return 0;
 }

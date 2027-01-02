@@ -14,6 +14,9 @@
 - ps3recomp also carries **SMAA** (Jorge Jimenez et al., MIT-style, see
   `external/ps3recomp/third_party/smaa/LICENSE.txt`). Its optional FFmpeg media
   path (`PS3RECOMP_FFMPEG_RUNTIME`) is off; ps3-native neither builds nor ships FFmpeg.
+- ps3recomp's fused multiply-add fallback (`external/ps3recomp/runtime/ppu/ps3_fma.h`) is
+  adapted from **musl libc** (Rich Felker, et al., MIT; notice in the file). Its PSNR helper
+  (sp00nz and undecuple, MIT) has its license in `external/ps3recomp/libs/network/psnr/LICENSE`.
 - **RPCS3** is a technical/behavioral reference, not a linked dependency.
   PUP layout was checked against its public `rpcs3/Loader/PUP.h` and `PUP.cpp`:
   https://github.com/RPCS3/rpcs3 . No RPCS3 implementation or keys were copied.

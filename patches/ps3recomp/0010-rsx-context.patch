@@ -1,31 +1,4 @@
 --- /dev/null
-+++ b/libs/video/rsx_context.h
-@@ -0,0 +1,24 @@
-+/* SPDX-License-Identifier: BSD-3-Clause */
-+#ifndef PS3_NATIVE_RSX_CONTEXT_H
-+#define PS3_NATIVE_RSX_CONTEXT_H
-+#ifdef PS3_NATIVE_STRICT
-+#include "../../runtime/memory/guest_process.h"
-+#ifdef __cplusplus
-+extern "C" {
-+#endif
-+void rsx_context_lock(void);
-+int rsx_context_try_lock(void);
-+void rsx_context_unlock(void);
-+void rsx_context_lock_gpu(void);
-+void rsx_context_unlock_gpu(void);
-+void rsx_context_register_host(void (*wake)(void),void (*activate)(void));
-+int rsx_context_is_host(void);
-+int rsx_context_host_ready(void);
-+/* The caller holds the RSX lock. A granted CPU lease defers host GPU work. */
-+int rsx_context_service_locked(void);
-+int rsx_context_select_locked(guest_process_id process);
-+#ifdef __cplusplus
-+}
-+#endif
-+#endif
-+#endif
---- /dev/null
 +++ b/libs/video/rsx_context.c
 @@ -0,0 +1,116 @@
 +/* SPDX-License-Identifier: BSD-3-Clause */
@@ -143,4 +116,31 @@
 +    rsx_context_unlock();
 +    if (notify) wake_host();
 +}
++#endif
+--- /dev/null
++++ b/libs/video/rsx_context.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++#ifndef PS3_NATIVE_RSX_CONTEXT_H
++#define PS3_NATIVE_RSX_CONTEXT_H
++#ifdef PS3_NATIVE_STRICT
++#include "../../runtime/memory/guest_process.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++void rsx_context_lock(void);
++int rsx_context_try_lock(void);
++void rsx_context_unlock(void);
++void rsx_context_lock_gpu(void);
++void rsx_context_unlock_gpu(void);
++void rsx_context_register_host(void (*wake)(void),void (*activate)(void));
++int rsx_context_is_host(void);
++int rsx_context_host_ready(void);
++/* The caller holds the RSX lock. A granted CPU lease defers host GPU work. */
++int rsx_context_service_locked(void);
++int rsx_context_select_locked(guest_process_id process);
++#ifdef __cplusplus
++}
++#endif
++#endif
 +#endif
