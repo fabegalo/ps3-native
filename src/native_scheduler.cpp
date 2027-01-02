@@ -120,12 +120,24 @@ Thread& get(uint64_t id) {
 bool precedes(const Thread& a,const Thread& b) {
     return a.effective<b.effective || (a.effective==b.effective && a.sequence<b.sequence);
 }
-unsigned rank(const Thread& t) {
-    unsigned n=0;
-    for (const auto& other:known())
-        if ((other.state==ready || other.state==running) && &other!=&t && precedes(other,t)) ++n;
-    return n;
-}
+// Only two PPE contexts can execute. Each ready or running thread acquired a
+// unique sequence when it entered the queue. Keep the best two in that order.
+struct Selection {
+    const Thread *first = nullptr, *second = nullptr;
+    unsigned running_count = 0;
+    bool contains(const Thread& t) const { return &t == first || &t == second; }
+    void consider(const Thread& t) {
+        if (t.state != running && t.state != ready) return;
+        running_count += t.state == running;
+        if (!first || precedes(t, *first)) {
+            second = first;
+            first = &t;
+        } else if (!second || precedes(t, *second)) {
+            second = &t;
+        }
+    }
+};
+Selection selected; // guarded by mutex, like the ready queue
 void update() {
     for (auto& t:known()) if (t.base && t.state!=exited) t.effective=*t.base;
     for (unsigned pass=0;pass<slots;++pass) {
@@ -138,13 +150,15 @@ void update() {
     }
     // Cell PPE has two hardware contexts (IBM Cell Programming Handbook §10).
     // Timer quantum rotation requires a separately verified LV2 time-slice value.
-    for (unsigned i=0;i<slots;++i)
-        preempt[i].store(threads[i].state!=running || rank(threads[i])>=2,std::memory_order_release);
-    unsigned contexts=0;
-    for (const auto& t:known()) contexts+=t.state==running;
-    if (contexts<2)
-        for (unsigned i=0;i<slots;++i)
-            if (threads[i].state==ready && rank(threads[i])<2) turn[i].notify_one();
+    selected = {};
+    for (const auto& t : known()) selected.consider(t);
+    for (unsigned i=0; i<slots; ++i) {
+        const auto& t = threads[i];
+        preempt[i].store(t.state != running || !selected.contains(t), std::memory_order_release);
+    }
+    if (selected.running_count < 2)
+        for (const auto* t : {selected.first, selected.second})
+            if (t && t->state == ready) turn[t - threads.data()].notify_one();
 }
 void owner(Thread& t,uint64_t id) {
     const auto host=std::this_thread::get_id();
@@ -158,7 +172,7 @@ extern "C" int ppu_scheduler_enabled(void) { return enabled.load(std::memory_ord
 extern "C" void ppu_scheduler_begin(void) {
     std::lock_guard lock(mutex);
     if (enabled.load()) stop("session already owns a scheduler");
-    threads={}; slots=0; sequence=0; binding={}; ppu_host.permit_key=0;
+    threads={}; selected={}; slots=0; sequence=0; binding={}; ppu_host.permit_key=0;
 #ifdef _WIN32
     primary_pending = true;
 #endif
@@ -210,15 +224,18 @@ static void checkpoint_slow(uint64_t id) {
     }
 #endif
     std::unique_lock lock(mutex); auto& t=get(id); owner(t,id);
-    if (t.state==running && rank(t)<2) return;
+    if (t.state==running && selected.contains(t)) return;
     if (t.state==dormant) stop("unstarted worker executed AOT code");
     if (t.state==blocked) t.sequence=++sequence;
     t.state=ready; permit(false); update();
     turn[id-1].wait(lock,[&] {
-        unsigned count=0; for (const auto& other:known()) count+=other.state==running;
-        return count<2 && rank(t)<2;
+        return selected.running_count < 2 && selected.contains(t);
     });
-    t.state=running; permit(true); update();
+    // Promotion does not change queue order or priority inheritance. The
+    // other selected thread has already been notified under this lock.
+    t.state=running; permit(true);
+    ++selected.running_count;
+    preempt[id-1].store(false, std::memory_order_release);
 }
 extern "C" void ppu_scheduler_checkpoint(uint64_t id) {
     if (!ppu_scheduler_enabled()) return;

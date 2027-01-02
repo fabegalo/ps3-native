@@ -3278,6 +3278,41 @@ int main(int argc, char** argv) {
            vm_read32(0x31000)!=0xDEADBEEF) return 23;
         vm_shutdown();puts("LV2 event queues/ports retain their process, reject foreign handles, transfer real IPC records and preserve private BE outputs");return 0;
     }
+    if (argc==2 && !strcmp(argv[1],"scheduler_order")) {
+        // Thread 4 outranks three peers. The peers must fill released contexts
+        // in start order (3,1,2), regardless of host worker arrival order.
+        int32_t priority[] = {100,100,100,50};
+        ppu_scheduler_begin();
+        for (unsigned id=1;id<=4;++id) ppu_scheduler_register(id,&priority[id-1]);
+        for (unsigned id : {3u,1u,2u,4u}) ppu_scheduler_start(id);
+        std::atomic<unsigned> admitted{},released{};
+        auto signal=[](std::atomic<unsigned>& bits,unsigned mask) {
+            bits.fetch_or(mask);
+            bits.notify_all();
+        };
+        auto await_all=[](std::atomic<unsigned>& bits,unsigned mask) {
+            for (unsigned v=bits.load(); (v&mask)!=mask; v=bits.load()) bits.wait(v);
+        };
+        std::thread workers[4];
+        for (unsigned id=1;id<=4;++id) workers[id-1]=std::thread([&,id] {
+            const unsigned bit=1u<<(id-1);
+            ppu_scheduler_attach(id);
+            ppu_scheduler_checkpoint(id);
+            signal(admitted,bit);
+            await_all(released,bit);
+            ppu_scheduler_finish(id);
+        });
+        await_all(admitted,12);
+        bool ok=admitted.load()==12;
+        signal(released,8);
+        await_all(admitted,13);
+        ok=ok && admitted.load()==13;
+        signal(released,4);
+        await_all(admitted,15);
+        signal(released,3);
+        for (auto& worker : workers) worker.join();
+        return ok ? 0 : 1;
+    }
     if (argc==2 && !strcmp(argv[1],"scheduler_capacity")) {
         // Sparse physical IDs, including the highest bit. No worker may
         // reuse another worker's core or the one left for the PPU.
