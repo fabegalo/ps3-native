@@ -1,6 +1,8 @@
 """Synthetic launcher test content: two PS3-shaped game folders (PARAM.SFO and an
 empty USRDIR) and a PS3UPDAT.PUP container holding only a version entry. None of it
 is console software, firmware or key material; it only exercises identification."""
+import json
+import locale
 import shutil
 import struct
 import sys
@@ -36,9 +38,17 @@ def game(folder, title, title_id, category):
                                                   'CATEGORY': category, 'PS3_SYSTEM_VER': '01.0000'}))
 
 
+# A saved language other than the system's shows whether the window applies it at start.
+def settings(root):
+    language = 'en' if (locale.getlocale()[0] or '').lower().startswith(('pt', 'portuguese')) else 'pt-BR'
+    (root / 'data').mkdir(parents=True)
+    (root / 'data/settings.json').write_text(json.dumps({'schema': 1, 'language': language}), encoding='utf-8')
+
+
 if __name__ == '__main__':
     root = Path(sys.argv[1])
     shutil.rmtree(root, ignore_errors=True)
+    settings(root)
     content = root / 'content'
     game(content / 'games' / 'Launcher Test Disc' / 'PS3_GAME', 'Launcher Test Disc', 'NPXX00001', 'DG')
     game(content / 'games' / 'hdd' / 'NPXX00002', 'Launcher Test HDD Game', 'NPXX00002', 'HG')
