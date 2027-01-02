@@ -40,8 +40,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
     steps:
-      # actions/checkout v4.2.2 pinned by commit SHA.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
@@ -72,10 +71,6 @@ jobs:
       - name: Select Xcode 26.3 for SPU tail calls on both Mac architectures
         if: runner.os == 'macOS'
         run: |
-          # Qt 6.8.3 still links AGL. Keep its macOS 15 SDK with the newer compiler.
-          sdk=$(DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer xcrun --sdk macosx --show-sdk-path)
-          test -d "$sdk/System/Library/Frameworks/AGL.framework"
-          echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           xcrun clang --version
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
@@ -102,75 +97,11 @@ jobs:
           cmake --build sdl-build --target install --parallel 3
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
 
-      # The same pinned Qt 6.8.3 as Windows, so licenses/Qt/SOURCES.txt matches every package.
-      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Install Qt 6.12.1 (official archives, SHA-256 verified)
         shell: bash
         run: |
-          set -euo pipefail
-          case "${{ matrix.platform }}" in
-            linux-x64) host=linux_x64 kit=linux_gcc_64 version=6.8.3-0-202503201345
-              suffix=Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64 icu=icu-linux-Rhel8.6-x86_64.7z ;;
-            linux-arm64) host=linux_arm64 kit=linux_gcc_arm64 version=6.8.3-0-202503201345
-              suffix=Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64 icu=icu-linux-Debian11.6-arm64.7z ;;
-            macos-*) host=mac_x64 kit=clang_64 version=6.8.3-0-202503201723
-              suffix=MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64 icu= ;;
-          esac
-          repo="https://download.qt.io/online/qtsdkrepository/$host/desktop/qt6_683/qt6_683"
-          prefix="$RUNNER_TEMP/qt/$kit"
-          mkdir -p "$prefix"
-          fetch() { # package, archive file name, destination
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/qt.7z" "$repo/$1/$version$2"
-            expected="$(curl -fsSL --retry 3 "$repo/$1/$version$2.sha1" | cut -d' ' -f1)"
-            [[ "$expected" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid SHA-1 file for $2"; exit 1; }
-            echo "$expected  $RUNNER_TEMP/qt.7z" | shasum -a 1 -c -
-            mkdir -p "$3"
-            bsdtar -xf "$RUNNER_TEMP/qt.7z" -C "$3"
-          }
-          for module in qtbase qtdeclarative qtsvg; do fetch "qt.qt6.683.$kit" "$module-$suffix.7z" "$prefix"; done
-          fetch "qt.qt6.683.addons.qtimageformats.$kit" "qtimageformats-$suffix.7z" "$prefix"
-          # The ICU archive holds bare libraries for Qt's lib/ folder.
-          [ -z "$icu" ] || fetch "qt.qt6.683.$kit" "$icu" "$prefix/lib"
-          echo "QT_PREFIX=$prefix" >> "$GITHUB_ENV"
-
-      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ProgressPreference = "SilentlyContinue"
-          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683"
-          $version = "6.8.3-0-202503201308"
-          $root = Join-Path $env:RUNNER_TEMP "qt"
-          function Get-QtPackage([string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
-            foreach ($module in $modules) {
-              $name = "$version$module-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-$suffix.7z"
-              $url = "$repo/$package/$name"
-              $file = Join-Path $env:RUNNER_TEMP "$module-$suffix.7z"
-              Invoke-WebRequest -Uri $url -OutFile $file
-              Invoke-WebRequest -Uri "$url.sha1" -OutFile "$file.sha1"
-              $expected = (Get-Content -LiteralPath "$file.sha1" -Raw).Trim().Split(" ")[0]
-              if ($expected -notmatch '^[0-9a-fA-F]{40}$') { throw "Invalid SHA-1 file for $name" }
-              if ((Get-FileHash -Algorithm SHA1 $file).Hash -ne $expected.ToUpperInvariant()) { throw "SHA-1 mismatch for $name" }
-              New-Item -ItemType Directory -Force $destination | Out-Null
-              if (Get-Command 7z -ErrorAction SilentlyContinue) { & 7z x -y -bd "-o$destination" $file | Out-Null } else { tar -xf $file -C $destination }
-              if ($LASTEXITCODE -ne 0) { throw "Cannot extract $name" }
-            }
-          }
-          $modules = @("qtbase", "qtdeclarative", "qtsvg")
-          $x64 = Join-Path $root "msvc2022_64"
-          # x64 Qt: the target on x64, the host tools (moc, qmlcachegen, windeployqt) on ARM64.
-          Get-QtPackage "qt.qt6.683.win64_msvc2022_64" "X86_64" $modules $x64
-          Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
-          if ("${{ matrix.arch }}" -eq "arm64") {
-            $arm64 = Join-Path $root "msvc2022_arm64"
-            Get-QtPackage "qt.qt6.683.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
-            Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
-            "QT_PREFIX=$arm64" >> $env:GITHUB_ENV
-            "QT_HOST=$x64" >> $env:GITHUB_ENV
-          } else {
-            "QT_PREFIX=$x64" >> $env:GITHUB_ENV
-          }
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" scripts/bootstrap_qt.py "${{ matrix.platform }}" --root "$RUNNER_TEMP/qt" --cache "$RUNNER_TEMP/release-cache" --github-env
 
       - name: Enter the native C++ environment (Windows)
         if: runner.os == 'Windows'

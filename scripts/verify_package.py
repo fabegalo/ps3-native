@@ -65,6 +65,21 @@ def check_binary(path, name, target):
             raise ValueError('Invalid Windows binary: ' + name)
 
 
+def verify_qt(root, manifest):
+    version = json.loads((root / 'scripts/qt.lock.json').read_bytes())['version']
+    if manifest.get('qt_version') != version:
+        raise ValueError('Qt version differs from the lock')
+    pins = json.loads((root / 'deps.lock.json').read_bytes())['release_tools']['qt_sources']
+    licenses = root / 'licenses/Qt'
+    sources = (licenses / 'SOURCES.txt').read_text(encoding='utf-8')
+    for module, entry in pins.items():
+        if (not entry['url'].endswith(f'/{module}-everywhere-src-{version}.tar.xz')
+                or f"{entry['url']}\n  sha256 {entry['sha256']}" not in sources
+                or not (licenses / module / 'LGPL-3.0-only.txt').is_file()
+                or not (licenses / module / 'ATTRIBUTIONS.txt').is_file()):
+            raise ValueError('missing or mismatched Qt source notice or license: ' + module)
+
+
 def verify(root):
     root = Path(root).resolve()
     manifest = json.loads((root / 'package-manifest.json').read_text(encoding='utf-8'))
@@ -106,6 +121,7 @@ def verify(root):
             if hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['files'][name]:
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
+    verify_qt(root, manifest)
     verify_ps3recomp_export(root, manifest['ps3recomp_commit'])
     from ps3native import build_tools
     target = manifest['platform']

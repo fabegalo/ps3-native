@@ -2,7 +2,7 @@
 # A PC management front end over src/ps3native/cli.py. It links no runtime or AOT code,
 # so it builds from the project root (skipped quietly without Qt unless
 # -DPS3_NATIVE_LAUNCHER=ON) or on its own:
-#   cmake -S launcher -B .local/build-launcher -G Ninja -DCMAKE_PREFIX_PATH=<Qt 6 prefix>
+#   cmake -S launcher -B .local/build-launcher -G Ninja -DCMAKE_PREFIX_PATH=<QT_PREFIX from scripts/bootstrap_qt.py>
 # Qt modules: Core, Gui, Qml, Quick, QuickControls2 (Basic style), Svg.
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -16,16 +16,24 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(PS3_NATIVE_LAUNCHER ON)
   enable_testing()
 endif()
+# Qt's universal frameworks require macOS 14.4. Keep this local to the launcher.
+if(APPLE AND (NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "14.4"))
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+set(qt_lock "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/qt.lock.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qt_lock}")
+file(READ "${qt_lock}" qt_pins)
+string(JSON launcher_qt_version GET "${qt_pins}" version)
 set(LAUNCHER_QT_COMPONENTS Core Gui Qml Quick QuickControls2 Svg)
 if(PS3_NATIVE_LAUNCHER)
-  find_package(Qt6 6.4 REQUIRED COMPONENTS ${LAUNCHER_QT_COMPONENTS})
+  find_package(Qt6 ${launcher_qt_version} EXACT REQUIRED COMPONENTS ${LAUNCHER_QT_COMPONENTS})
 else()
-  find_package(Qt6 6.4 QUIET COMPONENTS ${LAUNCHER_QT_COMPONENTS})
+  find_package(Qt6 ${launcher_qt_version} EXACT QUIET COMPONENTS ${LAUNCHER_QT_COMPONENTS})
   if(NOT Qt6_FOUND)
-    message(STATUS "ps3-native launcher: Qt 6.4+ not found, skipped. Set CMAKE_PREFIX_PATH to a Qt 6 "
+    message(STATUS "ps3-native launcher: Qt ${launcher_qt_version} not found, skipped. Set CMAKE_PREFIX_PATH to a Qt 6 "
                    "installation, or -DPS3_NATIVE_LAUNCHER=ON to require it.")
     return()
   endif()
@@ -97,8 +105,8 @@ qt_add_resources(ps3-native-launcher launcher_i18n PREFIX /i18n BASE i18n FILES 
 if(WIN32)
   target_sources(ps3-native-launcher PRIVATE assets/app-icon.rc)
   option(PS3_NATIVE_LAUNCHER_DEPLOY "Copy the Qt runtime next to ps3-native.exe" ON)
-  find_program(LAUNCHER_WINDEPLOYQT windeployqt HINTS "${QT6_INSTALL_PREFIX}/bin" "${Qt6_DIR}/../../../bin")
-  if(PS3_NATIVE_LAUNCHER_DEPLOY AND LAUNCHER_WINDEPLOYQT)
+  set(LAUNCHER_WINDEPLOYQT "${Qt6_DIR}/../../../bin/windeployqt.exe")
+  if(PS3_NATIVE_LAUNCHER_DEPLOY AND EXISTS "${LAUNCHER_WINDEPLOYQT}")
     add_custom_command(TARGET ps3-native-launcher POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -DWINDEPLOYQT=${LAUNCHER_WINDEPLOYQT} -DQML_DIR=${CMAKE_CURRENT_SOURCE_DIR}/qml
               -DTARGET=$<TARGET_FILE:ps3-native-launcher> -P "${CMAKE_CURRENT_SOURCE_DIR}/deploy.cmake"
