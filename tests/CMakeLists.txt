@@ -266,6 +266,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_
     endif()
     add_test(NAME spu.float_vector_scalar.v3.rz COMMAND ps3-native-spu-float_vector_scalar-rz)
     set_tests_properties(spu.float_vector_scalar.v3.rz PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 300)
+
+    add_executable(ps3-native-spu-float-constants spu_float_constants.c ../src/native_isa.c)
+    target_include_directories(ps3-native-spu-float-constants PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/spu")
+    target_compile_options(ps3-native-spu-float-constants PRIVATE ${options} $<IF:$<BOOL:${MSVC}>,/O2,-O2>)
+    target_compile_definitions(ps3-native-spu-float-constants PRIVATE SPU_FLOAT_RZ_CODE)
+    if(NOT MSVC)
+        target_link_libraries(ps3-native-spu-float-constants PRIVATE m)
+    endif()
+    add_test(NAME spu.float_constants.v3.rz COMMAND ps3-native-spu-float-constants)
+    set_tests_properties(spu.float_constants.v3.rz PROPERTIES SKIP_RETURN_CODE 86 TIMEOUT 30)
 endif()
 # The vector forms lifted PPU code uses, against their lane loops.
 set(vmx_variants "")

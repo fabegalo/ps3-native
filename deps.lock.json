@@ -114,7 +114,7 @@
       },
       {
         "path": "patches/ps3recomp/0003-spu-runtime.patch",
-        "sha256": "1a317819f78a2657026194b66a91553a749d678675c332d8da7bb617ae0b7b47",
+        "sha256": "da1961f300a37b0f260778eec158f9c09c37d4b21f569b967327e7f7636b58de",
         "source_hash_normalization": "LF",
         "files": {
           "libs/spurs/cellSpurs.c": {
@@ -127,7 +127,7 @@
           },
           "runtime/spu/spu_channels.c": {
             "before": "64821d7f11cf227904ae1cd0fe6a3bfd017b53db02b6485f4e22d67e363778b5",
-            "after": "b94ab955cb939b1a6575d8c760027850726a03e497d5c1fb8734ca63f1c27f0a"
+            "after": "2f2292f8db6603871c85535d1d74cf61461df7ada7d002d3a0661adf8bc2dcca"
           },
           "runtime/spu/spu_coh_bitmap.h": {
             "before": "9013ffe7f4ab297caeff6ca0690320503523babb012a24aebb97eb8c955a069b",
@@ -143,7 +143,7 @@
           },
           "runtime/spu/spu_context.h": {
             "before": "9d104584efe0188de27a8adcfc232f7eb3e53907e9a6c740f09e4572d306150f",
-            "after": "b901ce050f157e6545bb3176a12e627e5b4c5589d2bb99d88682f8cf1ec6810a"
+            "after": "8c90cf620fd9df8272534e8a288269831b23849adc92a485b133ce3e67a0c9f7"
           },
           "runtime/spu/spu_dispatch_mt.c": {
             "before": "3567a8186dd12bdf7e3cb168b4ea3a4e1c91dbedc810212691c22b5810a19936",
@@ -155,11 +155,11 @@
           },
           "runtime/spu/spu_drain.c": {
             "before": "031984212cb7c4234f133cfff38845bf879c57216f8719ee07b299cf217d893b",
-            "after": "c96a3aed425d69885681614f2a0b27d19bb61f53fc48020293a5e854ff3d48ec"
+            "after": "038d27b3a957264238f9b40df1ccda9b176aeb8b0746573f21d17e6b97362590"
           },
           "runtime/spu/spu_helpers.h": {
             "before": "9f78e5615c178cb6d79b83f3d28c8be92ece7c172d663a348e5f8082c7fc59cc",
-            "after": "1870ed2247c13e8244261e09b643afa1692130751ac9cad1f5d5de90f2ab7fd6"
+            "after": "de009005012e729639989105d176859efc3d4387000bf26ebc0d7c961be61674"
           },
           "runtime/spu/spu_interp.c": {
             "before": "b428bdb8549c4f48dd4e746c0f6e1cfd757d9e1d7288a89015f5c387f4e215d7",

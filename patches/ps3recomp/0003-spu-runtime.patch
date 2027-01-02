@@ -2561,11 +2561,11 @@
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2772,8 +4234,92 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2772,8 +4234,95 @@ static int spu_smc_microstep(spu_context* ctx)
      return 0;
  }
  
-+#if defined(PS3_NATIVE_STRICT) && defined(__clang__) && !defined(PS3_NATIVE_JOB_REPLAY)
++#if defined(PS3_NATIVE_STRICT) && defined(__clang__)
 +/* A local computed branch skips the drain and public wrapper together.
 + * Leave the PC and relocation state untouched on a miss. The caller checks
 + * the returned identity before using its own calling convention. */
@@ -2589,6 +2589,9 @@
 +void spu_indirect_branch(spu_context* ctx)
 +{
 +    ctx->pc &= SPU_LS_MASK;
++#ifdef PS3_NATIVE_JOB_REPLAY
++    if (ps3_job_recording()) __attribute__((musttail)) return spu_indirect_branch_resolve(ctx);
++#endif
 +    if (__builtin_expect(!ctx->irq_saved && !ctx->policy_mode && ctx->execution_domain == SPU_EXECUTION_GAMEOS &&
 +                         __atomic_load_n(&s_dcache_direct, __ATOMIC_RELAXED) &&
 +                         !(spu_stack_reset_needed(ctx) && g_spu_stack_reset_hint[(ctx->pc >> 2) & 1023u]), 1)) {
@@ -2654,7 +2657,7 @@
      /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
-@@ -2810,7 +4356,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2810,7 +4359,11 @@ void spu_indirect_branch(spu_context* ctx)
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -2667,7 +2670,7 @@
               * (The host scheduler admits bounded workers; this service does not preempt.) */
              unsigned n = ++g_spurs_pm_polls;
              /* The count restarts with every policy-module run, and a job
-@@ -2946,6 +4496,25 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2946,6 +4499,25 @@ void spu_indirect_branch(spu_context* ctx)
      }
      /* Use the same ownership order as the interpreter's rejoin probe. */
      spu_fn fn = spu_lifted_lookup(ctx, ctx->pc);
@@ -2693,7 +2696,7 @@
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -3396,7 +4965,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3396,7 +4968,7 @@ void spu_indirect_branch(spu_context* ctx)
  }
  
  /* ===========================================================================
@@ -2702,7 +2705,7 @@
   *
   * When the lifter is invoked with --trace, every emitted instruction is
   * surrounded by spu_trace_pc(ctx, PC) before execution and spu_trace_rt(
-@@ -3494,4 +5063,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3494,4 +5066,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }
@@ -4281,7 +4284,7 @@
  /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
  void spu_ch_wake(spu_context* ctx);
  /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
-@@ -978,7 +1453,21 @@ SPU_GATE int g_spu_irqwait_diag = -1;
+@@ -978,7 +1453,19 @@ SPU_GATE int g_spu_irqwait_diag = -1;
  void spu_irqwait_diag(spu_context* ctx);
  
  /* Drain a translated call up to its explicit architectural return PC. */
@@ -4294,16 +4297,14 @@
 + * guard's upper half, takes the loop. */
 +static inline void spu_drain_return(spu_context* ctx, uint32_t return_pc)
 +{
-+#ifndef PS3_NATIVE_JOB_REPLAY
 +    if (__builtin_expect(!g_spu_trampoline_fn && !((ctx->pc ^ return_pc) & SPU_LS_MASK) &&
 +        ctx->host_depth < g_spu_drain_quick_depth, 1)) return;
-+#endif
 +    spu_drain_call(ctx, return_pc);
 +}
  /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
   *
   * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
-@@ -1068,12 +1557,13 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+@@ -1068,12 +1555,13 @@ static inline void spu_pchist_tick(const spu_context* ctx)
   * loop does per step applies: the target is not LS 0 (a job's end), this is
   * not the run's first transfer (the LS 0 check counts steps from there), the
   * target is not in the stack-reset hint table, and no interrupt is pending
@@ -4319,7 +4320,7 @@
  extern uint8_t g_spu_stack_reset_hint[1024];     /* spu_channels.c, by (entry >> 2) & 1023 */
  void spu_direct_init(void);
  #if defined(__clang__) && defined(__has_attribute)
-@@ -1081,25 +1571,47 @@ void spu_direct_init(void);
+@@ -1081,25 +1569,47 @@ void spu_direct_init(void);
  #    define SPU_DIRECT_TAILCALLS 1
  #  endif
  #endif
@@ -4951,20 +4952,26 @@
  #include <setjmp.h>
  /* setjmp/longjmp also save and restore the signal mask on POSIX: one
   * sigprocmask system call per halt, stack reset or task resume. These frames
-@@ -115,6 +116,12 @@ SPU_DRAIN_INLINE void spu_task_launch_check_inline(spu_context* ctx, void* fn,
+@@ -115,6 +116,18 @@ SPU_DRAIN_INLINE void spu_task_launch_check_inline(spu_context* ctx, void* fn,
   * SPU_PCHIST, SPU_NO_LS0_END, SPU_EXITTRACE, SPU_STEPTRACE, SPU_JOBDRAIN and
   * SPURS_PM_FLOW. */
  volatile int g_spu_direct = -1;
 +uint32_t g_spu_depth_guard_limit; /* spu_depth_guard, declared in spu_context.h */
 +uint32_t g_spu_drain_quick_depth;
++#ifdef PS3_NATIVE_JOB_REPLAY
++extern int ps3_job_recording(void);
++#endif
 +static void spu_drain_quick_update(void)
 +{
++#ifdef PS3_NATIVE_JOB_REPLAY
++    if (ps3_job_recording()) return; /* the recorder follows every call to its return */
++#endif
 +    if (g_spu_direct >= 0) g_spu_drain_quick_depth = g_spu_depth_guard_limit / 2;
 +}
  void spu_direct_init(void)
  {
      if (g_spu_direct >= 0) return;
-@@ -134,6 +141,7 @@ void spu_direct_init(void)
+@@ -134,6 +147,7 @@ void spu_direct_init(void)
  #endif
      if (!on) fprintf(stderr, "[spu] direct tail calls off (%s)\n", why);
      g_spu_direct = on;
@@ -4972,7 +4979,7 @@
  }
  
  static void spu_job_ls0_note(const spu_context* ctx)
-@@ -254,9 +262,14 @@ static void spu_task_launch_slow(spu_context* ctx)
+@@ -254,9 +268,14 @@ static void spu_task_launch_slow(spu_context* ctx)
   * adopted inside the callee cannot leak into the caller's continuation. A
   * persistent LS-0xA00 workload module (module_img_a00) is re-applied since the
   * plain restore would undo it. */
@@ -4987,7 +4994,7 @@
  }
  
  /* spu_ch_wake now has its real body in spu_channels.c (milestone 3). */
-@@ -324,8 +337,14 @@ unsigned spu_sn_defer_ticks(void)
+@@ -324,8 +343,14 @@ unsigned spu_sn_defer_ticks(void)
  static void spu_irq_regs_save(spu_context* ctx)
  {
      ctx->irq_saved = 1;
@@ -5002,7 +5009,7 @@
  }
  
  /* Called from spu_indirect_branch on every dispatch. Restores + clears when
-@@ -336,6 +355,7 @@ static void spu_irq_regs_save(spu_context* ctx)
+@@ -336,6 +361,7 @@ static void spu_irq_regs_save(spu_context* ctx)
   * context's registers wholesale. A fresh run must never do that. */
  void spu_irq_regs_forget(spu_context* ctx)
  {
@@ -5010,7 +5017,7 @@
      ctx->irq_saved = 0;
  }
  
-@@ -345,8 +365,13 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
+@@ -345,8 +371,13 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
          if (ctx->irq_saved) {
              if ((ctx->pc & SPU_LS_MASK) == (ctx->irq_resume_pc & SPU_LS_MASK) &&
                  ctx->int_enable) {
@@ -5024,7 +5031,7 @@
                  /* The iret completed below the frame that took the interrupt:
                   * abandon the handler's host frames and resume there. */
                  spu_irq_frame* f = (spu_irq_frame*)ctx->irq_frame;
-@@ -470,12 +495,12 @@ void (*spu_take_interrupt(spu_context* ctx,
+@@ -470,12 +501,12 @@ void (*spu_take_interrupt(spu_context* ctx,
  }
  
  /* See the declaration in spu_context.h. */
@@ -5038,7 +5045,7 @@
      }
      const uint32_t s_max = g_spu_depth_guard_limit;
  
-@@ -483,28 +508,38 @@ SPU_DRAIN_COLD void spu_depth_guard(spu_context* ctx)
+@@ -483,28 +514,38 @@ SPU_DRAIN_COLD void spu_depth_guard(spu_context* ctx)
       * not "where are we" but "what cycle got us here" -- one pc names a point,
       * a ring names the loop. */
      enum { RING = 24 };
@@ -5084,7 +5091,7 @@
          fflush(stderr);
      }
      { extern void spu_halt(spu_context*); spu_halt(ctx); }
-@@ -540,6 +575,12 @@ extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
+@@ -540,6 +581,12 @@ extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
  extern spu_drain_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa);
  
  
@@ -5097,7 +5104,7 @@
  void spu_drain_call(spu_context* ctx, uint32_t return_pc)
  {
      /* Fast return path: normal SPU_RET (or indirect return matching return_pc)
-@@ -550,9 +591,12 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -550,9 +597,12 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
      if (__builtin_expect(g_spu_direct >= 0 && dlim && ctx->host_depth < (dlim >> 1) &&
                           (ctx->pc & SPU_LS_MASK) == mask_ret, 1)) {
          void (*const pending)(spu_context*) = g_spu_trampoline_fn;
@@ -5112,7 +5119,7 @@
              return;
          }
      }
-@@ -581,10 +625,13 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -581,10 +631,13 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
  #define SPU_DRAIN_POP_IRQ() do { if (ctx->irq_frame == &f) ctx->irq_frame = f.prev; ctx->drain_ret_pc = outer_ret_pc; } while (0)
      for (;;) {
          while (*tramp) {
@@ -5128,7 +5135,7 @@
                  return;
              }
              void (*fn)(spu_context*) = *tramp;
-@@ -620,6 +667,7 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -620,6 +673,7 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
          }
          if ((ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
              SPU_DRAIN_POP_IRQ();
@@ -5358,7 +5365,7 @@
      return vreinterpretq_f64_u64(vbicq_u64(vaddq_u64(u, dec), vdupq_n_u64(0x1FFFFFFFull)));
  }
  /* (+-a*b) + (+-c). A zero product (a or b an SPU zero) gives the addend as it is -- extended
-@@ -1196,6 +1288,137 @@ SPU__X8_INLINE u128 spu__x8_fa(u128 a, u128 b, uint32_t negb) {
+@@ -1196,6 +1288,158 @@ SPU__X8_INLINE u128 spu__x8_fa(u128 a, u128 b, uint32_t negb) {
      ok = _mm_and_si128(ok, pre);
      return spu__x8_all4(ok) ? spu__x8_st(r) : spu__x8_fa_fix(spu__x8_st(r), ok, a, b, negb);
  }
@@ -5381,6 +5388,27 @@
 +#endif
 +}
 +SPU__X8_INLINE __m128 spu__rz_ld(u128 a) { return _mm_castsi128_ps(spu__x8_ld(a)); }
++/* Generated code gives the compiler the operation itself, so that it can take an operand from
++ * memory and place it among the others. The pragmas keep the host's rounding mode and keep the
++ * operation: nothing is folded that could differ in a rounding, a signalling NaN or the sign of
++ * a zero. They do not speak of denormals, which an operation on nothing but constants would let
++ * through: there one operand is hidden. */
++#if defined(SPU_FLOAT_RZ_CODE) && defined(__clang__)
++#pragma STDC FENV_ACCESS ON
++#pragma clang fp exceptions(maytrap)
++SPU__X8_INLINE __m128 spu__rz_known(__m128 x, int known) {
++    __m128i zero;
++    __asm__("vpxor %0, %0, %0" : "=x"(zero));
++    return _mm_castsi128_ps(_mm_xor_si128(_mm_castps_si128(x), _mm_and_si128(zero, _mm_set1_epi32(-known))));
++}
++#define SPU__RZ_KNOWN(x) __builtin_constant_p((x)[0])
++#define SPU__RZ_DO2(r, insn, x, op, y) ((r) = spu__rz_known(x, SPU__RZ_KNOWN(x) & SPU__RZ_KNOWN(y)) op (y))
++#define SPU__RZ_DO3(r, insn, np, x, y, nc, z) ((r) = __builtin_elementwise_fma( \
++    spu__rz_known(x, SPU__RZ_KNOWN(x) & SPU__RZ_KNOWN(y) & SPU__RZ_KNOWN(z)), np (y), nc (z)))
++#else
++#define SPU__RZ_DO2(r, insn, x, op, y) __asm__(insn " %2, %1, %0" : "=x"(r) : "x"(x), "x"(y))
++#define SPU__RZ_DO3(r, insn, np, x, y, nc, z) do { (r) = (x); __asm__(insn " %2, %1, %0" : "+x"(r) : "x"(y), "x"(z)); } while (0)
++#endif
 +/* the lanes to redo: magnitude not below 2^127, so FLT_MAX, Inf and NaN are among them */
 +SPU__X8_INLINE __m128 spu__rz_redo(__m128 r) {
 +    const __m128i top = _mm_set1_epi32(0x7F000000);
@@ -5435,21 +5463,21 @@
 +    if (__builtin_expect(!_mm_testz_ps(redo, redo), 0)) return spu__rz_fix(r, a, b, c, op, negp, negc);
 +    return spu__rz_st(sz ? r : _mm_add_ps(r, _mm_setzero_ps()));
 +}
-+#define SPU__RZ_OP2(name, insn, op, negb) SPU__X8_INLINE u128 name(u128 a, u128 b, int sz) { \
++#define SPU__RZ_OP2(name, insn, sign, op, negb) SPU__X8_INLINE u128 name(u128 a, u128 b, int sz) { \
 +    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b); __m128 r; \
-+    __asm__(insn " %2, %1, %0" : "=x"(r) : "x"(x), "x"(y)); \
++    SPU__RZ_DO2(r, insn, x, sign, y); \
 +    return spu__rz_end(r, x, y, y, op, negb, 0, sz); }
-+SPU__RZ_OP2(spu__rz_fa, "vaddps", SPU__RZ_FA, 0)
-+SPU__RZ_OP2(spu__rz_fs, "vsubps", SPU__RZ_FA, 0x80000000u)
-+SPU__RZ_OP2(spu__rz_fm, "vmulps", SPU__RZ_FM, 0)
++SPU__RZ_OP2(spu__rz_fa, "vaddps", +, SPU__RZ_FA, 0)
++SPU__RZ_OP2(spu__rz_fs, "vsubps", -, SPU__RZ_FA, 0x80000000u)
++SPU__RZ_OP2(spu__rz_fm, "vmulps", *, SPU__RZ_FM, 0)
 +#undef SPU__RZ_OP2
-+#define SPU__RZ_OP3(name, insn, negp, negc) SPU__X8_INLINE u128 name(u128 a, u128 b, u128 c, int sz) { \
-+    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b), z = spu__rz_ld(c); __m128 r = x; \
-+    __asm__(insn " %2, %1, %0" : "+x"(r) : "x"(y), "x"(z)); \
++#define SPU__RZ_OP3(name, insn, np, nc, negp, negc) SPU__X8_INLINE u128 name(u128 a, u128 b, u128 c, int sz) { \
++    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b), z = spu__rz_ld(c); __m128 r; \
++    SPU__RZ_DO3(r, insn, np, x, y, nc, z); \
 +    return spu__rz_end(r, x, y, z, SPU__RZ_FMA, negp, negc, sz); }
-+SPU__RZ_OP3(spu__rz_fma,  "vfmadd213ps",  0, 0)
-+SPU__RZ_OP3(spu__rz_fms,  "vfmsub213ps",  0, 0x80000000u)
-+SPU__RZ_OP3(spu__rz_fnms, "vfnmadd213ps", 0x80000000u, 0)
++SPU__RZ_OP3(spu__rz_fma,  "vfmadd213ps", ,,  0, 0)
++SPU__RZ_OP3(spu__rz_fms,  "vfmsub213ps", , -,  0, 0x80000000u)
++SPU__RZ_OP3(spu__rz_fnms, "vfnmadd213ps", -,, 0x80000000u, 0)
 +#undef SPU__RZ_OP3
 +#ifdef SPU_FLOAT_RZ_CODE
 +#define SPU_FLOAT_SZ
@@ -5475,28 +5503,28 @@
 +    *near_ = _mm_max_epi32(*near_, magnitude);
 +    return spu__rz_st(sz ? r : _mm_add_ps(r, _mm_setzero_ps()));
 +}
-+#define SPU__NEAR_OP2(name, insn) SPU__X8_INLINE u128 name(u128 a, u128 b, int sz, spu_near* near_) { \
++#define SPU__NEAR_OP2(name, insn, sign) SPU__X8_INLINE u128 name(u128 a, u128 b, int sz, spu_near* near_) { \
 +    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b); __m128 r; \
-+    __asm__(insn " %2, %1, %0" : "=x"(r) : "x"(x), "x"(y)); \
++    SPU__RZ_DO2(r, insn, x, sign, y); \
 +    return spu__near_end(r, sz, near_); }
-+SPU__NEAR_OP2(spu_fa_near, "vaddps")
-+SPU__NEAR_OP2(spu_fs_near, "vsubps")
-+SPU__NEAR_OP2(spu_fm_near, "vmulps")
++SPU__NEAR_OP2(spu_fa_near, "vaddps", +)
++SPU__NEAR_OP2(spu_fs_near, "vsubps", -)
++SPU__NEAR_OP2(spu_fm_near, "vmulps", *)
 +#undef SPU__NEAR_OP2
-+#define SPU__NEAR_OP3(name, insn) SPU__X8_INLINE u128 name(u128 a, u128 b, u128 c, int sz, spu_near* near_) { \
-+    const __m128 y = spu__rz_ld(b), z = spu__rz_ld(c); __m128 r = spu__rz_ld(a); \
-+    __asm__(insn " %2, %1, %0" : "+x"(r) : "x"(y), "x"(z)); \
++#define SPU__NEAR_OP3(name, insn, np, nc) SPU__X8_INLINE u128 name(u128 a, u128 b, u128 c, int sz, spu_near* near_) { \
++    const __m128 x = spu__rz_ld(a), y = spu__rz_ld(b), z = spu__rz_ld(c); __m128 r; \
++    SPU__RZ_DO3(r, insn, np, x, y, nc, z); \
 +    return spu__near_end(r, sz, near_); }
-+SPU__NEAR_OP3(spu_fma_near,  "vfmadd213ps")
-+SPU__NEAR_OP3(spu_fms_near,  "vfmsub213ps")
-+SPU__NEAR_OP3(spu_fnms_near, "vfnmadd213ps")
++SPU__NEAR_OP3(spu_fma_near,  "vfmadd213ps", ,)
++SPU__NEAR_OP3(spu_fms_near,  "vfmsub213ps", , -)
++SPU__NEAR_OP3(spu_fnms_near, "vfnmadd213ps", -,)
 +#undef SPU__NEAR_OP3
 +#endif
 +#endif
  #if defined(PS3RECOMP_SPU_NATIVE_RZ) && defined(PS3RECOMP_SPU_WIDE_REPAIR) && defined(__AVX512F__) && defined(__AVX512VL__)
  /* Use explicit round-toward-zero only when the ordinary single-precision
   * exponent range suffices. Retain original inputs for the extended repair. */
-@@ -1427,7 +1650,15 @@ static inline u128 spu_fma(u128 a, u128 b, u128 c)  { return spu__fma_s(a, b, c)
+@@ -1427,7 +1671,15 @@ static inline u128 spu_fma(u128 a, u128 b, u128 c)  { return spu__fma_s(a, b, c)
  static inline u128 spu_fms(u128 a, u128 b, u128 c)  { return spu__fms_s(a, b, c); }
  static inline u128 spu_fnms(u128 a, u128 b, u128 c) { return spu__fnms_s(a, b, c); }
  #endif
@@ -5513,7 +5541,7 @@
  /* SPU_FLOAT_RZ on x86: while MXCSR is at round toward zero with FTZ and DAZ, the host's own
   * single-precision op truncates like the SPU and reads and writes a denormal as zero. What is
   * left is the +0 rule and one range check (a mixed kernel on a Zen 4, ns an op: 3.9 -> 0.6 with
-@@ -1557,6 +1788,27 @@ SPU__SF_V2(spu_fm_ref, spu__fm_lane(x, y))
+@@ -1557,6 +1809,27 @@ SPU__SF_V2(spu_fm_ref, spu__fm_lane(x, y))
  SPU__SF_V3(spu_fma_ref,  spu__fma_lane(x, y, z, 0, 0))
  SPU__SF_V3(spu_fms_ref,  spu__fma_lane(x, y, z, 0, 0x80000000u))
  SPU__SF_V3(spu_fnms_ref, spu__fma_lane(x, y, z, 0x80000000u, 0))
@@ -5541,7 +5569,7 @@
  /* Compares (always extended range): any two zeros are equal and never greater. Nonzero
   * magnitudes order like their bit patterns. */
  static inline int64_t spu__sf_key(uint32_t x) {
-@@ -1781,8 +2033,18 @@ static inline u128 spu_cgx_ref(u128 a, u128 b, u128 t){ u128 r; for(int i=0;i<4;
+@@ -1781,8 +2054,18 @@ static inline u128 spu_cgx_ref(u128 a, u128 b, u128 t){ u128 r; for(int i=0;i<4;
  
  /* ---- remaining SPU ISA ops (RPCS3 SPUInterpreter: EQV/ABSDB/AVGB/MPYHHA/
   * MPYHHAU/XORBI). Completes the lifter's opcode coverage. ---- */
@@ -5562,7 +5590,7 @@
  static inline u128 spu_absdb_ref(u128 a, u128 b)  { u128 r; for(int i=0;i<16;i++){ uint8_t x=a._u8[i],y=b._u8[i]; r._u8[i]=(uint8_t)(x>y?x-y:y-x); } return r; }
  static inline u128 spu_avgb_ref(u128 a, u128 b)   { u128 r; for(int i=0;i<16;i++) r._u8[i]=(uint8_t)(((uint32_t)a._u8[i]+(uint32_t)b._u8[i]+1u)>>1); return r; }
  /* mpyhha/mpyhhau: high-16 x high-16, ACCUMULATE into rt (3-register). */
-@@ -1896,7 +2158,7 @@ static inline u128 spu_shlqby(u128 a, u128 b) {
+@@ -1896,7 +2179,7 @@ static inline u128 spu_shlqby(u128 a, u128 b) {
  }
  #elif SPU_X86
  static inline u128 spu_shlqby(u128 a, u128 b) {
@@ -5571,7 +5599,7 @@
  }
  #else
  static inline u128 spu_shlqby(u128 a, u128 b) { return spu_shlqby_ref(a, b); }
-@@ -1930,7 +2192,7 @@ static inline u128 spu_rotqby(u128 a, u128 b) {
+@@ -1930,7 +2213,7 @@ static inline u128 spu_rotqby(u128 a, u128 b) {
  }
  #else
  static inline u128 spu_rotqby(u128 a, u128 b) {
@@ -5580,7 +5608,7 @@
  }
  #endif
  #else
-@@ -1943,7 +2205,7 @@ static inline u128 spu_shlqbybi(u128 a, u128 b) {
+@@ -1943,7 +2226,7 @@ static inline u128 spu_shlqbybi(u128 a, u128 b) {
  }
  #elif SPU_X86
  static inline u128 spu_shlqbybi(u128 a, u128 b) {
@@ -5589,7 +5617,7 @@
  }
  #else
  static inline u128 spu_shlqbybi(u128 a, u128 b) { return spu_shlqbybi_ref(a, b); }
-@@ -1955,7 +2217,7 @@ static inline u128 spu_rotqbybi(u128 a, u128 b) {
+@@ -1955,7 +2238,7 @@ static inline u128 spu_rotqbybi(u128 a, u128 b) {
  }
  #elif SPU_X86
  static inline u128 spu_rotqbybi(u128 a, u128 b) {
@@ -5598,7 +5626,7 @@
  }
  #else
  static inline u128 spu_rotqbybi(u128 a, u128 b) { return spu_rotqbybi_ref(a, b); }
-@@ -2094,7 +2356,7 @@ SPU__XE_INLINE u128 spu_fi(u128 a, u128 b) {
+@@ -2094,7 +2377,7 @@ SPU__XE_INLINE u128 spu_fi(u128 a, u128 b) {
      const __m128i zero = _mm_or_si128(_mm_cmpeq_epi32(exp, _mm_setzero_si128()), _mm_cmpeq_epi32(e2, _mm_setzero_si128()));
      return spu__xe_st(_mm_andnot_si128(zero, r));
  }
@@ -5607,7 +5635,7 @@
   * on the row number (a gather is slow on several x86 cores for four lanes). */
  SPU__XE_INLINE __m128i spu__xe_lut(const uint32_t* tbl, int n, __m128i idx) {
  #if defined(PS3RECOMP_SPU_VECTOR_LOOKUP) && defined(__AVX512F__) && defined(__AVX512VL__)
-@@ -2108,13 +2370,22 @@ SPU__XE_INLINE __m128i spu__xe_lut(const uint32_t* tbl, int n, __m128i idx) {
+@@ -2108,13 +2391,22 @@ SPU__XE_INLINE __m128i spu__xe_lut(const uint32_t* tbl, int n, __m128i idx) {
  #endif
  
      const __m256i i8 = _mm256_castsi128_si256(idx);
@@ -5636,7 +5664,7 @@
  }
  SPU__XE_INLINE u128 spu_frest(u128 a) {
      const __m128i x = spu__xe_ld(a);
-@@ -2160,8 +2431,33 @@ SPU__XE_INLINE __m128i spu__xe_cfl(u128 a, int i8, int is_unsigned) {
+@@ -2160,8 +2452,33 @@ SPU__XE_INLINE __m128i spu__xe_cfl(u128 a, int i8, int is_unsigned) {
      const __m128i sat = _mm_xor_si128(_mm_set1_epi32(0x7FFFFFFF), neg);           /* 0x7FFFFFFF / 0x80000000 */
      return _mm_blendv_epi8(v, sat, _mm_cmpgt_epi32(sh, _mm_set1_epi32(7)));
  }
@@ -5672,7 +5700,7 @@
  /* csflt/cuflt: |v| as an exact double gives top = its exponent and the next 23 bits truncated;
   * the result exponent is top + i8 - 28 (= top + 127 - (155 - i8)), saturated / flushed. */
  SPU__XE_INLINE __m128i spu__xe_cxflt(__m256d d, __m128i sign, __m128i nz, int i8) {
-@@ -2175,7 +2471,20 @@ SPU__XE_INLINE __m128i spu__xe_cxflt(__m256d d, __m128i sign, __m128i nz, int i8
+@@ -2175,7 +2492,20 @@ SPU__XE_INLINE __m128i spu__xe_cxflt(__m256d d, __m128i sign, __m128i nz, int i8
      const __m128i flush = _mm_cmpgt_epi32(_mm_set1_epi32(1), biased);
      return _mm_and_si128(_mm_andnot_si128(flush, r), nz);
  }
@@ -5693,7 +5721,7 @@
      const __m128i v = spu__xe_ld(a);
      const __m256d d = _mm256_andnot_pd(_mm256_set1_pd(-0.0), _mm256_cvtepi32_pd(v));          /* |v|, exact */
      const __m128i sign = _mm_and_si128(v, _mm_set1_epi32((int)0x80000000u));
-@@ -2183,6 +2492,18 @@ SPU__XE_INLINE u128 spu_csflt(u128 a, int i8) {
+@@ -2183,6 +2513,18 @@ SPU__XE_INLINE u128 spu_csflt(u128 a, int i8) {
      return spu__xe_st(spu__xe_cxflt(d, sign, nz, i8));
  }
  SPU__XE_INLINE u128 spu_cuflt(u128 a, int i8) {
@@ -5712,7 +5740,7 @@
      const __m128i v = spu__xe_ld(a);
      /* unsigned -> double: flip the top bit, convert as signed, add 2^31 back (all exact) */
      const __m256d d = _mm256_add_pd(_mm256_cvtepi32_pd(_mm_xor_si128(v, _mm_set1_epi32((int)0x80000000u))),
-@@ -2237,6 +2558,89 @@ static inline u128 spu_cflts(u128 a, int i8) {
+@@ -2237,6 +2579,89 @@ static inline u128 spu_cflts(u128 a, int i8) {
  static inline u128 spu_cfltu(u128 a, int i8)   { return spu_cfltu_ref(a, i8); }
  static inline u128 spu_csflt(u128 a, int i8)   { return spu_csflt_ref(a, i8); }
  static inline u128 spu_cuflt(u128 a, int i8)   { return spu_cuflt_ref(a, i8); }
@@ -5802,7 +5830,7 @@
  #else
  static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
  static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
-@@ -2308,11 +2712,20 @@ static inline u128 spu_fsmb_ref(u128 a) {
+@@ -2308,11 +2733,20 @@ static inline u128 spu_fsmb_ref(u128 a) {
      for(int i=0;i<16;i++) r._u8[SPU_W(i)] = ((v>>(15-i))&1) ? 0xFFu : 0;
      return r;
  }
@@ -5824,7 +5852,7 @@
  
  /* ---- Phase 3: constant generators (insertion shuffle patterns) ---- */
  /* Generate-controls (cbd/chd/cwd/cdd) — insertion selectors for the (now
-@@ -2329,31 +2742,98 @@ static inline u128 spu__ctl_base(void) {
+@@ -2329,31 +2763,98 @@ static inline u128 spu__ctl_base(void) {
      u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
      return r;
  }
@@ -5930,7 +5958,7 @@
  #if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS) && !defined(SPU_SCALAR_INT)
  static inline u128 spu_cwd(u128 a, int i7) {
      static const uint32_t base[4] = {0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu}, lane[4] = {0, 1, 2, 3};
-@@ -2362,24 +2842,28 @@ static inline u128 spu_cwd(u128 a, int i7) {
+@@ -2362,24 +2863,28 @@ static inline u128 spu_cwd(u128 a, int i7) {
  }
  #elif SPU_X86
  static inline u128 spu_cwd(u128 a, int i7) {
@@ -5967,7 +5995,7 @@
  static inline u128 spu_rotqmbi_ref(u128 a, u128 b)   { int sh=(0-(int)b._u32[0])&7; if(!sh) return a;
      uint64_t hi=((uint64_t)a._u32[0]<<32)|a._u32[1], lo=((uint64_t)a._u32[2]<<32)|a._u32[3];
      uint64_t nlo=(lo>>sh)|(hi<<(64-sh)), nhi=(hi>>sh);
-@@ -2396,7 +2880,7 @@ static inline u128 spu_rotqmby(u128 a, u128 b) {
+@@ -2396,7 +2901,7 @@ static inline u128 spu_rotqmby(u128 a, u128 b) {
  }
  #elif SPU_X86
  static inline u128 spu_rotqmby(u128 a, u128 b) {
@@ -5976,7 +6004,7 @@
  }
  #else
  static inline u128 spu_rotqmby(u128 a, u128 b) { return spu_rotqmby_ref(a, b); }
-@@ -2408,7 +2892,7 @@ static inline u128 spu_rotqmbybi(u128 a, u128 b) {
+@@ -2408,7 +2913,7 @@ static inline u128 spu_rotqmbybi(u128 a, u128 b) {
  }
  #elif SPU_X86
  static inline u128 spu_rotqmbybi(u128 a, u128 b) {
@@ -5985,7 +6013,7 @@
  }
  #else
  static inline u128 spu_rotqmbybi(u128 a, u128 b) { return spu_rotqmbybi_ref(a, b); }
-@@ -2436,11 +2920,36 @@ static inline u128 spu_rotqmbyi(u128 a, int i7) { return spu_rotqmbyi_ref(a, i7)
+@@ -2436,11 +2941,36 @@ static inline u128 spu_rotqmbyi(u128 a, int i7) { return spu_rotqmbyi_ref(a, i7)
  #endif
  
  /* ---- Phase 3: halfword/byte immediate logic ---- */
@@ -6027,7 +6055,7 @@
  
  /* ---- Phase 3: borrow-generate extended ---- */
  static inline u128 spu_bgx_ref(u128 a, u128 b, u128 t) {
-@@ -2460,7 +2969,12 @@ static inline u128 spu_il(int32_t imm)   { return spu_splat_u32((uint32_t)imm);
+@@ -2460,7 +2990,12 @@ static inline u128 spu_il(int32_t imm)   { return spu_splat_u32((uint32_t)imm);
  static inline u128 spu_ila(uint32_t i18) { return spu_splat_u32(i18 & 0x3FFFF); }
  static inline u128 spu_ilh(uint16_t imm) { return spu_splat_u16(imm); }
  static inline u128 spu_ilhu(uint16_t imm){ return spu_splat_u32((uint32_t)imm << 16); }
@@ -6041,7 +6069,7 @@
  
  #ifdef __cplusplus
  }
-@@ -2760,7 +3274,11 @@ static inline u128 spu_mpyhhu(u128 a, u128 b) {
+@@ -2760,7 +3295,11 @@ static inline u128 spu_mpyhhu(u128 a, u128 b) {
  static inline u128 spu_mpys(u128 a, u128 b) {
      return spu__xs(_mm_srai_epi32(_mm_madd_epi16(spu__xl(a), _mm_and_si128(spu__xl(b), _mm_set1_epi32(0xFFFF))), 16));
  }
@@ -6054,7 +6082,7 @@
  static inline u128 spu_ceqbi(u128 a, int32_t imm) {
      return spu__xs(_mm_cmpeq_epi8(spu__xl(a), _mm_set1_epi8((char)imm)));
  }
-@@ -2834,13 +3352,36 @@ static inline u128 spu_xshw(u128 a) {
+@@ -2834,13 +3373,36 @@ static inline u128 spu_xshw(u128 a) {
  }
  static inline u128 spu_clz(u128 a) { return spu_clz_ref(a); }
  static inline u128 spu_xswd(u128 a) { return spu_xswd_ref(a); }
