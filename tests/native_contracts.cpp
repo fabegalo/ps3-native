@@ -142,7 +142,9 @@ unsigned gcm_video_wait_ms(u64, unsigned);
 u64 ppu_timebase_now(void);
 u32 cellGcm_original_frames_presented(void);
 void ppu_gcm_pump(void);
+#ifdef _WIN32
 void* cellGcm_fifo_kick_event(void);
+#endif
 int cellGcm_syscall_bind_context(uint32_t,uint32_t);
 int cellGcmOffsetIsDisplay(u32);
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
@@ -7890,9 +7892,12 @@ int main(int argc, char** argv) {
                     if(staggered && !early) {
                         // The second recipient finishes, then takes unrelated work
                         // before the first recipient finishes its report.
+#ifdef _WIN32
+                        // Only the Windows FIFO walker exposes a kick event.
                         const HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();
                         if(!kick) return 170;
                         (void)WaitForSingleObject(kick,0);
+#endif
                         auto finish=[&](u32 ea,bool fail) {
                             c.mfc_lsa=0x9000;c.mfc_eal=ea;c.mfc_size=128;
                             spu_wrch(&c,MFC_Cmd,spu_splat_u32(0xD0));
@@ -7908,7 +7913,10 @@ int main(int argc, char** argv) {
                         vm_write32(taskset+0x30,0xC0000000);
                         vm_write32(taskset+0x40,0xC0000000);
                         vm_write32(taskset+0x50,0xC0000000);
-                        if(!finish(taskset,false) || WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 174;
+                        if(!finish(taskset,false)) return 174;
+#ifdef _WIN32
+                        if(WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 174;
+#endif
                         const auto child_flags=vm_read32(taskset+0x40);
                         if(!guest_process_bind(owner) || !guest_process_destroy(other)) return 175;
                         if(child_flags!=0x80000000 || vm_read32(taskset+0x40)!=0xC0000000) {
@@ -7918,10 +7926,15 @@ int main(int argc, char** argv) {
                         vm_write32(0x34030,0xC0000000);
                         vm_write32(0x34040,0xC0000000);
                         vm_write32(0x34050,0xC0000000);
-                        if(!finish(0x34000,false) || !finish(taskset,true) ||
-                           WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 171;
-                        if(!finish(taskset,false) || WaitForSingleObject(kick,0)!=WAIT_OBJECT_0 ||
-                           vm_read32(taskset+0x40)!=0x80000000) return 172;
+                        if(!finish(0x34000,false) || !finish(taskset,true)) return 171;
+#ifdef _WIN32
+                        if(WaitForSingleObject(kick,0)!=WAIT_TIMEOUT) return 171;
+#endif
+                        if(!finish(taskset,false)) return 172;
+#ifdef _WIN32
+                        if(WaitForSingleObject(kick,0)!=WAIT_OBJECT_0) return 172;
+#endif
+                        if(vm_read32(taskset+0x40)!=0x80000000) return 172;
                         cellGcm_rsx_process_fifo();
                         if(synthetic_report_calls!=1) return 169;
                         vm_write32(taskset+0x50,0x80000000);
