@@ -110,7 +110,7 @@ def verify(root):
     from ps3native import build_tools
     target = manifest['platform']
     version = build_tools.pin(root, target)['version']
-    required = {'tools/cmake/' + build_tools.executable(target),
+    required = {*('tools/cmake/' + path for path in build_tools.cmake_binaries(target).values()),
                 f'tools/cmake/share/{build_tools.module_dir(version)}/Modules/CMake.cmake',
                 'src/ps3native/build_tools.py', 'licenses/CMake/LICENSE.rst',
                 'licenses/CMake/cmcppdap/NOTICE', 'licenses/CMake/cmrapidhash/LICENSE'}

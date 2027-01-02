@@ -58,6 +58,16 @@ def executable(target, name='cmake'):
     return 'bin/' + name + ('.exe' if target.startswith('windows-') else '')
 
 
+def cmake_binaries(target, development=False):
+    names = ['cmake']
+    if target.startswith('windows-'):
+        # Ninja invokes this sibling of cmake.exe to track RC dependencies.
+        names.append('cmcldeps')
+    if development:
+        names.append('ctest')
+    return {name: executable(target, name) for name in names}
+
+
 def stage_cmake(root, target, output, cache, *, development=False):
     """Keep modules, templates and notices. Only source builds need CTest."""
     spec = pin(root, target)
@@ -66,9 +76,7 @@ def stage_cmake(root, target, output, cache, *, development=False):
     if target.startswith('macos-'):
         prefix += '/CMake.app/Contents'
     tools = output / 'tools/cmake'
-    bins = [executable(target)]
-    if development:
-        bins.append(executable(target, 'ctest'))
+    bins = cmake_binaries(target, development).values()
     share = module_dir(spec['version'])
 
     def write(name, stream):
@@ -118,19 +126,24 @@ def cmake(root, *, cache=None, prepare=True):
     target = host()
     spec = pin(root, target)
     manifest = root / 'package-manifest.json'
-    relative = Path('tools/cmake') / executable(target)
-    if manifest.is_file():
+    installed = manifest.is_file()
+    binaries = {key: Path('tools/cmake') / path
+                for key, path in cmake_binaries(target, development=not installed).items()}
+    if installed:
         folder = root
-        expected = json.loads(manifest.read_bytes())['files'][relative.as_posix()]
+        files = json.loads(manifest.read_bytes())['files']
+        expected = {key: files.get(path.as_posix()) for key, path in binaries.items()}
     else:
-        folder = root / '.local/toolchains' / f"cmake-{spec['version']}-{target}"
+        # Existing Windows caches predate cmcldeps. Stage the complete kit separately.
+        suffix = '-rc' if target.startswith('windows-') else ''
+        folder = root / '.local/toolchains' / f"cmake-{spec['version']}-{target}{suffix}"
         if prepare and not folder.exists():
             folder.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
                 stage = Path(tmp) / 'stage'
                 stage_cmake(root, target, stage, cache or root / '.local/release-cache', development=True)
-                ctest = stage / 'tools/cmake' / executable(target, 'ctest')
-                receipt = dict(archive=spec['sha256'], cmake=sha(stage / relative), ctest=sha(ctest))
+                receipt = {key: sha(stage / path) for key, path in binaries.items()}
+                receipt['archive'] = spec['sha256']
                 (stage / 'receipt.json').write_text(json.dumps(receipt), encoding='utf-8')
                 try:
                     stage.rename(folder)
@@ -138,12 +151,13 @@ def cmake(root, *, cache=None, prepare=True):
                     if not folder.is_dir():
                         raise
         receipt = json.loads((folder / 'receipt.json').read_bytes())
-        if receipt['archive'] != spec['sha256'] or receipt['ctest'] != sha(folder / 'tools/cmake' / executable(target, 'ctest')):
+        if receipt['archive'] != spec['sha256']:
             raise ValueError('Invalid CMake cache at ' + str(folder))
-        expected = receipt['cmake']
-    binary = folder / relative
+        expected = receipt
+    binary = folder / binaries['cmake']
     module = folder / 'tools/cmake/share' / module_dir(spec['version']) / 'Modules/CMake.cmake'
-    if sha(binary) != expected or not module.is_file():
+    if any(not (folder / path).is_file() or sha(folder / path) != expected.get(key)
+           for key, path in binaries.items()) or not module.is_file():
         raise ValueError('Invalid CMake installation at ' + str(folder))
     version = subprocess.check_output([binary, '--version'], timeout=15, text=True).splitlines()[0]
     if version != 'cmake version ' + spec['version']:

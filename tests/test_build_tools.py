@@ -32,7 +32,7 @@ class CMakeToolsTests(unittest.TestCase):
             root = Path(directory)
             archive = root / 'kit.zip'
             with zipfile.ZipFile(archive, 'w') as files:
-                for name in ('bin/cmake.exe', 'bin/ctest.exe', 'share/cmake-4.5/Modules/CMake.cmake',
+                for name in ('bin/cmake.exe', 'bin/ctest.exe', 'bin/cmcldeps.exe', 'share/cmake-4.5/Modules/CMake.cmake',
                              'share/cmake-4.5/Help/index.rst', 'doc/cmake/LICENSE.rst', 'doc/cmake/cmcppdap/NOTICE'):
                     files.writestr('kit/' + name, 'example')
             spec = dict(version='4.5.2', sha256=tools.sha(archive), url='https://example.invalid/kit.zip')
@@ -40,8 +40,18 @@ class CMakeToolsTests(unittest.TestCase):
                 tools.stage_cmake(root, 'windows-x64', root, root)
             self.assertTrue((root / 'tools/cmake/share/cmake-4.5/Modules/CMake.cmake').is_file())
             self.assertTrue((root / 'licenses/CMake/cmcppdap/NOTICE').is_file())
+            self.assertTrue((root / 'tools/cmake/bin/cmcldeps.exe').is_file())
             self.assertFalse((root / 'tools/cmake/bin/ctest.exe').exists())
             self.assertFalse((root / 'tools/cmake/share/cmake-4.5/Help').exists())
+
+    def test_windows_resources_require_helper_in_both_kits(self):
+        for arch in ('x64', 'arm64'):
+            for development in (False, True):
+                bins = tools.cmake_binaries('windows-' + arch, development)
+                self.assertEqual(bins['cmcldeps'], 'bin/cmcldeps.exe')
+                self.assertEqual('ctest' in bins, development)
+            for system in ('linux', 'macos'):
+                self.assertNotIn('cmcldeps', tools.cmake_binaries(system + '-' + arch))
 
     def test_installed_tool_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

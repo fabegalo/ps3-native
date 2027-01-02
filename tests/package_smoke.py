@@ -61,6 +61,18 @@ def main():
     assert cli('--version').stdout.strip() == manifest['version']
     cmake = package / 'tools/cmake/bin' / ('cmake.exe' if os.name == 'nt' else 'cmake')
     assert call([cmake, '--version']).stdout.splitlines()[0] == 'cmake version ' + manifest['bundled_tools']['cmake']
+    if os.name == 'nt':
+        # Ninja calls cmcldeps.exe next to CMake for resource compilation.
+        source = work / 'icon-source'
+        source.mkdir()
+        for asset in ('app-icon.rc', 'app-icon.ico'):
+            shutil.copyfile(package / 'launcher/assets' / asset, source / asset)
+        (source / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.25)\nproject(check_icon LANGUAGES CXX RC)\n'
+            'add_library(icon OBJECT app-icon.rc)\n', encoding='utf-8')
+        call([cmake, '-G', 'Ninja', '-S', source, '-B', work / 'icon-build', '-DCMAKE_CXX_COMPILER=clang-cl',
+              '-DCMAKE_BUILD_TYPE=Release'], timeout=120)
+        call([cmake, '--build', work / 'icon-build'], timeout=120)
     # Identification and refusals with owned inputs only.
     pup = work / 'PS3UPDAT.PUP'
     pup.write_bytes(make_pup())
