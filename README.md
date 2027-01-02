@@ -145,7 +145,7 @@ $env:PATH = "$cmakeBin;$env:PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 ```
 
-Existing checkouts should run `git submodule update --init`. CMake verifies the dependency pin and applies the locked patches. Add `-DPS3_NATIVE_LAUNCHER=ON -DCMAKE_PREFIX_PATH=<Qt 6.8 prefix>` to build the Qt launcher; `scripts/package.py` stages a package and `tests/package_smoke.py` checks it as a clean install.
+Existing checkouts should run `git submodule update --init`. CMake verifies the dependency pin and applies the locked patches. To build the launcher with Qt 6.12.1 (macOS 14.4 or later on Mac), run `python scripts/bootstrap_qt.py windows-x64 --root .local/qt --cache .local/release-cache` with your target platform. Add `-DPS3_NATIVE_LAUNCHER=ON -DCMAKE_PREFIX_PATH=<QT_PREFIX>` to CMake using the printed path. On Windows ARM64 also pass `-DQT_HOST_PATH=<QT_HOST>`. `scripts/package.py` stages a package and `tests/package_smoke.py` checks it as a clean install.
 
 </details>
 

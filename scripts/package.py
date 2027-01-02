@@ -134,11 +134,13 @@ def windows_runtime(output, architecture, cache):
     return dict(llvm=llvm.pin(ROOT)['version'], **{name: pins[name]['version'] for name in ('python', 'ninja')})
 
 
-def qt_licenses(output, cache):
+def qt_licenses(output, cache, version):
     pins = json.loads((ROOT / 'deps.lock.json').read_text())['release_tools']['qt_sources']
-    lines = ['Qt 6.8.3 is used under the LGPL-3.0 (dynamically linked, replaceable).',
+    lines = [f'Qt {version} is used under the LGPL-3.0 (dynamically linked, replaceable).',
              'Complete corresponding sources (SHA-256 verified when this package was built):', '']
     for module, entry in pins.items():
+        if not entry['url'].endswith(f'/{module}-everywhere-src-{version}.tar.xz'):
+            raise ValueError('Qt source version differs from the kit: ' + module)
         attributions = []
         with tarfile.open(cached(entry, cache)) as archive:
             for member in archive:
@@ -158,7 +160,12 @@ def qt_licenses(output, cache):
 
 
 def deploy_qt(launcher, cli_build, output, cache_values, target):
-    qt = Path(cache_values['Qt6_DIR']).parents[2]
+    version = json.loads((ROOT / 'scripts/qt.lock.json').read_bytes())['version']
+    qt_dir = Path(cache_values['Qt6_DIR'])
+    if not any(f'set(PACKAGE_VERSION "{version}")' in p.read_text(encoding='utf-8')
+               for p in qt_dir.glob('Qt6ConfigVersion*.cmake')):
+        raise ValueError('Qt kit differs from the lock: ' + str(qt_dir))
+    qt = qt_dir.parents[2]
     if target.startswith('windows-'):
         copy(launcher / 'ps3-native.exe', output / 'ps3-native.exe')
         copy(cli_build / 'ps3n.exe', output / 'ps3n.exe')
@@ -196,9 +203,7 @@ def deploy_qt(launcher, cli_build, output, cache_values, target):
         # shortcut: the Linux candidate links the build's Qt instead of bundling it; it is not published.
         copy(launcher / 'ps3-native', output / 'ps3-native')
         copy(cli_build / 'ps3n', output / 'ps3n')
-    found = re.findall(r'set\(PACKAGE_VERSION "([^"]+)"\)', ''.join(
-        p.read_text(encoding='utf-8') for p in Path(cache_values['Qt6_DIR']).glob('Qt6ConfigVersion*.cmake')))
-    return found[0] if found else ''
+    return version
 
 
 def archive(output, destination):
@@ -262,7 +267,7 @@ def main():
     qt_version = deploy_qt(launcher, build, output, qt_values, target)
     tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else {}
     tools['cmake'] = stage_cmake(ROOT, target, output, args.cache)
-    qt_licenses(output, args.cache)
+    qt_licenses(output, args.cache, qt_version)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='ps3-native', version=version, platform=target,
                     source_commit=git('rev-parse', 'HEAD').strip(),

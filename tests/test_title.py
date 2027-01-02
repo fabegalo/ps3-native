@@ -17,6 +17,7 @@ from ps3native import manage, title  # noqa: E402
 import update  # noqa: E402
 import compute_version  # noqa: E402
 import verify_package  # noqa: E402
+import bootstrap_qt  # noqa: E402
 
 SHA = re.compile(r'[0-9a-f]{64}')
 
@@ -389,6 +390,33 @@ class Release(unittest.TestCase):
         self.assertIsNone(update.parse('1.0.0-dev.1'))
         self.assertEqual(update.channel('0.2.0-dev'), 'preview')
         self.assertEqual(update.channel('0.2.0-ci.7'), 'preview')
+
+    def test_launcher_qt_kits_and_sources(self):
+        lock = json.loads((ROOT / 'scripts/qt.lock.json').read_bytes())
+        pins = json.loads((ROOT / 'deps.lock.json').read_bytes())['release_tools']['qt_sources']
+        self.assertEqual(set(pins), {'qtbase', 'qtdeclarative', 'qtsvg', 'qtimageformats'})
+        self.assertEqual(set(lock['kits']), {'windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos'})
+        for target, kit in lock['kits'].items():
+            self.assertEqual(set(kit), set(pins) | ({'icu'} if target.startswith('linux-') else set()))
+            for entry in kit.values():
+                self.assertGreater(entry['size'], 0)
+                self.assertTrue(SHA.fullmatch(entry['sha256']))
+                self.assertTrue(entry['url'].startswith('https://download.qt.io/'))
+        for module, entry in pins.items():
+            self.assertTrue(entry['url'].endswith(f"/{module}-everywhere-src-{lock['version']}.tar.xz"))
+            self.assertTrue(SHA.fullmatch(entry['sha256']))
+        with self.assertRaisesRegex(ValueError, 'Qt version differs'):
+            verify_package.verify_qt(ROOT, {'qt_version': '0.0.0'})
+
+    def test_qt_cache_rejects_corruption(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder) / 'qt.7z'
+            entry = dict(url='https://download.qt.io/qt.7z', size=3, sha256=hashlib.sha256(b'abc').hexdigest())
+            kit.write_bytes(b'abc')
+            self.assertEqual(bootstrap_qt.archive(entry, kit.parent, offline=True), kit)
+            kit.write_bytes(b'abd')
+            with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+                bootstrap_qt.archive(entry, kit.parent, offline=True)
 
     def test_package_policy_refuses_console_content(self):
         for suffix in ('.self', '.sprx', '.prx', '.elf', '.pup', '.sfo', '.trp', '.pkg'):
